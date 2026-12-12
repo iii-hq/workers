@@ -1,0 +1,324 @@
+// @vitest-environment jsdom
+/**
+ * Render tests of layout, content, inputs, collections, chrome and the overlays: real bundles in the
+ * in-process VM, drawn into jsdom, with events going back to the script and its answers coming back.
+ */
+import { act } from 'react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { type Rendered, renderApp } from './render-helpers'
+
+let r: Rendered | null = null
+afterEach(() => {
+  r?.unmount()
+  r = null
+})
+
+async function click(el: Element) {
+  await act(async () => {
+    ;(el as HTMLElement).click()
+  })
+  await r?.settle()
+}
+
+describe('layout and content', () => {
+  it('draws columns, rows, text roles, pills and panels in the app look', async () => {
+    r = await renderApp(`
+      import { Badge, Column, Divider, EmptyState, Icon, Progress, Row, Spacer, Spinner, StatusDot, StatusPanel, Text, defineApp } from '@iii-dev/native-ui'
+      defineApp({ pages: { root: () => (
+        <Column gap={8} padding={16} testTag="col">
+          <Text role="title" testTag="title">Hello</Text>
+          <Text role="micro">Section</Text>
+          <Text maxLines={1} overflow="middle" testTag="path">/a/very/long/path/to/some/file.tsx</Text>
+          <Row gap={6} testTag="row" wrap>
+            <Badge variant="ok" testTag="badge">Ready</Badge>
+            <StatusDot tone="warn" pulse />
+            <Icon name="not-an-icon" testTag="icon" />
+            <Spinner size={12} />
+          </Row>
+          <Divider inset={16} />
+          <Spacer size={4} />
+          <Progress value={0.5} testTag="progress" />
+          <StatusPanel variant="alert" headline="Failed" detail="It broke" />
+          <EmptyState icon="inbox" title="Nothing here" description="Add one." />
+        </Column>
+      ) } })
+    `)
+    const col = r.byTag('col')
+    expect(col.className).toContain('nui-column')
+    expect(col.style.gap).toBe('8px')
+    expect(col.style.padding).toBe('16px')
+    expect(r.byTag('title').className).toContain('nui-t-title')
+    expect(r.container.querySelector('.nui-t-micro')?.textContent).toBe('Section')
+    expect(r.byTag('path').querySelector('.nui-middle-end')?.textContent).toBe('ome/file.tsx')
+    expect(r.byTag('row').style.flexWrap).toBe('wrap')
+    expect(r.byTag('badge').textContent).toBe('Ready')
+    expect(r.container.querySelector('.nui-dot.nui-pulse')).not.toBeNull()
+    // An unknown icon is a neutral square, logged once.
+    expect(r.host.logs.some((l) => l.text.includes('unknown icon "not-an-icon"'))).toBe(true)
+    expect(r.byTag('progress').getAttribute('aria-valuenow')).toBe('50')
+    expect(r.container.querySelector('.nui-status-panel')?.textContent).toContain('It broke')
+    expect(r.container.querySelector('.nui-empty-title')?.textContent).toBe('Nothing here')
+  })
+})
+
+describe('inputs', () => {
+  it('sends presses, and shows a checkbox, a switch and a segment at once', async () => {
+    r = await renderApp(`
+      import { Button, Checkbox, Column, Segmented, Switch, Text, createSignal, defineApp } from '@iii-dev/native-ui'
+      function Root() {
+        const [log, setLog] = createSignal('none')
+        const [done, setDone] = createSignal(false)
+        const [on, setOn] = createSignal(false)
+        const [seg, setSeg] = createSignal(0)
+        return (
+          <Column>
+            <Text testTag="log">{log()}</Text>
+            <Button testTag="press" kind="primary" onPress={() => setLog('pressed')}>Press</Button>
+            <Checkbox testTag="todo" checked={done()} text="Write tests" strike onChange={(v: boolean) => { setDone(v); setLog('todo ' + v) }} />
+            <Switch testTag="wifi" label="Wi-Fi" checked={on()} onChange={(v: boolean) => { setOn(v); setLog('wifi ' + v) }} />
+            <Segmented testTag="seg" options={['Day', 'Week', 'Month']} selected={seg()} onSelect={(i: number) => { setSeg(i); setLog('seg ' + i) }} />
+          </Column>
+        )
+      }
+      defineApp({ catalog: 3, pages: { root: Root } })
+    `)
+    const button = r.byTag('press')
+    expect(button.dataset.kind).toBe('primary')
+    await click(button)
+    expect(r.byTag('log').textContent).toBe('pressed')
+
+    const todo = r.byTag('todo')
+    expect(todo.getAttribute('aria-checked')).toBe('false')
+    await click(todo)
+    expect(todo.getAttribute('aria-checked')).toBe('true')
+    expect(todo.querySelector('[data-struck]')).not.toBeNull()
+    expect(r.byTag('log').textContent).toBe('todo true')
+
+    await click(r.byTag('wifi'))
+    expect(r.byTag('wifi').getAttribute('aria-checked')).toBe('true')
+    expect(r.byTag('log').textContent).toBe('wifi true')
+
+    const month = r.byTag('seg').querySelectorAll('[role="radio"]')[2]
+    await click(month)
+    expect(month.getAttribute('aria-checked')).toBe('true')
+    expect(r.byTag('log').textContent).toBe('seg 2')
+  })
+
+  it('keeps a TextField to the text handshake and submits', async () => {
+    r = await renderApp(`
+      import { Column, Text, TextField, createSignal, defineApp } from '@iii-dev/native-ui'
+      function Root() {
+        const [value, setValue] = createSignal('')
+        const [sent, setSent] = createSignal('nothing')
+        return (
+          <Column>
+            <TextField testTag="name" label="Name" hint="Lowercase" value={value()} onChange={(t: string) => setValue(t.toLowerCase())} onSubmit={(t: string) => setSent(t)} clearable />
+            <Text testTag="sent">{sent()}</Text>
+          </Column>
+        )
+      }
+      defineApp({ pages: { root: Root } })
+    `)
+    const input = r.byTag('name').querySelector('input') as HTMLInputElement
+    expect(r.byTag('name').querySelector('.nui-field-label')?.textContent).toBe('Name')
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(input, 'AbC')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await r.settle()
+    // The script's write (count 1, the host's count) lands.
+    expect(input.value).toBe('abc')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await r.settle()
+    expect(r.byTag('sent').textContent).toBe('abc')
+    await click(r.byTag('name').querySelector('.nui-field-clear') as Element)
+    expect(input.value).toBe('')
+  })
+})
+
+describe('collections', () => {
+  it('draws a List from its items with the template bound to each, and sends item events', async () => {
+    r = await renderApp(`
+      import { Column, List, ListRow, Text, createList, createSignal, defineApp } from '@iii-dev/native-ui'
+      interface Tab { id: string; title: string; url: string }
+      const tabs = createList<Tab>({ key: 'id' })
+      tabs.set([
+        { id: 'a', title: 'Alpha', url: 'alpha.dev' },
+        { id: 'b', title: 'Beta', url: 'beta.dev' },
+      ])
+      function Root() {
+        const [picked, setPicked] = createSignal('none')
+        return (
+          <Column weight={1}>
+            <Text testTag="picked">{picked()}</Text>
+            <List testTag="list" weight={1} source={tabs} dividers templates={[
+              (row) => <ListRow title={row.title} subtitle={row.url} chevron onPress={(t: Tab) => { setPicked(t.id); tabs.update(t.id, { title: t.title + '!' }) }} />,
+            ]} />
+          </Column>
+        )
+      }
+      defineApp({ pages: { root: Root } })
+    `)
+    const rows = r.byTag('list').querySelectorAll('.nui-list-row')
+    expect([...rows].map((x) => x.querySelector('.nui-t-strong')?.textContent)).toEqual(['Alpha', 'Beta'])
+    expect(r.byTag('list').querySelectorAll('.nui-divider').length).toBe(1)
+    await click(rows[1])
+    expect(r.byTag('picked').textContent).toBe('b')
+    expect(r.byTag('list').querySelectorAll('.nui-list-row')[1].querySelector('.nui-t-strong')?.textContent).toBe(
+      'Beta!',
+    )
+  })
+
+  it('draws Lanes as tabs when narrow and sends select', async () => {
+    r = await renderApp(`
+      import { Column, Lanes, Text, createSignal, defineApp } from '@iii-dev/native-ui'
+      function Root() {
+        const [lane, setLane] = createSignal(0)
+        return (
+          <Lanes testTag="lanes" titles={['Todo', 'Doing']} counts={['3', '1']} selected={lane()} onSelect={(i: number) => setLane(i)}>
+            <Column><Text>First</Text></Column>
+            <Column><Text testTag="second">Second</Text></Column>
+          </Lanes>
+        )
+      }
+      defineApp({ catalog: 2, pages: { root: Root } })
+    `)
+    const tabs = r.byTag('lanes').querySelectorAll('[role="tab"]')
+    expect(tabs.length).toBe(2)
+    expect(tabs[0].textContent).toBe('Todo3')
+    await click(tabs[1])
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('draws a Card with a tone and takes its press', async () => {
+    r = await renderApp(`
+      import { Card, Text, createSignal, defineApp } from '@iii-dev/native-ui'
+      function Root() {
+        const [n, setN] = createSignal(0)
+        return <Card testTag="card" tone="attention" onPress={() => setN(n() + 1)}><Text testTag="n">{String(n())}</Text></Card>
+      }
+      defineApp({ catalog: 3, pages: { root: Root } })
+    `)
+    const card = r.byTag('card')
+    expect(card.getAttribute('role')).toBe('button')
+    expect(card.style.borderColor).toContain('--nui-attention')
+    await click(card)
+    expect(r.byTag('n').textContent).toBe('1')
+  })
+})
+
+describe('requests and chrome', () => {
+  it('pushes a page as a card with a chevron that pops it with no result', async () => {
+    r = await renderApp(`
+      import { Button, Column, Page, Text, createSignal, defineApp, iii } from '@iii-dev/native-ui'
+      function Root() {
+        const [got, setGot] = createSignal('none')
+        return (
+          <Page title="Home">
+            <Text testTag="got">{got()}</Text>
+            <Button testTag="open" onPress={async () => { const res = await iii.nav.push('detail', { id: 7 }); setGot(String(res)) }}>Open</Button>
+          </Page>
+        )
+      }
+      function Detail(props: { params: { id: number } }) {
+        return <Page title={'Item ' + props.params.id}><Column><Text>Detail</Text></Column></Page>
+      }
+      defineApp({ pages: { root: Root, detail: Detail } })
+    `)
+    await click(r.byTag('open'))
+    const cards = r.container.querySelectorAll('.nui-card-page')
+    expect(cards.length).toBe(2)
+    const top = r.container.querySelector('.nui-card-page[data-top]') as HTMLElement
+    expect(top.querySelector('.nui-top-title')?.textContent).toBe('Item 7')
+    await click(top.querySelector('.nui-top-back') as Element)
+    expect(r.container.querySelectorAll('.nui-card-page').length).toBe(1)
+    expect(r.byTag('got').textContent).toBe('null')
+  })
+
+  it('shows a toast with an action and a confirm, and answers the script', async () => {
+    r = await renderApp(`
+      import { Button, Column, Text, createSignal, defineApp, iii } from '@iii-dev/native-ui'
+      function Root() {
+        const [state, setState] = createSignal('idle')
+        return (
+          <Column>
+            <Text testTag="state">{state()}</Text>
+            <Button testTag="archive" onPress={async () => { setState('archived'); if (await iii.ui.toast('Archived', { kind: 'success', action: 'Undo' })) setState('undone') }}>Archive</Button>
+            <Button testTag="delete" onPress={async () => setState((await iii.ui.confirm({ title: 'Delete?', confirm: 'Delete', destructive: true })) ? 'deleted' : 'kept')}>Delete</Button>
+          </Column>
+        )
+      }
+      defineApp({ catalog: 3, pages: { root: Root } })
+    `)
+    await click(r.byTag('archive'))
+    expect(r.container.querySelector('.nui-toast')?.textContent).toContain('Archived')
+    await click(r.container.querySelector('.nui-toast-action') as Element)
+    expect(r.byTag('state').textContent).toBe('undone')
+
+    await click(r.byTag('delete'))
+    const dialog = r.container.querySelector('[role="alertdialog"]') as HTMLElement
+    expect(dialog.textContent).toContain('Delete?')
+    await click(dialog.querySelector('[data-kind="destructive"]') as Element)
+    expect(r.byTag('state').textContent).toBe('deleted')
+  })
+
+  it('opens a Sheet and closes it with dismiss', async () => {
+    r = await renderApp(`
+      import { Button, Column, Sheet, Text, createSignal, defineApp } from '@iii-dev/native-ui'
+      function Root() {
+        const [open, setOpen] = createSignal(false)
+        const [log, setLog] = createSignal('')
+        return (
+          <Column>
+            <Text testTag="log">{log()}</Text>
+            <Button testTag="open" onPress={() => setOpen(true)}>Open</Button>
+            <Sheet open={open()} title="Filters" onDismiss={() => { setOpen(false); setLog('dismissed') }}>
+              <Text>Inside</Text>
+            </Sheet>
+          </Column>
+        )
+      }
+      defineApp({ pages: { root: Root } })
+    `)
+    expect(r.container.querySelector('.nui-sheet')).toBeNull()
+    await click(r.byTag('open'))
+    expect(r.container.querySelector('.nui-sheet')?.textContent).toContain('Inside')
+    await click(r.container.querySelector('.nui-sheet-layer .nui-scrim') as Element)
+    expect(r.container.querySelector('.nui-sheet')).toBeNull()
+    expect(r.byTag('log').textContent).toBe('dismissed')
+  })
+
+  it('shows a ListDetail detail over the card on compact, and its chevron sends dismiss', async () => {
+    r = await renderApp(`
+      import { Button, ListDetail, Page, Text, createSignal, defineApp } from '@iii-dev/native-ui'
+      function Root() {
+        const [show, setShow] = createSignal(false)
+        return (
+          <Page title="Inbox">
+            <ListDetail listTitle="Inbox" showDetail={show()} onDismiss={() => setShow(false)}
+              list={<Button testTag="open" onPress={() => setShow(true)}>Open</Button>}
+              detail={<Page title="Message"><Text testTag="body">Hello</Text></Page>} />
+          </Page>
+        )
+      }
+      defineApp({ pages: { root: Root } })
+    `)
+    await click(r.byTag('open'))
+    const detail = r.container.querySelector('.nui-detail-card') as HTMLElement
+    expect(detail.querySelector('.nui-top-title')?.textContent).toBe('Message')
+    await click(detail.querySelector('.nui-top-back') as Element)
+    expect(r.container.querySelector('.nui-detail-card')).toBeNull()
+  })
+
+  it('draws a placeholder frame for RemoteScreen', async () => {
+    r = await renderApp(`
+      import { RemoteScreen, defineApp } from '@iii-dev/native-ui'
+      defineApp({ pages: { root: () => <RemoteScreen testTag="remote" session="s1" wire={{ frames: 'docs::frames' }} /> } })
+    `)
+    expect(r.byTag('remote').textContent).toContain('Remote screen')
+    act(() => {})
+  })
+})

@@ -1,0 +1,116 @@
+/* First time: sign in, then the four rows of the confirmation. Every rule starts with [data-iii-ui='iii-cloud']. */
+[data-iii-ui='iii-cloud'] .iii-cloud-setup {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 800px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 48px 40px;
+}
+/* The sign-in is one narrow column, as the board. */
+[data-iii-ui='iii-cloud'] .iii-cloud-setup[data-step='signin'] {
+  max-width: 600px;
+  padding-top: 80px;
+}
+@container iii-cloud (max-width: 640px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-setup,
+  [data-iii-ui='iii-cloud'] .iii-cloud-setup[data-step='signin'] {
+    padding: 16px;
+  }
+}
+
+/* Headings and copy */
+[data-iii-ui='iii-cloud'] .iii-cloud-setup-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-setup-lead {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-setup-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-setup-skel {
+  display: block;
+  height: 160px;
+}
+
+/* The sign-in: the code in a card, the wait, then the note and the API key */
+[data-iii-ui='iii-cloud'] .iii-cloud-signin {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-device {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px;
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  box-shadow: 0 0 0 1px var(--color-edge);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-device .iii-cloud-code {
+  background: transparent;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-device .iii-cloud-code-value {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-device-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-signin-key {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-signin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 420px;
+}
+
+[data-iii-ui='iii-cloud'] .iii-cloud-detail-open {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-detail-openhead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-setup-choices {
+  padding: 0;
+}
+
+[data-iii-ui='iii-cloud'] .iii-cloud-form.iii-cloud-ne-form {
+  gap: 16px;
+}
+
+[data-iii-ui='iii-cloud'] .iii-cloud-auto-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 12px;
+}

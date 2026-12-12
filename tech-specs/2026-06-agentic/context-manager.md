@@ -95,8 +95,11 @@ Whatever capping, pruning, or compaction does, the returned context must still b
   text-only model receives placeholders. For a known vision model, seen tool
   images stay until 16 are live, then the 8 oldest become a marker in one
   request, and again every 8 (a smaller window below about 262k usable tokens;
-  below about 33k every seen tool image is replaced). User images age when a
-  later user turn begins after a response. Unknown capability keeps images. Live images
+  below about 33k every seen tool image is replaced). User images share that
+  window; one counts once a later user turn has followed a reply to it (window 0
+  still drops it after one turn), and its marker points at the message's
+  `<attachment>` note or asks the user to resend it. Up to 15 live images (about
+  15 x 4,096 heuristic tokens) can stay at the 262k+ tier. Unknown capability keeps images. Live images
   cost a fixed 4,096-token heuristic budget; base64 bytes are never counted as
   text. The caller's transcript is unchanged.
 

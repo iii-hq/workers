@@ -7,7 +7,7 @@
 //!
 //! Speech-to-text runs locally by default: a small streaming model is
 //! downloaded on first use into `models_dir` and nothing leaves the machine.
-//! `stt.backend` can also invoke a local `whisper-cli` process directly, use an
+//! `stt.backend` can also run embedded whisper.cpp, use an
 //! OpenAI-compatible audio endpoint, or route through llm-router.
 //! Read-aloud generates audio through the host command, local neural Piper,
 //! an OpenAI-compatible endpoint, or llm-router, and returns it to the caller.
@@ -25,6 +25,10 @@ pub struct WorkerConfig {
     /// Compose project directory (or the process directory when standalone).
     #[serde(default = "default_models_dir")]
     pub models_dir: String,
+
+    /// Whether the Voice setup has applied the selected models.
+    #[serde(default)]
+    pub setup_completed: bool,
 
     /// Speech-to-text settings: the local model and its endpointing, or an
     /// OpenAI-compatible transcription endpoint.
@@ -56,7 +60,7 @@ pub struct WorkerConfig {
 pub enum SttBackend {
     /// The bundled streaming recognizer with a model from `models_dir`.
     Local,
-    /// A local whisper.cpp `whisper-cli` process and GGML model.
+    /// Embedded whisper.cpp and a local GGML model, with an optional external command.
     WhisperCpp,
     /// An OpenAI-compatible `/v1/audio/transcriptions` endpoint.
     Openai,
@@ -207,22 +211,41 @@ pub struct OpenaiSttConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WhisperCppSttConfig {
-    /// `whisper-cli` command name on PATH, or an explicit executable path.
+    /// Empty or the stock `whisper-cli` name selects the embedded runtime.
+    /// A different command name or explicit path selects an external process.
     #[serde(default = "default_whisper_cpp_command")]
     pub command: String,
+
+    /// Device preference for embedded Whisper.
+    #[serde(default)]
+    pub device: WhisperDevice,
 
     /// Catalog GGML model id (download via voice::models::download), or a
     /// custom model path relative to the Compose project directory.
     #[serde(default = "default_whisper_cpp_model")]
     pub model: String,
 
+    /// Saved paths to user-managed Whisper GGML files on the worker.
+    #[serde(default)]
+    pub custom_models: Vec<String>,
+
     /// ISO 639-1 language code such as `pt`; empty or `auto` detects it.
     #[serde(default = "default_whisper_cpp_language")]
     pub language: String,
 
-    /// Maximum seconds allowed for one `whisper-cli` process.
+    /// Maximum seconds allowed for one Whisper transcription.
     #[serde(default = "default_whisper_cpp_timeout_secs")]
     pub timeout_secs: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WhisperDevice {
+    /// Prefer Vulkan on Linux or Windows x64, or Metal on macOS. Use CPU when unavailable.
+    #[default]
+    Auto,
+    /// Use CPU even when a GPU is available.
+    Cpu,
 }
 
 /// Which read-aloud engine answers.
@@ -448,7 +471,7 @@ fn default_max_utterance_secs() -> f64 {
 }
 
 fn default_whisper_cpp_command() -> String {
-    "whisper-cli".to_string()
+    String::new()
 }
 
 fn default_whisper_cpp_model() -> String {
@@ -491,6 +514,7 @@ impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
             models_dir: default_models_dir(),
+            setup_completed: false,
             stt: SttConfig::default(),
             tts: TtsConfig::default(),
             max_audio_bytes: default_max_audio_bytes(),
@@ -522,7 +546,9 @@ impl Default for WhisperCppSttConfig {
     fn default() -> Self {
         Self {
             command: default_whisper_cpp_command(),
+            device: WhisperDevice::default(),
             model: default_whisper_cpp_model(),
+            custom_models: Vec::new(),
             language: default_whisper_cpp_language(),
             timeout_secs: default_whisper_cpp_timeout_secs(),
         }
@@ -599,9 +625,6 @@ impl WorkerConfig {
             return Err("stt.num_threads must be at least 1".to_string());
         }
         if self.stt.backend == SttBackend::WhisperCpp {
-            if self.stt.whisper_cpp.command.trim().is_empty() {
-                return Err("stt.whisper_cpp.command must not be empty".to_string());
-            }
             if self.stt.whisper_cpp.model.trim().is_empty() {
                 return Err("stt.whisper_cpp.model must not be empty".to_string());
             }
@@ -731,6 +754,7 @@ mod tests {
     fn an_empty_object_is_the_full_default() {
         let parsed = WorkerConfig::from_json(&serde_json::json!({})).expect("parses");
         assert_eq!(parsed, WorkerConfig::default());
+        assert!(!parsed.setup_completed);
         assert_eq!(parsed.stt.backend, SttBackend::Local);
         assert_eq!(parsed.tts.backend, TtsBackend::Host);
     }
@@ -832,6 +856,16 @@ mod tests {
         .expect("parses");
         assert_eq!(cfg.stt.backend, SttBackend::WhisperCpp);
         assert_eq!(cfg.stt.whisper_cpp.language, "pt");
+        assert_eq!(cfg.stt.whisper_cpp.device, WhisperDevice::Auto);
+    }
+
+    #[test]
+    fn whisper_cpp_can_force_cpu() {
+        let cfg = WorkerConfig::from_json(&serde_json::json!({
+            "stt": { "backend": "whisper_cpp", "whisper_cpp": { "device": "cpu" } }
+        }))
+        .unwrap();
+        assert_eq!(cfg.stt.whisper_cpp.device, WhisperDevice::Cpu);
     }
 
     #[test]

@@ -23,6 +23,10 @@ export const WORKFLOW_FUNCTION_IDS = [
   'workflow::status',
   'workflow::stop',
   'workflow::node-result',
+  // Run controls the Context section calls; the default JSON pane renders them.
+  'workflow::pause',
+  'workflow::resume',
+  'workflow::skip',
   // Internal lifecycle ids — branded in the header label but rendered with the
   // default JSON pane (no bespoke view): they rarely surface in chat.
   'workflow::tick',
@@ -101,6 +105,8 @@ const startNodeSchema = z
     reads: nodeIdsSchema.nullish(),
     fanout: z.union([z.string(), z.array(z.unknown())]).nullish(),
     model: z.string().nullish(),
+    /** `{"field": "<id>.<path>", <operator>}`: the node runs after `<id>`. */
+    when: z.object({ field: z.string() }).passthrough().nullish(),
   })
   .passthrough()
 
@@ -115,8 +121,9 @@ function liftDefinition(
 ): WorkflowDef {
   const lifted = Object.fromEntries(
     Object.entries(nodes).map(([id, { task, reads, fanout, model, ...rest }]): [string, WorkflowNodeDef] => {
-      const read = reads == null ? [] : [reads].flat()
+      const read = reads == null ? [] : [reads].flat().map((r) => r.split('.')[0])
       const source = typeof fanout === 'string' ? [fanout.split('.')[0]] : []
+      const gate = rest.when ? [rest.when.field.split('.')[0]] : []
       return [
         id,
         {
@@ -134,7 +141,7 @@ function liftDefinition(
                   : ref(reads),
             template: task,
           },
-          depends_on: [...new Set([...read, ...source])],
+          depends_on: [...new Set([...read, ...source, ...gate])],
           fanout: fanout == null ? undefined : typeof fanout === 'string' ? { over: ref(fanout) } : { items: fanout },
         },
       ]
@@ -186,7 +193,7 @@ export type RunStatus = z.infer<typeof runStatusSchema>
 
 /* ---------------- workflow::status ---------------- */
 
-export const nodeStateSchema = z.enum(['pending', 'running', 'done', 'failed', 'cancelled'])
+export const nodeStateSchema = z.enum(['pending', 'running', 'done', 'failed', 'cancelled', 'skipped'])
 export type NodeState = z.infer<typeof nodeStateSchema>
 
 export const statusRequestSchema = z.object({ run_id: z.string() }).passthrough()
@@ -196,6 +203,8 @@ export const statusResponseSchema = z
   .object({
     run_id: z.string().optional(),
     status: runStatusSchema.optional(),
+    /** Held by `workflow::pause`: no new node starts until `workflow::resume`. */
+    paused: z.boolean().optional(),
     step: z.number().optional(),
     nodes: z.record(z.string(), nodeStateSchema).optional().default({}),
     node_results: z.record(z.string(), z.string()).optional().default({}),
@@ -258,6 +267,8 @@ export interface DagCounts {
   pending: number
   failed: number
   cancelled: number
+  /** Never ran: its `when` did not hold. Not a failure. */
+  skipped: number
 }
 
 /** Tally node states from a status response's node map (uid → state). Fanned
@@ -270,6 +281,7 @@ export function tallyNodes(nodes: Record<string, NodeState>): DagCounts {
     pending: 0,
     failed: 0,
     cancelled: 0,
+    skipped: 0,
   }
   for (const state of Object.values(nodes)) {
     counts.total += 1

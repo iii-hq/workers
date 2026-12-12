@@ -381,6 +381,7 @@ async fn a_binding_that_fires_before_its_deadline_cancels_its_timer() {
         &stack.deps,
         json!({ "type": "state", "scope": "watched", "key": "k", "new_value": 1 }),
         Some(json!({ "__binding": "sub_fired" })),
+        None,
     )
     .await
     .unwrap();
@@ -426,6 +427,7 @@ async fn a_duplicate_fire_during_delivery_is_not_a_second_outcome() {
                 &deps,
                 event,
                 Some(json!({ "__binding": "sub_once" })),
+                None,
             )
             .await
         })
@@ -441,6 +443,7 @@ async fn a_duplicate_fire_during_delivery_is_not_a_second_outcome() {
         &stack.deps,
         event,
         Some(json!({ "__binding": "sub_once" })),
+        None,
     )
     .await
     .unwrap();
@@ -564,6 +567,7 @@ async fn a_binding_pass_leaves_a_claimed_wake_to_its_delivery() {
                 &deps,
                 json!({ "type": "state", "scope": "watched", "key": "k", "new_value": 1 }),
                 Some(json!({ "__binding": "sub_wake" })),
+                None,
             )
             .await
         })
@@ -617,6 +621,7 @@ async fn a_delivery_that_loses_its_claim_leaves_no_marker() {
         &stack.deps,
         json!({ "type": "state", "scope": "watched", "key": "k", "new_value": 1 }),
         Some(json!({ "__binding": "sub_gone" })),
+        None,
     )
     .await
     .unwrap();
@@ -652,6 +657,7 @@ async fn deliver_wake(stack: &Stack) -> harness::functions::observer_deliver::De
         &stack.deps,
         json!({ "type": "state", "scope": "watched", "key": "k", "new_value": 1 }),
         Some(json!({ "__binding": "sub_wake" })),
+        None,
     )
     .await
     .unwrap()

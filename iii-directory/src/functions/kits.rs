@@ -453,7 +453,7 @@ pub fn register(
              profiles (kit profiles win, with a warning), worker changes and the functions the \
              profiles preload. A kit's skills/claude-code/<name>/ folders are also copied to \
              Claude Code's skills folder (claude_skills_folder, ~/.claude/skills by default). \
-             Review it in the ADE (Directory → Kits) or apply it with \
+             Review it in the ADE (Agents & Skills → Kits) or apply it with \
              directory::kits::apply plan_id=…. apply=true applies at once only when the plan has \
              no warnings, blocks or pending decisions.",
         )

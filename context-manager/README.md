@@ -76,8 +76,13 @@ explicitly declares vision support. For a known vision model, tool images the
 model has seen stay; once 16 are live the 8 oldest are replaced by a marker in
 one request, and again every 8. The window is smaller when the usable budget is
 under about 262k tokens; under about 33k it is 0 and every tool image is
-replaced once the model has seen it, as before. User images still age when a
-later user turn begins after a response. Inline limits and unresolved models
+replaced once the model has seen it, as before. User images share that window
+with tool images; a user image counts once a later user turn has followed a
+reply to it, so at window 0 it still goes after one turn. An aged user image
+points at its message's `<attachment>` note when it has one (that read gives
+metadata and a save recipe, not the picture) and otherwise asks the user to
+resend it. Up to 15 live images (about 15 x 4,096 heuristic tokens) can stay at
+the 262k+ tier, where user images used to cost nothing after one turn. Inline limits and unresolved models
 keep images. Live images cost a fixed 4,096-token heuristic budget; base64 bytes
 are never counted as text. The caller's transcript is unchanged.
 

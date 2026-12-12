@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/Tooltip'
 import { parseContextItems } from '@/lib/backend/context-items'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { getChatMessageFocus, resetTraceLinksForTests } from '@/lib/trace-links'
 import type { Conversation, Message } from '@/types/chat'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -224,7 +225,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     })
     expect(view.textContent).toContain('Nothing gathered yet')
     expect(view.textContent).toContain(
-      'Links, files, images, subagents and pull requests from this conversation show up here.',
+      'Links, files, images, agents and pull requests from this conversation show up here.',
     )
   })
 
@@ -253,6 +254,70 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
       entryId: 'e-old',
       messageId: undefined,
     })
+  })
+
+  it("opens a sub-agent's conversation at the entry for a link only it fetched", async () => {
+    resetTraceLinksForTests()
+    const onShow = vi.fn()
+    const onOpen = vi.fn()
+    const view = await render(chat(), {
+      items: parseContextItems({
+        session_id: 'main',
+        links: [
+          {
+            url: 'https://nodejs.org/en/about/previous-releases',
+            host: 'nodejs.org',
+            title: 'Node.js Releases',
+            source: 'fetched',
+            session_id: 's_child',
+            entry_id: 'e_t_ebf9_toolu_f866',
+            count: 1,
+          },
+          {
+            url: 'https://docs.example.com/webhooks/retries',
+            host: 'docs.example.com',
+            source: 'fetched',
+            // The conversation's own id: its own transcript.
+            session_id: 'main',
+            entry_id: 'e-own',
+            count: 1,
+          },
+        ],
+      }),
+      onShowInConversation: onShow,
+      onOpenConversation: onOpen,
+    })
+    const choose = async (url: string) => {
+      const trigger = view.querySelector(
+        `button[aria-label="Actions for ${url}"]`,
+      ) as HTMLButtonElement
+      expect(trigger).not.toBeNull()
+      await act(async () => {
+        trigger.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true }),
+        )
+        trigger.click()
+      })
+      const item = [...document.querySelectorAll('[role="menuitem"]')].find(
+        (el) => el.textContent?.includes('Show in conversation'),
+      ) as HTMLElement | undefined
+      expect(item).toBeDefined()
+      await act(async () => {
+        item?.click()
+      })
+    }
+
+    await choose('https://nodejs.org/en/about/previous-releases')
+    expect(onOpen).toHaveBeenCalledWith('s_child')
+    expect(onShow).not.toHaveBeenCalled()
+    expect(getChatMessageFocus()).toMatchObject({
+      sessionId: 's_child',
+      entryId: 'e_t_ebf9_toolu_f866',
+    })
+
+    await choose('https://docs.example.com/webhooks/retries')
+    expect(onShow).toHaveBeenCalledWith({ entryId: 'e-own' })
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
   it('filters to one section from a phone chip', async () => {

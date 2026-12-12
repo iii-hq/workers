@@ -100,13 +100,14 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
 
 /// Keys that name or describe the conversation itself. A side chat has its
 /// own title and description, so it does not inherit who wrote them.
-const OWN_NAME_KEYS: [&str; 6] = [
+const OWN_NAME_KEYS: [&str; 7] = [
     "title_manual",
     "title_by",
     "description_by",
     "description_at_ms",
     "description_manual",
     "description_history",
+    crate::titles::HARNESS_DESCRIPTION_AT_MS,
 ];
 
 const LOCKED_MESSAGE: &str =
@@ -414,12 +415,15 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.account = None;
     record.validation_retries = 0;
     record.transient_resumes = 0;
+    record.transient_resumes_total = 0;
+    record.length_cuts = 0;
     record.ask_step = None;
     record.ask_seen_step = None;
     record.created_at = now;
     record.updated_at = now;
     // A side chat is a root of its own: unmetered unless it says otherwise.
     record.options.budget_root_session_id = None;
+    record.options.budget_ledger = None;
     record.options.max_total_tokens = None;
     record.options.max_cost_usd = None;
     // Only the working folder survives from the turn's own metadata.
@@ -696,7 +700,32 @@ async fn tag(
         "open",
     );
     lock.account = parent.account.clone();
-    crate::state::put_turn(&deps.iii, &seeded_record(parent, side_chat_id), timeout).await?;
+    let mut seeded = seeded_record(parent, side_chat_id);
+    // The side chat's context meter starts at its conversation's (W1.5):
+    // the newer of the turn's snapshot and the stored one, as
+    // `harness::status` reads it. None yet: no snapshot, as before.
+    let stored = match crate::context_snapshot::get(&deps.iii, &parent.session_id, timeout).await {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::warn!(session_id = %parent.session_id, %error, "conversation's context snapshot unreadable; the side chat starts without one");
+            None
+        }
+    };
+    let inherited =
+        crate::context_snapshot::newest(parent.context_snapshot.clone(), stored).map(|snapshot| {
+            crate::context_snapshot::inherited(
+                &snapshot,
+                side_chat_id,
+                &seeded.turn_id,
+                entry_id,
+                seeded.created_at,
+            )
+        });
+    seeded.context_snapshot = inherited.clone();
+    crate::state::put_turn(&deps.iii, &seeded, timeout).await?;
+    if let Some(snapshot) = &inherited {
+        crate::context_snapshot::put(&deps.iii, snapshot, timeout).await?;
+    }
     save_lock(deps, &lock).await?;
     let mut patch = MetaPatch {
         description: Some(String::new()),
@@ -1121,6 +1150,7 @@ pub async fn summarize(
                 metadata: Some(json!({ SUMMARY_TURN_KEY: true })),
                 ..SendOptions::default()
             }),
+            harness: None,
         },
     )
     .await?;

@@ -46,54 +46,27 @@ const TEXT_ONLY_IMAGE_OMITTED: &str = "[image omitted: model does not support vi
 const TOOL_IMAGE_OMITTED: &str = "[older tool image omitted after use]";
 const USER_IMAGE_OMITTED: &str =
     "[user image omitted after use; ask the user to resend it if visual details are needed]";
+const USER_IMAGE_NOTED: &str = "[user image omitted after use; its stored original is the attachment in this message's <attachment> note (session::read-attachment gives its metadata and a save-to-disk recipe, not the picture); ask the user to resend it if visual details are needed]";
 
-fn replace_images(
-    blocks: &mut [ContentBlock],
-    direct_marker: Option<&str>,
-    nested_tool_marker: Option<&str>,
-) {
+fn replace_images(blocks: &mut [ContentBlock], marker: &str) {
     for block in blocks {
         match block {
             ContentBlock::Image { .. } => {
-                if let Some(marker) = direct_marker {
-                    *block = ContentBlock::Text {
-                        text: marker.into(),
-                    };
-                }
+                *block = ContentBlock::Text {
+                    text: marker.into(),
+                };
             }
-            ContentBlock::FunctionResult { content, .. } => {
-                replace_images(content, nested_tool_marker, nested_tool_marker);
-            }
+            ContentBlock::FunctionResult { content, .. } => replace_images(content, marker),
             _ => {}
         }
     }
 }
 
+/// A text-only model sees a marker for every image; vision images age in `age_images`.
 fn normalize_media(messages: &mut [AgentMessage], supports_vision: Option<bool>) {
-    let Some(supports_vision) = supports_vision else {
-        return;
-    };
-    let mut later_user = false;
-    let mut later_user_after_assistant = false;
-
-    for message in messages.iter_mut().rev() {
-        let direct_marker = if supports_vision {
-            match message.role() {
-                Role::User if later_user_after_assistant => Some(USER_IMAGE_OMITTED),
-                _ => None,
-            }
-        } else {
-            Some(TEXT_ONLY_IMAGE_OMITTED)
-        };
-        // Tool images on a vision model age in `age_tool_images`.
-        let nested_tool_marker = (!supports_vision).then_some(TEXT_ONLY_IMAGE_OMITTED);
-
-        replace_images(message.content_mut(), direct_marker, nested_tool_marker);
-
-        match message.role() {
-            Role::User if !message.has_function_result_block() => later_user = true,
-            Role::Assistant => later_user_after_assistant |= later_user,
-            _ => {}
+    if supports_vision == Some(false) {
+        for message in messages {
+            replace_images(message.content_mut(), TEXT_ONLY_IMAGE_OMITTED);
         }
     }
 }
@@ -104,39 +77,74 @@ fn tool_image_window(usable_budget: u64) -> usize {
     (usable_budget / (8 * IMAGE_TOKEN_BUDGET)).min(TOOL_IMAGE_WINDOW as u64) as usize
 }
 
-fn tool_images<'a>(
+/// What an aged user image becomes: a pointer at the stored original when
+/// the message carries an `<attachment>` note, else a request to resend it.
+fn user_image_marker(blocks: &[ContentBlock]) -> &'static str {
+    let noted = blocks.iter().any(
+        |block| matches!(block, ContentBlock::Text { text } if text.starts_with("<attachment ")),
+    );
+    if noted {
+        USER_IMAGE_NOTED
+    } else {
+        USER_IMAGE_OMITTED
+    }
+}
+
+fn ageable_images<'a>(
     blocks: &'a mut [ContentBlock],
-    in_result: bool,
-    out: &mut Vec<&'a mut ContentBlock>,
+    direct_marker: Option<&'static str>,
+    out: &mut Vec<(&'a mut ContentBlock, &'static str)>,
 ) {
     for block in blocks {
         match block {
-            ContentBlock::FunctionResult { content, .. } => tool_images(content, true, out),
-            ContentBlock::Image { .. } if in_result => out.push(block),
+            ContentBlock::FunctionResult { content, .. } => {
+                ageable_images(content, Some(TOOL_IMAGE_OMITTED), out);
+            }
+            ContentBlock::Image { .. } => {
+                if let Some(marker) = direct_marker {
+                    out.push((block, marker));
+                }
+            }
             _ => {}
         }
     }
 }
 
-fn age_tool_images(messages: &mut [AgentMessage], window: usize) {
-    let seen = messages
+/// Tool and user images share one window: the oldest whole batches beyond
+/// it become markers. A tool image counts once an assistant saw it; a user
+/// image once a later user turn followed a reply to it, so it stays for
+/// the whole turn it arrived in, tool continuations included.
+fn age_images(messages: &mut [AgentMessage], window: usize) {
+    let last_assistant = |messages: &[AgentMessage]| {
+        messages
+            .iter()
+            .rposition(|message| message.role() == Role::Assistant)
+            .unwrap_or(0)
+    };
+    let seen = last_assistant(messages);
+    let last_user = messages
         .iter()
-        .rposition(|message| message.role() == Role::Assistant)
+        .rposition(|message| message.role() == Role::User && !message.has_function_result_block())
         .unwrap_or(0);
+    let user_seen = last_assistant(&messages[..last_user]);
     let mut images = Vec::new();
-    for message in &mut messages[..seen] {
-        let in_result = message.role() == Role::FunctionResult;
-        tool_images(message.content_mut(), in_result, &mut images);
+    for (index, message) in messages[..seen].iter_mut().enumerate() {
+        let direct_marker = match message.role() {
+            Role::FunctionResult => Some(TOOL_IMAGE_OMITTED),
+            Role::User if index < user_seen => Some(user_image_marker(message.content())),
+            _ => None,
+        };
+        ageable_images(message.content_mut(), direct_marker, &mut images);
     }
-    // Whole batches: a sent result is rewritten once per `window` images, not every step.
+    // Whole batches: a sent message is rewritten once per `window` images, not every step.
     // Window 0 (too small for two images) keeps none the model has already seen.
     let aged = images
         .len()
         .checked_div(window)
         .map_or(images.len(), |batches| batches.saturating_sub(1) * window);
-    for image in images.into_iter().take(aged) {
+    for (image, marker) in images.into_iter().take(aged) {
         *image = ContentBlock::Text {
-            text: TOOL_IMAGE_OMITTED.into(),
+            text: marker.into(),
         };
     }
 }
@@ -281,6 +289,12 @@ pub struct AssembleBreakdown {
     /// Estimated tokens of the returned system prompt (any compaction
     /// summary section included).
     pub system_prompt_tokens: u64,
+    /// The compaction summary's share of `system_prompt_tokens`: the summary
+    /// section with its heading, whether it came from
+    /// `options.previous_summary` or from this call's compaction. 0 without
+    /// a summary. Already counted in `system_prompt_tokens`, never added
+    /// to the total a second time.
+    pub summary_tokens: u64,
     /// Estimated tokens of the invocation schemas.
     pub tools_tokens: u64,
     /// The returned messages' tokens by role.
@@ -438,7 +452,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
     }
     normalize_media(&mut working, resolved.supports_vision);
     if resolved.supports_vision == Some(true) {
-        age_tool_images(&mut working, tool_image_window(usable_budget));
+        age_images(&mut working, tool_image_window(usable_budget));
     }
 
     let base_prompt = req.system_prompt.as_deref();
@@ -451,6 +465,9 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         }
     };
     let (mut system_prompt, mut summary_span) = render(options.previous_summary.as_deref());
+    // The prompt without any summary, so the summary's share of the prompt
+    // is the difference (`breakdown.summary_tokens`).
+    let base_prompt_tokens = estimator.text(&render_system_prompt(base_prompt, None));
     let mut summarized_indices = None;
     let tools = req.tools.as_deref().unwrap_or_default();
     let request_overhead_tokens = options.request_overhead_tokens.unwrap_or(0);
@@ -744,6 +761,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         applied,
         breakdown: AssembleBreakdown {
             system_prompt_tokens: prompt_tokens,
+            summary_tokens: prompt_tokens.saturating_sub(base_prompt_tokens),
             tools_tokens: tool_tokens,
             by_role: by_role.into(),
             by_part,
@@ -1045,7 +1063,7 @@ mod tests {
             let mut messages = shots(k);
             normalize_media(&mut messages, Some(true));
             assert_eq!(messages, shots(k));
-            age_tool_images(&mut messages, window);
+            age_images(&mut messages, window);
             live_images(&messages)
         };
         assert_eq!(live(3, 2), [true, true, true]);
@@ -1062,7 +1080,7 @@ mod tests {
         messages.rotate_right(1);
         let original = messages.clone();
         for window in [1, 0] {
-            age_tool_images(&mut messages, window);
+            age_images(&mut messages, window);
             assert_eq!(messages, original);
         }
     }
@@ -1096,27 +1114,81 @@ mod tests {
         };
 
         let mut steering = vec![image(), user()];
-        normalize_media(&mut steering, Some(true));
+        age_images(&mut steering, 0);
         assert!(matches!(
             steering[0].content()[0],
             ContentBlock::Image { .. }
         ));
 
         let mut answered = vec![image(), assistant()];
-        normalize_media(&mut answered, Some(true));
+        age_images(&mut answered, 0);
         assert!(matches!(
             answered[0].content()[0],
             ContentBlock::Image { .. }
         ));
 
         let mut advanced = vec![image(), assistant(), user()];
-        normalize_media(&mut advanced, Some(true));
+        age_images(&mut advanced, 1);
+        assert!(matches!(
+            advanced[0].content()[0],
+            ContentBlock::Image { .. }
+        ));
+        age_images(&mut advanced, 0);
         assert_eq!(
             advanced[0].content(),
             &[ContentBlock::Text {
                 text: USER_IMAGE_OMITTED.into()
             }]
         );
+    }
+
+    #[test]
+    fn user_screenshots_stay_turns_later_and_the_oldest_age_out() {
+        // The harness unlinks attachment_id before assemble; only the note remains.
+        let shot = |i: usize, extra: serde_json::Value| {
+            let mut content = vec![json!({ "type": "image", "mime": "image/png", "data": "AAAA" })];
+            if !extra.is_null() {
+                content.push(extra);
+            }
+            message(json!({ "role": "user", "content": content, "timestamp": i }))
+        };
+        let reply = || {
+            message(json!({
+                "role": "assistant", "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end", "model": "m", "provider": "p", "timestamp": 9
+            }))
+        };
+        let note = json!({ "type": "text", "text": "<attachment id=\"a_1\" name=\"s.png\" mime=\"image/png\" size=\"4\">\nThe picture is in this message; read the file with session::read-attachment {\"attachment_id\":\"a_1\"}\n</attachment>" });
+        let mut messages = vec![
+            shot(0, serde_json::Value::Null),
+            reply(),
+            shot(1, note),
+            reply(),
+            shot(2, serde_json::Value::Null),
+            reply(),
+            shot(3, serde_json::Value::Null),
+            reply(),
+            message(json!({
+                "role": "user", "content": [{ "type": "text", "text": "and now?" }], "timestamp": 8
+            })),
+        ];
+        age_images(&mut messages, 2);
+        let first = |i: usize| messages[i].content()[0].clone();
+        assert_eq!(
+            first(0),
+            ContentBlock::Text {
+                text: USER_IMAGE_OMITTED.into()
+            }
+        );
+        assert_eq!(
+            first(2),
+            ContentBlock::Text {
+                text: USER_IMAGE_NOTED.into()
+            }
+        );
+        // Two turns back, still inside the window.
+        assert!(matches!(first(4), ContentBlock::Image { .. }));
+        assert!(matches!(first(6), ContentBlock::Image { .. }));
     }
 
     #[test]
@@ -1146,7 +1218,7 @@ mod tests {
             })),
         ];
 
-        normalize_media(&mut messages, Some(true));
+        age_images(&mut messages, 0);
 
         assert!(matches!(
             messages[0].content()[0],
@@ -1186,7 +1258,7 @@ mod tests {
         ]))
         .unwrap();
 
-        normalize_media(&mut messages, Some(true));
+        age_images(&mut messages, 0);
 
         assert!(matches!(
             messages[0].content()[0],

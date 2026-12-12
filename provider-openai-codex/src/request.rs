@@ -12,9 +12,13 @@ use serde_json::{Value, json};
 /// Shared Codex compatibility identity for model discovery and Responses requests.
 ///
 /// Sent as the backend `version` header and discovery `client_version` query
-/// parameter, and displayed in the configuration UI. This identity does not
-/// establish model availability or account entitlement.
-pub(crate) const CODEX_COMPAT_VERSION: &str = "0.169.0";
+/// parameter, and displayed in the configuration UI. It does not establish
+/// account entitlement, but the backend gates models on it. Measured
+/// 2026-12-11: 0.177.0 neither listed `gpt-6.3-astra` nor accepted a request
+/// for it (400 `model_not_found`), and 0.177.1 did both. A model the Codex app
+/// lists and this provider does not means this pin is stale: raise it to the
+/// current Codex CLI release.
+pub(crate) const CODEX_COMPAT_VERSION: &str = "0.177.3";
 
 const SUMMARY_UNSUPPORTED_MODEL: &str = "gpt-5.3-codex-spark";
 
@@ -30,6 +34,9 @@ pub struct BodyArgs {
     pub reasoning_effort: Option<String>,
     /// Cache-routing key for the Responses backend; None omits the field.
     pub prompt_cache_key: Option<String>,
+    /// `service_tier` (`"priority"` = fast mode); None omits the field and the
+    /// account's default tier applies, as before.
+    pub service_tier: Option<&'static str>,
 }
 
 /// Responses body: `input` items, `stream`, `store:false` (stateless — the
@@ -64,6 +71,9 @@ pub fn build_body(args: &BodyArgs) -> Value {
     }
     if let Some(key) = &args.prompt_cache_key {
         body["prompt_cache_key"] = json!(key);
+    }
+    if let Some(tier) = args.service_tier {
+        body["service_tier"] = json!(tier);
     }
     body
 }
@@ -163,12 +173,21 @@ mod tests {
             supports_thinking: true,
             reasoning_effort: None,
             prompt_cache_key: None,
+            service_tier: None,
         }
     }
 
     #[test]
+    fn service_tier_rides_only_for_fast() {
+        assert!(build_body(&args()).get("service_tier").is_none());
+        let mut a = args();
+        a.service_tier = Some("priority");
+        assert_eq!(build_body(&a)["service_tier"], "priority");
+    }
+
+    #[test]
     fn compatibility_version_is_approved_release() {
-        assert_eq!(CODEX_COMPAT_VERSION, "0.169.0");
+        assert_eq!(CODEX_COMPAT_VERSION, "0.177.3");
     }
 
     #[test]
@@ -246,6 +265,7 @@ mod tests {
             native_stop_reason: None,
             error_message: None,
             error_kind: None,
+            error_details: None,
             warnings: None,
             usage: None,
             model: "codex/gpt-5.5".into(),

@@ -26,6 +26,7 @@ fn price(input: f64, output: f64) -> Pricing {
         // Moonshot context caching discounts cache hits; no write surcharge.
         cache_read: Some(input * 0.1),
         cache_write: None,
+        tiers: None,
     }
 }
 
@@ -169,6 +170,7 @@ pub fn enrich(id: &str) -> Model {
             supports_structured_output: Some(true), // json_object mode
             thinking_budgets: None,
             pricing: Some(meta.pricing),
+            speeds: None,
             speech: None,
         },
         None => Model {
@@ -188,6 +190,7 @@ pub fn enrich(id: &str) -> Model {
             supports_structured_output: None,
             thinking_budgets: None,
             pricing: None,
+            speeds: None,
             speech: None,
         },
     }

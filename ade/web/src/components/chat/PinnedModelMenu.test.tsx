@@ -135,6 +135,28 @@ describe('PinnedModelMenu', () => {
     expect(html).not.toContain('Cycle effort')
   })
 
+  it('a search holds the list at its height, so the popover never resizes', () => {
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      act(() => root.render(menu()))
+      const list = () =>
+        container.querySelector<HTMLElement>('#model-picker-list')!
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('')
+      // jsdom lays nothing out, so the held height is the floor (5 rows).
+      typeFilter(container, 'gpt')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('220px')
+      typeFilter(container, 'nothing matches this')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('220px')
+      // Cleared, the list is its own height again.
+      typeFilter(container, '')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('')
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
   it('a typed filter lists every matching model grouped by provider', () => {
     const container = document.body.appendChild(document.createElement('div'))
     const root = createRoot(container)
@@ -167,6 +189,16 @@ describe('PinnedModelMenu', () => {
     )
     expect(html).not.toContain('type="range"')
     expect(html).toContain('Fixed for this model')
+  })
+
+  it('shows no effort for a chat whose harness takes none (chat harnesses D10)', () => {
+    const html = renderToStaticMarkup(menu({ showReasoningEffort: false }))
+    expect(html).not.toContain('type="range"')
+    expect(html).not.toContain('Reasoning effort')
+    // Nor the effort a favorite was pinned at, beside its name.
+    expect(renderToStaticMarkup(menu())).toMatch(/>Medium</)
+    expect(html).not.toMatch(/>Medium</)
+    expect(html).toContain('Manage models')
   })
 
   it('All models expands to the whole catalog, grouped, and a row there selects', async () => {

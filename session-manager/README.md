@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (23 `session::*` functions: lifecycle,
+The full function surface (29 `session::*` functions: lifecycle,
 messages, branching/fork, attachments) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -120,8 +120,30 @@ lists; the write and its event happen all the same. Write metadata with
 `session::list` accepts `roots: true` to keep only sessions whose metadata
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
 or set it to false to include sub-agents. This combines with `status`,
-`kinds` and `metadata` filters before ordering and pagination, so `limit`
-counts matching root sessions.
+`kinds`, `harnesses` and `metadata` filters before ordering and pagination,
+so `limit` counts matching root sessions.
+
+A session records the harness that runs it: the agent loop, its tools and
+its sign-in. `session::create` and `session::ensure` take `harness` (a worker
+name: lowercase letters, digits and `-`, starting with a letter, at most 64
+characters; anything else is `session/invalid_request`) and store it only
+when they create the session; afterwards only `session::set-harness` changes
+it (harness::switch calls it between turns), `fork` copies the current value,
+and `session::on-created` carries it. `iii` is the harness worker's own loop.
+A session created without one (every session written before the field, and
+those an older caller creates) runs in the harness its `metadata.agent`
+names (`claude-code`, `pi` and `devin` write it), else in `iii`.
+`session::list { harnesses: [...] }` matches on that same reading, so
+`harnesses: ["iii"]` finds the old chats too; `[]` matches nothing.
+
+`session::set-harness { session_id, harness, unset? }` moves a session to
+another harness. It is internal (harness::switch calls it) and denied to
+agents. It validates `harness` as `session::create` does
+(`session/invalid_request`; an unknown session is `session/not_found`),
+removes the `unset` metadata keys as `patch-meta` does (a switch removes
+`model`, `thinking_level` and `speed`), bumps `updated_at`, calls
+`session::on-meta-updated` (which carries `harness` on every meta write) and
+answers `{ meta }`. A call that changes nothing writes nothing.
 
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
@@ -140,6 +162,31 @@ leaves sub-agents out. A query is at most 256 characters and 16 words;
 longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
+
+Each hit also says where it sits, so a client can nest sub-agents and side
+chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,
+else `metadata.side_chat_of`; `null` when it has neither), `root_session_id`
+(the metadata `root_session_id`, else the topmost session reached by walking
+those parents up to eight levels, a deleted parent or a cycle ending the walk
+where it is, else the hit itself), and `relation`: `subagent` when the
+metadata has `spawned_by` (the mark `roots: true` reads), else `side_chat`
+when it has `side_chat_of`, else absent. A message match adds `match_count`,
+how many of the session's messages hold every query word as a whole word or
+a word's start (typo matches are not counted), and the snippet's
+`created_at` (ms).
+
+`origin` (for example `{"memory_bank": "notes"}`) narrows the search to
+the messages a stamp covers, before ranking and `limit`: an assistant
+message whose entry `origin` holds every given key with an equal value,
+and each person's message (a user message with no `origin`) it answers,
+found by walking its `parent_id` chain back through every non-assistant
+entry to the previous assistant message. The first answer in entry order
+claims a message, an unanswered message is in no scope, and a user message
+carrying its own `origin` (a harness notice) never is. Titles are not
+searched under a filter, so every hit has a snippet, and the snippet's
+`origin` holds the filter's keys with the stamp's values: the caller's
+proof the filter was applied (an older worker ignores the field and
+returns none). `{}` or no `origin` searches as before.
 
 Sessions can be mentioned in a chat as `@session(id="<session_id>")`
 (see [`crates/mention-contract`](../crates/mention-contract/README.md)).
@@ -187,7 +234,7 @@ deletion.
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata change | `{ session_id, title, description, metadata?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
 
@@ -338,7 +385,7 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 ```
 
 The @engine scenarios register their own session-manager surface on the engine
-they reach (`III_ENGINE_WS_URL`, default `ws://127.0.0.1:49134`), so they skip
+`III_ENGINE_WS_URL` names (no default: unset, they skip), so they skip
 an engine that already runs session-manager, or whose workers or functions
 cannot be listed, rather than write into its store: point them at a bare engine
 on a free port. The check is repeated before every @engine scenario (a

@@ -1005,6 +1005,12 @@ async fn terminate_session(session: Arc<PtySession>) -> Result<(), String> {
     .await
     .map_err(|error| format!("terminal close task failed: {error}"))?;
     if let Err(error) = kill_result {
+        // portable-pty 0.9's WinChildKiller can report an error after a
+        // successful TerminateProcess. Confirm exit; never retry by PID.
+        #[cfg(windows)]
+        if wait_for_session_exit(&session).await.is_ok() {
+            return Ok(());
+        }
         if session_exited(&session)? {
             return Ok(());
         }

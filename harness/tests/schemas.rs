@@ -74,6 +74,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::spawn",
             "harness::ask",
             "harness::ask::answer",
+            "harness::ask::dismiss",
             "harness::ask::withdraw",
             "harness::ask::list",
             "harness::link-card",
@@ -93,6 +94,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::observers::list",
             "harness::observers::dispose",
             "harness::set-description",
+            "harness::agent::extend",
             "harness::folders::list",
             "harness::folders::upsert",
             "harness::folders::delete",
@@ -111,8 +113,18 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::side-chat::summarize",
             "harness::retry",
             "harness::metrics::account-split",
+            "harness::metrics::usage",
             "harness::autocompact::models",
             "harness::autocompact::log",
+            "harness::budget::get",
+            "harness::budget::delete",
+            "harness::harnesses::list",
+            "harness::harnesses::models",
+            "harness::harnesses::commands",
+            "harness::turn::report",
+            "harness::ask::open",
+            "harness::handoff::render",
+            "harness::switch",
         ]
     );
 }
@@ -373,6 +385,7 @@ fn hook_inputs_validate_against_their_published_formats() {
             "depth": 1,
             "metadata": { "tenant": "acme" },
             "own_namespace": "default",
+            "agent_id": "workflow",
         });
         input
             .as_object_mut()

@@ -97,7 +97,7 @@ An entry with `command` instead of `url` runs a local process: see stdio servers
 
 A server that leaves `ready` keeps its functions registered. Until it is back, a call answers `` `<server>` MCP unavailable (`<state>`) `` with how long it has been so.
 
-**Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result, longer text is cut and ends with a hint to narrow the query; reconnect backoff from 1 s, doubling to 60 s.
+**Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta`, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
 
 ## Authentication
 
@@ -142,7 +142,7 @@ An http entry authenticates in one of four ways.
 iii call mcp-client::login::start --json '{"server": "linear-me"}'
 ```
 
-The sign-in waits 10 minutes; `mcp-client::login::cancel` drops it. After you sign in, the browser comes back to the callback route on the http worker, which shows a page you can close, and the server turns `ready`.
+The sign-in waits 10 minutes; `mcp-client::login::cancel` drops it. After you sign in, the browser comes back to the callback route on the http worker, which shows the result and what to do next (connected, authorization received but connection not confirmed, access denied, or could not complete), and the server turns `ready`.
 
 **The redirect URI to register** with a provider that needs a fixed one is `http://127.0.0.1:<http worker port>/mcp-client/oauth/callback`, port 3111 unless the [http worker](https://github.com/iii-hq/workers/blob/main/http/README.md) is configured otherwise. `mcp-client::servers::list` returns the exact value as `callback_url`.
 
@@ -166,7 +166,7 @@ The same path works when the http worker is not installed. The worker then logs 
 - Removing a server clears its session; disabling it does not.
 - Without `client_id` or `client_metadata_url`, each sign-in registers a new client with the provider.
 
-**The callback route is reachable from the network** when the http worker binds `0.0.0.0`, its default. That grants nothing: a request does something only with the `state` of a sign-in this worker started less than 10 minutes ago, and the code it carries is useless without a verifier that never leaves this worker's memory. A wrong or missing `state` consumes nothing, and every request gets the same static page, which repeats nothing from the request and is not cached. The redirect URI always names `127.0.0.1`.
+**The callback route is reachable from the network** when the http worker binds `0.0.0.0`, its default. That grants nothing: a request does something only with the `state` of a sign-in this worker started less than 10 minutes ago, and the code it carries is useless without a verifier that never leaves this worker's memory. A wrong or missing `state` consumes nothing. Every request gets one of four fixed pages, none of which repeats anything from the request or is cached; a wrong, missing, expired or reused `state` gets the same generic one. The route answers within 20 s of the request unless the provider's token endpoint is slower; a connection still starting then is reported as not confirmed. The redirect URI always names `127.0.0.1`.
 
 ## stdio servers
 
@@ -180,6 +180,19 @@ An entry with `command`, and optionally `args`, `env` and `cwd`, starts a local 
 - The last 500 stderr lines, each cut at 4 KiB, are kept with the entry's secrets replaced by `[redacted]`. `mcp-client::process::logs` returns them, and `mcp-client::servers::list` shows the process under `process`: its pid, its last exit, the failed starts counted against the budget and the time of the next start.
 - `III_MCP_CLIENT_STDIO=off` in the worker's environment rejects every stdio entry as `config_error`.
 - The children are not killed when the worker itself is SIGKILLed. A server that exits when its stdin closes goes with it; any other keeps running until it is stopped by hand.
+
+## Views and typed results
+
+The worker announces the [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) extension (`io.modelcontextprotocol/ui`), so a server offers its tools' views.
+
+- A tool's `_meta.ui` becomes the function's metadata `ui`, as the server wrote it (`resourceUri`, a `ui://` address, and `visibility`); the older flat `ui/resourceUri` is read too. A tool with a view also gets `ui_read`, naming the function that hands the view out.
+- A server with a view gets `mcp::<server>::ui::read` (metadata `internal: true`): given a `ui://` address, it answers `{uri, mimeType, text, _meta}` with the view's whole HTML, up to 5 MiB, and refuses anything that is not `text/html;profile=mcp-app`. It is for whatever shows views to people, an MCP door or a page; agents read resources with `resources::read`.
+- A tool with a view, or with an `outputSchema`, keeps its result's `structuredContent` beside `content` (unless it already became the text, when `content` was empty); a tool with `_meta.ui` (a view, or a tool its views call) also keeps the result's `_meta`. Each only when it fits in 120 KiB and the whole result stays within what the harness hands an agent (256 KiB, counting `content` twice); otherwise it is left out and `content` alone goes on. Other tools' results are as before. The model reads `content` only: a result whose `content` would be empty beside kept data gets the text block an empty result has always rendered as, so `structuredContent` and `_meta` reach a view without reaching the model.
+- A tool with an `outputSchema` has it as the `structuredContent` of its `response_format`, its `$defs` or `definitions` moved to the root; a schema that refers to its own root (`#`, `#/properties/...`) keeps the plain `{content}` format, since those references would point at the response once nested.
+
+- A tool the server marks for its views only (`visibility` without `model`) is registered `internal: true`, so agents' tool lists leave it out, as MCP Apps hosts keep it from the model; whatever shows the views still finds it.
+
+The worker does not show views itself.
 
 ## Resources and prompts
 

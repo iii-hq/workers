@@ -510,6 +510,10 @@ pub async fn resolve(
             )
             .await;
             let moved_from = crate::turn_loop::adopt_moved_root(&mut record, &mut data, moved_root);
+            // A released file call feeds the read ledger (chat-ux W2.2).
+            let file_result = (namespace == implicit
+                && crate::context_items::files::file_function(&function_id).is_some())
+            .then(|| (function_id.clone(), data.clone()));
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
@@ -533,6 +537,18 @@ pub async fn resolve(
                 &req.function_call_id,
                 contract_updates,
             );
+            if let Some((function_id, data)) = file_result {
+                crate::file_ledger::record_result(
+                    deps,
+                    &record.session_id,
+                    &function_id,
+                    &arguments,
+                    &data,
+                    &entry_id,
+                    record.options.filesystem_root(),
+                )
+                .await;
+            }
             if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                 cp.state = CallState::Done;
                 cp.entry_id = Some(entry_id);
@@ -629,9 +645,8 @@ async fn find_call_description(
 /// Returns whether the parent turn actually consumed the resolution. A
 /// fire-and-forget spawn settles its call `Done` at spawn time and the parent
 /// turn has usually completed by the time the child finishes, so both
-/// `resolve` gates return `not_resolved` — the caller must then pick another
-/// channel if the outcome matters (see the child-failure notification in
-/// `finalize_failed`).
+/// `resolve` gates return `not_resolved` — the child's end reaches the parent
+/// through its child report (`child_report`).
 pub async fn resolve_parent(
     deps: &Deps,
     parent: &crate::types::turn::ParentLink,

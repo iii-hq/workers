@@ -13,6 +13,7 @@ import {
   useReducedMotion,
 } from 'motion/react'
 import {
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -24,11 +25,14 @@ import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { movePinnedModel, type PinnedModel } from '@/lib/pinned-models'
 import { cn } from '@/lib/utils'
-import type {
-  ModelId,
-  ModelOption,
-  ReasoningEffortOption,
-  ThinkingLevel,
+import {
+  type ModelId,
+  type ModelOption,
+  type ReasoningEffortOption,
+  SPEED_STANDARD,
+  type SpeedLevel,
+  type SpeedOption,
+  type ThinkingLevel,
 } from '@/types/chat'
 import { ModelMark } from './ModelMark'
 import {
@@ -49,6 +53,7 @@ import {
 } from './model-picker-presentation'
 import { ProviderIcon } from './ProviderIcon'
 import { ReasoningEffortSlider } from './ReasoningEffortSlider'
+import { SpeedControl } from './SpeedControl'
 import { XaiDiscoveryStatus } from './XaiDiscoveryStatus'
 
 /** The chord the composer listens for; the footer spells it. */
@@ -64,6 +69,11 @@ interface PinnedModelMenuProps {
   thinkingLevel: ThinkingLevel
   /** The effort levels the selected model offers; fewer than two = fixed. */
   efforts: ReasoningEffortOption[]
+  /** The selected model's speed tiers; empty hides the Speed switch. */
+  speeds?: SpeedOption[]
+  speed?: SpeedLevel
+  /** Absent hides the Speed switch (pickers that configure no sends). */
+  onSpeedChange?: (next: SpeedLevel) => void
   disabled?: boolean
   loading?: boolean
   /** Pick a model; `effort` is the favorite's, `undefined` lets the picker remember. */
@@ -84,6 +94,8 @@ interface PinnedModelMenuProps {
   onEdit?: () => void
   /** Put the caret in the search on mount (the dropdown does). */
   autoFocusSearch?: boolean
+  /** The effort row; false when the chat's harness takes no effort (chat harnesses D10). */
+  showReasoningEffort?: boolean
 }
 
 /** The favorites in a new order of ids; ids the list does not hold are dropped. */
@@ -207,6 +219,9 @@ interface NavRow {
  * the catalog. Typing searches the whole catalog: the list becomes every
  * matching model grouped by provider, with a Configure link per provider.
  */
+/** Five 40px rows and their padding: a search never opens a shorter list. */
+const MIN_SEARCH_LIST_HEIGHT = 5 * 40 + 4 * 2 + 12
+
 export function PinnedModelMenu({
   value,
   options,
@@ -214,6 +229,9 @@ export function PinnedModelMenu({
   pinned,
   thinkingLevel,
   efforts,
+  speeds = [],
+  speed = SPEED_STANDARD,
+  onSpeedChange,
   disabled,
   loading,
   onSelect,
@@ -225,10 +243,14 @@ export function PinnedModelMenu({
   onAddProvider,
   onEdit,
   autoFocusSearch = true,
+  showReasoningEffort = true,
 }: PinnedModelMenuProps) {
   const ctx = useConversationsCtxOptional()
   const [filter, setFilter] = useState('')
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  // The list's height when a search began: results scroll inside it, so the
+  // popover never jumps as the filter narrows or widens them.
+  const [heldListHeight, setHeldListHeight] = useState<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const allModelsRef = useRef<HTMLButtonElement>(null)
   const reduceMotion = useReducedMotion() ?? false
@@ -422,7 +444,7 @@ export function PinnedModelMenu({
     const label = providerLabelOf(id)
     const effort = current ? thinkingLevel : rowEffort
     const effortLabel =
-      effort === undefined
+      effort === undefined || !showReasoningEffort
         ? ''
         : effort === 'default'
           ? 'Default'
@@ -472,7 +494,7 @@ export function PinnedModelMenu({
           className="pt-1.5 first:pt-0"
         >
           {/* The group label: the provider's mark and its own
- name (`Anthropic`, `Claude Code (subscription)`),
+ name (`Anthropic`, `Claude (subscription)`),
  so the same model family under two credentials
  reads as two. */}
           <div className="flex h-8 items-center justify-between gap-3 px-2">
@@ -594,7 +616,16 @@ export function PinnedModelMenu({
           type="search"
           value={filter}
           onChange={(event) => {
-            setFilter(event.target.value)
+            const next = event.target.value
+            if (!searching && filterWordsOf(next).length > 0) {
+              setHeldListHeight(
+                Math.max(
+                  listRef.current?.offsetHeight ?? 0,
+                  MIN_SEARCH_LIST_HEIGHT,
+                ),
+              )
+            }
+            setFilter(next)
             setActiveIndex(0)
           }}
           onKeyDown={onSearchKeyDown}
@@ -612,7 +643,7 @@ export function PinnedModelMenu({
           autoCorrect="off"
           autoComplete="off"
           spellCheck={false}
-          className="h-9 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint"
+          className="h-9 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint [&::-webkit-search-cancel-button]:hidden"
         />
       </div>
 
@@ -620,7 +651,17 @@ export function PinnedModelMenu({
         id="model-picker-list"
         ref={listRef}
         data-model-menu-view={showCatalog ? 'catalog' : 'favorites'}
-        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5"
+        className={cn(
+          'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5',
+          searching &&
+            heldListHeight != null &&
+            'flex-[0_1_auto] h-(--held-list-height)',
+        )}
+        style={
+          searching && heldListHeight != null
+            ? ({ '--held-list-height': `${heldListHeight}px` } as CSSProperties)
+            : undefined
+        }
       >
         {loading ? (
           <div className="px-2 py-3 text-ink-faint">Loading model catalog…</div>
@@ -794,24 +835,35 @@ export function PinnedModelMenu({
         )}
       </div>
 
-      <div className="shrink-0 border-t border-edge px-3 py-2.5">
-        {value && !effortFixed ? (
-          <ReasoningEffortSlider
-            options={efforts}
-            value={thinkingLevel}
-            onChange={onThinkingLevelChange}
-            disabled={disabled || loading}
-            layout="stacked"
-          />
-        ) : (
-          <div className="flex min-h-6 items-baseline justify-between gap-3">
-            <span className="font-medium text-ink">Reasoning effort</span>
-            <span className="text-ink-faint">
-              {value ? 'Fixed for this model' : 'Choose a model to adjust'}
-            </span>
-          </div>
-        )}
-      </div>
+      {showReasoningEffort ? (
+        <div className="shrink-0 border-t border-edge px-3 py-2.5">
+          {value && !effortFixed ? (
+            <ReasoningEffortSlider
+              options={efforts}
+              value={thinkingLevel}
+              onChange={onThinkingLevelChange}
+              disabled={disabled || loading}
+              layout="stacked"
+            />
+          ) : (
+            <div className="flex min-h-6 items-baseline justify-between gap-3">
+              <span className="font-medium text-ink">Reasoning effort</span>
+              <span className="text-ink-faint">
+                {value ? 'Fixed for this model' : 'Choose a model to adjust'}
+              </span>
+            </div>
+          )}
+          {value && onSpeedChange && speeds.length > 0 ? (
+            <SpeedControl
+              speeds={speeds}
+              value={speed}
+              onChange={onSpeedChange}
+              disabled={disabled || loading}
+              className="mt-2.5 border-t border-edge pt-2"
+            />
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-t border-edge px-1.5">
         {onEdit ? (

@@ -33,7 +33,12 @@ export async function linkChildSession(
   options: { sessionId: string; parentSessionId?: string; task: string },
 ): Promise<{ linked: boolean; detail: string }> {
   const metadata: Record<string, unknown> = { agent: 'pi' };
-  if (options.parentSessionId) metadata.parent_session_id = options.parentSessionId;
+  if (options.parentSessionId) {
+    metadata.parent_session_id = options.parentSessionId;
+    // A delegated run is a sub-agent: `session::list { roots: true }` leaves
+    // it out of the top-level conversations, as it does the harness's own.
+    metadata.spawned_by = 'agent';
+  }
   try {
     await iii.call({
       function_id: 'session::ensure',

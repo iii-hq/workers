@@ -24,6 +24,12 @@ import {
 import { useEffect, useState } from 'react'
 import { type BrowserDoctorInfo, readBrowserDoctor } from '../lib/browser'
 
+const ENGINE_NAMES: Record<string, string> = {
+  chromium: 'Chromium',
+  lightpanda: 'Lightpanda',
+  obscura: 'Obscura',
+}
+
 interface DoctorDialogProps {
   host: Host
   open: boolean
@@ -73,7 +79,7 @@ export function DoctorDialog({ host, open, onOpenChange }: DoctorDialogProps) {
               <Table density="compact">
                 <TableBody>
                   {fact(
-                    info.engine === 'lightpanda' ? 'Lightpanda' : 'Chromium',
+                    ENGINE_NAMES[info.engine ?? ''] ?? 'Chromium',
                     info.chromium_version ?? 'unknown',
                   )}
                   {info.chromium_path ? fact('Path', info.chromium_path) : null}

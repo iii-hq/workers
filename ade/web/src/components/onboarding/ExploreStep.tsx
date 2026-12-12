@@ -6,6 +6,7 @@ import {
   Check,
   Compass,
   Hammer,
+  Info,
   Link2,
   LoaderCircle,
   type LucideIcon,
@@ -21,7 +22,7 @@ import type { KitInstall } from '@/lib/onboarding/kits'
 import type { ExamplePrompt } from '@/lib/onboarding/prompts'
 import { cn } from '@/lib/utils'
 import { Button } from './controls'
-import { StepLayout } from './parts'
+import { FooterHint, StepLayout } from './parts'
 
 /** The learn-iii tour, as Explore iii starts it. */
 export type TourState =
@@ -71,7 +72,7 @@ function promptIcon(
  */
 
 const PICK_CLASS =
-  'group flex w-full min-w-0 items-start gap-4 rounded-xl border bg-card px-4 py-3.5 text-left transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--motion-ease-standard)] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none'
+  'group flex w-full min-w-0 items-start gap-4 rounded-xl border bg-card px-4 py-3.5 text-left transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--motion-ease-standard)] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:pointer-events-none disabled:opacity-70 motion-reduce:transition-none'
 const PICK_IDLE = 'border-border hover:border-input hover:bg-muted'
 const PICK_CHECKED =
   'border-input bg-muted shadow-[inset_0_0_0_1px_var(--color-ink)]'
@@ -114,6 +115,7 @@ function Pick({
   lead,
   title,
   body,
+  note,
   order,
 }: {
   checked: boolean
@@ -126,6 +128,8 @@ function Pick({
   lead: React.ReactNode
   title: string
   body?: string
+  /** Why the row can't be picked right now, said under it. */
+  note?: string
   /** Its place in the list, for the entrance stagger. */
   order: number
 }) {
@@ -154,6 +158,12 @@ function Pick({
           {body ? (
             <span className="text-pretty text-base leading-6 text-muted-foreground">
               {body}
+            </span>
+          ) : null}
+          {disabled && note ? (
+            <span className="mt-1 flex items-center gap-1.5 text-pretty text-sm leading-5 text-ink">
+              <Info className="size-4 shrink-0" aria-hidden />
+              {note}
             </span>
           ) : null}
         </span>
@@ -401,7 +411,7 @@ export function ExploreStep({
   onBack: () => void
   /**
    * Template kits whose install failed before the Directory saved a plan:
-   * nothing else shows them (a planned kit waits in Directory → Kits), so
+   * nothing else shows them (a planned kit waits in Agents & Skills → Kits), so
    * the last step says so and offers to retry. Kits also install again on
    * the next page load.
    */
@@ -454,13 +464,18 @@ export function ExploreStep({
               <ArrowLeft aria-hidden />
               Back
             </Button>
-            <Button
-              disabled={!chosen}
-              onClick={() => chosen && onPrompt(chosen)}
-            >
-              Start building
-              <ArrowRight aria-hidden />
-            </Button>
+            <span className="flex min-w-0 items-center gap-3">
+              {chosen || prompts?.length === 0 ? null : (
+                <FooterHint>Pick a project above to start</FooterHint>
+              )}
+              <Button
+                disabled={!chosen}
+                onClick={() => chosen && onPrompt(chosen)}
+              >
+                Start building
+                <ArrowRight aria-hidden />
+              </Button>
+            </span>
           </>
         }
       >
@@ -542,6 +557,13 @@ export function ExploreStep({
           lead={<Lead icon={Sparkles} />}
           title="Build an example project"
           body="See what iii and its harness can do by building a small project in minutes."
+          note={
+            !connected
+              ? 'Needs a connected model. Go Back to connect one.'
+              : prompts !== null && count === 0
+                ? 'This project has no example projects yet.'
+                : undefined
+          }
         />
         <Pick
           order={1}
@@ -553,6 +575,11 @@ export function ExploreStep({
           lead={<Lead icon={Compass} />}
           title="Take the learn-iii tour"
           body="Learn how iii, the engine under this harness, does things differently."
+          note={
+            connected
+              ? undefined
+              : 'Needs a connected model. Go Back to connect one.'
+          }
         />
         <Pick
           order={2}

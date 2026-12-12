@@ -1,10 +1,6 @@
 import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ModelId } from '@/types/chat'
-import type {
-  HarnessFileBlock,
-  HarnessImageBlock,
-  TurnRest,
-} from './harness-send'
+import type { HarnessFileBlock, HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
 /**
@@ -111,6 +107,8 @@ export type StreamEvent =
       entryId?: string
       /** The assistant output above is preserved evidence, not a successful result. */
       partialResultAvailable?: boolean
+      /** The code `harness::send` was refused with (`harness_mismatch`). */
+      code?: string
     }
   | {
       /**
@@ -134,6 +132,13 @@ export interface ChatStreamOptions {
    */
   thinkingLevel?: import('@/types/chat').ThinkingLevel
   /**
+   * Inference speed for the turn (`standard` | `fast`). Set only for a model
+   * that advertises speed tiers — then always, so Standard resets a prior
+   * Fast — and sent as `provider_options.<provider>.speed`; the provider maps
+   * it onto its own priority route. Absent keeps the request unchanged.
+   */
+  speed?: import('@/types/chat').SpeedLevel
+  /**
    * Per-session filesystem scope root. The real backend forwards it as
    * `harness::send` `options.metadata.fs_scope.root`.
    */
@@ -152,6 +157,11 @@ export interface ChatStreamOptions {
    * `systemPrompt`/`skills`: the profile supplies both.
    */
   agent?: string
+  /**
+   * The conversation's harness, forwarded as `harness::send`'s `harness`
+   * (chat harnesses M2). Absent on an engine without the catalogue.
+   */
+  harness?: string
   /** First-send skill curation. Undefined/empty means all skills. */
   skills?: string[]
   /**
@@ -271,6 +281,10 @@ export type CompactResult =
   | { status: 'empty' }
   | { status: 'error'; message: string }
 
+export type HarnessSwitchResult =
+  | { status: 'switched'; from: string; to: string }
+  | { status: 'refused'; code: string | null; message: string }
+
 /**
  * Preview of a message parked in the harness's server-side queue while a step
  * streams. `id` is the deterministic transcript entry id the drain will
@@ -374,11 +388,6 @@ export interface ChatBackend {
    */
   contextUsage?(sessionId: string): Promise<ContextUsageReport | null>
   /**
-   * Whether the session's last turn waits for a wake or is over
-   * (`harness::status`); `null` in any other state and with no turn.
-   */
-  turnRest?(sessionId: string): Promise<TurnRest | null>
-  /**
    * Remove a still-parked message from the server-side queue by its entry id
    * (`harness::unqueue`). Lets the composer pull a queued message back for
    * editing without the old version also draining into the transcript. A row
@@ -433,6 +442,28 @@ export interface ChatBackend {
    * events rung during an outage are gone. Returns an unsubscribe.
    */
   onAskChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
+   * Clear a stale question card (`harness::ask::dismiss`): the harness
+   * closes the ask entry as dismissed and delivers nothing, so the agent is
+   * not told and no turn starts. Resolves `'no-entry'` when the ask store
+   * has no entry for it (asked through an agent's own tool path): the
+   * caller then records it with `settleAsk`.
+   */
+  dismissAsk?(
+    sessionId: string,
+    questionId: string,
+  ): Promise<'dismissed' | 'no-entry'>
+  /** Record what became of a card with no ask entry
+   *  (`harness::ask::settle`), so every client shows it settled. With
+   *  `turnId` (the turn that asked), a `dismissed` outcome also lets the
+   *  harness clear the session's "awaiting answer" when that turn ended on
+   *  the card and nothing else is open. */
+  settleAsk?(
+    sessionId: string,
+    questionId: string,
+    outcome: 'answered' | 'dismissed',
+    turnId?: string,
+  ): Promise<void>
   /**
    * The observers the session created — the harness's durable rows
    * (`harness::observers::list`), source-generic: the observed function
@@ -491,4 +522,12 @@ export interface ChatBackend {
     text: string,
     messageId: string,
   ): Promise<void>
+  /**
+   * `harness::switch` between turns. A refusal carries the harness's
+   * sentence, shown as is.
+   */
+  switchHarness?(
+    sessionId: string,
+    harness: string,
+  ): Promise<HarnessSwitchResult>
 }

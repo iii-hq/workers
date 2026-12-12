@@ -127,13 +127,14 @@ workers stay connected; channels need `match("/ws/channels/*")`.
 ## Configuration
 
 Config lives in the `configuration` worker under id `rbac-proxy` (no committed
-`config.yaml`; `WorkerConfig::default()` seeds first boot, with `engine_url`
-defaulting to `--url`). Equivalent YAML an operator would `configuration::set`:
+`config.yaml`; `WorkerConfig::default()` seeds first boot, without an `engine_url`
+unless the `--config` seed file sets one). Equivalent YAML an
+operator would `configuration::set`:
 
 ```yaml
 host: 0.0.0.0
 port: 49200                       # the public RBAC port
-engine_url: ws://127.0.0.1:49134  # the trusted internal engine listener
+engine_url: ws://127.0.0.1:49134  # the trusted internal engine listener (optional)
 expose_worker_internals: false    # strip pid/ip/metrics from engine::workers::* results
 middleware_function_id: my-project::middleware-function
 rbac:
@@ -154,6 +155,31 @@ rbac:
     - match: "orders::*"     # scoped to a namespace (the others answer in `default`)
       namespace: orders
 ```
+
+`engine_url` is optional. The upstream engine is, in order: the `engine_url` in
+the config; else the engine the worker was started against (`--url`, or the
+`III_URL` the engine gives every worker; an empty `III_URL` counts as unset);
+else `ws://127.0.0.1:49134`. A value from any of these must be a `ws://` or
+`wss://` URL (lowercase scheme) with a host and no fragment; an absent or blank value
+counts as unset (`null` too, in a seed file). A first boot does not store the default, so the upstream is
+resolved again at every load, and a reload that removes `engine_url` falls back
+to the same default. At startup the worker logs which upstream it chose and
+from where (`config`, `III_URL`, `--url` or `default`). A URL can carry a
+credential in its userinfo, host, path or query, so the proxy's own log lines
+and `rbac-proxy::status` report only its scheme and port, a refused
+`engine_url` is reported without its value, a stored configuration the engine
+refuses as `SCHEMA_INVALID` is logged as that code only (the engine's message
+quotes the value; other errors keep their message), and a failed dial logs the kind of error (`io: <kind>`, `tls`,
+`http status`, ...), not its text. Lines logged by the iii
+SDK itself are outside the proxy's control.
+
+Upgrading: an entry first written by an rbac-proxy older than this version
+holds the `engine_url` of the instance that wrote it, and it still wins. If
+you did not set `engine_url` yourself, remove it with `configuration::set` so
+the upstream follows the start URL (a manager that writes `engine_url` on
+purpose would write it back). The startup line `upstream engine from
+config` shows a stored value is in force, and a warning says when it differs
+from the start URL.
 
 Namespaces work as in the engine's RBAC: a rule answers in the namespace it
 names, `default` when it names none. The auth function may return scoped
@@ -417,11 +443,11 @@ them with `observable: false`. Details:
 
 | Function | Input | Output |
 |---|---|---|
-| `rbac-proxy::status` | `{}` | `{ host, port, engine_url, rbac_enabled, auth, expose_endpoints, active_connections, version }` |
+| `rbac-proxy::status` | `{}` | `{ host, port, engine_url (scheme and port only), rbac_enabled, auth, expose_endpoints, active_connections, version }` |
 | `rbac-proxy::session` | `{}` | `{ proxied: true, session_id, function_registration_prefix, worker_names, policy: { auth_function, auth, expose_functions, expose_endpoints } }` |
 
 `rbac-proxy::status` is a read-only health and identity probe: the bound
-host and port, the upstream engine URL with any `user:pass@` redacted,
+host and port, the upstream engine's scheme and port (never the URL),
 whether an auth function is configured, which authentication is in force
 for worker and telemetry connections (`auth`: `"function"`, `"loopback"` or
 `"none"`; channel sockets are checked by the engine in every mode), the live

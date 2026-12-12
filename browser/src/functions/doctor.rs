@@ -23,10 +23,10 @@ pub struct DoctorIssue {
 pub struct DoctorOutput {
     /// True when sessions can start right now.
     pub ok: bool,
-    /// Configured engine: `chromium` or `lightpanda`.
+    /// Configured engine: `chromium`, `lightpanda`, or `obscura`.
     pub engine: String,
     /// The engine binary the worker would launch (a Chromium/Chrome, or the
-    /// `lightpanda` binary). The field name predates the `engine` setting.
+    /// `lightpanda` / `obscura` binary). The field name predates the `engine` setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_path: Option<String>,
     /// `<binary> --version`, first line.
@@ -34,7 +34,8 @@ pub struct DoctorOutput {
     pub chromium_version: Option<String>,
     /// Where the Chromium came from: `configured`, `env`, `system`,
     /// `managed` (downloaded by browser::chromium::install), `playwright`,
-    /// or `puppeteer`. Absent for Lightpanda or when nothing was found.
+    /// or `puppeteer`. Absent for Lightpanda, Obscura, or when nothing was
+    /// found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_source: Option<Source>,
     pub headless_default: bool,
@@ -75,25 +76,32 @@ pub fn ffmpeg_available() -> bool {
 /// Resolve the engine binary the worker would launch: for Chromium, the
 /// shared resolver ([`crate::chromium::resolve_executable`]: config,
 /// `$CHROME`, system installs, the managed download, Playwright/Puppeteer
-/// caches); for Lightpanda, the configured `executable` or `lightpanda` on
-/// PATH.
+/// caches); for Lightpanda and Obscura, the configured `executable` or the
+/// engine's binary on PATH, and for Obscura then the copy
+/// `browser::obscura::install` downloaded.
 pub fn detect_executable(cfg: &WorkerConfig) -> Option<std::path::PathBuf> {
     detect(cfg).map(|(path, _)| path)
 }
 
 /// [`detect_executable`] plus where a Chromium came from (`None` for
-/// Lightpanda).
+/// Lightpanda and Obscura).
 pub fn detect(cfg: &WorkerConfig) -> Option<(std::path::PathBuf, Option<Source>)> {
     match cfg.engine {
         BrowserEngine::Chromium => {
             crate::chromium::resolve_executable(cfg).map(|r| (r.path, Some(r.source)))
         }
-        BrowserEngine::Lightpanda => {
+        BrowserEngine::Lightpanda | BrowserEngine::Obscura => {
             if !cfg.executable.is_empty() {
                 let path = std::path::PathBuf::from(&cfg.executable);
                 return path.exists().then_some((path, None));
             }
-            find_on_path(LIGHTPANDA_BINARY).map(|p| (p, None))
+            match cfg.engine {
+                // Then the copy browser::obscura::install put in the cache.
+                BrowserEngine::Obscura => find_on_path(OBSCURA_BINARY)
+                    .or_else(|| crate::obscura::managed_executable(&crate::obscura::install_dir())),
+                _ => find_on_path(LIGHTPANDA_BINARY),
+            }
+            .map(|p| (p, None))
         }
     }
 }
@@ -101,11 +109,18 @@ pub fn detect(cfg: &WorkerConfig) -> Option<(std::path::PathBuf, Option<Source>)
 /// Lightpanda ships Linux and macOS binaries only (Windows runs it in WSL).
 pub const LIGHTPANDA_BINARY: &str = "lightpanda";
 
-/// First `PATH` entry holding `name`, the way a shell resolves a command.
+/// Obscura ships Linux, macOS, and Windows x86-64 binaries.
+#[cfg(not(windows))]
+pub const OBSCURA_BINARY: &str = "obscura";
+#[cfg(windows)]
+pub const OBSCURA_BINARY: &str = "obscura.exe";
+
+/// First `PATH` entry holding a runnable `name`, the way a shell resolves a
+/// command (a non-executable file of that name is skipped).
 fn find_on_path(name: &str) -> Option<std::path::PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))
-        .find(|p| p.is_file())
+        .find(|p| crate::chromium::is_executable(p))
 }
 
 /// What `browser::doctor` tells an operator whose engine binary is missing.
@@ -135,6 +150,15 @@ pub fn missing_executable_issue(cfg: &WorkerConfig) -> DoctorIssue {
                          put it on PATH, or point the worker config `executable` at it"
                 .to_string(),
         },
+        BrowserEngine::Obscura => DoctorIssue {
+            what: configured.unwrap_or_else(|| "no `obscura` binary found on PATH".to_string()),
+            enable_how: "call browser::obscura::install (the worker also installs it on the \
+                         first Obscura launch), or download a release archive from \
+                         https://github.com/h4ckf0r0day/obscura/releases (the default build, \
+                         which renders) and put `obscura` on PATH, or point the worker config \
+                         `executable` at it"
+                .to_string(),
+        },
     }
 }
 
@@ -143,12 +167,13 @@ pub fn chromium_version(path: &std::path::Path) -> Option<String> {
     engine_version(BrowserEngine::Chromium, path)
 }
 
-/// The engine binary's version line: `chrome --version`, or `lightpanda
-/// version` (its CLI takes subcommands, `--version` is an unknown command).
+/// The engine binary's version line: `chrome --version` / `obscura
+/// --version`, or `lightpanda version` (its CLI takes subcommands,
+/// `--version` is an unknown command).
 /// Blocking; call from spawn_blocking.
 pub fn engine_version(engine: BrowserEngine, path: &std::path::Path) -> Option<String> {
     let arg = match engine {
-        BrowserEngine::Chromium => "--version",
+        BrowserEngine::Chromium | BrowserEngine::Obscura => "--version",
         BrowserEngine::Lightpanda => "version",
     };
     let output = std::process::Command::new(path).arg(arg).output().ok()?;
@@ -189,6 +214,15 @@ mod tests {
             missing_executable_issue(&cfg)
                 .enable_how
                 .contains("lightpanda-io/browser/releases")
+        );
+        let obscura = WorkerConfig {
+            engine: BrowserEngine::Obscura,
+            ..WorkerConfig::default()
+        };
+        assert!(
+            missing_executable_issue(&obscura)
+                .enable_how
+                .contains("h4ckf0r0day/obscura/releases")
         );
         let chromium = missing_executable_issue(&WorkerConfig::default());
         assert!(chromium.what.starts_with(crate::chromium::MISSING_CODE));

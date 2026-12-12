@@ -19,8 +19,10 @@
 //! SUCCEEDS, a mechanical-call binding is refused, a spawn is refused — and the
 //! child still finishes its actual assignment.
 //!
-//! The child session is untracked, so the recorder call is both the await
-//! signal and the whole-run evidence (the INT-008 pattern).
+//! The child session is untracked, so the recorder call is the whole-run
+//! evidence (the INT-008 pattern). The child parks on its own wake; once it is
+//! parked the probe fires that wake, the child ends, and its report wakes the
+//! parent: the parent's second turn is the run's terminal one.
 
 use serde_json::json;
 
@@ -28,7 +30,7 @@ use super::ScenarioDriver;
 use super::dsl::{
     ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
 };
-use crate::fixtures::ScenarioFixture;
+use crate::fixtures::{CALL_WHEN_PARKED_ACTION, ScenarioFixture};
 use crate::types::script::RouterDispatchV1;
 
 const OBSERVE: &str = "harness::observe";
@@ -73,10 +75,27 @@ pub(super) fn scenario() -> ScenarioFixture {
             .allow_id("state::on-changed")
             .allow_function(&record),
     )
-    // Only the parent's turn is tracked; the child's completion signal is the
-    // recorder call.
+    // Only the parent's turns are tracked: the first parks on the child's
+    // report, which wakes the second once the child ended.
     .await_target_calls(1)
-    .expect_traces(1)
+    .terminal_turn_statuses(["completed", "completed"])
+    .parked_completions(1)
+    .expect_traces(2)
+    // Hold the child until its parent parked, so the report wakes a parked turn.
+    .release_gate_after_parked(1, "leaf-hold")
+    // Fire the child's own wake only once it is parked: fired while its turn
+    // still runs, the wake is drained into that turn and no woken turn follows.
+    .probe_after_target_calls(
+        1,
+        CALL_WHEN_PARKED_ACTION,
+        json!({
+            "session_id": "{{run_id}}-leaf",
+            "call": {
+                "function_id": "state::set",
+                "payload": { "scope": "{{run_id}}-x", "key": "k", "value": 1 }
+            }
+        }),
+    )
     .function(record.clone())
     .generation(
         Generation::new(1)
@@ -109,6 +128,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([json!({ "role": "user" })])
                     .tools_exact_after_controls([OBSERVE], [record.tool()]),
             )
+            .gate("leaf-hold")
             .respond(Response::function_call_raw(
                 "call-reg",
                 OBSERVE,
@@ -237,8 +257,59 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("probe finished", 12, 3)),
     )
+    // The child woken by its own wake: only its history is this long.
+    .generation(
+        Generation::new(8)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_regex("You are an iii agent")
+                    .messages_subset([
+                        json!({ "role": "user" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "user" }),
+                    ])
+                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+            )
+            .respond(Response::text("probe woke", 8, 2)),
+    )
+    // The parent woken by the child's report.
+    .generation(
+        Generation::new(9)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
+                    .messages_subset([
+                        json!({ "role": "user" }),
+                        json!({ "role": "assistant", "content": [
+                            { "type": "function_call", "id": "call-spawn", "function_id": SPAWN }
+                        ] }),
+                        json!({ "role": "function_result", "function_call_id": "call-spawn" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "user" }),
+                    ])
+                    .tools_subset([]),
+            )
+            .respond(Response::text("probe child reported", 10, 2)),
+    )
     .verify(|run| {
-        run.expect_assistant_texts(["probe child spawned"])?;
+        run.expect_assistant_texts(["probe child spawned", "probe child reported"])?;
+        let notifications = run.notifications();
+        anyhow::ensure!(
+            notifications.len() == 1
+                && notifications[0].contains("[notification] child ")
+                && notifications[0].contains("probe woke"),
+            "the child's report must wake the parent once with its final reply: {notifications:?}"
+        );
         // Whole-run probe evidence: the recorder call is reachable only after
         // all three gates matched — the wake succeeded (gen4 requires
         // is_error: false) and both control-plane attempts were refused
@@ -249,12 +320,11 @@ pub(super) fn scenario() -> ScenarioFixture {
             "recorder payload {:?} != denied-as-designed",
             run.target_calls[0]
         );
-        // And no denial leaked back into the parent as an injected message.
-        for item in &run.transcript {
-            let text = serde_json::to_string(item).unwrap_or_default();
+        // And no denial reached the parent as a failure report.
+        for notification in run.notifications() {
             anyhow::ensure!(
-                !text.contains("[child-failure]"),
-                "a child outcome was injected into the parent: {text}"
+                !notification.starts_with("[notification] child ended:"),
+                "a child failure was reported to the parent: {notification}"
             );
         }
         run.expect_no_duplicate_messages()
@@ -275,10 +345,11 @@ mod tests {
         fixture.validate().unwrap();
         assert_eq!(fixture.expected_terminal_turns, 1);
         assert_eq!(fixture.await_target_calls, Some(1));
-        assert_eq!(fixture.expected_traces(), 1);
-        // 7: two parent steps, and five from the child — open, wake (allowed),
-        // mechanical bind (refused), spawn (refused), record.
-        assert_eq!(fixture.script.generations.len(), 7);
+        assert_eq!(fixture.expected_traces(), 2);
+        // 9: two parent steps, five from the child — open, wake (allowed),
+        // mechanical bind (refused), spawn (refused), record — the child woken
+        // by its wake, and the parent woken by the child's report.
+        assert_eq!(fixture.script.generations.len(), 9);
         assert_eq!(fixture.script.dispatch, RouterDispatchV1::MatchAny);
     }
 }

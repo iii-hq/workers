@@ -13,6 +13,8 @@ export type ShellPanelContext =
   | { type: 'agent-terminal'; cwd: string; command: string }
   /** Browse `cwd` with the source-control view showing its changes. */
   | { type: 'source-control'; cwd: string }
+  /** Browse `cwd` and show commit `sha` in the Git window's log. */
+  | { type: 'commit'; cwd: string; sha: string }
   /** Open the New worker dialog (the palette's "New worker"). */
   | { type: 'new-worker' }
 
@@ -40,6 +42,15 @@ export function parseShellPanelContext(value: JsonValue): ShellPanelContext | nu
   }
   if (record.type === 'source-control' && typeof record.cwd === 'string' && record.cwd !== '') {
     return { type: 'source-control', cwd: record.cwd }
+  }
+  if (
+    record.type === 'commit' &&
+    typeof record.cwd === 'string' &&
+    record.cwd !== '' &&
+    typeof record.sha === 'string' &&
+    /^[0-9a-f]{4,64}$/i.test(record.sha)
+  ) {
+    return { type: 'commit', cwd: record.cwd, sha: record.sha }
   }
   if (record.type === 'new-worker') return { type: 'new-worker' }
   if (typeof record.path !== 'string' || record.path === '') {

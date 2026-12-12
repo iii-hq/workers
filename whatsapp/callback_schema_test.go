@@ -6,10 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	iii "github.com/iii-hq/iii/sdk/packages/go/iii"
+	"github.com/iii-hq/workers/whatsapp/internal/databasestore"
 	validate "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -48,7 +52,7 @@ func TestCallbackWireSchemasAndResponses(t *testing.T) {
 	}
 	defer manager.tunnel.Close(context.Background())
 	ids := []string{
-		"whatsapp::configuration-id", "whatsapp::config-status", "whatsapp::on-config-change", "whatsapp::on-secret-changed",
+		"whatsapp::configuration-id", "whatsapp::config-status", "whatsapp::database-connections", "whatsapp::on-config-change", "whatsapp::on-secret-changed",
 		"whatsapp::cloud::webhook::verify", "whatsapp::cloud::webhook::receive",
 		"whatsapp::cloud::flows::endpoint", "whatsapp::cloud::tunnel::changed",
 	}
@@ -152,6 +156,105 @@ func TestCallbackWireSchemasAndResponses(t *testing.T) {
 	if strings.Contains(string(raw), "private-sentinel") {
 		t.Fatal("callback configuration status exposed input secrets")
 	}
+}
+
+func TestDatabaseConnectionsFunction(t *testing.T) {
+	clearCloudEnvironment(t)
+	t.Setenv("III_CONFIG_NAME", "whatsapp")
+	const listing = `{"databases":[{"name":"whatsapp","driver":"sqlite","pool":{"max":1},"url":"sqlite:/private/url-sentinel.db"},{"name":"remote","driver":"postgres","pool":{"max":10},"url":"postgres://user-sentinel:password-sentinel@host-sentinel/db","host":"host-sentinel","user":"user-sentinel","error":"error-sentinel: password-sentinel rejected"}]}`
+	c := DefaultConfig()
+	c.DataDir = t.TempDir()
+	start := func(t *testing.T, interfaceOnly bool) (*callbackPeer, *atomic.Int32) {
+		t.Helper()
+		var listed atomic.Int32
+		peer := newCallbackPeer(t, func(msg map[string]json.RawMessage) map[string]any {
+			if string(msg["type"]) == `"invokefunction"` && string(msg["function_id"]) == `"database::listDatabases"` {
+				listed.Add(1)
+				reply := callbackInvocationReply(msg)
+				reply["result"] = json.RawMessage(listing)
+				return reply
+			}
+			return nil
+		})
+		peer.registerWorker(t)
+		var manager *Manager
+		var err error
+		if interfaceOnly {
+			manager, err = newInterfaceManager(c)
+		} else {
+			manager, err = newTestManager(c)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !interfaceOnly {
+			t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
+		}
+		if err := registerConfiguration(context.Background(), peer.client, manager, true); err != nil {
+			t.Fatal(err)
+		}
+		return peer, &listed
+	}
+	invoke := func(t *testing.T, interfaceOnly bool) (json.RawMessage, *iii.InvocationError, int32) {
+		t.Helper()
+		peer, listed := start(t, interfaceOnly)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		raw, remote, err := peer.invoke(ctx, "whatsapp::database-connections", json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw, remote, listed.Load()
+	}
+	t.Run("keys", func(t *testing.T) {
+		raw, remote, _ := invoke(t, false)
+		if remote != nil {
+			t.Fatalf("database connections failed: %v", remote)
+		}
+		var response struct {
+			Namespace   *string          `json:"namespace"`
+			Connections []map[string]any `json:"connections"`
+		}
+		if err := json.Unmarshal(raw, &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Namespace == nil || *response.Namespace != "" {
+			t.Errorf("namespace is not the configured empty database.namespace: %s", raw)
+		}
+		if len(response.Connections) != 2 {
+			t.Fatalf("want 2 connections, got %s", raw)
+		}
+		for _, entry := range response.Connections {
+			keys := make([]string, 0, len(entry))
+			for key := range entry {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			if strings.Join(keys, ",") != "driver,name,problem,usable" {
+				t.Errorf("connection keys are %v, want driver, name, problem and usable", keys)
+			}
+		}
+	})
+	t.Run("no_connection_details", func(t *testing.T) {
+		raw, remote, _ := invoke(t, false)
+		if remote != nil {
+			t.Fatalf("database connections failed: %v", remote)
+		}
+		for _, secret := range []string{"url-sentinel", "user-sentinel", "password-sentinel", "host-sentinel", "error-sentinel", "postgres://", "sqlite:/"} {
+			if strings.Contains(string(raw), secret) {
+				t.Errorf("response exposes %q: %s", secret, raw)
+			}
+		}
+	})
+	t.Run("interface_only", func(t *testing.T) {
+		raw, remote, listed := invoke(t, true)
+		if remote == nil || remote.Message != databasestore.ErrUnavailable.Error() {
+			t.Fatalf("interface-only manager answered %s, %v; want the unavailable error", raw, remote)
+		}
+		if listed != 0 {
+			t.Fatalf("interface-only manager called database::listDatabases %d times", listed)
+		}
+	})
 }
 
 func validateCallbackResponse(t *testing.T, schema *validate.Schema, raw json.RawMessage) {

@@ -13,6 +13,7 @@
 use crate::errors::classify;
 use crate::wire::names::decode_tool_name;
 use crate::{PROVIDER_ID, now_ms};
+use llm_router::chat::speed::FastRequest;
 use llm_router::provider_scaffold::sse_transport::{StreamEndView, arguments_incomplete};
 use llm_router::types::content::ContentBlock;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
@@ -49,9 +50,19 @@ pub struct PartialState {
     error_message: Option<String>,
     warnings: Vec<String>,
     terminated: bool,
+    /// Set when the request asked for a priority endpoint; the chunk's
+    /// `service_tier` says whether one served it (OpenRouter falls back to a
+    /// standard endpoint silently). Cost needs no card: `usage.cost` is the
+    /// bill of the endpoint that actually served.
+    fast: Option<FastRequest>,
 }
 
 impl PartialState {
+    pub fn with_fast(mut self, fast: Option<FastRequest>) -> Self {
+        self.fast = fast;
+        self
+    }
+
     pub fn new(warnings: Vec<String>) -> Self {
         PartialState {
             thinking: String::new(),
@@ -65,11 +76,27 @@ impl PartialState {
             error_message: None,
             warnings,
             terminated: false,
+            fast: None,
         }
     }
 
     pub fn stop_reason(&self) -> StopReason {
         self.stop_reason
+    }
+
+    /// The stream ended with nothing the final message keeps: no text, no
+    /// thinking, and no call that names its function. A filtered
+    /// (`content_filter`) or cut (`length`) answer is a real outcome the
+    /// caller acts on, so it does not count.
+    pub fn stopped_empty(&self) -> bool {
+        build_content(self).is_empty()
+            && self.stop_reason != StopReason::Length
+            && self.native_stop_reason.as_deref() != Some("content_filter")
+    }
+
+    /// The upstream `finish_reason`, verbatim, when one arrived.
+    pub fn native_stop_reason(&self) -> Option<&str> {
+        self.native_stop_reason.as_deref()
     }
 }
 
@@ -293,6 +320,13 @@ pub fn handle_chunk(
         return events;
     }
 
+    if let (Some(fast), Some(tier)) = (
+        state.fast.as_mut(),
+        chunk.get("service_tier").and_then(Value::as_str),
+    ) && let Some(warning) = fast.note_tier(tier)
+    {
+        state.warnings.push(warning);
+    }
     if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
         merge_usage(usage, &mut state.usage);
         state.usage_seen = true;
@@ -400,6 +434,22 @@ pub fn handle_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_standard_endpoint_serving_a_fast_request_warns_once() {
+        let mut state = PartialState::new(vec![]).with_fast(Some(FastRequest::new(None)));
+        let chunk = serde_json::json!({ "service_tier": "default", "choices": [] });
+        handle_chunk(&chunk, &mut state, "m");
+        handle_chunk(&chunk, &mut state, "m");
+        assert_eq!(state.warnings.len(), 1);
+        let mut served = PartialState::new(vec![]).with_fast(Some(FastRequest::new(None)));
+        handle_chunk(
+            &serde_json::json!({ "service_tier": "priority", "choices": [] }),
+            &mut served,
+            "m",
+        );
+        assert!(served.warnings.is_empty());
+    }
     use serde_json::json;
 
     fn run(chunks: &[Value]) -> (PartialState, Vec<AssistantMessageEvent>) {

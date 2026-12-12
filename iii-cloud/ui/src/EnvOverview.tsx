@@ -1,0 +1,917 @@
+import type { Host } from '@iii-dev/console-ui'
+import { Button, PanelHeader } from '@iii-dev/console-ui'
+import {
+  ArrowUp,
+  Ban,
+  Bot,
+  Check,
+  CircleCheck,
+  CirclePause,
+  CircleX,
+  GitCommitHorizontal,
+  GitMerge,
+  GitPullRequest,
+  Info,
+  type LucideIcon,
+  Play,
+  Plus,
+  RotateCcw,
+  TriangleAlert,
+} from 'lucide-react'
+import { type ReactNode, useEffect } from 'react'
+import { AutoButton } from './AutoButton'
+import { useCloud } from './api'
+import { clock } from './asked'
+import { retryPayload } from './CheckStage'
+import { sameCommit } from './commits'
+import type { Again } from './EnvSide'
+import { FixButton } from './FailureCard'
+import { needsYou, valuesLine } from './findings'
+import { useMachinesStream } from './follow'
+import { handOff } from './handoff'
+import { LOCKED_WHY, useActions, useLocked } from './hub'
+import { type IdeContext, OpenInIde } from './ide'
+import {
+  agentAsks,
+  agentWorking,
+  barLeft,
+  barParts,
+  barPartsOfCloud,
+  barTotal,
+  cap,
+  chatDidntStart,
+  cloudStageLabel,
+  composeFile,
+  DOING,
+  deployOrigin,
+  failedStage,
+  failureWords,
+  isFailedDeploy,
+  LIST_SHOWN,
+  minutesLabel,
+  needsAction,
+  planHeld,
+  plural,
+  projectName,
+  roleOf,
+  servingDeploy,
+  sha7,
+  sourceLabel,
+  type Tone,
+  took,
+  usualOf,
+  WATCH_MS,
+  waitsFor,
+  watchOf,
+  wentLiveOf,
+  when,
+  workingOnIds,
+} from './model'
+import {
+  Dot,
+  monoShas,
+  NewTabHint,
+  SectionCard as Section,
+  StatePill,
+  secretsNote,
+  uncommittedCount,
+  useNow,
+} from './parts'
+import type { Route } from './route'
+import { barScale, StageBar } from './StageBar'
+import type {
+  CloudCommit,
+  CloudDeployment,
+  CloudPlan,
+  Deploy,
+  DeploymentList,
+  Health,
+  LogHistogram,
+  Machines,
+  Members,
+  PlanIssue,
+  Status,
+  Values,
+} from './types'
+
+// The deployment types, the one-source functions and the Feeds context live in the foundation; re-exported
+// so the pages keep importing them from here.
+export { Feeds, useDeployments } from './api'
+export { deployState, type Live, liveOf, when } from './model'
+export type { CloudDeployment, DeploymentList, Members } from './types'
+
+/** The shared pieces (parts.tsx) under the names the pages already use. */
+export const StateChip = ({ live }: { live: { label: string; tone: Tone } }) => <StatePill state={live} />
+
+export type { Health }
+export { Section }
+
+/** "11 of 11 workers up", or that it is stopped, with the dot it gets. */
+export function healthOf(h: Health, envName: string): { text: string; tone: Tone } {
+  if (h.status === 'stopped') return { text: `${envName} is stopped`, tone: 'ghost' }
+  const all = h.workers ?? []
+  const up = all.filter((w) => w.ready).length
+  return {
+    text: `${up} of ${all.length} workers up`,
+    tone: h.status === 'healthy' ? 'ok' : h.status === 'degraded' ? 'warn' : 'alert',
+  }
+}
+
+// ---- the next-action card ----
+
+/** What the card at the top of an environment says, one at a time. */
+export type NextState =
+  | 'held'
+  | 'running'
+  | 'you'
+  | 'agent'
+  | 'passed'
+  | 'failed'
+  | 'blocked'
+  | 'pull-request'
+  | 'deploy'
+  | 'promote'
+  | 'elsewhere'
+  | 'empty'
+  | 'current'
+
+export type NextButton =
+  /** Starts the check, then goes to the Deploy place. */
+  | { label: string; kind: 'check' }
+  | { label: string; kind: 'go'; to: Route }
+  | { label: string; kind: 'link'; href: string }
+
+/** What a promotion carries: the environment it comes from, its serving deployment and the commits the target lacks. */
+export type Promote = {
+  from: { id: string; name: string; branch: string }
+  to: { id: string; name: string; branch: string }
+  serving: { number: number; sha: string; since: string }
+  /** The target's serving deployment. */
+  /** What production serves, or while nothing does (`number` null) the head of its branch. */
+  target: { number: number | null; sha: string }
+  commits: CloudCommit[]
+  /** Restarts and errors of `from` since its serving deployment went live; null: not read. */
+  restarts: number | null
+  errors: number | null
+}
+
+export type Next = {
+  state: NextState
+  /** A strong outline: the card waits for the person. A plain one: they can leave. */
+  wait: boolean
+  /** The button is the primary one (the card waits, or something failed). */
+  primary: boolean
+  title: string
+  detail: string
+  action?: NextButton
+  /** `failed`: the deployment whose actions the card offers (logs, retry, the agent). */
+  deployId?: string
+  /** `promote`: what the environment would take from the other, for the button and the list under it. */
+  promote?: Promote
+  /** `deploy`: the folder has uncommitted changes the sentence counts; the IDE shows them. */
+  ide?: IdeContext
+  /** `empty`, a new environment before its first check (canvas Ov18): "Do it for me" stands beside "Check now". */
+  first?: boolean
+  /** `elsewhere`: the one who pushed (their initial leads the card) and the deployment whose stages it draws. */
+  elsewhere?: { initial: string | null; deployId: string }
+}
+
+const FIVE = ['none', 'one', 'two', 'three', 'four', 'five']
+
+const stays = (n: number) => `${plural(n, 'uncommitted change')} ${n === 1 ? 'stays' : 'stay'} in your folder`
+
+/** The card for a branch iii cloud's plan blocks: where it checked, how many problems, and where they are fixed. */
+export function blockedNext(
+  s: Status,
+  envId: string,
+  block: { issues: PlanIssue[]; source: CloudPlan['plan']['source'] | null },
+): Next {
+  const env = s.project?.environments.find((e) => e.id === envId)
+  const name = env?.name ?? 'this environment'
+  const n = block.issues.length
+  const src = block.source
+  const br = src?.branch ?? env?.branch ?? 'the branch'
+  const they = n === 1 ? 'It is' : 'They are'
+  return {
+    state: 'blocked',
+    wait: true,
+    primary: true,
+    title: `${br} can't deploy to ${name}`,
+    detail: `iii cloud checked ${br}${src?.commit ? ` at ${sha7(src.commit)}` : ''}${src?.manifest ? ` with ${src.manifest}` : ''}: ${plural(n, 'problem')} ${n === 1 ? 'blocks' : 'block'} a deploy. ${they} in the repository, so ${they.toLowerCase()} fixed in your folder and merged into ${br}.`,
+    action: { label: `Ask your agent to fix ${n === 1 ? 'it' : 'them'}`, kind: 'check' },
+  }
+}
+
+/**
+ * The one thing to do next in the selected environment `envId`, the first that holds, in this order:
+ *  1. held: a deployment iii cloud holds for the person's approval
+ *  2. running: a deployment is going (`elsewhere` when a push from another machine started it)
+ *  3. you: the latest check has problems only the person can solve
+ *  4. agent: the agent is working, or the check is running, and nothing needs the person
+ *  5. passed: a check passed on a commit the environment does not serve (not one whose deployment just failed)
+ *  6. failed: the newest deployment failed (unless the folder has moved past that commit: then 9)
+ *  6b. blocked: iii cloud's plan of the branch has issues that block a deploy (read for a pull-request branch)
+ *  7. pull-request: nothing is live, the environment deploys from a pull request, and one is open
+ *  7b. promote: another environment serves commits this (production) one doesn't
+ *  8. deploy: the folder has commits the environment does not serve
+ *  9. empty / current: nothing is live yet, or it serves everything in the folder
+ * `live` is what serves the environment (iii cloud's current deployment, else the worker's newest ready one).
+ */
+export function nextAction(
+  s: Status,
+  envId: string,
+  opts: {
+    live?: { id: string; sha: string } | null
+    cloud?: CloudDeployment[] | null
+    members?: Members | null
+    now?: number
+    /** A first deploy's values read: the count groups the names a file can fill. */
+    values?: Values | null
+    /** A first deploy whose values read has not arrived: no number is printed. */
+    valuesPending?: boolean
+    /** iii cloud's plan of the branch head blocks a deploy: its issues, and what it checked. */
+    blocked?: { issues: PlanIssue[]; source: CloudPlan['plan']['source'] | null } | null
+    /** Another environment serves commits this one doesn't (production's page only). */
+    promote?: Promote | null
+  } = {},
+): Next {
+  const now = opts.now ?? Date.now()
+  const p = s.project
+  const env = p?.environments.find((e) => e.id === envId)
+  const name = env?.name ?? 'this environment'
+  const mine = s.deploys.filter((d) => d.environment_id === envId)
+  const live = opts.live ?? null
+  const liveNumber = live
+    ? (mine.find((d) => d.id === live.id)?.number ?? opts.cloud?.find((d) => d.id === live.id)?.number)
+    : null
+  const serves = liveNumber ? `${name} serves #${liveNumber}` : null
+
+  const held = mine.find(needsAction)
+  if (held) {
+    return {
+      state: 'held',
+      wait: true,
+      primary: true,
+      title: planHeld(held) ? `Deployment #${held.number} can't start` : `Deployment #${held.number} needs your action`,
+      detail: `${planHeld(held) ? "iii cloud's plan blocks it: a fixed commit replaces it." : 'iii cloud holds it until you approve what it would change.'}${serves ? ` ${serves} until then.` : ''}`,
+      action: { label: 'Review it', kind: 'go', to: { at: 'deploy', env: envId, deploy: held.id } },
+    }
+  }
+  const running = mine.find((d) => d.outcome === 'running')
+  if (running) {
+    const o = deployOrigin(
+      s,
+      running,
+      opts.cloud?.find((d) => d.id === running.id),
+      opts.members,
+    )
+    if (o.from === 'push') {
+      const said = running.commit.message?.split('\n')[0]
+      return {
+        state: 'elsewhere',
+        wait: true,
+        primary: true,
+        title: `${o.by ?? 'Someone'} pushed to ${name}'s branch, and it's deploying without a check`,
+        detail: `${sha7(running.commit.sha)}${said ? ` ${said}` : ''}, as deployment #${running.number}.${serves ? ` ${name} serves #${liveNumber} until it's live.` : ''}`,
+        action: {
+          label: `Watch deployment #${running.number}`,
+          kind: 'go',
+          to: { at: 'deploy', env: envId, deploy: running.id },
+        },
+        elsewhere: { initial: o.by ? o.by.charAt(0).toLowerCase() : null, deployId: running.id },
+      }
+    }
+    // Its progress is the deployment card's strip (canvas Ov2): here, only that nothing is asked of the person.
+    const said = running.commit.message?.split('\n')[0]
+    return {
+      state: 'running',
+      wait: false,
+      primary: false,
+      title: `Deploying ${sha7(running.commit.sha)} to ${name}${said ? ` · ${said}` : ''}`,
+      detail: `${o.checked ? 'Checked here and passed. ' : ''}Nothing to do: you can leave this screen, this page tells you when it's live.`,
+      action: {
+        label: 'Follow',
+        kind: 'go',
+        to: { at: 'deploy', env: envId, deploy: running.id },
+      },
+    }
+  }
+
+  const c = s.check?.environment_id === envId ? s.check : null
+  const branch = p ? sourceLabel(s, name) : null
+  // The same list the Deploy screen's title counts.
+  const you = c && !c.ready && c.run?.status !== 'running' ? needsYou(s, opts.values ?? null) : null
+  const n = you?.count ?? 0
+  // Only an agent that works is "fixing": a waiting, stalled or asking one still keeps its `working_on` ids.
+  const a = agentWorking(s) && !s.agent?.unreachable ? s.agent : null
+  const waiting = s.agent?.state === 'waiting' ? s.agent : null
+  const fixing = workingOnIds(s).size
+  if (you && n) {
+    const first =
+      you.items[0]?.title ??
+      (you.decide[0]
+        ? `${name}'s ${you.decide[0].setting} was changed in iii cloud's website`
+        : you.values.length
+          ? valuesLine(you)
+          : (s.agent?.question ?? 'Your agent has a question in its chat.'))
+    // A first deploy's count needs the values read (it groups what a .env can fill): without it, no number.
+    const title = opts.valuesPending
+      ? `Things need you before ${name} can get ${branch ?? 'your changes'}`
+      : `${plural(n, 'thing')} ${n === 1 ? 'needs' : 'need'} you before ${name} can get ${branch ?? 'your changes'}`
+    return {
+      state: 'you',
+      wait: true,
+      primary: true,
+      title,
+      detail: `${first.replace(/\.$/, '')}${n > 1 && !opts.valuesPending ? ` and ${n - 1} more` : ''}.${a && fixing ? ` Your agent is fixing ${plural(fixing, 'problem')} meanwhile.` : ''}`,
+      action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
+    }
+  }
+  // The agent waits for an answer or is stuck: the check needs the person, and a new check would start in its copy.
+  if (s.agent && (agentAsks(s) || (s.agent.state === 'stalled' && !chatDidntStart(s)))) {
+    return {
+      state: 'you',
+      wait: true,
+      primary: true,
+      // A passed check is "Ready to deploy" on the check screen: say the same, with the question beside it.
+      title:
+        c?.ready && agentAsks(s) ? 'Ready to deploy; your agent has a question' : `The check for ${name} needs you`,
+      detail:
+        s.agent.state === 'waiting_for_you'
+          ? (s.agent.question ?? 'Your agent has a question in its chat.')
+          : (s.agent.question ??
+            'Your agent made no progress for a while. Open the check to read what it tried, or stop it.'),
+      action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
+    }
+  }
+  if (waiting) {
+    // An ended turn that armed a wake is not work: say what it waits for, and that the chat or a new check moves it.
+    return {
+      state: 'agent',
+      wait: false,
+      primary: false,
+      title: `Your agent waits${waitsFor(waiting)}`,
+      detail: `${waiting.last_activity_at ? `Waiting ${minutesLabel(now - Date.parse(waiting.last_activity_at))}.` : 'Waiting.'} ${c?.run?.status === 'running' ? 'Your agent goes on when the check ends.' : 'Open the check: tell it in the chat, or check again.'}`,
+      action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
+    }
+  }
+  if (a || c?.run?.status === 'running') {
+    return {
+      state: 'agent',
+      wait: false,
+      primary: false,
+      title: a
+        ? fixing
+          ? `Your agent is fixing ${plural(fixing, 'problem')} for ${name}`
+          : `Your agent is working on ${name}`
+        : `A check of ${name} is running`,
+      detail: a
+        ? `Working ${minutesLabel(now - Date.parse(a.started_at))} in a separate copy. The check runs again when it commits.`
+        : 'It runs on this machine. Open it to follow.',
+      action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
+    }
+  }
+
+  const newest = mine[0]
+  const failed = newest && isFailedDeploy(newest) ? newest : null
+  // A stale check is refused by Deploy: the next state applies instead.
+  if (
+    c?.ready &&
+    !s.check_stale &&
+    !(live && sameCommit(live.sha, c.commit)) &&
+    !(failed && sameCommit(failed.commit.sha, c.commit))
+  ) {
+    const commits = c.commits?.length ?? 0
+    const made = c.plan.confirmations.resources.length
+    const facts = [commits ? plural(commits, 'commit') : null, made ? `${plural(made, 'new resource')}` : null]
+    return {
+      state: 'passed',
+      wait: true,
+      primary: true,
+      title: `${sha7(c.commit)} passed the check at ${when(c.checked_at)}`,
+      detail: `${facts.filter(Boolean).join(', ')}${facts.some(Boolean) ? '. ' : ''}It waits for you.`,
+      action: { label: 'Review and deploy', kind: 'go', to: { at: 'deploy', env: envId } },
+    }
+  }
+
+  const files = uncommittedCount(p?.checkout.changed_files ?? [])
+  // Secret-like files stay on this machine: counted apart, by number only.
+  const secrets = secretsNote(p?.checkout.changed_files ?? [])
+  const notServed = p?.checkout.not_served ?? []
+  // The folder moved past the failure only when the failed commit is in the list and is not its newest entry; a commit
+  // that isn't there (the agent's fix branch, a teammate's push) is still the newest failure.
+  const folderMoved = !!failed && notServed.findIndex((x) => sameCommit(x.sha, failed.commit.sha)) > 0
+  if (failed && !folderMoved) {
+    const past = wentLiveOf(mine, 5)
+    const [lo, hi] = [Math.min(...past.map((p) => p.total)), Math.max(...past.map((p) => p.total))]
+    const mins = (ms: number) => Math.max(1, Math.round(ms / 60_000))
+    const typical =
+      past.length > 1
+        ? ` The last ${FIVE[past.length] ?? past.length} deploys of ${name} took ${mins(lo) === mins(hi) ? `about ${mins(lo)}` : `${mins(lo)} to ${mins(hi)}`} min in all.`
+        : ''
+    const ran = failed.finished_at ? Date.parse(failed.finished_at) - Date.parse(failed.created_at) : 0
+    const cause = failed.failure?.title ?? (failed.error ? failureWords(failed.error) : 'it did not finish')
+    return {
+      state: 'failed',
+      wait: false,
+      primary: true,
+      deployId: failed.id,
+      title: `#${failed.number} failed at ${failedStage(failed)}; ${liveNumber ? `${name} still serves #${liveNumber}` : `nothing is live on ${name}`}`,
+      detail: `iii cloud stopped it${ran > 0 ? ` after ${minutesLabel(ran)}` : ''}: ${cause}.${typical}`,
+    }
+  }
+
+  const block = opts.blocked?.issues.length ? opts.blocked : null
+  if (block) return blockedNext(s, envId, block)
+
+  if (!live && env?.production && s.pr?.state === 'OPEN') {
+    const role = roleOf(s)
+    const merges = role && /^(owner|admin)$/i.test(role)
+    return {
+      state: 'pull-request',
+      wait: false,
+      primary: false,
+      title: `Nothing is live on ${name} yet`,
+      detail: `It deploys when pull request #${s.pr.number} into ${s.pr.base} is merged.${merges ? " You're allowed to merge it." : role ? ` An Owner or Admin merges it; you're ${/^[aeiou]/i.test(role) ? 'an' : 'a'} ${role}.` : ''}`,
+      action: { label: `Open pull request #${s.pr.number}`, kind: 'link', href: s.pr.url },
+    }
+  }
+
+  const pro = opts.promote
+  if (pro && env?.production && pro.commits.length) {
+    const ran = Math.max(0, now - Date.parse(pro.serving.since))
+    const clean =
+      pro.restarts == null || pro.errors == null
+        ? ''
+        : `: ${pro.restarts ? plural(pro.restarts, 'restart') : 'no restarts'}, ${pro.errors ? plural(pro.errors, 'error') : 'no errors'}`
+    return {
+      state: 'promote',
+      wait: true,
+      primary: true,
+      promote: pro,
+      title: `${pro.from.name} has ${plural(pro.commits.length, 'commit')} ${name} doesn't`,
+      detail: `${pro.from.name} serves #${pro.serving.number} (${sha7(pro.serving.sha)}) and has run it for ${ran >= 3_600_000 ? `${Math.round(ran / 3_600_000)} h` : minutesLabel(ran)}${clean}. ${pro.target.number ? `${name} serves #${pro.target.number} (${sha7(pro.target.sha)}, ${pro.to.branch}).` : `Nothing is live on ${name}; ${pro.to.branch} is at ${sha7(pro.target.sha)}.`}`,
+    }
+  }
+
+  if (notServed.length > 0) {
+    const top = notServed[0]
+    // After a rollback the branch still holds what was rolled away from: deploying it brings that deployment back.
+    const liveCloud = live ? opts.cloud?.find((d) => d.id === live.id) : undefined
+    const away =
+      liveCloud?.type === 'rollback'
+        ? opts.cloud
+            ?.filter(
+              (d) =>
+                d.type !== 'rollback' &&
+                d.number < liveCloud.number &&
+                notServed.some((c) => sameCommit(c.sha, d.commit.sha)),
+            )
+            .sort((x, y) => y.number - x.number)[0]
+        : undefined
+    const rest = [files ? stays(files) : secrets ? null : 'nothing uncommitted in your folder', secrets]
+      .filter(Boolean)
+      .join(' · ')
+    return {
+      state: 'deploy',
+      wait: true,
+      primary: true,
+      title: `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${notServed.length === 1 ? "isn't" : "aren't"} on ${name} · ${sha7(top.sha)} ${top.message.split('\n')[0]}`,
+      detail: `${rest ? `${cap(rest)}. ` : ''}The check runs it here first, the way iii cloud will.${away ? ` Deploying ${branch ?? 'the branch'} brings back deployment #${away.number}, which the rollback replaced.` : ''}`,
+      action: { label: `Deploy to ${name}`, kind: 'check' },
+      ...(files && p ? { ide: { type: 'source-control', cwd: p.path } as const } : {}),
+    }
+  }
+
+  if (!live && !c && env && !env.production && !mine.length && !opts.cloud?.length) {
+    // Nothing deployed, nothing checked (a branch with commits to deploy was the case above): the first check is next.
+    return {
+      state: 'empty',
+      first: true,
+      wait: true,
+      primary: true,
+      title: `Check ${projectName(s)} before its first deploy`,
+      detail: `The check reads ${composeFile(p?.environment?.id === envId ? p.environment.manifest : null)}, the values it needs and the build, the way iii cloud runs it. A few minutes the first time.`,
+      action: { label: 'Check now', kind: 'check' },
+    }
+  }
+  if (!live) {
+    return {
+      state: 'empty',
+      wait: false,
+      primary: false,
+      title: `Nothing is live on ${name} yet`,
+      detail: env?.production
+        ? s.pr?.state === 'OPEN'
+          ? `It deploys when a pull request into ${env.branch} is merged.`
+          : `Nothing is waiting to be merged into ${env.branch}. Check it, then deploy what it holds.`
+        : 'Deploying puts the first version live. It starts with the check.',
+      action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
+    }
+  }
+  return {
+    state: 'current',
+    wait: false,
+    primary: false,
+    title: `Nothing new to deploy to ${name}`,
+    // What serves is the live commit, on the branch it was deployed to (an assisted deploy: the agent's copy), never the
+    // person's checkout: that is named only when the live commit is that very one.
+    detail: `${
+      p && sameCommit(live.sha, p.checkout.head)
+        ? `${name} serves ${branch ?? 'your branch'} at ${sha7(p.checkout.head)}, its newest commit.`
+        : `${name} serves ${sha7(live.sha)} on ${opts.cloud?.find((d) => d.id === live.id)?.commit.branch ?? env?.branch ?? `${name}'s branch`}.`
+    }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
+  }
+}
+
+/** Every bar of the environment's list, drawn to one scale (the Next card's too): the stages, the scale, and the time now. */
+export function useBars(status: Status, envId: string) {
+  const mine = status.deploys.filter((d) => d.environment_id === envId)
+  const now = useNow(mine.some((d) => d.outcome === 'running') ? 1000 : 60_000)
+  const usual = usualOf(wentLiveOf(mine))
+  const parts = (d: Deploy) => barParts(d, usual, now)
+  return {
+    now,
+    parts,
+    cloudParts: (c: CloudDeployment) => barPartsOfCloud(c, usual, now),
+    scaleMs: barScale(mine.slice(0, LIST_SHOWN).map((d) => barTotal(parts(d)))),
+  }
+}
+
+/** Each state's round icon, and the mark on it: a failed deployment's red, a held one's amber. */
+const NEXT_ICON: Record<NextState, [LucideIcon, ('alert' | 'warn')?]> = {
+  held: [CirclePause, 'warn'],
+  running: [GitCommitHorizontal],
+  you: [Info],
+  agent: [Bot],
+  passed: [CircleCheck],
+  failed: [CircleX, 'alert'],
+  blocked: [Ban],
+  'pull-request': [GitPullRequest],
+  deploy: [GitCommitHorizontal],
+  promote: [GitMerge],
+  elsewhere: [ArrowUp],
+  empty: [Plus],
+  current: [Check],
+}
+
+/** The next-action card: the title, one sentence, and one action or none. */
+export function NextCard({
+  host,
+  status,
+  envId,
+  next,
+  go,
+  buttons,
+  children,
+  again,
+  label = 'Next',
+}: {
+  host: Host
+  status: Status
+  envId: string
+  next: Next
+  go: (r: Route) => void
+  /** Replaces the card's one action: a state with several (a failed deploy) or a write of its own (promote). */
+  buttons?: ReactNode
+  /** Below the text, the card's full width: what blocks a deploy. */
+  children?: ReactNode
+  /** A second, plain button that reads again what the card says, and when it was last read. */
+  again?: Again
+  /** A second card under the Next one is "Also". */
+  label?: string
+}) {
+  const { call } = useActions(host)
+  const bars = useBars(status, envId)
+  const going = next.elsewhere ? status.deploys.find((d) => d.id === next.elsewhere?.deployId) : undefined
+  const parts = going ? bars.parts(going) : []
+  const left = barLeft(parts)
+  const locked = useLocked(host, status)
+  const act = next.action
+  const blocked = locked && !!act && (act.kind === 'check' || next.state === 'passed' || next.state === 'held')
+  const press = () => {
+    if (act?.kind === 'go') return go(act.to)
+    if (act?.kind !== 'check') return
+    // "Ask your agent to fix it": with no automatic fix, nothing asks it but this hand-off of the check's problems.
+    if (next.state === 'blocked' && !status.auto_fix) {
+      void handOff(host, status, 'ready').then((ok) => ok && go({ at: 'deploy', env: envId }))
+      return
+    }
+    // The check runs on; the Deploy place shows it from the hub's `checking` count.
+    // The compose file picked when the project was put on iii cloud, until a newer check answers it.
+    void call('check', 'iii-cloud::check', retryPayload(host, status))
+    go({ at: 'deploy', env: envId })
+  }
+  const variant = next.primary ? 'primary' : 'secondary'
+  // "Do it for me" in every state of the Next card (it says "Your agent is on it" while one is at work). A failed
+  // deployment has "Fix with your agent" instead (FailedActions); the "Also" card only shows what else blocks.
+  const auto = label === 'Next' && next.state !== 'failed' ? <AutoButton host={host} status={status} /> : null
+  const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
+  const [Icon, mark] = next.first ? ([Play] as const) : NEXT_ICON[next.state]
+  // Canvas Ov4: the header, then one row (a round icon, the title and its line, the buttons at the right).
+  return (
+    <section
+      className="iii-cloud-next"
+      aria-label={label}
+      data-state={next.state}
+      data-wait={next.wait ? '' : undefined}
+      data-failed={next.state === 'failed' ? '' : undefined}
+      data-first={next.first ? '' : undefined}
+    >
+      <PanelHeader className="iii-cloud-panel-head iii-cloud-next-head">
+        <span className="iii-cloud-next-label">{label}</span>
+        {again && !again.checking && (again.error || again.at) ? (
+          <span className="iii-cloud-desc" role="status">
+            {again.error
+              ? `Couldn't check again: ${again.error.message || again.error.code}`
+              : `Checked ${clock(again.at ?? '')}`}
+          </span>
+        ) : null}
+        {again ? (
+          <Button variant="secondary" size="sm" disabled={again.checking} onClick={again.refetch}>
+            {again.checking ? 'Checking…' : 'Check again'}
+          </Button>
+        ) : null}
+      </PanelHeader>
+      <div className="iii-cloud-next-row">
+        {next.elsewhere?.initial ? (
+          <span className="iii-cloud-avatar" aria-hidden>
+            {next.elsewhere.initial}
+          </span>
+        ) : (
+          <span className="iii-cloud-next-icon" data-mark={mark} aria-hidden>
+            <Icon />
+          </span>
+        )}
+        <div className="iii-cloud-next-text">
+          <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
+          <p className="iii-cloud-desc iii-cloud-clamp4" title={next.detail}>
+            {monoShas(next.detail)}
+          </p>
+          <OpenInIde host={host} context={next.ide ?? null} what="the uncommitted changes" />
+        </div>
+        {blocked ? (
+          <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
+            {LOCKED_WHY}
+          </p>
+        ) : null}
+        {buttons || act || auto ? (
+          <div className="iii-cloud-next-actions">
+            {auto}
+            {buttons ??
+              (act?.kind === 'link' ? (
+                <Button variant={variant} asChild>
+                  <a href={act.href} target="_blank" rel="noreferrer">
+                    {act.label}
+                    <NewTabHint />
+                  </a>
+                </Button>
+              ) : act ? (
+                <Button variant={variant} disabled={blocked} onClick={press}>
+                  {act.label}
+                </Button>
+              ) : null)}
+          </div>
+        ) : null}
+      </div>
+      {going ? (
+        <div className="iii-cloud-next-bar">
+          <StageBar parts={parts} scaleMs={bars.scaleMs} size="card" label={`Stages of deployment #${going.number}`} />
+          <span className="iii-cloud-mono iii-cloud-next-so">
+            {took(bars.now - Date.parse(going.created_at))} so far
+          </span>
+          <span className="iii-cloud-desc">
+            {stage
+              ? `${DOING[stage.name] ?? cloudStageLabel(stage.name)}${stage.detail ? `, ${stage.detail.replace(/ ready$/, ' up')}` : ''}`
+              : ''}
+          </span>
+          <span className="iii-cloud-desc iii-cloud-next-left">
+            {left > 0 && parts.some((p) => p.state !== 'done')
+              ? `about ${took(Math.max(10_000, Math.round(left / 10_000) * 10_000))} left`
+              : ''}
+          </span>
+        </div>
+      ) : null}
+      {children ? <div className="iii-cloud-next-more">{children}</div> : null}
+    </section>
+  )
+}
+
+// ---- Live now ----
+
+/** What serves the environment: iii cloud's current deployment, else the worker's newest ready one. */
+export function servingOf(s: Status, envId: string, cloud: CloudDeployment[] | null | undefined) {
+  const c = cloud?.find((d) => d.current)
+  if (c)
+    return {
+      id: c.id,
+      number: c.number,
+      sha: c.commit.sha,
+      message: c.commit.message ?? null,
+      since: c.finished_at ?? c.created_at,
+      rollbackOf: c.type === 'rollback' ? (c.rollback_of ?? null) : null,
+    }
+  const l = servingDeploy(s, envId)
+  return l
+    ? {
+        id: l.id,
+        number: l.number,
+        sha: l.commit.sha,
+        message: l.commit.message,
+        since: l.finished_at ?? l.created_at,
+        rollbackOf: null as string | null,
+      }
+    : null
+}
+
+/** "deployment #6, since 14:34", and for a rollback "#7, your rollback to #5, since 14:41". */
+export function servingLine(
+  s: Status,
+  serving: NonNullable<ReturnType<typeof servingOf>>,
+  feed: DeploymentList | null,
+  members: Members | null,
+): string {
+  const since = `since ${when(serving.since)}`
+  if (!serving.rollbackOf) return `deployment #${serving.number}, ${since}`
+  const back =
+    s.deploys.find((d) => d.id === serving.rollbackOf)?.number ??
+    feed?.deployments.find((d) => d.id === serving.rollbackOf)?.number
+  const by = deployOrigin(
+    s,
+    { id: serving.id, type: 'rollback' },
+    feed?.deployments.find((d) => d.id === serving.id),
+    members,
+  ).by
+  const whose = by === 'you' ? 'your' : by ? `${by}'s` : 'a'
+  return `#${serving.number}, ${whose} rollback${back ? ` to #${back}` : ''}, ${since}`
+}
+
+/** The environment's reads that the strip and the side share, made once: health, machines, the logs' histogram. */
+export function useEnvReads(host: Host, status: Status, envId: string, serving: boolean, logs = serving) {
+  const health = useCloud<Health>(host, status, envId, serving ? '/health' : null)
+  const machines = useCloud<Machines>(host, status, envId, serving ? '/machines' : null)
+  const histogram = useCloud<LogHistogram>(host, status, envId, logs ? '/logs/histogram' : null)
+  return { health, machines: machines.data, histogram: histogram.data }
+}
+export type EnvReads = ReturnType<typeof useEnvReads>
+
+// ---- the watch: the first 10 minutes of what went live ----
+
+type Serving = NonNullable<ReturnType<typeof servingOf>>
+
+/**
+ * What iii cloud says about the serving deployment's workers for `WATCH_MS` after it went live. The machines come by
+ * iii cloud's machines stream, pushed by the worker (a snapshot on every change); the health (restarts, crash loop)
+ * is read once and again each time a snapshot arrives, and not at all after the window. The window's end is the one
+ * clock here: it only decides what is shown, it reads nothing.
+ */
+export function useWatch(host: Host, status: Status, envId: string, serving: Serving | null) {
+  const now = useNow(5000)
+  const until = serving ? Date.parse(serving.since) + WATCH_MS : 0
+  const open = !!serving && now < until
+  const health = useCloud<Health>(host, status, envId, open ? '/health' : null)
+  const read = useCloud<Machines>(host, status, envId, open ? '/machines' : null)
+  const live = useMachinesStream(host, envId, open)
+  const { refetch: readHealth } = health
+  useEffect(() => {
+    if (!live.snapshots) return
+    const t = setTimeout(readHealth, 300)
+    return () => clearTimeout(t)
+  }, [live.snapshots, readHealth])
+  const seen = serving ? watchOf(health.data, serving.since) : null
+  // `healthError` and `readHealth`: Manage says a health read that failed, not "no workers".
+  return {
+    open,
+    now,
+    until,
+    serving,
+    health: health.data,
+    healthError: health.error,
+    readHealth,
+    machines: live.machines ?? read.data,
+    seen,
+  }
+}
+export type Watch = ReturnType<typeof useWatch>
+
+/**
+ * A worker that keeps restarting outside the watch window: only iii cloud's own word for it (a crash loop in its
+ * health) counts, as the 10-minute window's "twice since it went live" does not apply any more.
+ */
+export function crashLoopOf(health: Health | null | undefined, since: string): Watch['seen'] {
+  if (!health) return null
+  const seen = watchOf(health, since)
+  const looping = (health.workers ?? []).filter((w) => w.crashloop).map((w) => w.worker)
+  return { ...seen, names: seen.names.filter((n) => looping.includes(n)) }
+}
+
+const listOf = (names: string[]) => (names.length > 2 ? `${names.length} workers` : names.join(' and '))
+
+/** The card at the top while a worker keeps restarting: what it is, and the two ways out. */
+export function WatchWarn({
+  host,
+  status,
+  envId,
+  watch,
+  target,
+  onRollback,
+  go,
+}: {
+  host: Host
+  status: Status
+  envId: string
+  watch: Watch
+  target: CloudDeployment | null
+  onRollback: (to: CloudDeployment) => void
+  go: (r: Route) => void
+}) {
+  const locked = useLocked(host, status)
+  const { seen, serving, health } = watch
+  if (!seen || !serving || !seen.names.length) return null
+  const names = seen.names
+  const one = names.length === 1
+  const others = (health?.workers ?? []).filter((w) => !names.includes(w.worker) && w.ready).length
+  const first = names[0]
+  const why = seen.why(first) ?? `${plural(seen.count(first), 'restart')} since #${serving.number} went live.`
+  const title = `${listOf(names)} ${one ? 'keeps' : 'keep'} restarting since #${serving.number} went live`
+  const detail = `${why} Calls to ${listOf(names)} fail while ${one ? 'it restarts' : 'they restart'}${others ? `; the other ${plural(others, 'worker')} ${others === 1 ? 'is' : 'are'} fine` : ''}.`
+  const sentence = `${title} on ${status.project?.environments.find((e) => e.id === envId)?.name ?? 'the environment'}. ${why} Find the cause and fix it.`
+  return (
+    <section className="iii-cloud-warncard" aria-label="Next">
+      <span className="iii-cloud-warncard-icon" aria-hidden>
+        <TriangleAlert size={18} />
+      </span>
+      <div className="iii-cloud-next-text">
+        <h3 className="iii-cloud-warncard-title">{title}</h3>
+        <p className="iii-cloud-desc iii-cloud-warncard-detail">{detail}</p>
+      </div>
+      <FixButton
+        host={host}
+        status={status}
+        deploy={servingDeploy(status, envId) ?? undefined}
+        text={sentence}
+        variant="secondary"
+        disabled={locked}
+        to={{ at: 'deploy', env: envId }}
+        go={go}
+        note={false}
+      />
+      {locked ? (
+        <p className="iii-cloud-desc iii-cloud-warncard-detail" role="status">
+          {LOCKED_WHY}
+        </p>
+      ) : null}
+      {target ? (
+        <Button variant="primary" disabled={locked} onClick={() => onRollback(target)}>
+          <RotateCcw size={16} aria-hidden />
+          {`Roll back to #${target.number}`}
+        </Button>
+      ) : null}
+    </section>
+  )
+}
+
+/**
+ * "Watching #6 for its first 10 minutes" as one strip in the deployment card: the window as a thin bar with a mark at
+ * each restart, and only the workers that restarted (the Workers panel lists the rest).
+ */
+export function WatchStrip({ watch }: { watch: Watch }) {
+  const { serving, seen, now, until } = watch
+  if (!serving || !seen) return null
+  const since = Date.parse(serving.since)
+  const at = (t: number) => `${Math.max(0, Math.min(100, ((t - since) / WATCH_MS) * 100)).toFixed(1)}%`
+  const title = `Watching #${serving.number} for its first 10 minutes`
+  const left = Math.max(1, Math.ceil((until - now) / 60_000))
+  // Quiet, in the deployment's tile: a hairline bar with a mark at each restart, one faint line, who restarted.
+  return (
+    <section className="iii-cloud-watch" aria-label={title}>
+      <span
+        className="iii-cloud-watch-bar"
+        title={`${clock(serving.since)} live, ${clock(new Date(until).toISOString())} the end`}
+      >
+        <span className="iii-cloud-watch-done" style={{ width: at(now) }} />
+        {seen.marks.map((m) => (
+          <span
+            key={m.at}
+            className="iii-cloud-watch-mark"
+            style={{ left: at(Date.parse(m.at)) }}
+            title={`${m.worker} restarted at ${clock(m.at)}`}
+          />
+        ))}
+      </span>
+      <span className="iii-cloud-desc">
+        {`Watching its first 10 minutes · ${seen.marks.length ? plural(seen.marks.length, 'restart') : 'no restarts'} · ${left} min left`}
+      </span>
+      {seen.names.length ? (
+        <ul className="iii-cloud-wchips">
+          {seen.names.map((n) => (
+            <li key={n} className="iii-cloud-wchip">
+              <Dot tone="warn" />
+              {`${n} · ${plural(seen.count(n), 'restart')}`}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  )
+}

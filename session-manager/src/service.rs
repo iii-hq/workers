@@ -48,9 +48,12 @@ use crate::functions::messages_range::{MessagesRangeRequest, MessagesRangeRespon
 use crate::functions::messages_tail::{MessagesTailRequest, MessagesTailResponse, TailItem};
 use crate::functions::patch_meta::{PatchMetaRequest, PatchMetaResponse};
 use crate::functions::put_attachment::{PutAttachmentRequest, PutAttachmentResponse};
-use crate::functions::search::{MatchedIn, SearchHit, SearchRequest, SearchResponse};
+use crate::functions::search::{
+    self as search_fn, MatchedIn, SearchHit, SearchRequest, SearchResponse,
+};
 use crate::functions::set_active_leaf::{SetActiveLeafRequest, SetActiveLeafResponse};
 use crate::functions::set_draft::{SetDraftRequest, SetDraftResponse};
+use crate::functions::set_harness::{SetHarnessRequest, SetHarnessResponse};
 use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
@@ -59,7 +62,7 @@ use crate::search::{self as text_search, SearchDoc, Tier};
 use crate::store::SessionStore;
 use crate::types::{
     AgentMessage, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry, SessionKind,
-    SessionMeta, SessionStatus, metadata_matches,
+    SessionMeta, SessionStatus, metadata_matches, validate_harness_id,
 };
 
 /// Id generation, injected for deterministic tests.
@@ -233,6 +236,7 @@ impl SessionService {
     // -----------------------------------------------------------------
 
     pub async fn create(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
+        let harness = checked_harness(req.harness)?;
         let now = self.clock.now_ms();
         let meta = SessionMeta {
             session_id: self.ids.session_id(),
@@ -241,6 +245,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: req.kind.unwrap_or_default(),
+            harness,
             metadata: req.metadata,
             forked_from: None,
             draft: None,
@@ -266,6 +271,9 @@ impl SessionService {
                 "session_id must not be empty".into(),
             ));
         }
+        // Checked before the lookup, so a malformed id fails the same way
+        // whether or not the session exists.
+        let harness = checked_harness(req.harness)?;
         let _guard = self.lock_session(&req.session_id).await;
 
         if let Some(meta) = self.store.get_meta(&req.session_id).await? {
@@ -287,6 +295,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: req.kind.unwrap_or_default(),
+            harness,
             metadata: req.metadata,
             forked_from: None,
             draft: None,
@@ -343,6 +352,7 @@ impl SessionService {
             .clamp(1, crate::functions::search::MAX_LIMIT);
         let kinds = req.kinds.unwrap_or_else(|| vec![SessionKind::User]);
         let roots = req.roots == Some(true);
+        let origin = req.origin.filter(|want| !want.is_empty());
 
         let all = self.store.list_metas().await?;
         let all_ids: HashSet<&str> = all.iter().map(|m| m.session_id.as_str()).collect();
@@ -355,10 +365,16 @@ impl SessionService {
             });
         }
 
+        let by_id: HashMap<&str, &SessionMeta> =
+            all.iter().map(|m| (m.session_id.as_str(), m)).collect();
         let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
         for meta in metas {
             let doc = self.search_doc(meta).await?;
-            let Some(found) = text_search::match_doc(&query, &meta.title, &doc) else {
+            let found = match &origin {
+                Some(want) => text_search::match_scoped(&query, &doc, want),
+                None => text_search::match_doc(&query, &meta.title, &doc),
+            };
+            let Some(found) = found else {
                 continue;
             };
             let matched_in = if found.snippet.is_some() {
@@ -366,6 +382,9 @@ impl SessionService {
             } else {
                 MatchedIn::Title
             };
+            let (parent, relation) = search_fn::parent_of(meta);
+            let parent_session_id = parent.map(str::to_string);
+            let root_session_id = search_fn::root_of(meta, |id| by_id.get(id).copied());
             hits.push((
                 found.tier,
                 SearchHit {
@@ -377,6 +396,10 @@ impl SessionService {
                     matched_in,
                     title_ranges: found.title_ranges,
                     snippet: found.snippet,
+                    parent_session_id,
+                    root_session_id,
+                    relation,
+                    match_count: found.match_count,
                 },
             ));
         }
@@ -452,6 +475,9 @@ impl SessionService {
         }
         if let Some(kinds) = &req.kinds {
             metas.retain(|m| kinds.contains(&m.kind));
+        }
+        if let Some(harnesses) = &req.harnesses {
+            metas.retain(|m| harnesses.iter().any(|h| h == m.harness_id()));
         }
         if req.roots == Some(true) {
             metas.retain(|m| {
@@ -537,6 +563,7 @@ impl SessionService {
                 title: meta.title.clone(),
                 description: meta.description.clone(),
                 metadata: meta.metadata.clone(),
+                harness: meta.harness.clone(),
                 timestamp: now,
             }),
             session_metadata: meta.metadata.clone(),
@@ -597,11 +624,58 @@ impl SessionService {
                 title: meta.title.clone(),
                 description: meta.description.clone(),
                 metadata: meta.metadata.clone(),
+                harness: meta.harness.clone(),
                 timestamp: now,
             }),
             session_metadata: meta.metadata.clone(),
         };
         Ok((PatchMetaResponse { meta }, vec![event]))
+    }
+
+    /// Store a new harness and remove the `unset` metadata keys in one write
+    /// under the session's write lock. One `session::on-meta-updated`
+    /// carrying the new harness; nothing is written (and nothing emitted)
+    /// when the call changes nothing.
+    pub async fn set_harness(&self, req: SetHarnessRequest) -> ServiceResult<SetHarnessResponse> {
+        // Before the lock, as `ensure` does: a malformed id fails the same
+        // way whether or not the session exists.
+        validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
+        let unset = req.unset.unwrap_or_default();
+        let _guard = self.lock_session(&req.session_id).await;
+        let mut meta = self.meta_or_not_found(&req.session_id).await?;
+
+        let mut next = meta.clone();
+        next.harness = Some(req.harness);
+        if !unset.is_empty() {
+            let mut metadata = next.metadata.take().unwrap_or_default();
+            for key in &unset {
+                metadata.remove(key);
+            }
+            next.metadata = Some(metadata);
+        }
+        let unchanged = next.harness == meta.harness
+            && next.metadata.clone().unwrap_or_default()
+                == meta.metadata.clone().unwrap_or_default();
+        if unchanged {
+            return Ok((SetHarnessResponse { meta }, vec![]));
+        }
+        meta = next;
+        let now = self.clock.now_ms();
+        meta.updated_at = now;
+        self.store.put_meta(&meta).await?;
+
+        let event = EmittableEvent {
+            event: SessionEvent::MetaUpdated(MetaUpdatedEvent {
+                session_id: meta.session_id.clone(),
+                title: meta.title.clone(),
+                description: meta.description.clone(),
+                metadata: meta.metadata.clone(),
+                harness: meta.harness.clone(),
+                timestamp: now,
+            }),
+            session_metadata: meta.metadata.clone(),
+        };
+        Ok((SetHarnessResponse { meta }, vec![event]))
     }
 
     pub async fn set_draft(&self, req: SetDraftRequest) -> ServiceResult<SetDraftResponse> {
@@ -1012,11 +1086,39 @@ impl SessionService {
         }
 
         message.set_content(req.content);
+        if let Some(new_timestamp) = req.timestamp {
+            message.set_timestamp(new_timestamp);
+        }
         if let Some(new_usage) = req.usage
             && !message.set_usage(new_usage)
         {
             return Err(SessionError::InvalidEntryKind(format!(
                 "entry {} has role {:?}; `usage` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
+        if req.streaming && !message.mark_streaming() {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `streaming` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
+        if let Some(reason) = req.stop_reason
+            && !message.set_stop_reason(reason)
+        {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `stop_reason` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
+        if (req.provider.is_some() || req.model.is_some())
+            && !message.set_served_by(req.provider, req.model)
+        {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `provider` and `model` apply only to assistant messages",
                 req.entry_id,
                 message.role()
             )));
@@ -1733,6 +1835,8 @@ impl SessionService {
             status_reason: None,
             // A fork of an automation/e2e run is still that kind of run.
             kind: source.kind,
+            // A fork continues the same transcript, so the same harness runs it.
+            harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner.
             metadata: source.metadata.clone(),
             forked_from: Some(req.session_id.clone()),
@@ -1921,6 +2025,18 @@ fn referenced_attachment_ids(path: &[&SessionEntry]) -> Vec<String> {
     ids
 }
 
+/// A `harness` given to create or ensure, checked: `None` stays unrecorded
+/// (read as `metadata.agent`, then `iii`; see [`SessionMeta::harness_id`]).
+fn checked_harness(harness: Option<String>) -> Result<Option<String>, SessionError> {
+    match harness {
+        None => Ok(None),
+        Some(id) => match validate_harness_id(&id) {
+            Ok(()) => Ok(Some(id)),
+            Err(message) => Err(SessionError::InvalidRequest(message)),
+        },
+    }
+}
+
 /// The `session::on-created` event for a session's metadata. Shared with the
 /// post-reload [`resync`](crate::resync) replay so a swap re-announces sessions
 /// through the exact event shape a real create fires.
@@ -1932,6 +2048,7 @@ pub(crate) fn created_event(meta: &SessionMeta) -> EmittableEvent {
             description: meta.description.clone(),
             status: meta.status,
             forked_from: meta.forked_from.clone(),
+            harness: meta.harness.clone(),
             created_at: meta.created_at,
         }),
         session_metadata: meta.metadata.clone(),
@@ -2001,6 +2118,7 @@ fn cmp_in_order<A: AsRef<str>, B: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::JsonMap;
 
     #[test]
     fn cursor_roundtrip() {
@@ -2051,6 +2169,7 @@ mod tests {
                 limit: None,
                 kinds: None,
                 roots: None,
+                origin: None,
             })
             .await
             .expect("search")
@@ -2078,6 +2197,7 @@ mod tests {
                 title: Some("notes".into()),
                 description: None,
                 kind: None,
+                harness: None,
                 metadata: None,
             })
             .await
@@ -2112,6 +2232,11 @@ mod tests {
                     }],
                     details: None,
                     usage: None,
+                    stop_reason: None,
+                    streaming: false,
+                    timestamp: None,
+                    provider: None,
+                    model: None,
                     expected_revision: None,
                     origin: None,
                 },
@@ -2121,6 +2246,205 @@ mod tests {
             .expect("update");
         assert_eq!(search_ids(&service, "narwhal").await, [id]);
         assert!(search_ids(&service, "walrus").await.is_empty());
+    }
+
+    /// The final write records the real stop reason and ends the stream,
+    /// in the store and on the event; `streaming: true` reopens it; both
+    /// fields refuse a non-assistant entry.
+    #[tokio::test]
+    async fn update_message_ends_and_reopens_a_stream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: None,
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        let assistant: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant", "content": [], "stop_reason": "end",
+            "streaming": true, "model": "m", "provider": "p", "timestamp": 1
+        }))
+        .unwrap();
+        let mut entry_ids = vec![];
+        for message in [assistant, user_text("hi")] {
+            let (appended, _) = service
+                .append(
+                    AppendRequest {
+                        session_id: id.clone(),
+                        message: Some(message),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+            entry_ids.push(appended.entry_id);
+        }
+        let update = |entry_id: &str, stop_reason, streaming| UpdateMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_id.into(),
+            content: vec![],
+            details: None,
+            usage: None,
+            stop_reason,
+            streaming,
+            timestamp: None,
+            provider: None,
+            model: None,
+            expected_revision: None,
+            origin: None,
+        };
+        let stored = |entry: SessionEntry| match entry {
+            SessionEntry::Message { message, .. } => serde_json::to_value(*message).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let get = || GetMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_ids[0].clone(),
+            include_image_data: None,
+        };
+
+        let (_, events) = service
+            .update_message(
+                update(&entry_ids[0], Some(crate::types::StopReason::Length), false),
+                true,
+            )
+            .await
+            .expect("final write");
+        let SessionEvent::MessageUpdated(event) = &events[0].event else {
+            panic!("{:?}", events[0].event);
+        };
+        let on_event = serde_json::to_value(&event.message).unwrap();
+        assert_eq!(on_event["stop_reason"], "length");
+        assert!(on_event.get("streaming").is_none());
+        let message = stored(service.get_message(get()).await.unwrap().unwrap().entry);
+        assert_eq!(message["stop_reason"], "length");
+        assert!(message.get("streaming").is_none());
+
+        service
+            .update_message(update(&entry_ids[0], None, true), false)
+            .await
+            .expect("reopen");
+        let message = stored(service.get_message(get()).await.unwrap().unwrap().entry);
+        assert_eq!(message["streaming"], true);
+
+        for (stop_reason, streaming) in [(Some(crate::types::StopReason::End), false), (None, true)]
+        {
+            let err = service
+                .update_message(update(&entry_ids[1], stop_reason, streaming), false)
+                .await
+                .expect_err("a user entry has no stream");
+            assert!(matches!(err, SessionError::InvalidEntryKind(_)), "{err}");
+        }
+    }
+
+    /// A reply appended before the router resolved its provider gets the
+    /// served provider and model on the final write; an empty value keeps
+    /// the stored one; a user entry refuses both.
+    #[tokio::test]
+    async fn update_message_records_who_served_the_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: None,
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        let placeholder: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant", "content": [], "stop_reason": "end",
+            "streaming": true, "model": "claude-code/claude-opus", "provider": "",
+            "timestamp": 1
+        }))
+        .unwrap();
+        let mut entry_ids = vec![];
+        for message in [placeholder, user_text("hi")] {
+            let (appended, _) = service
+                .append(
+                    AppendRequest {
+                        session_id: id.clone(),
+                        message: Some(message),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+            entry_ids.push(appended.entry_id);
+        }
+        let update = |entry_id: &str, provider: &str, model: &str| UpdateMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_id.into(),
+            content: vec![],
+            details: None,
+            usage: None,
+            stop_reason: Some(crate::types::StopReason::End),
+            streaming: false,
+            timestamp: None,
+            provider: Some(provider.into()),
+            model: Some(model.into()),
+            expected_revision: None,
+            origin: None,
+        };
+        let service = &service;
+        let stored = || {
+            let get = GetMessageRequest {
+                session_id: id.clone(),
+                entry_id: entry_ids[0].clone(),
+                include_image_data: None,
+            };
+            async move {
+                match service.get_message(get).await.unwrap().unwrap().entry {
+                    SessionEntry::Message { message, .. } => {
+                        serde_json::to_value(*message).unwrap()
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+
+        service
+            .update_message(update(&entry_ids[0], "claude-code", "claude-opus"), false)
+            .await
+            .expect("final write");
+        let message = stored().await;
+        assert_eq!(message["provider"], "claude-code");
+        assert_eq!(message["model"], "claude-opus");
+
+        service
+            .update_message(update(&entry_ids[0], "", ""), false)
+            .await
+            .expect("empty keeps");
+        let message = stored().await;
+        assert_eq!(message["provider"], "claude-code");
+        assert_eq!(message["model"], "claude-opus");
+
+        let mut on_user = update(&entry_ids[1], "claude-code", "m");
+        on_user.stop_reason = None;
+        let err = service
+            .update_message(on_user, false)
+            .await
+            .expect_err("a user entry has no provider");
+        assert!(matches!(err, SessionError::InvalidEntryKind(_)), "{err}");
     }
 
     #[tokio::test]
@@ -2134,10 +2458,545 @@ mod tests {
                 limit: None,
                 kinds: None,
                 roots: None,
+                origin: None,
             })
             .await
             .expect_err("17+ words are refused");
         assert!(matches!(err, SessionError::InvalidRequest(_)), "{err}");
+    }
+
+    /// A clock one millisecond further on every read, so later sessions are
+    /// newer.
+    struct TickClock(std::sync::atomic::AtomicI64);
+    impl Clock for TickClock {
+        fn now_ms(&self) -> i64 {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn ticking_service(dir: &tempfile::TempDir) -> SessionService {
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        SessionService::with_parts(
+            store,
+            Arc::new(UuidIds),
+            Arc::new(TickClock(std::sync::atomic::AtomicI64::new(1_000))),
+            &WorkerConfig::default(),
+        )
+    }
+
+    fn bank(name: &str) -> JsonMap {
+        serde_json::json!({ "memory_bank": name })
+            .as_object()
+            .expect("object")
+            .clone()
+    }
+
+    /// A session titled `title` holding one `(person, answer, bank)`
+    /// exchange per row, each answer stamped `{memory_bank, turn_id}`.
+    async fn stamped_session(
+        service: &SessionService,
+        title: &str,
+        exchanges: &[(&str, &str, &str)],
+    ) -> String {
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some(title.into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        for (turn, &(person, answer, name)) in exchanges.iter().enumerate() {
+            let mut origin = bank(name);
+            origin.insert("turn_id".into(), format!("t{turn}").into());
+            let answer = AgentMessage::Assistant {
+                content: vec![ContentBlock::Text {
+                    text: answer.into(),
+                }],
+                stop_reason: crate::types::StopReason::End,
+                native_stop_reason: None,
+                error_message: None,
+                error_kind: None,
+                warnings: None,
+                usage: None,
+                agent: None,
+                model: "m".into(),
+                provider: "p".into(),
+                timestamp: 1_000,
+                streaming: false,
+            };
+            for (message, origin) in [(user_text(person), None), (answer, Some(origin))] {
+                service
+                    .append(
+                        AppendRequest {
+                            session_id: id.clone(),
+                            message: Some(message),
+                            custom: None,
+                            parent_id: None,
+                            entry_id: None,
+                            origin,
+                        },
+                        false,
+                    )
+                    .await
+                    .expect("append");
+            }
+        }
+        id
+    }
+
+    async fn search_in(
+        service: &SessionService,
+        query: &str,
+        limit: Option<usize>,
+        origin: Option<JsonMap>,
+    ) -> Vec<SearchHit> {
+        service
+            .search(SearchRequest {
+                query: query.into(),
+                limit,
+                kinds: None,
+                roots: None,
+                origin,
+            })
+            .await
+            .expect("search")
+            .results
+    }
+
+    #[tokio::test]
+    async fn an_origin_filter_returns_only_its_messages_with_proof() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let mixed = stamped_session(
+            &service,
+            "notes",
+            &[
+                ("the walrus plan", "noted", "a"),
+                ("the walrus budget", "noted", "b"),
+            ],
+        )
+        .await;
+        stamped_session(&service, "other", &[("a walrus elsewhere", "ok", "c")]).await;
+
+        let hits = search_in(&service, "walrus", None, Some(bank("b"))).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, mixed);
+        assert_eq!(hits[0].matched_in, MatchedIn::Content);
+        let snippet = hits[0].snippet.as_ref().expect("snippet");
+        assert_eq!(snippet.text, "the walrus budget");
+        assert_eq!(snippet.origin, Some(bank("b")), "only the filter's keys");
+
+        assert!(
+            search_in(&service, "walrus", None, Some(bank("z")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_title_only_match_is_excluded_under_a_filter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        stamped_session(&service, "walrus", &[("hello", "hi", "a")]).await;
+        assert_eq!(search_in(&service, "walrus", None, None).await.len(), 1);
+        assert!(
+            search_in(&service, "walrus", None, Some(bank("a")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_filter_applies_before_the_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let old = stamped_session(&service, "s", &[("the walrus plan", "ok", "a")]).await;
+        for _ in 0..3 {
+            stamped_session(&service, "s", &[("the walrus plan", "ok", "b")]).await;
+        }
+        let hits = search_in(&service, "walrus", Some(1), Some(bank("a"))).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, old);
+    }
+
+    #[tokio::test]
+    async fn an_empty_or_absent_filter_is_no_filter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        stamped_session(&service, "walrus", &[("hello", "hi", "a")]).await;
+        stamped_session(&service, "notes", &[("the walrus plan", "ok", "b")]).await;
+        let json = |hits: Vec<SearchHit>| serde_json::to_value(hits).expect("serialize");
+        let none = json(search_in(&service, "walrus", None, None).await);
+        let empty = json(search_in(&service, "walrus", None, Some(JsonMap::new())).await);
+        assert_eq!(none, empty);
+        assert_eq!(none.as_array().map(Vec::len), Some(2));
+        assert!(!none.to_string().contains("\"origin\""), "{none}");
+    }
+
+    /// A session titled `title` with `metadata`, holding one message per
+    /// text (a person's); returns its id.
+    async fn session_with(
+        service: &SessionService,
+        title: &str,
+        metadata: serde_json::Value,
+        texts: &[&str],
+    ) -> String {
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some(title.into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: metadata.as_object().cloned(),
+            })
+            .await
+            .expect("create");
+        for text in texts {
+            service
+                .append(
+                    AppendRequest {
+                        session_id: created.session_id.clone(),
+                        message: Some(user_text(text)),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+        }
+        created.session_id
+    }
+
+    fn hit<'a>(hits: &'a [SearchHit], id: &str) -> &'a SearchHit {
+        hits.iter()
+            .find(|hit| hit.session_id == id)
+            .unwrap_or_else(|| panic!("no hit for {id}"))
+    }
+
+    #[tokio::test]
+    async fn hit_of_subagent_has_parent_root_relation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let root = session_with(
+            &service,
+            "Lint, TODOs and Node LTS",
+            serde_json::json!({}),
+            &["check the tsconfig target"],
+        )
+        .await;
+        let child = session_with(
+            &service,
+            "Node 26 EOL",
+            serde_json::json!({"parent_session_id": root, "spawned_by": "agent", "depth": 1}),
+            &["Node 26 EOL: your TSCONFIG targets ES2022"],
+        )
+        .await;
+        let grandchild = session_with(
+            &service,
+            "Read the tsconfig",
+            serde_json::json!({"parent_session_id": child, "spawned_by": "agent", "depth": 2}),
+            &["the tsconfig extends a base"],
+        )
+        .await;
+        let hits = search_in(&service, "tsconfig", None, None).await;
+        assert_eq!(hits.len(), 3);
+        let child_hit = hit(&hits, &child);
+        assert_eq!(child_hit.parent_session_id.as_deref(), Some(root.as_str()));
+        assert_eq!(child_hit.root_session_id, root);
+        assert_eq!(child_hit.relation, Some(search_fn::Relation::Subagent));
+        let grandchild_hit = hit(&hits, &grandchild);
+        assert_eq!(
+            grandchild_hit.parent_session_id.as_deref(),
+            Some(child.as_str())
+        );
+        assert_eq!(grandchild_hit.root_session_id, root);
+        let wire = serde_json::to_value(child_hit).expect("serialize");
+        assert_eq!(wire["relation"], "subagent");
+
+        // A parent without `spawned_by` or `side_chat_of`: no relation, the
+        // parent still named; `roots: true` keeps it, as before.
+        let linked = session_with(
+            &service,
+            "Linked notes",
+            serde_json::json!({"parent_session_id": root}),
+            &["the linked tsconfig notes"],
+        )
+        .await;
+        let hits = search_in(&service, "linked tsconfig", None, None).await;
+        let linked_hit = hit(&hits, &linked);
+        assert_eq!(linked_hit.parent_session_id.as_deref(), Some(root.as_str()));
+        assert_eq!(linked_hit.root_session_id, root);
+        assert_eq!(linked_hit.relation, None);
+        let wire = serde_json::to_value(linked_hit).expect("serialize");
+        assert!(wire.get("relation").is_none(), "{wire}");
+
+        // `roots: true` still leaves the subagents out.
+        let roots = service
+            .search(SearchRequest {
+                query: "tsconfig".into(),
+                limit: None,
+                kinds: None,
+                roots: Some(true),
+                origin: None,
+            })
+            .await
+            .expect("search")
+            .results;
+        let ids: Vec<&str> = roots.iter().map(|hit| hit.session_id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&root.as_str()) && ids.contains(&linked.as_str()));
+    }
+
+    /// A ← B ← C with B deleted: C's walk stops at its unknown parent, so C
+    /// is its own root (A is out of reach) and still names B as its parent.
+    #[tokio::test]
+    async fn middle_ancestor_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let a = session_with(&service, "A", serde_json::json!({}), &["start"]).await;
+        let b = session_with(
+            &service,
+            "B",
+            serde_json::json!({"parent_session_id": a, "spawned_by": "agent"}),
+            &["middle"],
+        )
+        .await;
+        let c = session_with(
+            &service,
+            "C",
+            serde_json::json!({"parent_session_id": b, "spawned_by": "agent"}),
+            &["the walrus at the bottom"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &c).root_session_id, a);
+        service
+            .delete(DeleteRequest {
+                session_id: b.clone(),
+            })
+            .await
+            .expect("delete");
+        let hits = search_in(&service, "walrus", None, None).await;
+        let c_hit = hit(&hits, &c);
+        assert_eq!(c_hit.root_session_id, c);
+        assert_eq!(c_hit.parent_session_id.as_deref(), Some(b.as_str()));
+        assert_eq!(c_hit.relation, Some(search_fn::Relation::Subagent));
+    }
+
+    #[tokio::test]
+    async fn hit_of_side_chat_has_side_chat_relation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let root = session_with(
+            &service,
+            "Retry policy per hook",
+            serde_json::json!({}),
+            &["hello"],
+        )
+        .await;
+        let side = session_with(
+            &service,
+            "In one sentence",
+            serde_json::json!({"side_chat_of": root}),
+            &["why is the walrus retry linear"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        let side_hit = hit(&hits, &side);
+        assert_eq!(side_hit.parent_session_id.as_deref(), Some(root.as_str()));
+        assert_eq!(side_hit.root_session_id, root);
+        assert_eq!(side_hit.relation, Some(search_fn::Relation::SideChat));
+        let wire = serde_json::to_value(side_hit).expect("serialize");
+        assert_eq!(wire["relation"], "side_chat");
+    }
+
+    #[tokio::test]
+    async fn hit_of_root_has_null_parent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let root = session_with(
+            &service,
+            "Webhook retries",
+            serde_json::json!({}),
+            &["the walrus webhook"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        let wire = serde_json::to_value(hit(&hits, &root)).expect("serialize");
+        assert_eq!(wire["parent_session_id"], serde_json::Value::Null);
+        assert_eq!(wire["root_session_id"], root.as_str());
+        assert!(wire.get("relation").is_none(), "{wire}");
+
+        // A subagent whose parent is unknown, or gone, is its own root.
+        let orphan = session_with(
+            &service,
+            "Orphan",
+            serde_json::json!({"spawned_by": "agent"}),
+            &["a walrus alone"],
+        )
+        .await;
+        let gone = session_with(
+            &service,
+            "Gone parent",
+            serde_json::json!({"parent_session_id": "deleted-session", "spawned_by": "agent"}),
+            &["a walrus left behind"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        let orphan_hit = hit(&hits, &orphan);
+        assert_eq!(orphan_hit.parent_session_id, None);
+        assert_eq!(orphan_hit.root_session_id, orphan);
+        assert_eq!(orphan_hit.relation, Some(search_fn::Relation::Subagent));
+        let gone_hit = hit(&hits, &gone);
+        assert_eq!(
+            gone_hit.parent_session_id.as_deref(),
+            Some("deleted-session")
+        );
+        assert_eq!(gone_hit.root_session_id, gone);
+    }
+
+    #[tokio::test]
+    async fn deep_chain_capped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        // s0 <- s1 <- ... <- s10: the walk stops eight levels up, at s2.
+        let mut chain = vec![session_with(&service, "s0", serde_json::json!({}), &["start"]).await];
+        for level in 1..=10 {
+            let parent = chain.last().cloned().expect("a parent");
+            let text = if level == 10 { "the deep walrus" } else { "x" };
+            chain.push(
+                session_with(
+                    &service,
+                    &format!("s{level}"),
+                    serde_json::json!({"parent_session_id": parent, "spawned_by": "agent"}),
+                    &[text],
+                )
+                .await,
+            );
+        }
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &chain[10]).root_session_id, chain[2]);
+
+        // A root_session_id in the metadata wins, on the hit or on the way up.
+        let stamped = session_with(
+            &service,
+            "stamped",
+            serde_json::json!({"parent_session_id": chain[9], "root_session_id": chain[0]}),
+            &["a stamped walrus"],
+        )
+        .await;
+        let below = session_with(
+            &service,
+            "below",
+            serde_json::json!({"parent_session_id": stamped, "spawned_by": "agent"}),
+            &["a walrus below"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &stamped).root_session_id, chain[0]);
+        assert_eq!(hit(&hits, &below).root_session_id, chain[0]);
+
+        // A parent cycle ends the walk instead of spinning.
+        let (a, b) = ("cycle-a", "cycle-b");
+        let meta = |id: &str, parent: &str| -> SessionMeta {
+            serde_json::from_value(serde_json::json!({
+                "session_id": id, "title": id, "description": "", "status": "idle",
+                "metadata": { "parent_session_id": parent },
+                "created_at": 1, "updated_at": 1, "message_count": 0
+            }))
+            .expect("meta")
+        };
+        let (meta_a, meta_b) = (meta(a, b), meta(b, a));
+        let root = search_fn::root_of(&meta_a, |id| match id {
+            "cycle-a" => Some(&meta_a),
+            "cycle-b" => Some(&meta_b),
+            _ => None,
+        });
+        assert_eq!(root, b);
+    }
+
+    #[tokio::test]
+    async fn match_count_counts_messages() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(
+            &service,
+            "notes",
+            serde_json::json!({}),
+            &[
+                "check the tsconfig target",
+                "node is fine",
+                "Node 26: the TSCONFIG target stays",
+                "tsconfig node, once more",
+                "the tsconfg nodes",
+            ],
+        )
+        .await;
+        // Whole words and word starts count ("nodes" for "node"); a typo
+        // ("tsconfg") does not.
+        let hits = search_in(&service, "tsconfig node", None, None).await;
+        assert_eq!(hit(&hits, &id).match_count, Some(2));
+        let hits = search_in(&service, "tsconfig", None, None).await;
+        assert_eq!(hit(&hits, &id).match_count, Some(3));
+        let hits = search_in(&service, "nod", None, None).await;
+        assert_eq!(hit(&hits, &id).match_count, Some(4));
+        // A content hit by typos alone counts none.
+        let typo = session_with(&service, "x", serde_json::json!({}), &["the walrsu plan"]).await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &typo).match_count, Some(0));
+
+        // A title-only hit has none.
+        let titled = session_with(&service, "walrus plans", serde_json::json!({}), &["hi"]).await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        let wire = serde_json::to_value(hit(&hits, &titled)).expect("serialize");
+        assert!(wire.get("match_count").is_none(), "{wire}");
+    }
+
+    #[tokio::test]
+    async fn snippet_has_created_at() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("notes".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let mut stamps = Vec::new();
+        for text in ["hello", "the walrus plan"] {
+            let (appended, _) = service
+                .append(
+                    AppendRequest {
+                        session_id: created.session_id.clone(),
+                        message: Some(user_text(text)),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+            stamps.push(appended);
+        }
+        let hits = search_in(&service, "walrus", None, None).await;
+        let snippet = hits[0].snippet.as_ref().expect("snippet");
+        assert_eq!(snippet.entry_id, stamps[1].entry_id);
+        assert_eq!(snippet.created_at, Some(stamps[1].timestamp));
+        let wire = serde_json::to_value(&hits[0]).expect("serialize");
+        assert_eq!(wire["snippet"]["created_at"], stamps[1].timestamp);
     }
 
     #[test]

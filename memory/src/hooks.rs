@@ -37,6 +37,7 @@ pub const PRE_GENERATE_FN: &str = "memory::hook::pre-generate";
 pub const TURN_COMPLETED_FN: &str = "memory::on-turn-completed";
 pub const EXTRACT_JOB_FN: &str = "memory::extract-job";
 pub const SESSION_DELETED_FN: &str = "memory::on-session-deleted";
+pub const TICKET_CHANGED_FN: &str = "memory::on-ticket-changed";
 
 pub const PRE_GENERATE_DESC: &str = "Internal: target of the harness::hook::on-pre-generate observer — injects the session \
      bank's rules into the system prompt and its pinned and recalled memories as one appended \
@@ -50,6 +51,9 @@ pub const EXTRACT_JOB_DESC: &str = "Internal: target of the queue::on-message ob
      queue is refused, whoever calls it.";
 pub const SESSION_DELETED_DESC: &str = "Internal: target of the session::on-deleted observer — drops the session's extraction \
      cursor and state. A direct call is refused.";
+pub const TICKET_CHANGED_DESC: &str = "Internal: target of the kanban::on-change observer — keeps the board's closed \
+     (done or canceled) ticket keys, whose memory lines turns are no longer given. A direct call \
+     is refused.";
 /// Durable queue (the queue worker, in this worker's namespace) carrying
 /// one extraction job per completed turn: retries + DLQ instead of a lost
 /// pass when this worker restarts mid-extraction.
@@ -422,7 +426,11 @@ pub async fn pre_generate(
 
     // Recall only on the step that opens the turn: the appended message is
     // persisted and replayed on later steps, so re-recalling would stack copies.
-    let query = recall_query(&input);
+    // An automation session's turn recalls nothing (`turn_capture` reads
+    // `recall_in_automation`): the user's work-item memories mislead a machine
+    // run. Its rules and pinned memories still go in.
+    let automation = capture == Capture::Automation;
+    let query = recall_query(&input).filter(|_| !automation);
     let seen = injected_in_window(input.generate.as_ref().map(|g| &g.messages));
     let injected = injection(
         deps,
@@ -463,7 +471,13 @@ pub async fn pre_generate(
     if injected.retrieval == "bm25-entity-semantic" {
         annotations.insert("memory_retrieval".into(), json!(injected.retrieval));
     }
-    let outcome = recall_outcome(cfg.inject_memories, input.step, query.as_deref(), &injected);
+    let outcome = recall_outcome(
+        cfg.inject_memories,
+        input.step,
+        automation,
+        query.as_deref(),
+        &injected,
+    );
     if let Some(body) = injected.message {
         let ids: Vec<&str> = injected
             .memories
@@ -493,10 +507,11 @@ pub async fn pre_generate(
 
 /// The step's recall outcome: `hit` (recalled memories went in, past the
 /// pinned ones), `miss` (recall ran, none did) or `skipped` with why it
-/// never ran.
+/// never ran. `automation`: the session's kind kept recall from running.
 fn recall_outcome(
     inject_memories: bool,
     step: u64,
+    automation: bool,
     query: Option<&str>,
     injected: &Injection,
 ) -> (&'static str, Option<&'static str>) {
@@ -512,6 +527,8 @@ fn recall_outcome(
         "memories_off"
     } else if step != 0 {
         "later_step"
+    } else if automation {
+        "automation"
     } else if query.is_none_or(|q| q.trim().is_empty()) {
         // A notification, an unknown delivery or a context mismatch.
         "no_query"
@@ -727,8 +744,10 @@ pub(crate) async fn injection(
     // would lift a layer's weak match level with the bank's strong hits,
     // in the ranking and against `select`'s relevance cut.
     let mut bm25_max = 0.0_f32;
+    // Untold lines (see `untold`) are told to no one, so they set no scale either.
+    let now = now_ms();
     for (name, b, layered) in &sources {
-        let keep = |m: &Memory| keeps(name, *layered, m);
+        let keep = |m: &Memory| keeps(name, *layered, m) && !untold(deps, m, now);
         bm25_max = bm25_max.max(b.bm25_max(&query, keep).await);
     }
     let (mut hits, mut held) = (Vec::new(), HashMap::new());
@@ -774,11 +793,19 @@ pub(crate) async fn injection(
         }
         ranked.push((m, s));
     }
+    // An untold line (see `untold`) is never told, but ranks like a pinned one:
+    // the older line it supersedes stays hidden, and it takes no slot.
+    let hidden: HashSet<String> = ranked
+        .iter()
+        .filter(|(m, _)| untold(deps, m, now))
+        .map(|(m, _)| m.id.clone())
+        .chain(pinned_ids)
+        .collect();
     let hits = select(
         merge_ranked(ranked, usize::MAX),
         &best_evidence,
         &shown,
-        &pinned_ids,
+        &hidden,
         cfg.recall_limit,
     );
     // What each source holds on a told line's subject; a memory two hold is the earlier's.
@@ -786,14 +813,14 @@ pub(crate) async fn injection(
     let mut tagged = Vec::new();
     for &(name, b, layered) in &sources {
         for m in b.tagged(&linked).await {
-            if keeps(name, layered, &m) {
+            if keeps(name, layered, &m) && !untold(deps, &m, now) {
                 held.entry(m.id.clone()).or_insert(name);
                 tagged.push(m);
             }
         }
     }
     let mut hits = with_updates(hits, &tagged, &query);
-    hits.retain(|(m, _)| !pinned_ids.contains(&m.id));
+    hits.retain(|(m, _)| !hidden.contains(&m.id));
     let scores: HashMap<String, f32> = hits.iter().map(|(m, s)| (m.id.clone(), *s)).collect();
     // After `select`, so a slot this frees stays free.
     let memories = unseen(hits.into_iter().map(|(m, _)| m).collect(), &shown);
@@ -806,6 +833,13 @@ pub(crate) async fn injection(
         .collect();
     tell(&mut out, bank_name, pinned, recalled, cfg, reminder);
     out
+}
+
+/// A line no turn is told: expired ([`Memory::expired`]), or live, unpinned
+/// and naming only tickets the kanban board closed
+/// ([`crate::resolved::ClosedTickets::hides`]). Hidden, not retired.
+fn untold(deps: &Deps, m: &Memory, now: u64) -> bool {
+    m.expired(now) || (m.is_live() && !m.pinned && deps.closed_tickets.hides(&m.text))
 }
 
 /// Fills `out`'s message: the `pinned` lines, the `recalled` ones that fit
@@ -920,7 +954,7 @@ const SEMANTIC_Z: f32 = 2.0;
 // recall_limit admitted hits, and a list question's siblings past them are
 // never told; widen it if the eval shows a newer fact ranked past it
 // (stale_alone > 0) or lists outgrow it.
-const POOL_PER_SLOT: usize = 4;
+pub(crate) const POOL_PER_SLOT: usize = 4;
 
 /// What a memory is about: its entities but `user`, which every user fact
 /// carries and is no subject of its own.
@@ -941,7 +975,7 @@ fn unrelated(a: &Memory, b: &Memory) -> bool {
 
 /// Memories an entity may tag and still link a told line to its update: one
 /// more lines carry (a repo-wide service, a team) is a topic, not a subject.
-const LINK_MAX_TAGGED: usize = 5;
+pub(crate) const LINK_MAX_TAGGED: usize = 5;
 
 /// `told` with, right after each line, every newer statement made later on its
 /// [`subjects`] alone, oldest first: "dana left the company" after "dana is the
@@ -1050,10 +1084,12 @@ fn two_subjects(a: &Memory, b: &Memory) -> bool {
 /// the current statement takes its place, whatever the newer's own rank or
 /// relevance. `seen` holds the memory lines the window shows: a rewording of
 /// one is not sent again. `pinned` holds the ids of the pinned lines the turn
-/// opens with: they rank like any hit, so a line they supersede is still not
-/// told, but take no place in the pool or a slot. Those that stand come last,
-/// so [`with_updates`] still links their newer statements; the caller drops
-/// them, since they are told already.
+/// opens with, and of the expired lines it never tells (unpinned). A pinned
+/// line ranks like any hit but takes no place in the quota or a slot; those
+/// that stand come last, so [`with_updates`] still links their newer
+/// statements, and the caller drops them. An expired line stays out of the
+/// pool and sets no bar or subject: it only hides the older lines it
+/// supersedes, or passes them on to its own newer statement.
 pub fn select(
     hits: Vec<(Memory, f32)>,
     evidence: &HashMap<String, Evidence>,
@@ -1067,38 +1103,49 @@ pub fn select(
     let within = |a: &Evidence, b: &Evidence| a.matched.iter().all(|t| b.matched.contains(t));
     // Evidence: a word of the question, or a meaning above the model's floor.
     // A pinned line takes no place in the quota, so pins never crowd recall out.
+    // An expired line (in `pinned`, not pinned) is never told: it stays out of
+    // `pool`, setting no bar or subject, and only hides the older lines it supersedes.
     let mut room = POOL_PER_SLOT.saturating_mul(limit);
-    let pool: Vec<(Memory, f32)> = hits
+    let (mut pool, mut expired): (Vec<(Memory, f32)>, Vec<Memory>) = (Vec::new(), Vec::new());
+    for (m, s) in hits
         .into_iter()
         .filter(|(m, _)| !ev(m).matched.is_empty() || ev(m).cosine.is_some())
-        .take_while(|(m, _)| {
-            room > 0
-                && (pinned.contains(&m.id) || {
-                    room -= 1;
-                    true
-                })
-        })
-        .collect();
-    // Each stale line's newest superseder in `pool` (reversed: a tie goes to the better-ranked).
-    let newest: Vec<Option<usize>> = pool
-        .iter()
-        .map(|(old, _)| {
-            if old.pinned {
-                return None;
-            }
-            let newer = pool.iter().enumerate().filter(|(_, (new, _))| {
-                new.last_stated() > old.last_stated()
-                    && !unrelated(old, new)
-                    // An older line answering a word the newer lacks stays.
-                    && within(ev(old), ev(new))
-                    && extract::supersedes(&old.text, &new.text)
-            });
-            newer
-                .rev()
-                .max_by_key(|(_, (new, _))| new.last_stated())
-                .map(|(j, _)| j)
-        })
-        .collect();
+    {
+        if room == 0 {
+            break;
+        }
+        if !m.pinned && pinned.contains(&m.id) {
+            expired.push(m);
+            continue;
+        }
+        if !pinned.contains(&m.id) {
+            room -= 1;
+        }
+        pool.push((m, s));
+    }
+    // `pool`, then the expired lines: an index past `pool` is a line told to no one.
+    let lines: Vec<&Memory> = pool.iter().map(|(m, _)| m).chain(&expired).collect();
+    // A stale line's newest superseder in `lines` (reversed: a tie goes to the better-ranked).
+    let superseder = |k: usize| {
+        let old = lines[k];
+        if old.pinned {
+            return None;
+        }
+        let newer = lines.iter().enumerate().filter(|(_, new)| {
+            new.last_stated() > old.last_stated()
+                && !unrelated(old, new)
+                // An older line answering a word the newer lacks stays.
+                && within(ev(old), ev(new))
+                && extract::supersedes(&old.text, &new.text)
+        });
+        newer
+            .rev()
+            .max_by_key(|(_, new)| new.last_stated())
+            .map(|(j, _)| j)
+    };
+    // For the pool only: an expired line's superseder is looked up when a chain
+    // reaches it, so the expired lines are never compared with one another.
+    let newest: Vec<Option<usize>> = (0..pool.len()).map(superseder).collect();
     // Without the stale lines, so a stale best hit never sets the bar. Visible
     // hits count: a strong one already shown still sets it.
     let best = pool
@@ -1179,10 +1226,15 @@ pub fn select(
     let mut order: Vec<usize> = Vec::new();
     for (i, (m, _)) in pool.iter().enumerate() {
         let mut current = i;
-        while let Some(newer) = newest[current] {
+        // Each step is a newer statement, so the chain ends.
+        while let Some(newer) = newest
+            .get(current)
+            .copied()
+            .unwrap_or_else(|| superseder(current))
+        {
             current = newer;
         }
-        if stands(m) && !order.contains(&current) {
+        if current < pool.len() && stands(m) && !order.contains(&current) {
             order.push(current);
         }
     }
@@ -1296,12 +1348,23 @@ struct ToldRules {
 pub(crate) enum Capture {
     /// The user's own session, extraction on: captured after each turn.
     Extracted,
+    /// [`Capture::Extracted`] with `agent_notes_in_captured` set: also told
+    /// to save a verified finding its messages do not state. Behaves like
+    /// Extracted everywhere but the header.
+    Noted,
     /// Working for the user but not extracted (a sub-agent, extraction
     /// off): told to save what a later session needs.
     Save,
-    /// A scripted run (automation, e2e) or an unknown session: nothing is
-    /// captured, and it is not invited to write into the user's memory.
+    /// A scripted run (e2e, any other non-user kind) or an unknown session:
+    /// nothing is captured, and it is not invited to write into the user's
+    /// memory.
     Scripted,
+    /// A session of kind `automation` (a workflow node, a kanban dispatch, a
+    /// sentinel investigation and the like, and their sub-agents): scripted,
+    /// and recalls
+    /// nothing; [`turn_capture`] makes its turn `Scripted` while
+    /// `recall_in_automation` is set.
+    Automation,
 }
 
 /// Each session's [`Capture`] with extraction on ([`session_capture`]):
@@ -1316,8 +1379,10 @@ static SESSION_CAPTURE: LazyLock<Mutex<HashMap<String, Capture>>> =
 /// skips the same two. A fork copies its source's metadata, parent
 /// included, but its turns carry no parent, so turn-end extracts them.
 fn session_capture(meta: &Value) -> Capture {
-    if !extract::extracts(meta.get("kind").and_then(Value::as_str)) {
-        return Capture::Scripted;
+    match meta.get("kind").and_then(Value::as_str) {
+        Some("automation") => return Capture::Automation,
+        kind if !extract::extracts(kind) => return Capture::Scripted,
+        _ => {}
     }
     let top_level = meta["forked_from"].is_string()
         || meta["metadata"]["parent_session_id"]
@@ -1363,7 +1428,10 @@ pub(crate) async fn session_capture_of(deps: &Deps, session_id: &str) -> Result<
 
 /// This turn's [`Capture`]: its session's, with extraction off or a parent
 /// on the turn (`sub_agent`: what turn-end skips) turning the user's own
-/// session into one that saves.
+/// session into one that saves, `agent_notes_in_captured` the user's own
+/// session into one told to note what extraction misses, and
+/// `recall_in_automation` an automation session into a scripted one that
+/// recalls.
 async fn turn_capture(
     deps: &Deps,
     cfg: &WorkerConfig,
@@ -1372,6 +1440,8 @@ async fn turn_capture(
 ) -> Result<Capture, String> {
     Ok(match session_capture_of(deps, session_id).await? {
         Capture::Extracted if !cfg.extraction_enabled || sub_agent => Capture::Save,
+        Capture::Extracted if cfg.agent_notes_in_captured => Capture::Noted,
+        Capture::Automation if cfg.recall_in_automation => Capture::Scripted,
         capture => capture,
     })
 }
@@ -1701,6 +1771,28 @@ pub struct SessionDeletedInput {
     pub session_id: String,
 }
 
+/// What memory reads of a `kanban::on-change` delivery: a ticket event's name,
+/// key, status and time, or `config.updated` (no ticket). The rest of the
+/// event is ignored.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TicketChangedInput {
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub ticket_key: Option<String>,
+    #[serde(default)]
+    pub ticket: Option<TicketState>,
+    #[serde(default)]
+    pub at: Option<String>,
+}
+
+/// The ticket's column, the only field of it memory reads.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TicketState {
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
 /// GC the per-session extraction cursor and state (pending slot, ranges,
 /// history ledger, plans). Memories keep their provenance ids (history), but
 /// the operational state has nothing left to point at.
@@ -1732,32 +1824,57 @@ pub async fn session_deleted(
     Ok(AckResponse { ok: true })
 }
 
+/// Recalled lines are a top-k match, so a model that needs more is pointed at
+/// `memory::recall` instead of assuming the bank holds nothing else.
+const RECALL_HINT: &str = "The recalled memories are only the closest matches to the latest \
+     message, not the whole bank: if the task needs something they miss and `memory::recall` is \
+     available to you, call it with a sharper query.";
+
+/// Extraction reads only user and assistant messages, so a finding seen only
+/// in tool output is lost unless the agent notes it.
+const NOTE_HINT: &str = "One exception: extraction reads your messages, not tool output. If \
+     `memory::save` is available to you and you verified a finding that a later session would \
+     need and that you do not state in your messages (the cause of a failing command, for \
+     example), save it as one self-contained sentence with no secret in it. Most turns need no \
+     note.";
+
 /// The always-present opening of the injected section, true to this turn's
 /// [`Capture`]. Extracted: capture is ambient, so "remember X" gets an
-/// acknowledgment instead of a false "I cannot save to memory". Save:
-/// nothing is captured, so what a later session needs must be saved with
+/// acknowledgment instead of a false "I cannot save to memory". Noted: the
+/// same, plus a note for what extraction cannot see. Save: nothing is
+/// captured, so what a later session needs must be saved with
 /// `memory::save`, which the session's policy may not grant. Scripted:
 /// nothing is captured, and a scripted run is not asked to write into the
-/// user's memory (extraction keeps it out for the same reason).
+/// user's memory (extraction keeps it out for the same reason). Automation:
+/// scripted, and told only pinned memories come, so it recalls on its own.
+/// Every case that gets recalled lines is told they are not the whole bank.
 pub(crate) fn ambient_header(bank_name: &str, capture: Capture) -> String {
-    let body = match capture {
-        Capture::Extracted => {
+    let extracted = || {
+        format!(
             "Memory is automatic here: durable memories and preferences from this conversation \
              are extracted and saved after each turn, and relevant memories are provided to you \
-             when they exist. Later sessions in this bank start with only what is recalled from \
-             it. When the user asks you to remember something, acknowledge it — no save call is \
-             needed."
-        }
-        Capture::Save => {
+             when they exist. {RECALL_HINT} Later sessions in this bank start with only what is \
+             recalled from it. When the user asks you to remember something, acknowledge it — no \
+             save call is needed."
+        )
+    };
+    let body = match capture {
+        Capture::Extracted => extracted(),
+        Capture::Noted => format!("{} {NOTE_HINT}", extracted()),
+        Capture::Save => format!(
             "Relevant memories are provided to you when they exist, but nothing from this \
-             conversation is captured automatically. Later sessions in this bank start with only \
-             what is recalled from it: if `memory::save` is available to you, save what one would \
-             need with it."
-        }
-        Capture::Scripted => {
+             conversation is captured automatically. {RECALL_HINT} Later sessions in this bank \
+             start with only what is recalled from it: if `memory::save` is available to you, \
+             save what one would need with it."
+        ),
+        Capture::Scripted => format!(
             "Relevant memories are provided to you when they exist, but nothing from this \
-             conversation is captured automatically."
-        }
+             conversation is captured automatically. {RECALL_HINT}"
+        ),
+        Capture::Automation => "Only pinned memories are provided to you, nothing is recalled \
+             for this run, and nothing from this conversation is captured automatically: if \
+             `memory::recall` is available to you, call it when the task needs a memory."
+            .to_string(),
     };
     format!("\n\n# Memory — bank: {bank_name}\n{body}\n")
 }
@@ -2387,6 +2504,25 @@ mod tests {
         let scripted = ambient_header("b", Capture::Scripted);
         assert!(scripted.contains(nothing));
         assert!(!scripted.contains("memory::save") && !scripted.contains("no save call"));
+        // An automation run is not told memories come that never will.
+        let automation = ambient_header("b", Capture::Automation);
+        assert!(automation.contains(nothing) && automation.contains("`memory::recall`"));
+        assert!(!automation.contains("Relevant memories are provided"));
+        // Recalled lines are only the top matches; automation recalls none.
+        for header in [&captured, &save, &scripted] {
+            assert!(header.contains("closest matches"), "{header}");
+        }
+        assert!(!automation.contains("closest matches"));
+        assert!(!captured.contains("memory::save"));
+        // Opted in: a captured turn notes what extraction cannot see.
+        let noted = ambient_header("b", Capture::Noted);
+        for promise in [
+            "`memory::save`",
+            "Most turns need no note",
+            "no save call is needed",
+        ] {
+            assert!(noted.contains(promise), "missing: {promise}");
+        }
     }
 
     #[test]
@@ -2412,15 +2548,15 @@ mod tests {
                 json!({ "kind": "user", "metadata": { "parent_session_id": "p" } }),
                 Capture::Save,
             ),
-            (json!({ "kind": "automation" }), Capture::Scripted),
+            (json!({ "kind": "automation" }), Capture::Automation),
             (json!({ "kind": "e2e" }), Capture::Scripted),
             (
                 json!({ "kind": "automation", "forked_from": "a" }),
-                Capture::Scripted,
+                Capture::Automation,
             ),
             (
                 json!({ "kind": "automation", "metadata": { "parent_session_id": "p" } }),
-                Capture::Scripted,
+                Capture::Automation,
             ),
         ] {
             assert_eq!(session_capture(&meta), capture, "{meta}");
@@ -2463,7 +2599,7 @@ mod tests {
             (
                 "hdr-auto",
                 json!({ "kind": "automation" }),
-                Capture::Scripted,
+                Capture::Automation,
             ),
             ("hdr-e2e", json!({ "kind": "e2e" }), Capture::Scripted),
         ] {
@@ -2483,7 +2619,7 @@ mod tests {
             (
                 "hdr-off-auto",
                 json!({ "kind": "automation" }),
-                Capture::Scripted,
+                Capture::Automation,
             ),
         ] {
             let (prompt, bank) = header(off.clone(), session, meta).await;
@@ -2651,6 +2787,29 @@ mod tests {
             turn_capture(&deps, &on, "s-auto", true).await,
             Ok(Capture::Scripted),
             "a scripted run stays scripted"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_notes_reach_only_the_users_own_top_level_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = offline_deps(dir.path(), offline_cfg(3));
+        SESSION_CAPTURE
+            .lock()
+            .unwrap()
+            .insert("n-user".into(), Capture::Extracted);
+        let notes = WorkerConfig {
+            agent_notes_in_captured: true,
+            ..config(true, true, true)
+        };
+        assert_eq!(
+            turn_capture(&deps, &notes, "n-user", false).await,
+            Ok(Capture::Noted)
+        );
+        assert_eq!(
+            turn_capture(&deps, &notes, "n-user", true).await,
+            Ok(Capture::Save),
+            "a sub-agent still saves"
         );
     }
 
@@ -5085,6 +5244,427 @@ Formal."
         assert_eq!(annotations["memory_recall_skip_reason"], "no_query");
     }
 
+    /// The opening step of a turn on `bank` in a session of `kind`, the
+    /// user asking `text`.
+    async fn asked_turn(
+        deps: &Arc<Deps>,
+        session: &str,
+        kind: &str,
+        bank: &str,
+        text: &str,
+    ) -> HookResponse {
+        remember_session(session, &json!({ "kind": kind }));
+        let turn = format!("{session}-t");
+        let input = serde_json::from_value(json!({
+            "session_id": session,
+            "turn_id": turn,
+            "step": 0,
+            "metadata": { "memory_bank": bank },
+            "recall_context": {
+                "version": 1,
+                "session_id": session,
+                "turn_id": turn,
+                "source": { "kind": "direct", "entry_id": "e1" },
+                "query": { "entry_id": "e1", "text": text },
+            },
+        }))
+        .unwrap();
+        pre_generate(deps, input, true).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_expired_transient_memory_is_hidden_from_turns_not_retired() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(offline_deps(dir.path(), offline_cfg(6)));
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        let transient = [crate::types::TRANSIENT_TAG];
+        let stated = |id: &str, subject: &str, tags: &[&str], days_ago: u64| Memory {
+            entities: vec![subject.into()],
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            stated_at: Some(now_ms() - days_ago * 86_400_000),
+            ..memory(
+                id,
+                &format!("The {subject} review round is waiting on Dana."),
+            )
+        };
+        let old = stated("fp-old", "ledger", &transient, 8);
+        for m in [
+            old.clone(),
+            stated("fp-fresh", "billing", &transient, 6),
+            stated("fp-untagged", "search", &[], 30),
+            Memory {
+                text: "The KAN-158 review round is waiting on Dana.".into(),
+                ..stated("fp-named", "kan-158", &[], 8)
+            },
+            Memory {
+                pinned: true,
+                ..stated("fp-pin", "payouts", &transient, 30)
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "which review round is waiting?";
+
+        let out = asked_turn(&deps, "transient-user", "user", "main", question).await;
+        assert!(
+            !memory_block(&out).contains("ledger"),
+            "{}",
+            memory_block(&out)
+        );
+        let ids = out.annotations.unwrap()["memory_ids"].clone();
+        let mut told: Vec<&str> = ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(told[0], "fp-pin", "a pinned transient line never expires");
+        told.sort_unstable();
+        assert_eq!(told, ["fp-fresh", "fp-pin", "fp-untagged"]);
+
+        // Preview runs the hook's code: the same lines, in the same order.
+        let preview = crate::functions::preview::preview(
+            &deps,
+            crate::functions::preview::PreviewRequest {
+                bank: Some("main".into()),
+                query: question.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let previewed: Vec<&str> = preview
+            .memories
+            .iter()
+            .map(|p| p.memory.id.as_str())
+            .collect();
+        assert_eq!(json!(previewed), ids);
+
+        // Hidden, not retired: list and get return it, unchanged.
+        let listed = crate::functions::items::list(
+            &deps,
+            crate::functions::items::ListRequest {
+                bank: Some("main".into()),
+                limit: None,
+                offset: None,
+                include_superseded: None,
+                tag: Some(crate::types::TRANSIENT_TAG.into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(listed.memories.iter().any(|m| m.id == "fp-old"));
+        assert_eq!(bank.get("fp-old").await, Some(old));
+    }
+
+    #[tokio::test]
+    async fn an_expired_newer_statement_keeps_the_older_one_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(offline_deps(dir.path(), offline_cfg(6)));
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        let at = |days: u64| Some(now_ms() - days * 86_400_000);
+        for m in [
+            Memory {
+                entities: vec!["export".into()],
+                stated_at: at(20),
+                ..memory("fp-02", "The nightly export runs at 02:00.")
+            },
+            Memory {
+                entities: vec!["export".into()],
+                tags: vec![crate::types::TRANSIENT_TAG.into()],
+                stated_at: at(8),
+                ..memory("fp-04", "The nightly export now runs at 04:00.")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let out = asked_turn(
+            &deps,
+            "expired-newer",
+            "user",
+            "main",
+            "when does the nightly export run?",
+        )
+        .await;
+        let block = memory_block(&out);
+        assert!(
+            !block.contains("02:00") && !block.contains("04:00"),
+            "{block}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_line_sets_no_lexical_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(offline_deps(dir.path(), offline_cfg(6)));
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            // On both question words, far above the durable line's one.
+            Memory {
+                stated_at: Some(now_ms() - 8 * 86_400_000),
+                ..memory(
+                    "fp-round",
+                    "KAN-158 nightly backups: nightly backups round, nightly backups retry.",
+                )
+            },
+            memory("fp-key", "Backups are encrypted with the ops key."),
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let out = asked_turn(&deps, "expired-scale", "user", "main", "nightly backups?").await;
+        let block = memory_block(&out);
+        assert!(block.contains("ops key"), "{block}");
+        assert!(!block.contains("KAN-158"), "{block}");
+    }
+
+    #[tokio::test]
+    async fn an_expired_note_never_joins_a_told_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(offline_deps(dir.path(), offline_cfg(6)));
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        let at = |days: u64| Some(now_ms() - days * 86_400_000);
+        for m in [
+            Memory {
+                entities: vec!["payments-api".into()],
+                stated_at: at(20),
+                ..memory("fp-oncall", "dana is on call for payments-api")
+            },
+            // Newer, on the same subject, sharing no word of the question.
+            Memory {
+                entities: vec!["payments-api".into()],
+                stated_at: at(10),
+                ..memory("fp-rota", "The pager rota moved to kai in PR #1910.")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "who is on call for payments-api?";
+        let out = asked_turn(&deps, "expired-note", "user", "main", question).await;
+        let block = memory_block(&out);
+        assert!(block.contains("dana"), "{block}");
+        assert!(!block.contains("kai"), "{block}");
+    }
+
+    /// Offline deps whose kanban board closed `keys`.
+    fn closed_board(dir: &std::path::Path, cfg: WorkerConfig, keys: &[&str]) -> Arc<Deps> {
+        Arc::new(Deps {
+            closed_tickets: crate::resolved::ClosedTickets::of(keys),
+            ..offline_deps(dir, cfg)
+        })
+    }
+
+    /// A line stated now: a work item's is far from expiring.
+    fn fresh(id: &str, text: &str) -> Memory {
+        Memory {
+            stated_at: Some(now_ms()),
+            ..memory(id, text)
+        }
+    }
+
+    #[test]
+    fn a_retired_or_pinned_line_on_closed_tickets_is_not_untold() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let line = fresh("fp-done", "KAN-158 shipped.");
+        assert!(untold(&deps, &line, now_ms()));
+        // A retired line still leads recall to its live successor.
+        let retired = Memory {
+            invalid_at: Some(now_ms()),
+            ..line.clone()
+        };
+        assert!(!untold(&deps, &retired, now_ms()));
+        let pinned = Memory {
+            pinned: true,
+            ..line
+        };
+        assert!(!untold(&deps, &pinned, now_ms()));
+    }
+
+    #[tokio::test]
+    async fn a_line_naming_only_closed_tickets_leaves_turns_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // No pinned line opens the turn, so recall ranks the pinned one.
+        let cfg = WorkerConfig {
+            pinned_limit: 0,
+            ..offline_cfg(6)
+        };
+        let deps = closed_board(dir.path(), cfg, &["KAN-158", "KAN-159"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        let line = |id: &str, subject: &str, key: &str| {
+            let text = format!("The {subject} review round of {key} is waiting on Dana.");
+            Memory {
+                entities: vec![subject.into()],
+                ..fresh(id, &text)
+            }
+        };
+        for m in [
+            line("fp-done", "ledger", "KAN-158"),
+            line("fp-canceled", "billing", "KAN-159"),
+            line("fp-open", "search", "KAN-160"),
+            line("fp-mixed", "payouts", "KAN-158 and KAN-161"),
+            Memory {
+                pinned: true,
+                ..line("fp-pin", "refunds", "KAN-158")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "which review round is waiting?";
+        let out = asked_turn(&deps, "closed-user", "user", "main", question).await;
+        let ids = out.annotations.unwrap()["memory_ids"].clone();
+        let mut told: Vec<&str> = ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, ["fp-mixed", "fp-open", "fp-pin"]);
+
+        let preview = crate::functions::preview::preview(
+            &deps,
+            crate::functions::preview::PreviewRequest {
+                bank: Some("main".into()),
+                query: question.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let previewed: Vec<&str> = preview
+            .memories
+            .iter()
+            .map(|p| p.memory.id.as_str())
+            .collect();
+        assert_eq!(json!(previewed), ids);
+        // Hidden, not retired.
+        assert!(bank.get("fp-done").await.unwrap().is_live());
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_line_sets_no_lexical_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            fresh(
+                "fp-round",
+                "KAN-158 nightly backups: nightly backups round, nightly backups retry.",
+            ),
+            memory("fp-key", "Backups are encrypted with the ops key."),
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let out = asked_turn(&deps, "closed-scale", "user", "main", "nightly backups?").await;
+        let block = memory_block(&out);
+        assert!(block.contains("ops key"), "{block}");
+        assert!(!block.contains("KAN-158"), "{block}");
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_line_still_hides_what_it_supersedes() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            Memory {
+                entities: vec!["export".into()],
+                stated_at: Some(now_ms() - 20 * 86_400_000),
+                ..memory("fp-02", "The nightly export runs at 02:00.")
+            },
+            Memory {
+                entities: vec!["export".into()],
+                ..fresh("fp-04", "The nightly export now runs at 04:00 (KAN-158).")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "when does the nightly export run?";
+        let out = asked_turn(&deps, "closed-newer", "user", "main", question).await;
+        let block = memory_block(&out);
+        assert!(
+            !block.contains("02:00") && !block.contains("04:00"),
+            "{block}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_note_never_joins_a_told_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-191"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            Memory {
+                entities: vec!["payments-api".into(), "dana".into()],
+                stated_at: Some(now_ms() - 20 * 86_400_000),
+                ..memory("fp-oncall", "dana is on call for payments-api")
+            },
+            // Newer, on one of its subjects, sharing no word of the question:
+            // recall never ranks it, only the told line's subject links it.
+            Memory {
+                entities: vec!["dana".into()],
+                ..fresh("fp-left", "dana left the company in KAN-191.")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "who is on call for payments-api?";
+        let out = asked_turn(&deps, "closed-note", "user", "main", question).await;
+        let block = memory_block(&out);
+        assert!(block.contains("on call"), "{block}");
+        assert!(!block.contains("left the company"), "{block}");
+    }
+
+    #[tokio::test]
+    async fn an_automation_session_recalls_nothing_unless_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(offline_deps(dir.path(), offline_cfg(6)));
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        bank.set_rule("style", "No em-dashes.").unwrap();
+        let pin = pinned("fp-pin", "The user signs releases with their own key.", 5);
+        bank.commit(pin.clone()).await.unwrap();
+        bank.commit(memory("fp-ship", "Deploys go through make ship."))
+            .await
+            .unwrap();
+        let question = "how do deploys go through make ship?";
+
+        let out = asked_turn(&deps, "auto-node", "automation", "main", question).await;
+        let prompt = out.mutations.as_ref().unwrap().system_prompt.clone();
+        let prompt = prompt.unwrap();
+        assert!(prompt.contains("No em-dashes."), "rules still go in");
+        assert!(prompt.contains(&ambient_header("main", Capture::Automation)));
+        let block = memory_block(&out);
+        assert!(block.contains(&memory_line(&pin)), "{block}");
+        assert!(!block.contains("make ship"), "recall never ran: {block}");
+        let annotations = out.annotations.unwrap();
+        assert_eq!(annotations["memory_ids"], json!(["fp-pin"]));
+        assert_eq!(annotations["memory_recall"], "skipped");
+        assert_eq!(annotations["memory_recall_skip_reason"], "automation");
+
+        // harness-e2e's memory scenarios run as `e2e` (and `user`): they recall.
+        for (session, kind) in [("e2e-run", "e2e"), ("user-chat", "user")] {
+            let annotations = asked_turn(&deps, session, kind, "main", question)
+                .await
+                .annotations
+                .unwrap();
+            assert_eq!(annotations["memory_recall"], "hit", "{kind}");
+            assert_eq!(annotations["memory_ids"], json!(["fp-pin", "fp-ship"]));
+        }
+
+        *deps.config.write().await = Arc::new(WorkerConfig {
+            recall_in_automation: true,
+            ..offline_cfg(6)
+        });
+        let out = asked_turn(&deps, "auto-node-on", "automation", "main", question).await;
+        let prompt = out.mutations.as_ref().unwrap().system_prompt.clone();
+        assert!(
+            prompt
+                .unwrap()
+                .contains(&ambient_header("main", Capture::Scripted))
+        );
+        let annotations = out.annotations.unwrap();
+        assert_eq!(annotations["memory_recall"], "hit");
+        assert_eq!(annotations["memory_ids"], json!(["fp-pin", "fp-ship"]));
+    }
+
     #[tokio::test]
     async fn the_pinned_cap_holds_and_the_overflow_is_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -5221,6 +5801,130 @@ Formal."
         let mut rest = ids[1..].to_vec();
         rest.sort();
         assert_eq!(rest, ["fp-backup", "fp-left"], "each once: {ids:?}");
+    }
+
+    #[test]
+    fn expired_lines_neither_crowd_the_pool_nor_set_the_bar() {
+        // 100 expired lines ranked first, each matching every question word.
+        let mut hits: Vec<(Memory, f32)> = (0..100)
+            .map(|n| {
+                (
+                    memory(&format!("fp-old{n}"), &format!("old status {n}")),
+                    1.0,
+                )
+            })
+            .collect();
+        hits.push((memory("fp-alone", "durable fact"), 0.6));
+        hits.push((memory("fp-share", "another fact"), 0.5));
+        let mut evidence: HashMap<String, Evidence> = hits
+            .iter()
+            .map(|(m, _)| (m.id.clone(), words(3, 3, 1.0)))
+            .collect();
+        evidence.insert("fp-alone".into(), words(2, 3, 0.9));
+        // Under half of an expired line's 1.0, over half of the told best's 0.9.
+        evidence.insert("fp-share".into(), words(1, 3, 0.48));
+        let hidden: HashSet<String> = hits[..100].iter().map(|(m, _)| m.id.clone()).collect();
+        let ids: Vec<String> = select(hits, &evidence, &HashSet::new(), &hidden, 2)
+            .into_iter()
+            .map(|(m, _)| m.id)
+            .collect();
+        assert_eq!(ids, ["fp-alone", "fp-share"], "never told: {ids:?}");
+    }
+
+    #[test]
+    fn an_expired_line_hides_what_it_supersedes_behind_any_number_of_expired_lines() {
+        let at = |days: u64| Some(now_ms() - days * 86_400_000);
+        // More expired lines ranked first than the pool holds told ones.
+        let mut hits: Vec<(Memory, f32)> = (0..10)
+            .map(|n| {
+                (
+                    memory(&format!("fp-old{n}"), &format!("old status {n}")),
+                    1.0,
+                )
+            })
+            .collect();
+        hits.push((
+            Memory {
+                stated_at: at(8),
+                ..memory("fp-04", "The nightly backup now runs at 04:00.")
+            },
+            0.9,
+        ));
+        hits.push((
+            Memory {
+                stated_at: at(20),
+                ..memory("fp-02", "The nightly backup runs at 02:00.")
+            },
+            0.8,
+        ));
+        let evidence: HashMap<String, Evidence> = hits
+            .iter()
+            .map(|(m, _)| (m.id.clone(), words(3, 3, 1.0)))
+            .collect();
+        let hidden: HashSet<String> = hits[..11].iter().map(|(m, _)| m.id.clone()).collect();
+        let told = select(hits, &evidence, &HashSet::new(), &hidden, 1);
+        assert!(told.is_empty(), "{told:?}");
+    }
+
+    #[test]
+    fn a_change_told_through_an_expired_line_reaches_its_current_statement() {
+        let at = |days: u64| Some(now_ms() - days * 86_400_000);
+        let (old, mid, new) = (
+            "The nightly backup runs at 02:00.",
+            "KAN-158 moved the nightly backup job to 04:00 now.",
+            "The backup job now starts at 05:00.",
+        );
+        // Only through the expired line does the oldest reach the newest.
+        assert!(extract::supersedes(old, mid) && extract::supersedes(mid, new));
+        assert!(!extract::supersedes(old, new));
+        let hits = vec![
+            (
+                memory(
+                    "fp-coffee",
+                    "The office coffee machine is on the third floor.",
+                ),
+                1.0,
+            ),
+            (
+                Memory {
+                    stated_at: at(30),
+                    ..memory("fp-02", old)
+                },
+                0.9,
+            ),
+            (
+                Memory {
+                    stated_at: at(10),
+                    ..memory("fp-04", mid)
+                },
+                0.8,
+            ),
+            (
+                Memory {
+                    stated_at: at(2),
+                    ..memory("fp-05", new)
+                },
+                0.3,
+            ),
+        ];
+        // The newest line is too weak to stand on its own beside the coffee line.
+        let evidence: HashMap<String, Evidence> = hits
+            .iter()
+            .map(|(m, _)| {
+                let relevance = if m.id == "fp-05" { 0.1 } else { 1.0 };
+                (m.id.clone(), words(1, 3, relevance))
+            })
+            .collect();
+        let hidden: HashSet<String> = HashSet::from(["fp-04".to_string()]);
+        let ids: Vec<String> = select(hits, &evidence, &HashSet::new(), &hidden, 2)
+            .into_iter()
+            .map(|(m, _)| m.id)
+            .collect();
+        assert!(ids.contains(&"fp-05".to_string()), "{ids:?}");
+        assert!(
+            !ids.iter().any(|id| id == "fp-02" || id == "fp-04"),
+            "{ids:?}"
+        );
     }
 
     #[test]
@@ -5724,33 +6428,50 @@ Formal."
             memories: vec![(memory("m1", "the user prefers tabs"), 1.0, "main".into())],
             ..Injection::none()
         };
-        assert_eq!(recall_outcome(true, 0, Some("tabs?"), &ran), ("hit", None));
+        assert_eq!(
+            recall_outcome(true, 0, false, Some("tabs?"), &ran),
+            ("hit", None)
+        );
         ran.pinned = 1;
         assert_eq!(
-            recall_outcome(true, 0, Some("tabs?"), &ran),
+            recall_outcome(true, 0, false, Some("tabs?"), &ran),
             ("miss", None),
             "a pinned line alone is no recall hit"
         );
         ran.memories.clear();
-        assert_eq!(recall_outcome(true, 0, Some("tabs?"), &ran), ("miss", None));
+        assert_eq!(
+            recall_outcome(true, 0, false, Some("tabs?"), &ran),
+            ("miss", None)
+        );
 
         let none = Injection::none();
         let skipped = |why| ("skipped", Some(why));
         assert_eq!(
-            recall_outcome(false, 0, Some("tabs?"), &none),
+            recall_outcome(false, 0, false, Some("tabs?"), &none),
             skipped("memories_off")
         );
         assert_eq!(
-            recall_outcome(true, 1, Some("tabs?"), &none),
+            recall_outcome(true, 1, false, Some("tabs?"), &none),
             skipped("later_step")
         );
-        assert_eq!(recall_outcome(true, 0, None, &none), skipped("no_query"));
         assert_eq!(
-            recall_outcome(true, 0, Some("  "), &none),
+            recall_outcome(true, 0, false, None, &none),
             skipped("no_query")
         );
         assert_eq!(
-            recall_outcome(true, 0, Some("tabs?"), &none),
+            recall_outcome(true, 0, true, None, &none),
+            skipped("automation")
+        );
+        assert_eq!(
+            recall_outcome(true, 1, true, None, &none),
+            skipped("later_step")
+        );
+        assert_eq!(
+            recall_outcome(true, 0, false, Some("  "), &none),
+            skipped("no_query")
+        );
+        assert_eq!(
+            recall_outcome(true, 0, false, Some("tabs?"), &none),
             skipped("bank_not_created")
         );
     }

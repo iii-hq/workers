@@ -97,7 +97,9 @@ describe('tallyNodes', () => {
       pending: 1,
       failed: 1,
       cancelled: 0,
+      skipped: 0,
     })
+    expect(tallyNodes({ a: 'done', b: 'skipped' })).toMatchObject({ total: 2, done: 1, skipped: 1, failed: 0 })
   })
 })
 
@@ -271,5 +273,13 @@ describe('statusResponseSchema', () => {
     const resp = safeParseResponse(statusResponseSchema, enveloped)
     expect(resp?.status).toBe('completed')
     expect(tallyNodes(resp?.nodes ?? {}).done).toBe(1)
+  })
+
+  it('reads a skipped node as its own state', () => {
+    const resp = safeParseResponse(statusResponseSchema, {
+      status: 'completed',
+      nodes: { triage: 'done', review: 'skipped' },
+    })
+    expect(resp?.nodes.review).toBe('skipped')
   })
 })

@@ -33,10 +33,12 @@ use crate::server::ProxyState;
 
 /// Relay an authenticated `/otel` socket to the engine as is. The server
 /// authenticated it before the upgrade. Relayed telemetry is not attributed:
-/// the engine names it by the `service.name` inside it (see the README).
+/// the engine names it by the `service.name` inside it (see the README). The
+/// client's query is not forwarded: it could add to the upstream's own query
+/// (a namespace) and carries the proxy's credentials.
 pub async fn telemetry_relay(client: WebSocket, state: ProxyState, uri: Uri) {
     let cfg = state.config.read().await.clone();
-    let target = crate::endpoints::upstream_url(&cfg.engine_url, uri.path(), uri.query());
+    let target = telemetry_target(&cfg.engine_url, uri.path());
     crate::channels::relay(
         client,
         state,
@@ -45,6 +47,25 @@ pub async fn telemetry_relay(client: WebSocket, state: ProxyState, uri: Uri) {
         "engine dial failed",
     )
     .await
+}
+
+/// The upstream URL of a telemetry socket: the configured engine URL and the
+/// path, never the client's query.
+fn telemetry_target(engine_url: &str, path: &str) -> String {
+    crate::endpoints::upstream_url(engine_url, path, None)
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::telemetry_target;
+
+    #[test]
+    fn the_clients_query_is_not_forwarded_on_otel() {
+        assert_eq!(
+            telemetry_target("ws://e:1/?ns=ns-1", "/otel"),
+            "ws://e:1/otel?ns=ns-1"
+        );
+    }
 }
 
 /// Decrement the live-connection gauge when a connection ends.
@@ -95,8 +116,8 @@ pub async fn handle_connection(
             Ok(pair) => pair,
             Err(e) => {
                 tracing::warn!(
-                    error = %e,
-                    engine_url = %crate::redact_url(&cfg.engine_url),
+                    error = %crate::dial_error_kind(&e),
+                    engine_url = %crate::url_shape(&cfg.engine_url),
                     "failed to dial upstream engine; closing downstream"
                 );
                 let mut client = client;

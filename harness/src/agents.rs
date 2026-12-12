@@ -32,13 +32,13 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::spawn::{SubagentColor, SubagentIcon};
 use crate::types::model::ThinkingLevel;
-use crate::types::turn::AgentIdentity;
+use crate::types::turn::{AgentIdentity, FunctionPolicy};
 
 const AGENTS_GET_ID: &str = "directory::agents::get";
 const FUNCTIONS_INFO_ID: &str = "engine::functions::info";
 const SKILLS_GET_ID: &str = crate::skills::SKILLS_GET_ID;
 /// The engine's `function_ids` batch cap (`engine::functions::info`).
-const INFO_BATCH_MAX: usize = 32;
+pub(crate) const INFO_BATCH_MAX: usize = 32;
 
 /// The wire subset of `directory::agents::get` the harness consumes; unknown
 /// fields are ignored so directory additions never break resolution.
@@ -52,6 +52,10 @@ struct AgentGetWire {
     /// directory; older directories omit the field.
     #[serde(default)]
     functions: Vec<String>,
+    /// The profile's ENFORCED function policy, resolved through `extends`
+    /// (nearest wins) by the directory; older directories omit the field.
+    #[serde(default)]
+    functions_policy: Option<FunctionsPolicyWire>,
     /// `skills` entries the directory already knows it cannot serve — they
     /// render as unavailable without a `directory::skills::get` round-trip
     /// (which would fail, and paint an error span on the session's send).
@@ -74,6 +78,15 @@ struct AgentGetWire {
     /// resolve; the served prompt is then the file's own body only.
     #[serde(default)]
     inheritance_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FunctionsPolicyWire {
+    /// Absent = the send's allow-list stays (a deny-only policy).
+    #[serde(default)]
+    allow: Option<Vec<String>>,
+    #[serde(default)]
+    deny: Vec<String>,
 }
 
 /// A profile resolved and normalized for turn seeding.
@@ -99,7 +112,8 @@ pub struct ResolvedAgent {
     /// The profile's preloaded function ids, in declaration order — the
     /// contracts rendered into `prompt` by [`resolve`] (ids the engine did
     /// not know at resolution are still listed here; the prompt names them
-    /// as unavailable). Empty = the profile declares none.
+    /// as unavailable, or as contracts not read when their lookup failed).
+    /// Empty = the profile declares none.
     pub functions: Vec<String>,
     /// Authoritative model for sessions running as this agent when present.
     pub model: Option<String>,
@@ -114,21 +128,67 @@ pub struct ResolvedAgent {
     /// default.
     pub color: Option<SubagentColor>,
     /// Content digest of each preloaded contract as rendered into `prompt`
-    /// (declared id → `Some(digest)`, or `None` when unavailable), frozen onto
-    /// `TurnOptions.preloaded_contracts` for the per-step stale check.
+    /// (declared id → `Some(digest)`, or `None` when unavailable or not
+    /// read), frozen onto `TurnOptions.preloaded_contracts` for the per-step
+    /// stale check.
     pub contract_digests: BTreeMap<String, Option<String>>,
+    /// Preloaded ids whose contract lookup failed at resolution: the prompt
+    /// lists them apart from the unavailable ones (their digest is `None`).
+    pub contracts_unread: Vec<String>,
 }
 
-/// Fetch and normalize one agent profile. An unknown id or a profile whose
-/// `extends` chain does not resolve maps to `InvalidRequest` (the directory's
-/// D41x messages already carry the did-you-mean and next-action hints); any
-/// other failure is `Dependency`.
+/// Fetch and normalize one agent profile, and clamp `functions` — the
+/// session's dispatch policy — to the profile's `functions_policy`. An unknown
+/// id, a profile whose `extends` chain does not resolve, or a policy that does
+/// not compile maps to `InvalidRequest` (the directory's D41x messages already
+/// carry the did-you-mean and next-action hints); any other failure is
+/// `Dependency`.
 pub async fn resolve(
     deps: &Deps,
     cfg: &WorkerConfig,
     id: &str,
-    policy: &crate::policy::CompiledPolicy,
+    functions: &mut Option<FunctionPolicy>,
 ) -> Result<ResolvedAgent, HarnessError> {
+    let (mut agent, unknown_skills) = fetch(deps, cfg, id).await?;
+    clamp_to_profile(&agent.identity, functions)?;
+    let policy = crate::policy::CompiledPolicy::from(functions.as_ref());
+    attach_preloaded_functions(deps, &mut agent, &policy).await;
+    attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
+    Ok(agent)
+}
+
+/// Another profile resolved for a session that already runs as one
+/// (`harness::agent::extend`): its body and preloaded blocks, rendered like
+/// [`resolve`] but under the session's own `policy`, which the profile's
+/// `functions_policy` never clamps, and without the ids the session already
+/// preloads (`preloaded`), so no contract is rendered twice. `skills_index`
+/// is the session's, not the profile's. The profile's model, effort and
+/// options are the caller's to ignore.
+pub(crate) async fn resolve_extension(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    id: &str,
+    policy: &crate::policy::CompiledPolicy,
+    preloaded: Option<&BTreeMap<String, Option<String>>>,
+    skills_index: bool,
+) -> Result<ResolvedAgent, HarnessError> {
+    let (mut agent, unknown_skills) = fetch(deps, cfg, id).await?;
+    agent
+        .functions
+        .retain(|function| preloaded.is_none_or(|ids| !ids.contains_key(function)));
+    agent.skills_index = skills_index;
+    attach_preloaded_functions(deps, &mut agent, policy).await;
+    attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
+    Ok(agent)
+}
+
+/// One `directory::agents::get`, checked and normalized, with the skill ids
+/// the directory already knows it cannot serve.
+async fn fetch(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    id: &str,
+) -> Result<(ResolvedAgent, Vec<String>), HarnessError> {
     let value = deps
         .iii
         .call(CallRequest {
@@ -144,10 +204,7 @@ pub async fn resolve(
     })?;
     check_resolvable(&wire)?;
     let unknown_skills = wire.unknown_skills.clone();
-    let mut agent = normalize(id, wire);
-    attach_preloaded_functions(deps, &mut agent, policy).await;
-    attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
-    Ok(agent)
+    Ok((normalize(id, wire), unknown_skills))
 }
 
 /// One preloaded skill as rendered into the prompt: the directory's current
@@ -407,7 +464,7 @@ pub(crate) fn effective_contract(
 /// 32 ids. Ids the engine does not know are named in the block as
 /// unavailable so the model never dials them blind. Best effort: a profile
 /// whose registry lookups all fail still runs, with its declared ids listed
-/// as unavailable. Resolved ONCE, like the rest of the identity — a worker
+/// as contracts not read. Resolved ONCE, like the rest of the identity — a worker
 /// that re-registers with a new contract mid-session is what the
 /// registry-changed notice covers.
 async fn attach_preloaded_functions(
@@ -418,8 +475,12 @@ async fn attach_preloaded_functions(
     if agent.functions.is_empty() {
         return;
     }
-    let (ordered, unavailable, digests) = preload_contracts(deps, &agent.functions, policy).await;
+    let (ordered, unavailable, digests, failed) =
+        lookup_contracts(deps, &agent.functions, policy).await;
     agent.contract_digests = digests;
+    // A failed lookup says nothing about the function: it is not unavailable.
+    let (unread, unavailable): (Vec<String>, Vec<String>) =
+        unavailable.into_iter().partition(|id| failed.contains(id));
     let (denied, unknown): (Vec<&String>, Vec<&String>) =
         unavailable.iter().partition(|id| !policy.allows(id));
     if !unknown.is_empty() {
@@ -438,14 +499,15 @@ async fn attach_preloaded_functions(
     }
     agent.prompt = append_block(
         &agent.prompt,
-        &render_preloaded_functions(&ordered, &unavailable, "this agent profile"),
+        &render_preloaded_functions(&ordered, &unavailable, &unread, "this agent profile"),
     );
+    agent.contracts_unread = unread;
 }
 
 /// The current contracts of `ids`, in order: from the cached registry
 /// snapshot, then one `engine::functions::info` batch per 32 ids per implicit
-/// namespace that the snapshot cannot vouch for. Returns the contracts found, the ids the engine does not
-/// know, and every id's digest (`None` when unavailable).
+/// namespace that the snapshot cannot vouch for. Returns the contracts found, the ids with none
+/// (unknown, denied, or their lookup failed), and every id's digest (`None` for those).
 pub(crate) async fn preload_contracts(
     deps: &Deps,
     ids: &[String],
@@ -460,7 +522,8 @@ pub(crate) async fn preload_contracts(
 }
 
 /// [`preload_contracts`], plus the ids whose `engine::functions::info` batch
-/// failed: those read as unavailable too, though the engine never said so.
+/// failed: those are in the second list too, though the engine never said
+/// they are unknown, so the caller words them apart (contracts not read).
 pub(crate) async fn lookup_contracts(
     deps: &Deps,
     ids: &[String],
@@ -509,7 +572,7 @@ pub(crate) async fn lookup_contracts(
             Err(error) => {
                 tracing::warn!(
                     %error,
-                    "preloaded function contracts could not be fetched; those ids render as unavailable"
+                    "preloaded function contracts could not be fetched; nothing is concluded about those ids"
                 );
                 failed.extend(chunk.iter().cloned());
             }
@@ -589,7 +652,7 @@ fn contracts_in_info_batch(response: &Value) -> Vec<PreloadedContract> {
 
 /// The prompt followed by a blank line and the block; a profile with no
 /// prompt of its own serves the block alone.
-fn append_block(prompt: &str, block: &str) -> String {
+pub(crate) fn append_block(prompt: &str, block: &str) -> String {
     let head = prompt.trim_end_matches('\n');
     if head.is_empty() {
         block.to_string()
@@ -601,15 +664,23 @@ fn append_block(prompt: &str, block: &str) -> String {
 /// The `<preloaded_functions>` block: an instruction paragraph, then one
 /// section per contract — id, one-line description, compact JSON request
 /// schema — in the profile's declaration order, then the ids the engine does
-/// not know. Read against the doctrine's Step 1 / Step 2: a contract in this
+/// not know or the policy denies, then the ids whose contract lookup failed
+/// (`unread`). Read against the doctrine's Step 1 / Step 2: a contract in this
 /// block is "pre-verified", so the model skips discovery and
 /// `engine::functions::info` for it and calls it on the first step. `scope`
 /// names who preloaded them ("this agent profile", "this sub-agent task").
 pub(crate) fn render_preloaded_functions(
     contracts: &[PreloadedContract],
     unavailable: &[String],
+    unread: &[String],
     scope: &str,
 ) -> String {
+    let ticked = |ids: &[String]| {
+        ids.iter()
+            .map(|id| format!("`{id}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut body = format!(
         "<preloaded_functions>\nThese functions are preloaded for {scope}: the contracts below are \
          pre-verified and already in context. Call each one directly through `{tool}` with a \
@@ -637,15 +708,20 @@ pub(crate) fn render_preloaded_functions(
         body.push_str(
             "\n\nDeclared by the profile but NOT available in this session — do not call: ",
         );
-        body.push_str(
-            &unavailable
-                .iter()
-                .map(|id| format!("`{id}`"))
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
+        body.push_str(&ticked(unavailable));
         body.push_str(
             ". If the task needs one of them, say so rather than improvising a substitute.",
+        );
+    }
+    if !unread.is_empty() {
+        body.push_str(
+            "\n\nDeclared by the profile, but their contracts could not be read when this session \
+             started (the lookup failed, which says nothing about the functions): ",
+        );
+        body.push_str(&ticked(unread));
+        body.push_str(
+            ". Before the first call of one, fetch its contract with `engine::functions::info`; \
+             call it without one only when your instructions give its exact payload.",
         );
     }
     body.push_str("\n</preloaded_functions>");
@@ -668,6 +744,27 @@ fn check_resolvable(wire: &AgentGetWire) -> Result<(), HarnessError> {
         ))),
         None => Ok(()),
     }
+}
+
+/// Narrow `functions` to the profile's enforced policy. A policy the harness
+/// cannot compile refuses the profile, instead of running it deny-all in
+/// silence.
+fn clamp_to_profile(
+    identity: &AgentIdentity,
+    functions: &mut Option<FunctionPolicy>,
+) -> Result<(), HarnessError> {
+    let Some(ceiling) = identity.functions_policy.as_ref() else {
+        return Ok(());
+    };
+    if !crate::policy::compiles(ceiling) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "agent profile `{}` has a `functions_policy` with a glob the harness cannot \
+             compile (allow {:?}, deny {:?}); fix the profile's frontmatter",
+            identity.id, ceiling.allow, ceiling.deny
+        )));
+    }
+    crate::policy::clamp_to(functions, ceiling);
+    Ok(())
 }
 
 /// D41x is the directory's agent-profile error family (D410 not found, D414
@@ -709,6 +806,11 @@ fn normalize(id: &str, wire: AgentGetWire) -> ResolvedAgent {
                     .as_str()
                     .map(str::to_string)
             }),
+            functions_policy: wire.functions_policy.map(|p| FunctionPolicy {
+                allow: p.allow.unwrap_or_else(|| vec!["*".into()]),
+                deny: p.deny,
+                expose: Default::default(),
+            }),
         },
         prompt: wire.system_prompt,
         skills: wire
@@ -730,6 +832,7 @@ fn normalize(id: &str, wire: AgentGetWire) -> ResolvedAgent {
         icon,
         color,
         contract_digests: BTreeMap::new(),
+        contracts_unread: Vec::new(),
     }
 }
 
@@ -750,7 +853,7 @@ impl ResolvedAgent {
     /// Apply the profile's effort as both the compatibility enum (when it is
     /// one of the Harness levels) and the exact provider-native option. The
     /// latter preserves catalog additions such as `ultra` without a Harness
-    /// enum release.
+    /// enum release. Callers skip it when the call named its own level.
     pub fn apply_reasoning(
         &self,
         provider: Option<&str>,
@@ -860,6 +963,57 @@ mod tests {
             "inheritance_error": "  ",
         }));
         assert!(check_resolvable(&blank).is_ok());
+    }
+
+    /// The profile's `functions_policy` narrows the session's policy; a
+    /// deny-only one keeps the send's allow; an older directory (no field)
+    /// changes nothing; a glob the harness cannot compile refuses the profile.
+    #[test]
+    fn functions_policy_clamps_the_session_and_a_bad_glob_refuses_the_profile() {
+        let identity = |policy: serde_json::Value| {
+            let mut body = serde_json::json!({ "name": "Ro", "system_prompt": "Body." });
+            if !policy.is_null() {
+                body["functions_policy"] = policy;
+            }
+            normalize("ro-check", wire(body)).identity
+        };
+        let wide = || {
+            Some(FunctionPolicy {
+                allow: vec!["*".into()],
+                ..Default::default()
+            })
+        };
+
+        let mut functions = wide();
+        clamp_to_profile(
+            &identity(serde_json::json!({ "allow": ["state::get"], "deny": ["shell::*"] })),
+            &mut functions,
+        )
+        .unwrap();
+        let clamped = functions.unwrap();
+        assert_eq!(clamped.allow, vec!["state::get"]);
+        assert_eq!(clamped.deny, vec!["shell::*"]);
+
+        let deny_only = identity(serde_json::json!({ "deny": ["shell::*"] }));
+        assert_eq!(
+            deny_only.functions_policy.as_ref().unwrap().allow,
+            vec!["*"]
+        );
+        let mut functions = wide();
+        clamp_to_profile(&deny_only, &mut functions).unwrap();
+        assert_eq!(functions.unwrap().allow, vec!["*"]);
+
+        let mut functions = wide();
+        clamp_to_profile(&identity(serde_json::Value::Null), &mut functions).unwrap();
+        assert_eq!(functions, wide());
+
+        let err = clamp_to_profile(
+            &identity(serde_json::json!({ "allow": ["peer::laptop::shell::exec"] })),
+            &mut wide(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "harness/invalid_request");
+        assert!(err.to_string().contains("ro-check"), "{err}");
     }
 
     #[test]
@@ -1129,6 +1283,7 @@ mod tests {
         let block = render_preloaded_functions(
             &contracts,
             &["gone::away".to_string()],
+            &["slow::a".to_string(), "slow::b".to_string()],
             "this agent profile",
         );
         assert!(block.starts_with(
@@ -1145,10 +1300,22 @@ mod tests {
         ));
         assert!(block.contains("### `bare`\nrequest_schema: (none published"));
         assert!(block.contains("NOT available in this session — do not call: `gone::away`."));
+        // Ids whose lookup failed get their own sentence, after the unavailable.
+        let unread = block
+            .find(
+                "\n\nDeclared by the profile, but their contracts could not be read when this \
+                 session started (the lookup failed, which says nothing about the functions): \
+                 `slow::a`, `slow::b`. Before the first call of one, fetch its contract with \
+                 `engine::functions::info`; call it without one only when your instructions give \
+                 its exact payload.\n</preloaded_functions>",
+            )
+            .expect("the unread sentence ends the block");
+        assert!(block.find("NOT available").unwrap() < unread);
 
-        // Nothing unavailable → no such paragraph.
-        let clean = render_preloaded_functions(&contracts, &[], "this sub-agent task");
+        // Nothing unavailable or unread → no such paragraph.
+        let clean = render_preloaded_functions(&contracts, &[], &[], "this sub-agent task");
         assert!(!clean.contains("NOT available"));
+        assert!(!clean.contains("could not be read"));
         assert!(clean.contains("preloaded for this sub-agent task: the contracts below"));
 
         // The block follows the identity after one blank line, or stands

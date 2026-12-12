@@ -201,7 +201,11 @@ and `@iii-dev/console-ui/hooks` — `useContainerNarrow`, `usePaneState`,
 `useCopyFlash`, `useWorkerLive` (fetch, then re-fetch on every call of the
 observed sources; re-read on tab focus while the observers are missing; no
 polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
-`role="separator"`).
+`role="separator"`). A third, `@iii-dev/console-ui/agent-symbol`, bundles
+the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
+Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
+(the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
+same face in the composer, the chat, the sidebar and the Directory.
 Newer shared components: `Eyebrow` (the mono caps label; `uiClasses.eyebrow`
 is the class form), `SearchField`, `Toolbar`/`StatusBar` (36 px raised and
 28 px quiet strips with an `end` slot), `MetaRow`/`ActionLine` (a card's

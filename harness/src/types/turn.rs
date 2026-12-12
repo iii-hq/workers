@@ -101,7 +101,7 @@ pub struct SkillAck {
 /// The agent profile a turn runs as, frozen at resolution time
 /// (`options.agent` on `harness::send`, `agent` on `harness::spawn`). Only
 /// what later turn machinery needs survives here: the id for display and
-/// inheritance. Which agent profile a spawn may name is the prompt's decision — the
+/// inheritance, and the profile's enforced function policy. Which agent profile a spawn may name is the prompt's decision — the
 /// profile body steers it; nothing gates it. Directory edits after
 /// resolution never reach a live session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -115,6 +115,11 @@ pub struct AgentIdentity {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The profile's `functions_policy` ceiling (a missing `allow` is `["*"]`).
+    /// Every send that keeps this identity has its `options.functions`
+    /// clamped to it (`policy::clamp_to`); shed together with the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions_policy: Option<FunctionPolicy>,
 }
 
 /// The language every user-facing text of a session is written in: detected
@@ -127,6 +132,23 @@ pub struct ResponseLanguage {
     pub code: String,
     /// English name (`English`, `Portuguese`, `Spanish`).
     pub name: String,
+}
+
+/// A budget ledger several root sessions share, keyed by an opaque id (the
+/// workflow worker sends `wf:<run id>`). Created by the first send that names
+/// it; its limits are frozen then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetLedger {
+    /// 1 to 128 characters.
+    pub id: String,
+    /// Input-plus-output token cap shared by every session on the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_tokens: Option<u64>,
+    /// USD cap shared by every session on the ledger; every model used must
+    /// advertise catalog pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
 }
 
 /// Per-send options frozen onto the turn record when it is created; they
@@ -168,6 +190,11 @@ pub struct TurnOptions {
     /// bookkeeping populated by `harness::send` and inherited by sub-agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_root_session_id: Option<String>,
+    /// Shared run ledger this session (and every sub-agent it spawns) also
+    /// charges, joined by the workflow worker's first send. Fixed for the
+    /// session's life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_ledger: Option<BudgetLedger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,25 +218,42 @@ pub struct TurnOptions {
     /// the frozen block itself is the shared cache prefix and never changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preloaded_contracts: Option<BTreeMap<String, Option<String>>>,
-    /// A spawned child's `<preloaded_functions>` block, rendered once at spawn
-    /// from its narrowed allow-list and the function ids its task names
-    /// (`subagent::child_contract_ids`). It rides AFTER the cache seam, in the
-    /// runtime aid, so default-identity sessions keep sharing the stable
-    /// prefix; its digests are merged into `preloaded_contracts`.
+    /// A seeded `<preloaded_functions>` block: a spawned child's, rendered once
+    /// at spawn from its narrowed allow-list and the function ids its task
+    /// names (`subagent::child_contract_ids`), or a folder conversation's,
+    /// rendered at its first send (`folder_preload`). It rides AFTER the cache
+    /// seam, so default-identity sessions keep sharing the stable prefix, and
+    /// before the per-session runtime aid, as a cache section of its own that
+    /// sessions with the same block share (a session from before 1.15 keeps
+    /// it at the end of its aid); its digests are merged into
+    /// `preloaded_contracts`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded_contracts: Option<String>,
+    /// The directory profiles this session added to its frozen prompt with
+    /// `harness::agent::extend`, in call order (at most four): their text is
+    /// already in `system_prompt` and their contract digests in
+    /// `preloaded_contracts`. Travels with `agent`: inherited and shed with
+    /// it, and resolved again for a spawned child that inherits the profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_extensions: Vec<String>,
     /// The session's pinned response language. Set once from the first user
     /// message whose prose detects reliably (mirrored in session metadata
     /// `response_language`), inherited by every later turn and copied to
     /// spawned children. `None` until a message is long enough to tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_language: Option<ResponseLanguage>,
+    /// The run settings picked in the composer for this turn's agent profile
+    /// (`crate::composer_args`), re-read from session metadata on every send
+    /// that seeds a turn and never inherited by a spawned child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_args: Option<String>,
     /// Cap on output-contract validation retries before finalising with a
     /// best-effort result (harness.md § Output contract).
     #[serde(default = "default_max_validation_retries")]
     pub max_validation_retries: u32,
-    /// Retryable generation failures that may resume from the preserved
-    /// transcript before this turn fails.
+    /// Retryable failures in a row that may resume from the preserved
+    /// transcript before this turn fails; a successful generation resets the
+    /// count.
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
 }
@@ -376,8 +420,8 @@ pub struct TurnFailure {
     pub code: String,
     /// The failure is temporary, so a later send into the session may succeed: a
     /// provider outage, rate limit or cut stream that outlasted the turn's
-    /// `max_transient_resumes` recovery generations, or a turn the harness could
-    /// not schedule.
+    /// `max_transient_resumes` consecutive recovery generations, or a turn the
+    /// harness could not schedule.
     pub retryable: bool,
     /// What the code alone does not say: for `llm.usage_limit`, the limit's
     /// window and reset and the account that hit it; for
@@ -553,8 +597,20 @@ pub struct TurnRecord {
     pub native_names: crate::policy::NativeNames,
     #[serde(default)]
     pub validation_retries: u32,
+    /// Transient resumes spent on retryable failures in a row: a generation
+    /// that succeeds ends the streak, so `max_transient_resumes` bounds each
+    /// streak rather than the whole turn.
     #[serde(default)]
     pub transient_resumes: u32,
+    /// Every transient resume this turn spent, across streaks. It numbers the
+    /// recovery and nudge transcript entries, which the store dedupes by id.
+    #[serde(default)]
+    pub transient_resumes_total: u32,
+    /// Replies in a row cut at the output limit before any call or text that
+    /// the turn went on after. Any other reply resets it; a failed generation
+    /// is no reply and leaves it, so a retried error gives no more cuts.
+    #[serde(default)]
+    pub length_cuts: u32,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -565,12 +621,13 @@ pub struct TurnRecord {
     /// step), also when the step is redelivered after a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_seen_step: Option<u64>,
-    /// The reply of the step that opened the turn with only
-    /// `harness::set-description` beside its text. Cleared when the turn makes
-    /// another call or reads a new user message; an empty end then completes
-    /// with it as the result (the go-on note asked for that empty end).
+    /// Under the text contract, the reply text of the last step whose only
+    /// calls were descriptions and that went on to the model. If the step
+    /// after it ends with no text, the turn completes with this reply instead
+    /// of an empty result. Reset by every step with calls, except
+    /// description-only steps with no text, and by a newly read user message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opening_reply: Option<String>,
+    pub kept_reply: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -710,6 +767,7 @@ pub(crate) mod tests {
                 max_total_tokens: None,
                 max_cost_usd: None,
                 budget_root_session_id: None,
+                budget_ledger: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,
@@ -720,8 +778,10 @@ pub(crate) mod tests {
                 max_transient_resumes: 1,
                 preloaded_contracts: None,
                 seeded_contracts: None,
+                agent_extensions: Vec::new(),
                 system_prompt_ref: None,
                 response_language: None,
+                composer_args: None,
             },
             calls: Default::default(),
             parent: None,
@@ -745,9 +805,11 @@ pub(crate) mod tests {
             native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
+            transient_resumes_total: 0,
+            length_cuts: 0,
             ask_step: None,
             ask_seen_step: None,
-            opening_reply: None,
+            kept_reply: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -812,7 +874,6 @@ pub(crate) mod tests {
 
         let seen = TurnRecord {
             ask_seen_step: Some(4),
-            opening_reply: None,
             ..record()
         };
         let wire = serde_json::to_value(&seen).unwrap();
@@ -1056,6 +1117,7 @@ pub(crate) mod tests {
         assert_eq!(r.options.max_validation_retries, 2);
         assert_eq!(r.options.max_transient_resumes, 3);
         assert_eq!(r.transient_resumes, 0);
+        assert_eq!(r.length_cuts, 0);
         assert_eq!(r.options.output, OutputContract::Text);
         assert_eq!(r.options.skill_context, None);
         assert_eq!(r.skill_ack, None);
@@ -1063,7 +1125,24 @@ pub(crate) mod tests {
         assert_eq!(r.options.agent, None);
         assert_eq!(r.options.preloaded_contracts, None);
         assert_eq!(r.options.seeded_contracts, None);
+        assert!(r.options.agent_extensions.is_empty());
         assert_eq!(r.options.response_language, None);
+        assert_eq!(r.options.composer_args, None);
+    }
+
+    #[test]
+    fn composer_args_round_trip_and_stay_off_the_wire_when_absent() {
+        let mut r = record();
+        assert!(
+            serde_json::to_value(&r.options)
+                .unwrap()
+                .get("composer_args")
+                .is_none()
+        );
+        r.options.composer_args = Some("approve=on finish=pr".into());
+        let value = serde_json::to_value(&r).unwrap();
+        assert_eq!(value["options"]["composer_args"], "approve=on finish=pr");
+        assert_eq!(serde_json::from_value::<TurnRecord>(value).unwrap(), r);
     }
 
     #[test]
@@ -1081,6 +1160,11 @@ pub(crate) mod tests {
             name: Some("Tech Leader".into()),
             icon: Some("agent".into()),
             color: Some("purple".into()),
+            functions_policy: Some(FunctionPolicy {
+                allow: vec!["state::get".into()],
+                deny: vec!["shell::*".into()],
+                expose: ExposeMode::AgentCall,
+            }),
         });
         let back: TurnRecord = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
         assert_eq!(back, r);

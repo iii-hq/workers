@@ -9,6 +9,13 @@ import {
   useClaudeAccounts,
 } from '@/lib/backend/claude-accounts'
 import {
+  moreUsed,
+  type ProviderQuota,
+  quotaLabel,
+  quotaLine,
+  useProviderQuotas,
+} from '@/lib/backend/provider-quota'
+import {
   FOOTER_TITLE,
   mostRoom,
   NOT_NOW,
@@ -19,6 +26,8 @@ import {
   suggestionTitle,
   suggestionUse,
 } from '@/lib/claude-accounts-words'
+import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { requestModelLibrary } from '@/lib/model-library/open'
 import { bundledProviderMark } from '@/lib/provider-marks'
 import { AccountDot } from './AccountCard'
 import {
@@ -28,6 +37,7 @@ import {
 } from './AccountCards'
 import { ClaudeAccountsDialog } from './ClaudeAccountsDialog'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
+import { formatProviderLabel } from './model-picker-presentation'
 import { ProviderIcon } from './ProviderIcon'
 import { UsageRing } from './UsageRing'
 
@@ -101,22 +111,71 @@ export function SuggestionCard({
   )
 }
 
+const RINGS_BUTTON =
+  'flex min-h-11 items-center gap-2.5 self-start rounded-xl px-1.5 py-1 hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50'
+
+/** A provider's quota groups take these colour tokens in order. */
+const QUOTA_COLORS = ['blue', 'orange', 'green', 'violet', 'pink'] as const
+
+/**
+ * A provider's quota row (provider-antigravity's `agy usage`): its mark and
+ * a ring per model group, the group's fuller window; a ring's tooltip says
+ * both windows. A click opens the provider's settings in the Models dialog,
+ * where the worker shows its quota.
+ */
+function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
+  const ctx = useConversationsCtxOptional()
+  const entry = ctx?.presentProviders.find((p) => p.id === quota.id)
+  const label = entry?.display_name ?? formatProviderLabel(quota.id) ?? quota.id
+  const style = { now: Date.now() }
+  return (
+    <button
+      type="button"
+      data-provider-quota={quota.id}
+      aria-label={quotaLabel(label, quota, style)}
+      onClick={() =>
+        requestModelLibrary({ view: 'provider', providerId: quota.id })
+      }
+      className={RINGS_BUTTON}
+    >
+      <ProviderIcon
+        iconSvg={entry?.icon_svg ?? bundledProviderMark(quota.id)}
+        label={label}
+        providerId={quota.id}
+        className="size-5"
+      />
+      {quota.groups.map((g, i) => (
+        <Hint key={g.name} side="top" label={quotaLine(g, style)}>
+          <span aria-hidden data-quota-group={g.name} className="flex">
+            <UsageRing
+              limit={moreUsed(g)}
+              color={QUOTA_COLORS[i % QUOTA_COLORS.length]}
+            />
+          </span>
+        </Hint>
+      ))}
+    </button>
+  )
+}
+
 /**
  * The sidebar's usage footer (§4.3.3, D137, D178): one button, the Claude
  * Code mark and a ring per account's week, the global account first, no
  * text; the button's name says every account and a ring's tooltip its own
- * line. The suggestion card above it. Claude Code only; a click opens the
- * accounts.
+ * line. The suggestion card above it; a click opens the accounts. Under it,
+ * a row per provider whose status reports a quota.
  */
 export function UsageFooter() {
   const realBackend = getDefaultBackend().id === 'real'
   const data = useClaudeAccounts(realBackend)
   const actions = useAccountActions(data)
+  const quotas = useProviderQuotas(realBackend)
   const [ownOpen, setOwnOpen] = useState(false)
-  const claude = data.claude
-  if (data.gate !== 'full' || !claude || claude.accounts.length === 0) {
-    return null
-  }
+  const claude =
+    data.gate === 'full' && data.claude && data.claude.accounts.length > 0
+      ? data.claude
+      : null
+  if (!claude && quotas.length === 0) return null
   const open = () => {
     if (!requestClaudeAccountsDialog()) setOwnOpen(true)
   }
@@ -126,35 +185,44 @@ export function UsageFooter() {
       data-usage-footer=""
       className="flex shrink-0 flex-col gap-2 border-t border-border px-2 pt-2.5 pb-3"
     >
-      <AccountsStatus data={data} actions={actions} />
-      <SuggestionCard data={data} actions={actions} />
-      <button
-        type="button"
-        data-usage-rings=""
-        aria-label={ringsLabel(claude.accounts, claude.global)}
-        onClick={open}
-        className="flex min-h-11 items-center gap-2.5 self-start rounded-xl px-1.5 py-1 hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
-      >
-        <ProviderIcon
-          iconSvg={bundledProviderMark('claude-code')}
-          label="Claude Code"
-          providerId="claude-code"
-          className="size-5"
-        />
-        {ringsOrder(claude.accounts, claude.global).map((a) => (
-          <Hint
-            key={a.id}
-            side="top"
-            label={ringLine(a, a.id === claude.global)}
+      {claude ? (
+        <>
+          <AccountsStatus data={data} actions={actions} />
+          <SuggestionCard data={data} actions={actions} />
+          <button
+            type="button"
+            data-usage-rings=""
+            aria-label={ringsLabel(claude.accounts, claude.global)}
+            onClick={open}
+            className={RINGS_BUTTON}
           >
-            <span aria-hidden data-footer-account={a.id} className="flex">
-              <UsageRing week={a.usage?.week} color={a.color} />
-            </span>
-          </Hint>
-        ))}
-      </button>
-      {actions.dialogs}
-      {ownOpen ? <ClaudeAccountsDialog open onOpenChange={setOwnOpen} /> : null}
+            <ProviderIcon
+              iconSvg={bundledProviderMark('claude-code')}
+              label="Claude Code"
+              providerId="claude-code"
+              className="size-5"
+            />
+            {ringsOrder(claude.accounts, claude.global).map((a) => (
+              <Hint
+                key={a.id}
+                side="top"
+                label={ringLine(a, a.id === claude.global)}
+              >
+                <span aria-hidden data-footer-account={a.id} className="flex">
+                  <UsageRing limit={a.usage?.week} color={a.color} />
+                </span>
+              </Hint>
+            ))}
+          </button>
+          {actions.dialogs}
+          {ownOpen ? (
+            <ClaudeAccountsDialog open onOpenChange={setOwnOpen} />
+          ) : null}
+        </>
+      ) : null}
+      {quotas.map((q) => (
+        <ProviderQuotaRow key={q.id} quota={q} />
+      ))}
     </section>
   )
 }

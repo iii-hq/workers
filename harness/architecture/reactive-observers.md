@@ -4,7 +4,8 @@ An agent reacts to an event by observing the function that emits it. It calls
 `harness::observe`; the harness intercepts the call in the turn loop, records
 a durable binding for the calling session, and creates one iii observer for
 it. Each call of the observed function then either wakes the session or calls
-one plain function.
+one plain function. Outside a turn, a direct call names the session in
+`session_id` and gets the same binding (README § Agent observers).
 
 - **How to use it** — [The payload](#the-payload) is the reference.
 - **How the harness delivers** — [observer-bindings.md](observer-bindings.md).
@@ -77,8 +78,9 @@ function's worker rejecting the args (`INVALID_CRON_EXPRESSION`,
 
 Two refusals of its own. **Harness functions are not agent-observable**, apart
 from `harness::on-timer` and the session's own post-turn validator: a session
-notified of its own turn ending would wake itself forever, and child outcomes
-belong in the medium the children write, so observe what the work *writes*.
+notified of its own turn ending would wake itself forever, and a child's end
+reaches its parent through the harness's own child report, so observe what the
+work *writes*.
 And **a call target is never `harness::*`**: an observer wakes its owner or
 calls a plain function, and never starts an agent.
 
@@ -172,7 +174,10 @@ The harness stamps the owner, freezes your dispatch policy onto the binding (a
 delivered call is checked against what you could call *when you observed*, not
 against a policy that widened later), and creates the observer itself. An
 identical observe in the same session returns the standing observer instead of
-a twin. Cap: 64 live observers per session. Removal is
+a twin. You receive your own session's and your sub-agents' calls of what you
+observe, and other workers' calls; another session's own calls never reach you
+(a `publish` excepted), though a worker relaying them is that worker's call.
+Cap: 64 live observers per session, child reports included. Removal is
 `harness::unobserve { id }`, owner-scoped. A sub-agent (a leaf) may arm wakes
 for itself but may not create call observers, and every leaf wake carries a
 deadline.

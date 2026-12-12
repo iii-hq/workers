@@ -3,6 +3,11 @@
 # paths.
 api_path: "/mcp"
 
+# Functions the http worker runs, in order, before each request to api_path
+# (and only those): e.g. your auth function, which answers 401 to a client
+# without one of your keys. Empty: anyone who reaches api_path gets in.
+middleware_function_ids: []
+
 # Browser origins allowed besides loopback (localhost, 127.0.0.1, [::1] on
 # any port). Requests without an Origin header (CLI clients) always pass.
 allowed_origins: []

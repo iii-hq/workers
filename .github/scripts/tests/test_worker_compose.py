@@ -56,8 +56,8 @@ def test_rust_frontends_are_explicit_workspace_locked_builds():
         for worker in document["workers"].values()
         for frontend in worker["artifact"].get("frontends", [])
     ]
-    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 44
-    assert len(frontends) == 48
+    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 47
+    assert len(frontends) == 51
     for frontend in frontends:
         assert set(frontend) == {
             "workspace_root", "source_path", "runtime", "package_manager", "lockfile",
@@ -237,7 +237,7 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
     The deployment cutover dropped all three msvc triples from the catalog
     without anyone declaring it, and the loss only surfaced when `latest`
     stayed pinned to a pre-cutover version. A worker now either builds the
-    full Windows matrix or says in writing why it cannot.
+    full Windows matrix or has an audited reason for each omission.
     """
     document = yaml.safe_load(CATALOG.read_text(encoding="utf-8"))
     windows = set(deployment_targets.WINDOWS_TARGETS)
@@ -249,29 +249,30 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
         declared = windows.intersection(artifact["targets"])
         exception = artifact.get("windows_exception")
         if declared:
-            assert declared == windows, f"{slug}: partial Windows matrix {sorted(declared)}"
+            # Voice's pinned transcribe.cpp runtimes ship Windows x64, not ARM64.
+            expected = windows - {"aarch64-pc-windows-msvc"} if slug == "voice" else windows
+            assert declared == expected, f"{slug}: unexpected Windows matrix {sorted(declared)}"
             assert not exception, f"{slug}: declares Windows targets and an exception"
         else:
             assert isinstance(exception, str) and exception.strip(), f"{slug}: silent Windows omission"
             without_windows.add(slug)
-    # Audited against the Registry: every other worker published msvc binaries
-    # before the cutover. New Unix-only workers must declare a reviewed exception.
+    # Workers outside this reviewed exception list must ship both Windows targets.
     assert without_windows == {
         "acp",
         "code-runner",
-        "context-manager",
         "lsp",
         "tunnel",  # New Unix-only worker; child lifecycle is not supported on Windows.
         "sandbox-code-runner",
         "sandbox-libkrun",  # microVMs need KVM or Hypervisor.framework; neither exists on Windows.
-        "ide",
         "ios-simulator",  # Drives Xcode's iOS Simulators; macOS only.
         "tmux",  # Drives the host's tmux server; tmux has no Windows build.
+        "provider-antigravity",  # Drives the Antigravity CLI (agy), which ships for macOS and Linux only.
+        "system",  # Reads Linux's /proc and /sys or macOS's IOKit; no Windows reader.
+        "ui-runtime",  # The app's QuickJS and iiiui C, vendored, build with pthreads (the watchdog thread).
         # New workers, never published for Windows: llama.cpp from source.
         "judge-semif",
         "judge-decider",
         "judge-laya",
         "judge-clef",
-        "voice",
         "workflow",
     }

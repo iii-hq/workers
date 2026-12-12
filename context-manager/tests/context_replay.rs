@@ -286,8 +286,8 @@ async fn bound_prefix_edits_by_site() {
             AssembleOptions::default,
             vec![(2, "messages[2]", "media aging")],
         ),
-        // residual: media aging (follow-up) — a user image becomes a marker
-        // once the user speaks again after a reply.
+        // fixed: media aging — a user image the model already answered
+        // shares the tool image window, so it stays on a large window.
         (
             "user image aging",
             vec![
@@ -297,7 +297,7 @@ async fn bound_prefix_edits_by_site() {
             ],
             opus(1_000_000, 128_000),
             AssembleOptions::default,
-            vec![(1, "messages[0]", "media aging")],
+            vec![],
         ),
         // fixed: cap × media aging — the cap counts the image (~4k tokens)
         // and drops it; the image no longer ages, so the result stays capped

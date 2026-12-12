@@ -30,6 +30,8 @@ async fn delivered(stack: &Stack, session: &str, id: &str, text: &str) -> TurnRe
             lineage: &crate::functions::send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            inherits_prompt: false,
+            budget_ledger: None,
         },
     )
     .await
@@ -92,6 +94,8 @@ async fn failed_preassistant_on_off_bank_changes_and_restart_retain_actual_ack()
             lineage: &crate::functions::send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            inherits_prompt: false,
+            budget_ledger: None,
         },
     )
     .await
@@ -339,6 +343,8 @@ async fn full_digest_edit_fork_active_path_and_retention_fail_closed() {
                 lineage: &crate::functions::send::TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,
+                inherits_prompt: false,
+                budget_ledger: None,
             },
         )
         .await

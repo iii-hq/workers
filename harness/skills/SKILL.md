@@ -1,11 +1,11 @@
 ---
 name: harness
 description: >-
-  The durable agent turn loop — kick off a turn with `harness::send`, render
-  it from session-manager transcript events, observe
-  `harness::on-turn-completed` from a worker (agents watch state instead),
-  with deny-by-default tool dispatch and synchronous hook points for policy
-  siblings.
+  The durable agent turn loop: start a turn with `harness::send`, render it
+  from session-manager transcript events, and wait on results via
+  `state::on-changed`. Workers (not agents) may observe
+  `harness::on-turn-completed`; tool dispatch is deny-by-default with
+  synchronous hook points for policy siblings.
 ---
 
 # harness
@@ -91,11 +91,17 @@ Consumer-facing:
 - `harness::status` — read the current turn state for a session; `null` when no
   turn ever ran. For recovery and guards, not rendering.
 - `harness::spawn` — spawn a sub-agent in a child session. Model-facing (invoked
-  through `agent_call`), not a consumer entry point.
+  through `agent_call`), not a consumer entry point. Its end wakes the spawning
+  session with the child's final reply; called directly (outside a turn), it
+  wakes the session named in `parent_session_id` the same way, with no policy
+  from it (the response's `report` says whether a report will come).
 - `harness::observe` / `harness::unobserve` — the agent's observe tools,
   intercepted by the turn loop for the calling session (see Agent observers).
+  Called directly (outside a turn) they need `session_id`, the session to act
+  for; a wake for a session another harness runs starts a turn there.
 - `harness::observers::list` / `harness::observers::dispose` — read and remove a
-  session's agent observers (in-turn calls default to the calling session).
+  session's agent observers (in-turn calls default to the calling session); rows
+  include the harness-owned child reports (`harness::child-report`).
 - `harness::ask` — put a decision with discrete options to the user as a
   clickable card (1–4 questions, 2–4 options each). Model-facing (invoked
   through `agent_call`) and answered by the turn loop itself: the turn ends
@@ -107,9 +113,16 @@ Consumer-facing:
   (and, once, its name) up to date. Offered as a tool of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the
   turn loop for the turn's own session, so a direct call fails. Call it with
-  other calls or after the reply text: a step whose only call it is, beside
-  reply text, ends the turn without another model request. A description the
+  other calls or beside the reply text. `work_remains: false` beside your
+  final reply ends the turn on that reply with no extra step; when more work
+  follows, pass true. A description the
   user wrote is never replaced (`The user wrote this description; leave it.`).
+- `harness::agent::extend { profile }` — add another directory agent profile's
+  prompt (with the contracts it preloads) to this session's system prompt,
+  from the next reply on. Model-facing and answered by the turn loop for the
+  turn's own session, so a direct call fails. Only in a session that runs as
+  an agent profile; at most 4 profiles per session, and a profile already
+  added answers `extended: false` and changes nothing.
 - `harness::projects::list { version: 2 }` — the chat projects: named,
   coloured groups of folders; a conversation's `metadata.project_id` names
   its project (`"none"` = kept out on purpose). Always send `version: 2`;
@@ -215,7 +228,9 @@ them (see [Agent observers](#agent-observers)).
 - `harness::on-turn-completed` — a turn reached a terminal status
   (`completed` / `cancelled` / `failed`), carrying the result or error for
   chaining, failure toasts, auto-titling, and result delivery; `terminal` is
-  `false` while the session still owns an armed wake. A turn that ended with a
+  `false` while the session still owns an armed wake (a turn that spawned
+  children owns one per child until each ends, unless it armed its own wake
+  in that turn). A turn that ended with a
   wake armed and was then stopped completes twice: `terminal: false`, then
   `terminal: true` when its last wake is gone.
 - `harness::on-message-queued`, `harness::on-observers-changed`,
@@ -230,7 +245,8 @@ them (see [Agent observers](#agent-observers)).
 None takes args: filter on `input.session_id`, or on
 `input.parent_session_id` / `input.parent.session_id` to watch the children a
 turn `spawn`s (in-turn spawns only — a direct `harness::spawn` call creates no
-parent link, so filter those by `input.session_id`). Observe
+parent link, so filter those by `input.session_id`; it still reports to the
+`parent_session_id` it names). Observe
 `on-turn-completed` for outcomes and to chain the next hop; observe
 `on-turn-started` only for observability. Delivery is at-most-once and
 unordered — treat each event as an edge. Re-seed with `harness::status` and
@@ -280,10 +296,45 @@ function ...: turn events are not agent-observable`. The two exceptions are
 target, scoped to the calling session or the children it names under the
 `<session_id>-` prefix (see [Hooks](#hooks-policy-siblings-only)).
 
-Watch what the work writes instead. To wait for a sub-agent, name a state key
-in its brief, have it write its result there, and observe that key with a
-deadline before you `harness::spawn` it, so a fast child cannot finish
-unobserved and a failed one cannot park you forever:
+To be woken when another iii session's turn ends (one you started with
+`harness::send`, not a child you spawn: its report wakes you), observe its
+status change from `working` to `done` or `error`, before the send; that
+change is the turn's end, with success or error (a change of reason alone
+stays `working`). Then read the reply with
+`harness::status { "session_id": "<the other session>", "verbose": true }`,
+field `result` (the lean report cuts it at 600 characters). A failed turn may
+have no `result` (a hook refused it before it ran, say): its reason is in
+`result_error` and `failure`. It is final only when `status` there is
+`completed`, `failed` or `cancelled` and `expects_wake` is false: a turn that
+waits on a wake of its own, or one a queued message's turn follows at once, is
+not the last. Otherwise observe again, then read it once more. When a read
+right after arming is final, that observer stays armed with nothing to wait
+for (it counts toward your 64 and sends an expiry notice later): remove it
+with `harness::unobserve { "id": "<its observer_id>" }`. A session
+another harness runs has no `result` there. A direct call (outside a turn)
+adds your `session_id`:
+
+```json
+harness::observe {
+  "function_id": "session::on-status-changed",
+  "filters": {
+    "input.session_id": { "$eq": "<the other session>" },
+    "input.previous_status": { "$eq": "working" },
+    "input.status": { "$in": ["done", "error"] }
+  }
+}
+```
+
+Or watch what the work writes. A sub-agent reports back by itself: when a
+child spawned in your turn ends, its final reply wakes you as
+`[notification] child <name> finished: …`. If you armed another wake in that
+turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a `failed` or `max_turns` end wakes you, as
+`[notification] child ended: …`. A cancelled child never does. Each report ends with
+the other children still running and, once none is, any wake of yours still armed. A report that would
+bring the final reply wakes you with an expiry notice if nothing came within 6 h. When the result must land in shared state,
+name a state key in its brief, have it write its result there, and observe that
+key with a deadline before you `harness::spawn` it, so a fast child cannot
+finish unobserved:
 
 ```json
 harness::observe {

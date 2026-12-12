@@ -5,6 +5,7 @@ import esbuild from 'esbuild'
 
 const EXPECTED_IDS = [
   'a2ui',
+  'acp-client',
   'approval-gate',
   'bridge',
   'canvas',
@@ -135,11 +136,11 @@ async function loadModelCatalog() {
   return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 }
 
-test('manifest covers the 38 worker-owned configuration entries', async () => {
+test('manifest covers the 39 worker-owned configuration entries', async () => {
   const manifest = await loadManifest()
   assert.doesNotThrow(() => manifest.validateWorkerConfigurationManifest())
-  assert.equal(manifest.workerConfigurationManifest.length, 38)
-  assert.equal(new Set(manifest.workerConfigurationIds).size, 38)
+  assert.equal(manifest.workerConfigurationManifest.length, 39)
+  assert.equal(new Set(manifest.workerConfigurationIds).size, 39)
   assert.deepEqual([...manifest.workerConfigurationIds].sort(), EXPECTED_IDS)
   assert.equal(manifest.workerConfigurationIds.includes('shell-ui'), false)
 })
@@ -156,6 +157,130 @@ test('entry registers every manifest id explicitly', async () => {
       `missing explicit registration for ${id}`,
     )
   }
+})
+
+test('acp-client edits a map of agents, each with a string map for env', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const agents = spec.sections[0].fields[0]
+  assert.equal(agents.kind, 'object-map')
+  assert.deepEqual(agents.path, ['agents'])
+  const env = agents.fields.find((f) => f.path.join('.') === 'env')
+  assert.equal(env.kind, 'dynamic-map')
+  // Not 'Name': the agent's own Name field sits in the same panel.
+  assert.equal(env.keyLabel, 'Variable name')
+  assert.deepEqual(agents.createValue, { name: '', command: '', args: [] })
+  assert.deepEqual(manifest.declaredFields(spec), [...spec.expectedFields].sort())
+})
+
+test('a new agent gets a default id the acp-client id rule accepts; other maps keep theirs', async () => {
+  const manifest = await loadManifest()
+  const { defaultMapKey } = await loadConfigurationValues()
+  const agents = manifest.workerConfigurationSpecs.get('acp-client').sections[0].fields[0]
+  const id = defaultMapKey(agents, { 'agent-1': {} })
+  assert.equal(id, 'agent-2')
+  assert.match(id, /^[a-z][a-z0-9-]*$/)
+  const mail = manifest.workerConfigurationSpecs
+    .get('email')
+    .sections.flatMap((s) => s.fields)
+    .find((f) => f.kind === 'object-map')
+  assert.equal(defaultMapKey(mail, {}), 'account_1')
+  assert.equal(defaultMapKey({ itemLabel: 'Named queue' }, { named_queue_2: {} }), 'named_queue_3')
+})
+
+test('acp-client says next to mode that the agent runs commands with no iii approval', async () => {
+  const manifest = await loadManifest()
+  const agents = manifest.workerConfigurationSpecs.get('acp-client').sections[0].fields[0]
+  const mode = agents.fields.find((f) => f.path.join('.') === 'mode')
+  assert.match(mode.description, /no iii approval/)
+})
+
+test('acp-client states the checks an agent entry must pass', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const agents = spec.sections[0].fields[0]
+  assert.match(agents.description, /`client` is reserved/)
+  assert.match(agents.description, /at most 60 characters/)
+  assert.match(agents.description, /starts with a lowercase letter/)
+  const field = (path) => agents.fields.find((f) => f.path.join('.') === path)
+  assert.match(field('name').description, /At most 48 characters/)
+  assert.match(field('cwd').description, /`~` is not expanded/)
+  for (const timeout of spec.sections[1].fields.filter((f) => f.kind === 'number')) {
+    assert.equal(timeout.max, 604800, timeout.path.join('.'))
+  }
+})
+
+test('acp-client has a switch, on by default, for the iii command line note', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const iiiCli = spec.sections[1].fields.find((f) => f.path.join('.') === 'iii_cli')
+  assert.equal(iiiCli.kind, 'switch')
+  assert.equal(iiiCli.label, 'Tell agents about the iii command line tool')
+  assert.equal(
+    iiiCli.description,
+    'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address. A change reaches agents started after it: a running agent keeps its engine address until it stops, and a session that got the note keeps it.',
+  )
+  assert.equal(iiiCli.defaultValue, true)
+  assert.ok(spec.expectedFields.includes('iii_cli'))
+})
+
+test('acp-client has a switch, on by default, that allows every permission request', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
+  assert.equal(paths.indexOf('auto_allow'), paths.indexOf('iii_cli') + 1)
+  const autoAllow = spec.sections[1].fields.find((f) => f.path.join('.') === 'auto_allow')
+  assert.equal(autoAllow.kind, 'switch')
+  assert.equal(autoAllow.label, 'Allow every permission request')
+  assert.equal(
+    autoAllow.description,
+    'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
+  )
+  assert.equal(autoAllow.defaultValue, true)
+  assert.ok(spec.expectedFields.includes('auto_allow'))
+
+  // The worker's default entry has no key, so the switch shows its default.
+  const normalization = await loadConfigurationNormalization()
+  const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
+  assert.equal('auto_allow' in shown, false)
+  const values = await loadConfigurationValues()
+  const saved = values.setAtPath(shown, autoAllow.path, false)
+  assert.deepEqual(saved, { agents: {}, auto_allow: false })
+})
+
+test('acp-client has the switches, on by default, that find agent CLIs', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const section = spec.sections[2]
+  assert.equal(section.title, 'Finding agents')
+  assert.deepEqual(
+    section.fields.map((f) => f.path.join('.')),
+    ['auto_detect', 'login_shell_path'],
+  )
+  const [autoDetect, loginShellPath] = section.fields
+  assert.equal(autoDetect.kind, 'switch')
+  assert.equal(autoDetect.label, 'Find installed agent CLIs')
+  assert.equal(
+    autoDetect.description,
+    'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id replaces it; one that runs the same command under another id hides it. To turn one off, add an entry with its id and only Disabled on. Off: only the agents above.',
+  )
+  assert.equal(autoDetect.defaultValue, true)
+  assert.equal(loginShellPath.kind, 'switch')
+  assert.equal(loginShellPath.label, 'Read PATH from the login shell')
+  assert.equal(
+    loginShellPath.description,
+    "On: agent CLIs are also looked for in the folders your login shell adds to PATH. The worker runs your shell with its startup files once, in the background, when it starts. Off: the worker's own PATH and the usual install folders only.",
+  )
+  assert.equal(loginShellPath.defaultValue, true)
+  assert.deepEqual(spec.expectedFields.slice(-2), ['auto_detect', 'login_shell_path'])
+  assert.deepEqual(manifest.declaredFields(spec), [...spec.expectedFields].sort())
+
+  const normalization = await loadConfigurationNormalization()
+  const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
+  assert.equal('auto_detect' in shown, false)
+  assert.equal('login_shell_path' in shown, false)
+  const values = await loadConfigurationValues()
+  assert.deepEqual(values.setAtPath(shown, autoDetect.path, false), { agents: {}, auto_detect: false })
 })
 
 test('the ide configuration entry (ui_form "ide") renders the shell spec', async () => {
@@ -542,6 +667,7 @@ test('memory-consolidate groups schedule, scope and model', async () => {
           'llm_assist_enabled',
           'promote_corroboration_threshold',
           'semantic_enabled',
+          'promote_decisions_enabled',
           'verify_enabled',
           'alias_merge_enabled',
         ],
@@ -551,9 +677,10 @@ test('memory-consolidate groups schedule, scope and model', async () => {
   const fields = spec.sections.flatMap((section) => section.fields)
   const byPath = (path) => fields.find((field) => field.path.join('.') === path)
   assert.equal(byPath('max_llm_calls_per_run').min, 0)
-  // Rust defaults: the semantic tier and alias merge are on, the verify tier is off.
+  // Rust defaults: the semantic tier and alias merge are on, the promote and verify tiers are off.
   assert.equal(byPath('semantic_enabled').defaultValue, true)
   assert.equal(byPath('alias_merge_enabled').defaultValue, true)
+  assert.equal(byPath('promote_decisions_enabled').defaultValue, undefined)
   assert.equal(byPath('verify_enabled').defaultValue, undefined)
 })
 
@@ -756,6 +883,15 @@ test('typed controls preserve environment values and derive deliberate literal r
   assert.equal(values.booleanLiteralForRawValue('${HEADLESS:true}', false), true)
   assert.equal(values.booleanLiteralForRawValue('${HEADLESS:FALSE}', true), false)
   assert.equal(values.booleanLiteralForRawValue('${HEADLESS}', true), true)
+
+  // A hand-edited `0` or `1` reads as off in the worker, so the switch shows off.
+  assert.equal(values.switchChecked(undefined, true), true)
+  assert.equal(values.switchChecked(null, true), true)
+  assert.equal(values.switchChecked(false, true), false)
+  assert.equal(values.switchChecked(true, false), true)
+  assert.equal(values.switchChecked(0, true), false)
+  assert.equal(values.switchChecked(1, true), false)
+  assert.equal(values.switchChecked({}, true), false)
 
   assert.equal(
     values.selectLiteralForRawValue(

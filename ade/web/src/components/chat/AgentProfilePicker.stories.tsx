@@ -42,6 +42,24 @@ const AGENTS: AgentEntry[] = [
   },
 ]
 
+const BUILTIN_AGENTS: AgentEntry[] = [
+  {
+    ...AGENTS[2],
+    id: 'deepwork',
+    name: 'Deepwork',
+    description:
+      'Use for big goals: plans tickets, runs agents in parallel, reviews the work.',
+  },
+  AGENTS[2],
+  {
+    ...AGENTS[2],
+    id: 'workflow',
+    name: 'Workflow',
+    description:
+      'Use for any goal: does a small one itself, runs a larger one as checked tickets.',
+  },
+]
+
 const PROMPT: SystemPromptState = {
   choice: 'default',
   strategy: 'enrich',
@@ -53,9 +71,11 @@ const PROMPT: SystemPromptState = {
 function Harness({
   locked = false,
   withUpdate = false,
+  customProfiles = false,
 }: {
   locked?: boolean
   withUpdate?: boolean
+  customProfiles?: boolean
 }) {
   const [profile, setProfile] = useState<AgentProfileSnapshot | undefined>({
     id: 'default',
@@ -67,7 +87,7 @@ function Harness({
       <AgentProfilePicker
         systemPrompt={PROMPT}
         onSystemPromptChange={() => {}}
-        agentEntries={AGENTS}
+        agentEntries={customProfiles || withUpdate ? AGENTS : BUILTIN_AGENTS}
         agentProfile={profile}
         onAgentProfileChange={setProfile}
         selectionLocked={locked}
@@ -103,3 +123,5 @@ type Story = StoryObj<typeof meta>
 export const Open: Story = { args: {} }
 export const Locked: Story = { args: { locked: true } }
 export const WithUpdate: Story = { args: { withUpdate: true } }
+
+export const CustomProfiles: Story = { args: { customProfiles: true } }

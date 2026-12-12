@@ -2,7 +2,7 @@
 
 [package]
 name = "context-manager"
-version = "1.3.0"
+version = "1.4.0"
 edition = "2024"
 publish = false
 
@@ -15,6 +15,7 @@ name = "context_manager"
 path = "src/lib.rs"
 
 [dependencies]
+tempfile = "3"
 iii-sdk = "=0.27.0"
 futures-util = "0.3"
 iii-worker-paths = { path = "../crates/worker-paths" }
@@ -42,7 +43,6 @@ dirs = "5"
 
 [dev-dependencies]
 serde_json = "1"
-tempfile = "3"
 which = "8"
 # BDD test runner. Drives Gherkin .feature files under tests/features/.
 cucumber = "0.22"

@@ -12,7 +12,7 @@ use crate::functions::{
     ASK_ID, COMPACT_ID, CONTEXT_POLICY_ID, FUNCTION_CALL_ID, FUNCTION_RESOLVE_ID, METRICS_ID,
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
-use crate::functions::{chat_settings, folders, projects};
+use crate::functions::{budget, chat_settings, ext_turn, folders, harnesses, projects, switch};
 use crate::functions::{
     compact::CompactRequest,
     context_policy::{ContextPolicyRequest, ContextPolicyResponse},
@@ -21,7 +21,7 @@ use crate::functions::{
     link_card::{LinkCardRequest, LinkCardResponse},
     metrics::{SessionMetricsRequestV1, SessionMetricsResponseV1},
     observe::{
-        OBSERVE_ID, ObserveRequest, ObserveResponse, UNOBSERVE_ID, UnobserveRequest,
+        DirectObserveRequest, DirectUnobserveRequest, OBSERVE_ID, ObserveResponse, UNOBSERVE_ID,
         UnobserveResponse,
     },
     observers_list::{
@@ -80,6 +80,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::ask_store::AnswerRequest, crate::ask_store::Entry>(
             crate::ask_store::ANSWER_ID,
         ),
+        spec::<crate::ask_store::DismissRequest, crate::ask_store::Entry>(
+            crate::ask_store::DISMISS_ID,
+        ),
         spec::<crate::ask_store::WithdrawRequest, crate::ask_store::Entry>(
             crate::ask_store::WITHDRAW_ID,
         ),
@@ -87,8 +90,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::ask_store::LIST_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
-        spec::<ObserveRequest, ObserveResponse>(OBSERVE_ID),
-        spec::<UnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
+        spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
+        spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),
         spec::<FunctionCallRequest, FunctionCallResponse>(FUNCTION_CALL_ID),
         spec::<FunctionResolveRequest, FunctionResolveResponse>(FUNCTION_RESOLVE_ID),
@@ -111,6 +114,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         // chat-projects phase 1
         spec::<crate::description::SetDescriptionRequest, crate::description::SetDescriptionResponse>(
             crate::description::SET_DESCRIPTION_ID,
+        ),
+        spec::<crate::agent_extend::ExtendRequest, crate::agent_extend::ExtendResponse>(
+            crate::agent_extend::EXTEND_ID,
         ),
         spec::<folders::FoldersListRequest, folders::FoldersListResponse>(folders::LIST_ID),
         spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(folders::UPSERT_ID),
@@ -154,6 +160,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::accounts::AccountSplitRequest, Vec<crate::accounts::AccountSplit>>(
             crate::accounts::ACCOUNT_SPLIT_ID,
         ),
+        // chat-ux W1.9
+        spec::<crate::usage_daily::UsageRequestV1, crate::usage_daily::UsageResponseV1>(
+            crate::usage_daily::USAGE_ID,
+        ),
         // chat-projects phase 3
         spec::<crate::autocompact::ModelsRequest, Vec<crate::autocompact::AutocompactModel>>(
             crate::autocompact::MODELS_ID,
@@ -161,5 +171,24 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::autocompact::LogRequest, Vec<crate::autocompact::LogEntry>>(
             crate::autocompact::LOG_ID,
         ),
+        // MOT-6023
+        spec::<budget::BudgetLedgerRequest, Option<budget::BudgetReport>>(budget::GET_ID),
+        spec::<budget::BudgetLedgerRequest, budget::DeleteAck>(budget::DELETE_ID),
+        // chat harnesses
+        spec::<harnesses::HarnessesListRequest, harnesses::HarnessesListResponse>(
+            harnesses::LIST_ID,
+        ),
+        spec::<harnesses::HarnessModelsRequest, harnesses::HarnessModelsResponse>(
+            harnesses::MODELS_ID,
+        ),
+        spec::<harnesses::HarnessCommandsRequest, harnesses::HarnessCommandsResponse>(
+            harnesses::COMMANDS_ID,
+        ),
+        spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
+        spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
+        spec::<crate::handoff::HandoffRequest, Option<crate::handoff::Handoff>>(
+            crate::handoff::RENDER_ID,
+        ),
+        spec::<switch::SwitchRequest, switch::SwitchResponse>(switch::SWITCH_ID),
     ]
 }

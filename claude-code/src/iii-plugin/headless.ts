@@ -15,7 +15,7 @@ import {
   ensurePlugin,
   mcpEnv,
   type PluginStatus,
-  readDefaultMcp,
+  readDefaultProfile,
   resolveWorkerMcp,
 } from './install.js';
 import { localRun } from './local-run.js';
@@ -24,7 +24,7 @@ export type HeadlessPlugin = {
   /** The plugin check; null when the iii context is off (nothing touched). */
   status: PluginStatus | null;
   mcp: { url: string; detail: string; available: boolean };
-  /** default-mcp as text to append; '' without mcp-server or the profile. */
+  /** The default profile as text to append; '' without mcp-server or the profile. */
   mode: string;
   /** The whole environment of the turn's Claude process. */
   env: Record<string, string>;
@@ -76,9 +76,9 @@ export async function headlessPlugin(
   const details = [mcp.detail, status.detail];
   let mode = '';
   if (mcp.available) {
-    const profile = await readDefaultMcp(iii);
+    const profile = await readDefaultProfile(iii);
     mode = profile.text;
-    if (!mode) details.push(`default-mcp is not appended: ${profile.detail}`);
+    if (!mode) details.push(`the default profile is not appended: ${profile.detail}`);
   }
   return { status, mcp, mode, env, detail: details.filter(Boolean).join('; ') };
 }

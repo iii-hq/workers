@@ -6,6 +6,8 @@ The voice worker itself is Apache-2.0 (see the repository `LICENSE`). This file 
 
 The build downloads the `-static-no-tts-lib` archives from the sherpa-onnx GitHub releases, checks each against a SHA-256 pinned in the vendored build script, and links these static libraries. The vendored `vendor/sherpa-onnx-sys` crate (Apache-2.0, license file kept) is the upstream `sherpa-onnx-sys` 1.13.7 crate with one change: its link list omits `espeak-ng`, `piper_phonemize` and `ucd`, so the GPL-3.0 text-to-speech pieces that ship in the full archives are never linked.
 
+The optional Vulkan accelerator (and CUDA accelerator on Windows) downloads the MIT-licensed [transcribe.cpp 0.4.1 native runtime](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.4.1). Its GGUF weights are conversions of [Parakeet v2](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf), [Parakeet v3](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf), and [Orukeet](https://huggingface.co/handy-computer/orukeet-gguf), with the model licenses listed below.
+
 | Component | License | Source | Role |
 | --- | --- | --- | --- |
 | sherpa-onnx (`sherpa-onnx-c-api`, `sherpa-onnx-core`, `sherpa-onnx-fst`, `sherpa-onnx-fstfar`, `sherpa-onnx-kaldifst-core`) and the `sherpa-onnx` Rust crate | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx | Speech recognition runtime |
@@ -14,9 +16,11 @@ The build downloads the `-static-no-tts-lib` archives from the sherpa-onnx GitHu
 | kaldi-native-fbank | Apache-2.0 | https://github.com/csukuangfj/kaldi-native-fbank | Filterbank features |
 | KISS FFT | BSD-3-Clause | https://github.com/mborgerding/kissfft | FFT inside the feature extractor |
 | ONNX Runtime | MIT | https://github.com/microsoft/onnxruntime | Model inference |
+| whisper-rs and whisper-rs-sys | Unlicense | https://codeberg.org/tazz4843/whisper-rs | Rust bindings for embedded Whisper |
+| whisper.cpp and ggml | MIT | https://github.com/ggml-org/whisper.cpp | CPU transcription and tensor operations |
 | simple-sentencepiece (`ssentencepiece_core`) | Apache-2.0 | https://github.com/pkufool/simple-sentencepiece | Token handling |
 
-Every Rust crate the worker depends on is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 or a choice that includes one of those); `cargo metadata` in `voice/` lists them.
+Every Rust crate the worker depends on is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, Unlicense or a choice that includes one of those). Run `cargo metadata` in `voice/` for the license metadata.
 
 ## Models downloaded at run time
 
@@ -26,18 +30,19 @@ The worker never redistributes model files. On first use (bundled ONNX models) o
 | --- | --- | --- | --- | --- |
 | Zipformer streaming 20M (`zipformer-en-20m`) | k2-fsa, trained with icefall on LibriSpeech | Apache-2.0 | https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17 | int8 ONNX export published by the sherpa-onnx project |
 | Parakeet TDT 0.6B v2 (`parakeet-tdt-0.6b-v2`) | NVIDIA | CC BY 4.0 | https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8 (export of https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) | int8 ONNX export published by the sherpa-onnx project; the worker makes no further changes |
-
+| Parakeet TDT 0.6B v3 (`parakeet-tdt-0.6b-v3`) | NVIDIA | CC BY 4.0 | https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 (export of https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | int8 ONNX export published by the sherpa-onnx project, downloaded unchanged |
+| Orukeet (`orukeet`) | Oruk AI, based on NVIDIA Parakeet TDT v3 | CC BY-SA 4.0 | https://huggingface.co/oruk/orukeet | Oruk AI's sherpa-onnx int8 export, downloaded unchanged with the publisher's license and notice |
 | Whisper tiny, base, small, medium, large-v3-turbo (`whisper-*`) | OpenAI; GGML conversion by whisper.cpp | MIT | https://huggingface.co/ggerganov/whisper.cpp (original models: https://github.com/openai/whisper) | Published multilingual GGML files, downloaded unchanged and SHA-256 verified |
 
-Attribution for the CC BY 4.0 model, to keep with any copy of its files:
+Attribution for the CC BY 4.0 models, to keep with copies of their files:
 
-> "Parakeet TDT 0.6B v2" by NVIDIA, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2, licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. Converted to ONNX and quantized to int8 by the sherpa-onnx project.
+> "Parakeet TDT 0.6B v2" and "Parakeet TDT 0.6B v3" by NVIDIA, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2 and https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3, licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. Converted to ONNX and quantized to int8 by the sherpa-onnx project.
 
-CC BY 4.0 covers the model weights. Text the model produces is not covered by the model's license.
+CC BY 4.0 covers the model weights. Text these models produce is not covered by the weights' license.
 
 ## Started as separate processes
 
-Read-aloud with the `host` engine and transcription with the `whisper_cpp` engine run commands already installed on the machine as child processes. No program code from these commands is linked, downloaded, or shipped by the worker. Optional Whisper model weights are downloaded separately as documented above.
+Read-aloud with the `host` engine and Whisper with a custom external command run programs already installed on the machine as child processes. Whisper model weights are downloaded separately as documented above.
 
 | Program | License | Note |
 | --- | --- | --- |

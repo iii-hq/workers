@@ -960,8 +960,20 @@ fn collect_files_to_sed(
 
 use crate::fs::wire::FsEntry;
 use crate::fs::{FsBackend, FsCallResult, LsArgs, LsResponse, StatArgs, StatResponse};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+fn reported_mode(md: &std::fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        format!("{:04o}", md.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = md;
+        String::new()
+    }
+}
 /// Mode formatted as 4-octal-digit zero-padded, matching engine daemon's
 /// `entry_from_metadata`.
 fn fs_entry_from_metadata(name: String, md: &std::fs::Metadata) -> FsEntry {
@@ -969,7 +981,7 @@ fn fs_entry_from_metadata(name: String, md: &std::fs::Metadata) -> FsEntry {
         name,
         is_dir: md.is_dir(),
         size: md.len(),
-        mode: format!("{:04o}", md.permissions().mode() & 0o7777),
+        mode: reported_mode(md),
         mtime: md
             .modified()
             .ok()
@@ -1069,6 +1081,14 @@ impl FsBackend for HostFsBackend {
         Ok(StatResponse(fs_entry_from_metadata(name, &md)))
     }
 
+    #[cfg(not(unix))]
+    async fn mkdir(&self, _req: crate::fs::MkdirArgs) -> FsCallResult<crate::fs::MkdirResponse> {
+        Err(FsError::new(
+            "S216",
+            "operation requires POSIX permission semantics",
+        ))
+    }
+    #[cfg(unix)]
     async fn mkdir(&self, req: crate::fs::MkdirArgs) -> FsCallResult<crate::fs::MkdirResponse> {
         let base = self.confine_scope_root(crate::fs::scope_anchor(req.fs_scope.as_ref()))?;
         let extra = self.confine_scope_grants(crate::fs::scope_grants(req.fs_scope.as_ref()));
@@ -1178,6 +1198,14 @@ impl FsBackend for HostFsBackend {
             was_present: true,
         })
     }
+    #[cfg(not(unix))]
+    async fn chmod(&self, _req: crate::fs::ChmodArgs) -> FsCallResult<crate::fs::ChmodResponse> {
+        Err(FsError::new(
+            "S216",
+            "operation requires POSIX permission semantics",
+        ))
+    }
+    #[cfg(unix)]
     async fn chmod(&self, req: crate::fs::ChmodArgs) -> FsCallResult<crate::fs::ChmodResponse> {
         // Jail validation + mode parsing run here, on the async fn, BEFORE the
         // blocking work. scope_root (when set) scopes the validation + operand.
@@ -1565,6 +1593,14 @@ impl FsBackend for HostFsBackend {
 
         Ok(crate::fs::GrepResponse { matches, truncated })
     }
+    #[cfg(not(unix))]
+    async fn sed(&self, _req: crate::fs::SedArgs) -> FsCallResult<crate::fs::SedResponse> {
+        Err(FsError::new(
+            "S216",
+            "operation requires POSIX permission semantics",
+        ))
+    }
+    #[cfg(unix)]
     async fn sed(&self, req: crate::fs::SedArgs) -> FsCallResult<crate::fs::SedResponse> {
         // Decide the file-source shape on the executor (pure, no fs). The
         // actual directory walk + per-file jail validation are deferred into
@@ -1675,8 +1711,6 @@ impl FsBackend for HostFsBackend {
         };
 
         let join = tokio::task::spawn_blocking(move || -> Result<_, FsError> {
-            use std::os::unix::fs::PermissionsExt;
-
             // Resolve the concrete file list on the blocking thread. For the
             // directory form this is the walk that previously stalled the
             // executor; the recursive=false-on-dir guard and the io errors
@@ -1906,6 +1940,14 @@ impl FsBackend for HostFsBackend {
             total_replacements: total,
         })
     }
+    #[cfg(not(unix))]
+    async fn write(&self, _req: crate::fs::WriteArgs) -> FsCallResult<crate::fs::WriteResponse> {
+        Err(FsError::new(
+            "S216",
+            "operation requires POSIX permission semantics",
+        ))
+    }
+    #[cfg(unix)]
     async fn write(&self, req: crate::fs::WriteArgs) -> FsCallResult<crate::fs::WriteResponse> {
         let base = self.confine_scope_root(crate::fs::scope_anchor(req.fs_scope.as_ref()))?;
         let extra = self.confine_scope_grants(crate::fs::scope_grants(req.fs_scope.as_ref()));
@@ -2063,8 +2105,6 @@ impl FsBackend for HostFsBackend {
         })
     }
     async fn read(&self, req: crate::fs::ReadArgs) -> FsCallResult<crate::fs::ReadResponse> {
-        use std::os::unix::fs::PermissionsExt;
-
         let base = self.confine_scope_root(crate::fs::scope_anchor(req.fs_scope.as_ref()))?;
         let extra = self.confine_scope_grants(crate::fs::scope_grants(req.fs_scope.as_ref()));
         let p = self.validate_path_scoped(
@@ -2090,7 +2130,7 @@ impl FsBackend for HostFsBackend {
             ));
         }
         let size = md.len();
-        let mode = format!("{:04o}", md.permissions().mode() & 0o7777);
+        let mode = reported_mode(&md);
         let mtime = md
             .modified()
             .ok()

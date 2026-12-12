@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+### Changed
+
+- The provider's display name is "Claude (subscription)" (was "Claude Code
+  (subscription)"). In the Chat, Claude Code is a harness, the agent loop that runs a
+  conversation (tech-specs/2026-12-chat-harnesses); this provider only serves Claude
+  models on the subscription's sign-in. Its id stays `claude-code`.
+
 ## 0.3.0
 
 Turns run on their own Claude Code account, and an account's usage limit is

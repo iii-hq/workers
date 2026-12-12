@@ -26,6 +26,9 @@ pub struct SttReport {
     pub model: String,
     pub installed: bool,
     pub loaded: bool,
+    /// Compute backend of the loaded embedded Whisper model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whisper_device: Option<&'static str>,
     /// The local streaming model that shows live words and finds sentence
     /// ends while dictating, whatever the engine.
     pub live_model: String,
@@ -42,6 +45,9 @@ pub struct SttReport {
     /// accuracy, and where it stands.
     pub final_model: String,
     pub final_state: FinalState,
+    /// Execution provider of the loaded second-pass model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_device: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub final_load_ms: Option<u64>,
 }
@@ -79,6 +85,8 @@ pub struct CleanupReport {
 pub struct Response {
     pub stt: SttReport,
     pub tts: TtsReport,
+    /// Whether the Voice setup has applied the selected models.
+    pub setup_completed: bool,
     /// The clean-up pass over finished dictations.
     pub cleanup: CleanupReport,
     /// Whether the Read aloud / Voice chat controls show above the composer.
@@ -97,12 +105,14 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     let live_model = cfg.stt.model.clone();
     let live_installed = spec.is_some_and(|s| s.is_installed(&dir));
     let live_loaded = loaded.is_some();
+    let final_loaded = state.engine.final_loaded_for(&cfg).await;
     let stt = match cfg.stt.backend {
         SttBackend::Local => SttReport {
             backend: "local".into(),
             model: cfg.stt.model.clone(),
             installed: live_installed,
             loaded: live_loaded,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
@@ -113,27 +123,26 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 .then(|| format!("unknown model `{}`", cfg.stt.model)),
             final_model: cfg.stt.final_model.clone(),
             final_state: state.engine.final_state(&cfg).await,
-            final_load_ms: state
-                .engine
-                .final_loaded_for(&cfg)
-                .await
-                .map(|l| l.load_ms as u64),
+            final_device: final_loaded.as_ref().map(|loaded| loaded.device()),
+            final_load_ms: final_loaded.map(|loaded| loaded.load_ms as u64),
         },
         SttBackend::WhisperCpp => {
-            let problem = crate::whisper_cpp::problem(&cfg);
+            let readiness = state.engine.whisper.readiness(&cfg).await;
             SttReport {
                 backend: "whisper_cpp".into(),
                 model: cfg.stt.whisper_cpp.model.clone(),
-                installed: crate::whisper_cpp::model_installed(&cfg),
-                loaded: false,
+                installed: readiness.installed,
+                loaded: readiness.load_ms.is_some(),
+                whisper_device: readiness.device,
                 live_model: live_model.clone(),
                 live_installed,
                 live_loaded,
-                load_ms: None,
+                load_ms: readiness.load_ms,
                 models_dir: dir.to_string_lossy().into_owned(),
-                problem,
+                problem: readiness.problem,
                 final_model: String::new(),
                 final_state: FinalState::Off,
+                final_device: None,
                 final_load_ms: None,
             }
         }
@@ -146,6 +155,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             },
             installed: true,
             loaded: true,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
@@ -154,6 +164,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             problem: crate::router::problem(&state.iii, "stt").await,
             final_model: String::new(),
             final_state: FinalState::Off,
+            final_device: None,
             final_load_ms: None,
         },
         SttBackend::Openai => SttReport {
@@ -161,6 +172,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             model: cfg.stt.openai.model.clone(),
             installed: true,
             loaded: true,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
@@ -175,6 +187,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 .then(|| "stt.openai.base_url is empty".to_string()),
             final_model: String::new(),
             final_state: FinalState::Off,
+            final_device: None,
             final_load_ms: None,
         },
     };
@@ -238,6 +251,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     Ok(Response {
         stt,
         tts,
+        setup_completed: cfg.setup_completed,
         cleanup,
         chat_controls: cfg.tts.chat_controls,
         fn_key: crate::hotkey::status(),

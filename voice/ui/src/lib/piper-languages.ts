@@ -1,6 +1,6 @@
 import type { ModelInfo } from './types'
 
-function normalized(value: string): string {
+export function normalizeLanguageSearch(value: string): string {
   return value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 }
@@ -8,12 +8,19 @@ const aliases: Record<string, string> = {
   'pt-BR': 'brasileiro brasileira brazilian', 'pt-PT': 'europeu europeia european',
   'en-US': 'americano americana american', 'en-GB': 'britanico britanica british',
   'es-MX': 'mexicano mexicana mexican', 'es-AR': 'argentino argentina argentinian',
+  zh: 'mandarim mandarin',
   'zh-CN': 'mandarim mandarin chinese chines',
 }
 function displayName(language: string, locale: string): string {
   try { return new Intl.DisplayNames([locale], { type: 'language' }).of(language) ?? language }
   catch { return language }
 }
+
+export function languageSearchTerms(code: string, locale = 'en'): string[] {
+  const names = [locale, 'en', 'pt', code.split('-')[0]].map((language) => displayName(code, language))
+  return [code, ...names, aliases[code] ?? '']
+}
+
 export interface PiperLanguage { code: string; label: string; search: string; count: number }
 
 /** Names in the UI locale, English, Portuguese, and the language itself. */
@@ -25,14 +32,13 @@ export function piperLanguages(models: readonly ModelInfo[], locale = 'en'): Pip
   }
   return [...counts].map(([code, count]) => {
     const label = displayName(code, locale)
-    const names = [locale, 'en', 'pt', code.split('-')[0]].map((l) => displayName(code, l))
-    return { code, count, label, search: normalized([code, ...names, aliases[code] ?? ''].join(' ')) }
+    return { code, count, label, search: normalizeLanguageSearch(languageSearchTerms(code, locale).join(' ')) }
   }).sort((a, b) => a.label.localeCompare(b.label, locale))
 }
 
 /** Empty language means ask first, not silently choose Brazilian Portuguese. */
 export function filterPiperVoices(models: readonly ModelInfo[], query: string, locale = 'en'): ModelInfo[] {
-  const tokens = normalized(query).split(' ').filter(Boolean)
+  const tokens = normalizeLanguageSearch(query).split(' ').filter(Boolean)
   if (tokens.length === 0) return []
   const available = piperLanguages(models, locale)
   const codeQuery = query.trim().toLowerCase().replaceAll('_', '-')

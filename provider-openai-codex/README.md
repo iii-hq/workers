@@ -114,7 +114,10 @@ provider id `openai`.
   `registration_token` persisted in state (scope `provider-openai-codex`).
 - **Models:** fetches the account-scoped Codex catalog from authenticated
   `GET /backend-api/codex/models?client_version=…` at startup, on explicit
-  refresh, after successful sign-in, after router readiness, and every three minutes. Picker-visible
+  refresh, after successful sign-in, after router readiness, and every three minutes. The backend
+  was observed (2026-12-11) to list and serve a model only to clients at or
+  above that model's minimum version, so a model missing here usually means
+  the pinned Codex CLI version (`CODEX_COMPAT_VERSION`) needs raising. Picker-visible
   results become **namespaced** router ids (`codex/<upstream-id>`). Each
   successful non-empty response replaces the complete provider slice, adding
   new models and removing retired ones. Failed or empty refreshes preserve the
@@ -175,6 +178,15 @@ provider id `openai`.
   provider attempts one managed-token refresh and retry on HTTP 401 before
   streaming starts; it never replays content already delivered. The router
   owns other retry policy.
+
+## Fast mode
+
+The Codex `/models` catalog lists each model's `service_tiers`; a model with
+a `priority` tier gets a `fast` speed in the router catalog, with the
+catalog's own description. `provider_options.openai-codex.speed: "fast"` then
+sends `service_tier: "priority"` (what the Codex CLI's Fast sends). Models
+without the tier never get the field. A 400/403 about the tier is retried
+once at standard; a 429 is not (the plan's limits are shared).
 
 ## Image generation
 

@@ -1,0 +1,9 @@
+processor	: 0
+BogoMIPS	: 108.00
+Features	: fp asimd evtstrm crc32 cpuid
+CPU implementer	: 0x41
+CPU part	: 0xd08
+
+Revision	: d03114
+Serial		: 10000000abcdef01
+Model		: Raspberry Pi 4 Model B Rev 1.4

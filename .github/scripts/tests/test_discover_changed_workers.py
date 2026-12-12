@@ -100,14 +100,16 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
     assert payload["source_changed"] == ["judge-typesafe"]
 
 
-def test_the_shared_model_case_table_runs_memory_consolidate(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "path",
+    ["memory/tests/fixtures/automatic-model-cases.json", "memory/tests/fixtures/ticket-key-cases.json"],
+)
+def test_the_shared_case_tables_run_memory_consolidate(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    monkeypatch.setattr(
-        discover, "changed_files", lambda base, head: ["memory/tests/fixtures/automatic-model-cases.json"]
-    )
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert {"memory", "memory-consolidate"} <= set(payload["changed_workers"])
@@ -127,6 +129,19 @@ def test_the_root_policy_and_the_gate_matcher_run_fp(
     payload = json.loads(capsys.readouterr().out)
     assert "fp" in payload["changed_workers"]
     assert "fp" not in payload["source_changed"]
+
+
+@pytest.mark.parametrize("path", ["fp/Cargo.toml", "fp/src/util.rs"])
+def test_fp_sources_run_the_workflow_suite(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"fp", "workflow"} <= set(payload["changed_workers"])
+    assert "workflow" not in payload["source_changed"]
 
 
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:
@@ -249,6 +264,66 @@ def test_traces_ui_runs_for_its_inputs(path: str) -> None:
 )
 def test_traces_ui_skips_other_changes(path: str) -> None:
     assert discover.traces_ui_changed([path]) is False, path
+
+
+def test_a_native_ui_web_change_runs_only_the_docs_job(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The web host and the docs site are bundled into no worker: no rust build, no SDK job.
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(
+        discover, "changed_files", lambda base, head: ["packages/native-ui-web/src/render/data.tsx"]
+    )
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["native_ui_docs"] is True
+    assert payload["native_ui"] is False
+    assert payload["traces_ui"] is False
+    assert payload["changed_workers"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/native-ui-web/src/render/view.tsx",
+        "packages/native-ui-docs/examples/chart.tsx",
+        "packages/native-ui-docs/src/app/layout.tsx",
+        "packages/native-ui/catalog.json",
+        "packages/native-ui/src/build.ts",
+        "biome.json",
+        "pnpm-lock.yaml",
+        "package.json",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_native_ui_docs_runs_for_its_inputs(path: str) -> None:
+    assert discover.native_ui_docs_changed([path]) is True, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "browser/native-ui/src/app.tsx",
+        "crates/native-ui/src/lib.rs",
+        "packages/traces-ui/src/host.tsx",
+        "packages/console-ui/format.mjs",
+        "ade/web/src/App.tsx",
+        "README.md",
+    ],
+)
+def test_native_ui_docs_skips_other_changes(path: str) -> None:
+    assert discover.native_ui_docs_changed([path]) is False, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["packages/native-ui-web/src/index.ts", "packages/native-ui-docs/src/app/page.tsx"],
+)
+def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> None:
+    assert discover.native_ui_changed([path]) is False, path
+    assert discover.traces_ui_changed([path]) is False, path
+    assert discover.ade_web_changed([path]) is False, path
 
 
 @pytest.mark.parametrize(

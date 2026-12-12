@@ -1,0 +1,95 @@
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  color: var(--color-ink);
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-value {
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-steps {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  font-size: 13px;
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-step + .provider-antigravity-step {
+  border-top: 1px solid var(--color-rule);
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-step[data-state="waiting"] {
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-step p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-step-title {
+  font-weight: 600;
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-command-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-command {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-link {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-quota-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}

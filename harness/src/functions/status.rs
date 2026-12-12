@@ -35,7 +35,10 @@ pub struct StatusReport {
     pub max_turns: Option<u32>,
     pub validation_retries: Option<u32>,
     pub max_validation_retries: Option<u32>,
+    /// Transient resumes the turn spent in all. Verbose only.
     pub transient_resumes: Option<u32>,
+    /// The resumes allowed per run of consecutive retryable failures: a
+    /// successful generation starts a fresh run. Verbose only.
     pub max_transient_resumes: Option<u32>,
     pub partial_result_available: Option<bool>,
     pub depth: Option<u32>,
@@ -209,7 +212,11 @@ where
 }
 
 fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
-    let compact = serde_json::to_string(result)?;
+    // A string is cut on its own text so the preview reads as plain text, not escaped JSON.
+    let compact: std::borrow::Cow<str> = match result {
+        Value::String(text) => text.into(),
+        other => serde_json::to_string(other)?.into(),
+    };
     if compact.chars().count() <= LEAN_RESULT_CHAR_LIMIT {
         return Ok(result.clone());
     }
@@ -225,16 +232,53 @@ fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
 
 /// `null` for unknown sessions.
 pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusReport>, HarnessError> {
+    // First: a foreign session has no `TurnRecord`, so the read below would
+    // answer null and start the repair.
+    if let Some(report) = super::ext_turn::status(deps, &req).await? {
+        return Ok(Some(report));
+    }
     let cfg = deps.cfg().await;
     // A read that observes a terminal or missing record re-derives the
     // session's coarse status in the background (see `session_status`).
-    let Some(record) =
+    let Some(mut record) =
         crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
             .await?
     else {
         crate::session_status::spawn_reconcile(deps, &req.session_id);
         return Ok(None);
     };
+    // `None` (unreadable store) fails closed, same as `session_expects_wake`.
+    let mut armed = crate::bindings::armed_wakes(deps, &record).await;
+    // A fired wake retires only after seeding the next turn, so a newer turn here means the wakes read missed it.
+    let mut rereads = 0;
+    while record.status.is_terminal()
+        && !record.continues
+        && armed.as_ref().is_some_and(Vec::is_empty)
+    {
+        let reread =
+            crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+                .await;
+        let Some(newer) = (match reread {
+            // A late queue drain sets `continues` on the same turn.
+            Ok(newer) => newer.filter(|newer| newer.turn_id != record.turn_id || newer.continues),
+            Err(error) => {
+                // An unconfirmed final answer fails closed instead of failing the read.
+                tracing::warn!(session_id = %req.session_id, %error, "turn re-read failed");
+                armed = None;
+                break;
+            }
+        }) else {
+            break;
+        };
+        record = newer;
+        rereads += 1;
+        // Fail closed on a session that keeps starting turns under the read.
+        armed = if rereads < 3 {
+            crate::bindings::armed_wakes(deps, &record).await
+        } else {
+            None
+        };
+    }
     if record.status.is_terminal() {
         crate::session_status::spawn_project(deps, record.clone());
     }
@@ -266,9 +310,6 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
             turn_id: c.turn_id,
         })
         .collect();
-    // One store read answers both: the flag (fail-closed on an unreadable
-    // store, same as `session_expects_wake`) and the detail rows behind it.
-    let armed = crate::bindings::armed_wakes(deps, &record).await;
     // A finished turn that drained a queued wake is replaced by its reseeded
     // turn moments later; until then it is not the run's outcome either.
     let expects_wake = armed.as_ref().is_none_or(|wakes| !wakes.is_empty())
@@ -287,7 +328,9 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         max_turns: req.verbose.then_some(record.options.max_turns),
         validation_retries: req.verbose.then_some(record.validation_retries),
         max_validation_retries: req.verbose.then_some(record.options.max_validation_retries),
-        transient_resumes: req.verbose.then_some(record.transient_resumes),
+        transient_resumes: req
+            .verbose
+            .then_some(record.transient_resumes_total.max(record.transient_resumes)),
         max_transient_resumes: req.verbose.then_some(record.options.max_transient_resumes),
         partial_result_available: req.verbose.then_some(record.result.is_some()),
         depth: req.verbose.then_some(record.depth),
@@ -462,12 +505,27 @@ mod tests {
 
     #[test]
     fn lean_status_preserves_a_result_at_the_600_character_boundary() {
-        let result = Value::String("x".repeat(598));
-        assert_eq!(serde_json::to_string(&result).unwrap().chars().count(), 600);
+        let result = Value::String("x".repeat(600));
 
         let serialized = serde_json::to_value(lean_report(Some(result.clone()))).unwrap();
 
         assert_eq!(serialized["result"], result);
+    }
+
+    #[test]
+    fn lean_status_truncates_a_long_string_result_as_plain_text() {
+        let text = "a\n\"b\" ".repeat(200);
+        let expected = format!(
+            "{}{}",
+            text.chars().take(600).collect::<String>(),
+            TRUNCATION_SUFFIX
+        );
+
+        let serialized = serde_json::to_value(lean_report(Some(Value::String(text)))).unwrap();
+
+        let preview = serialized["result"].as_str().unwrap();
+        assert_eq!(preview, expected);
+        assert!(preview.starts_with("a\n\"b\""));
     }
 
     #[test]

@@ -21,8 +21,9 @@ use crate::types::model::AgentFunction;
 
 pub const SET_DESCRIPTION_ID: &str = "harness::set-description";
 
-/// The tool description, exactly as the spec words it (chat-projects §1.2.3).
-pub const TOOL_DESC: &str = "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you finish or get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or at the end of your reply; never as the only thing you do in a step, and never mention it. Pass `title` only for a new conversation, as a short name of 2 to 6 words.";
+/// The tool description (chat-projects §1.2.3), without the spec's "when you
+/// finish" cue, which read as a signal to stop.
+pub const TOOL_DESC: &str = "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or beside your reply text, and never mention it. Set `work_remains` to false only when this message's text is your complete final reply and you will make no more calls; otherwise true. Pass `title` only for a new conversation, as a short name of 2 to 6 words.";
 
 pub const MAX_DESCRIPTION_CHARS: usize = 140;
 pub const MAX_TITLE_CHARS: usize = 60;
@@ -40,6 +41,10 @@ pub struct SetDescriptionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 60))]
     pub title: Option<String>,
+    /// false when the text beside this call is the final reply and no calls
+    /// follow: the turn ends on that text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_remains: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -84,9 +89,13 @@ pub fn tool() -> AgentFunction {
                     "minLength": 1,
                     "maxLength": MAX_TITLE_CHARS,
                     "description": "Only for a new conversation: a short name of 2 to 6 words."
+                },
+                "work_remains": {
+                    "type": "boolean",
+                    "description": "false only when the text in this same message is your complete final reply and you will make no more calls this turn; true when work remains."
                 }
             },
-            "required": ["description"]
+            "required": ["description", "work_remains"]
         }),
         label: None,
         execution_mode: Some("sequential".to_string()),
@@ -151,7 +160,11 @@ pub fn decide(args: &Value, current: &SessionSummary, now_ms: i64) -> Decision {
         .as_deref()
         .map(|title| one_line(title, MAX_TITLE_CHARS))
         .filter(|title| !title.is_empty());
-    let title_allowed = !flag(metadata, "title_manual") && !metadata.contains_key("title_by");
+    // A client's provisional title (chat-ux W3.3) is no name yet.
+    let title_allowed = !flag(metadata, "title_manual")
+        && metadata
+            .get("title_by")
+            .is_none_or(|by| by.as_str() == Some(crate::titles::CLIENT));
     let title_ignored = request.title.is_some() && (!title_allowed || title.is_none());
     let write_title = title.filter(|_| title_allowed);
 
@@ -223,45 +236,24 @@ pub fn write_failed(error: &HarnessError) -> ResultData {
     }
 }
 
-/// The terminal-step rule: a step whose only calls are
-/// `harness::set-description`, in an assistant message that already has reply
-/// text, ends the turn after its results are written; the model is not called
-/// again. `call_ids` are the step's dispatched calls' function ids.
-pub fn ends_turn<'a>(
-    mut call_ids: impl Iterator<Item = &'a str>,
+/// Whether a step ends on its reply text: it has reply text and no
+/// submit_result, and its only calls are descriptions that all say
+/// `work_remains: false`. Degraded arguments never count: the flag in them
+/// cannot be trusted. Anything else goes on like an ordinary call step, so an
+/// announcement beside a description never ends the turn early.
+pub fn ends_on_reply<'a>(
+    mut calls: impl Iterator<Item = (&'a str, &'a Value)>,
     has_reply_text: bool,
     has_submit: bool,
-    steering: bool,
 ) -> bool {
     let mut any = false;
-    let only_descriptions = call_ids.all(|id| {
+    let all = calls.all(|(id, args)| {
         any = true;
         id == SET_DESCRIPTION_ID
+            && !crate::call::arguments_degraded(args)
+            && args.get("work_remains").and_then(Value::as_bool) == Some(false)
     });
-    any && only_descriptions && has_reply_text && !has_submit && !steering
-}
-
-/// What the description answers when its step, beside reply text, opens the
-/// turn. That text can be an announcement ("I'll check the tests first"): a
-/// model that makes one call per step sends it with this call alone, and
-/// ending the turn there stopped every such turn before its work. So the
-/// turn goes on, and the model ends it itself when the text was its answer.
-pub const GO_ON_NOTE: &str = "Description set. If your reply above already answers the user, end your turn now and write nothing more; if work remains, make your next call.";
-
-/// Whether the turn made a call other than `harness::set-description` (its
-/// checkpoints before the current step).
-pub fn did_other_work<'a>(mut function_ids: impl Iterator<Item = Option<&'a str>>) -> bool {
-    function_ids.any(|id| id != Some(SET_DESCRIPTION_ID))
-}
-
-/// The description's result with [`GO_ON_NOTE`] as `next`, its content kept
-/// (a failed write's error included) and the note added after it.
-pub fn with_go_on(mut data: ResultData) -> ResultData {
-    if let Value::Object(details) = &mut data.details {
-        details.insert("next".into(), Value::String(GO_ON_NOTE.into()));
-    }
-    data.content.push(ContentBlock::text(GO_ON_NOTE));
-    data
+    any && all && has_reply_text && !has_submit
 }
 
 /// Whether an assistant message carries reply text (not only thinking or calls).
@@ -313,7 +305,14 @@ mod tests {
             tool.description
                 .ends_with("as a short name of 2 to 6 words.")
         );
-        assert_eq!(tool.parameters["required"], json!(["description"]));
+        // Nothing in it may read as a cue to stop working.
+        for cue in ["when you finish", "at the end of your reply"] {
+            assert!(!tool.description.contains(cue), "{cue}");
+        }
+        assert_eq!(
+            tool.parameters["required"],
+            json!(["description", "work_remains"])
+        );
     }
 
     #[test]
@@ -433,6 +432,24 @@ mod tests {
         ));
         assert_eq!(response.title_ignored, Some(true));
 
+        // Named by the harness after the first turn.
+        let response = answer(decide(
+            &json!({ "description": "Fixing login", "title": "Other" }),
+            &session("Fixing login", json!({ "title_by": "harness" })),
+            3,
+        ));
+        assert_eq!(response.title_ignored, Some(true));
+
+        // A client's provisional title is no name yet (chat-ux W3.3).
+        let (patch, response) = write(decide(
+            &json!({ "description": "Fixing login", "title": "Login form fix" }),
+            &session("Fixing login", json!({ "title_by": "client" })),
+            3,
+        ));
+        assert_eq!(patch.title.as_deref(), Some("Login form fix"));
+        assert_eq!(patch.set["title_by"], "agent");
+        assert_eq!(response.title_ignored, None);
+
         // The same description with a title still allowed writes the title only.
         let (patch, _) = write(decide(
             &json!({ "description": "Fixing login", "title": "Login fix" }),
@@ -443,82 +460,50 @@ mod tests {
         assert_eq!(patch.title.as_deref(), Some("Login fix"));
     }
 
-    /// The terminal-step rule.
     #[test]
-    fn only_descriptions_with_reply_text_end_the_turn() {
-        let only = [SET_DESCRIPTION_ID];
-        let mixed = [SET_DESCRIPTION_ID, "shell::exec"];
-        assert!(ends_turn(only.iter().copied(), true, false, false));
-        assert!(ends_turn(
-            [SET_DESCRIPTION_ID, SET_DESCRIPTION_ID].iter().copied(),
-            true,
-            false,
-            false
-        ));
+    fn a_step_ends_on_its_reply_only_when_every_description_says_done() {
+        let done = json!({ "description": "d", "work_remains": false });
+        let more = json!({ "description": "d", "work_remains": true });
+        let missing = json!({ "description": "d" });
+        let string = json!({ "description": "d", "work_remains": "false" });
+        let degraded = json!({ "description": "d", "work_remains": false, "_partial": true });
+        let d = SET_DESCRIPTION_ID;
+        let ends = |calls: &[(&str, &Value)], text: bool, submit: bool| {
+            ends_on_reply(calls.iter().copied(), text, submit)
+        };
+        assert!(ends(&[(d, &done)], true, false));
+        assert!(ends(&[(d, &done), (d, &done)], true, false));
+        assert!(!ends(&[(d, &done)], false, false), "no reply text");
         assert!(
-            !ends_turn(only.iter().copied(), false, false, false),
-            "no reply text"
+            !ends(&[(d, &done), ("shell::exec", &json!({}))], true, false),
+            "mixed"
         );
+        assert!(!ends(&[(d, &done)], true, true), "submit_result");
+        assert!(!ends(&[(d, &more)], true, false), "true");
+        assert!(!ends(&[(d, &missing)], true, false), "missing");
+        assert!(!ends(&[(d, &string)], true, false), "wrong type");
         assert!(
-            !ends_turn(mixed.iter().copied(), true, false, false),
-            "another call needs the model"
+            !ends(&[(d, &done), (d, &more)], true, false),
+            "one says more"
         );
-        assert!(
-            !ends_turn(only.iter().copied(), true, true, false),
-            "submit_result closes the turn its way"
-        );
-        assert!(
-            !ends_turn(only.iter().copied(), true, false, true),
-            "a waiting user message needs the model"
-        );
-        assert!(!ends_turn(std::iter::empty(), true, false, false));
+        assert!(!ends(&[(d, &degraded)], true, false), "degraded");
+        assert!(!ends(&[], true, false), "no calls");
         assert!(has_reply_text(&[ContentBlock::text("Done.")]));
         assert!(!has_reply_text(&[ContentBlock::text("  ")]));
     }
 
     #[test]
-    fn other_work_is_any_call_but_the_description() {
-        assert!(!did_other_work(std::iter::empty()));
-        assert!(!did_other_work([Some(SET_DESCRIPTION_ID)].into_iter()));
-        assert!(did_other_work(
-            [Some(SET_DESCRIPTION_ID), Some("shell::exec")].into_iter()
-        ));
-        assert!(
-            did_other_work([None].into_iter()),
-            "a checkpoint with no id is still a call"
-        );
-    }
-
-    #[test]
-    fn go_on_note_rides_on_the_answer() {
-        let data = with_go_on(result(&SetDescriptionResponse {
-            ok: true,
-            reason: None,
-            title_ignored: None,
-        }));
-        assert_eq!(data.details["ok"], json!(true));
-        assert_eq!(data.details["next"], json!(GO_ON_NOTE));
-        let texts: Vec<&str> = data
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts.len(), 2, "{texts:?}");
-        assert!(texts[0].contains("\"ok\":true"), "{texts:?}");
-        assert_eq!(texts[1], GO_ON_NOTE);
-    }
-
-    #[test]
-    fn go_on_note_keeps_a_failed_writes_error() {
-        let failed = write_failed(&HarnessError::Dependency("session store is down".into()));
-        let data = with_go_on(failed);
-        let ContentBlock::Text { text, .. } = &data.content[0] else {
-            panic!("text content")
-        };
-        assert!(text.contains("session store is down"), "{text}");
-        assert_eq!(data.details["next"], json!(GO_ON_NOTE));
+    fn work_remains_does_not_change_the_decision() {
+        let current = session("Old", json!({}));
+        for flag in [json!(true), json!(false)] {
+            assert_eq!(
+                decide(
+                    &json!({ "description": "New", "work_remains": flag }),
+                    &current,
+                    5
+                ),
+                decide(&json!({ "description": "New" }), &current, 5)
+            );
+        }
     }
 }

@@ -1,0 +1,870 @@
+//! `iii-cloud::status` (spec §11): a store read. `refresh: true` first
+//! re-reads the checkout, the pull request, the variables and the deployments.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::check::{local_iii_version, selected};
+use crate::cloud::Req;
+use crate::ctx::{Ctx, now};
+use crate::error::Res;
+use crate::error::WorkerError;
+use crate::types::*;
+
+/// A waiting request for a database URL the cloud provides is not needed: it
+/// becomes `not_needed` (noted) unless the person chose an outside database.
+fn settle_database_requests(ctx: &Ctx) {
+    // Nothing to settle: no write (the page polls status).
+    if !ctx.store.read(|s| {
+        s.secrets.iter().any(|r| {
+            r.state == SecretState::Waiting && !r.external && crate::local::database_shaped(&r.name)
+        })
+    }) {
+        return;
+    }
+    let changed: Vec<SecretRequest> = ctx.store.update(|s| {
+        let mut out = vec![];
+        for r in s.secrets.iter_mut() {
+            if r.state == SecretState::Waiting
+                && !r.external
+                && crate::local::database_shaped(&r.name)
+            {
+                r.state = SecretState::Noted;
+                r.mode = SecretMode::NotNeeded;
+                r.resolved_at = Some(now());
+                out.push(r.clone());
+            }
+        }
+        out
+    });
+    for r in changed {
+        ctx.emit(
+            EventKind::Secret,
+            &r.id,
+            true,
+            format!("{} is not needed: iii cloud provides the database", r.name),
+            &r,
+        );
+    }
+}
+
+pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
+    settle_database_requests(ctx);
+    // Requests stored before `secret` refused them: a name that is not a variable name is no secret.
+    // Written only when one is dropped: the page polls this.
+    if ctx.store.read(|s| {
+        s.secrets
+            .iter()
+            .any(|r| !crate::secret::valid_name(&r.name))
+    }) {
+        ctx.store
+            .update(|s| s.secrets.retain(|r| crate::secret::valid_name(&r.name)));
+    }
+    if request.refresh.unwrap_or(false) {
+        refresh(ctx).await;
+    }
+    let cfg = ctx.config().await;
+    let connection = ctx.connection(&cfg);
+    let secrets = crate::handoff::env_values(ctx);
+    let compose_files = compose_choices(ctx);
+    let candidate_compose_files = candidate_choices(ctx);
+    Ok(ctx.store.read(|s| {
+        let env = s.environment_id().map(str::to_owned);
+        let mut open: Vec<SecretRequest> = vec![];
+        let mut done: Vec<SecretRequest> = vec![];
+        for r in s
+            .secrets
+            .iter()
+            .filter(|r| env.as_deref() == Some(r.environment_id.as_str()))
+        {
+            if r.state == SecretState::Waiting {
+                open.push(r.clone())
+            } else {
+                done.push(r.clone())
+            }
+        }
+        done.sort_by(|a, b| b.resolved_at.cmp(&a.resolved_at));
+        done.truncate(20);
+        open.extend(done);
+        Status {
+            auto_fix: cfg.auto_fix,
+            worker: WorkerInfo {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                iii_version: s
+                    .iii_version
+                    .clone()
+                    .or_else(|| s.check.as_ref().and_then(|c| c.here.iii_version.clone())),
+                cloud_engine: s.cloud_engine.clone(),
+            },
+            connection,
+            project: s.project.clone(),
+            project_missing: s
+                .project
+                .as_ref()
+                .is_some_and(|p| !Path::new(&p.path).exists()),
+            candidate: s.candidate.clone(),
+            skipped_values: env
+                .as_deref()
+                .and_then(|e| s.skipped_values.get(e))
+                .map(|names| names.iter().cloned().collect())
+                .unwrap_or_default(),
+            check: s.check.clone(),
+            check_stale: s.check.as_ref().is_some_and(|c| !s.source_unchanged(&c.id)),
+            checks: s.checks.iter().map(CheckSummary::from).collect(),
+            recent_projects: s
+                .recent_projects
+                .iter()
+                .filter(|r| {
+                    !s.project.as_ref().is_some_and(|p| {
+                        p.path == r.path
+                            && p.cloud_project
+                                .as_ref()
+                                .is_some_and(|c| c.id == r.cloud_project_id)
+                    })
+                })
+                .cloned()
+                // A folder that is gone stays, said so: the page tells the person and offers Remove.
+                .map(|mut r| {
+                    r.missing = !Path::new(&r.path).exists();
+                    r
+                })
+                .collect(),
+            secrets: open,
+            variables: s.variables.clone(),
+            reset: s.reset.clone(),
+            pr: s.pr.clone(),
+            pr_error: s.pr_error.clone(),
+            problems: [
+                (s.project_deleted, "PROJECT_DELETED"),
+                (s.environment_deleted, "ENVIRONMENT_DELETED"),
+            ]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, code)| WorkerError {
+                code: code.into(),
+                message: format!(
+                    "This {} was removed in iii cloud; choose another.",
+                    if code == "PROJECT_DELETED" {
+                        "project"
+                    } else {
+                        "environment"
+                    }
+                ),
+                status: None,
+                fix: Some("Pick another with iii-cloud::project::use.".into()),
+            })
+            .collect(),
+            // The selected environment's own deploys.
+            handoff_brief: env
+                .as_deref()
+                .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e))
+                .map(|h| crate::handoff::brief(s, h, &secrets)),
+            agent: env.as_deref().and_then(|e| {
+                s.handoffs
+                    .iter()
+                    .find(|h| h.environment_id == e)
+                    .map(|h| agent_of(s, h))
+            }),
+            agents: {
+                let pr_open = s.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
+                let mut open: Vec<&Handoff> = s
+                    .handoffs
+                    .iter()
+                    .filter(|h| match h.agent.state {
+                        AgentPhase::Stopped => false,
+                        // A done one waits for the person while its pull request is open. Only the selected
+                        // environment's pull request is known; another project's is listed for a day after
+                        // it ended, with `pr_open` unknown.
+                        AgentPhase::Done => {
+                            if env.as_deref() == Some(h.environment_id.as_str()) {
+                                pr_open
+                            } else {
+                                ended_within_a_day(&h.agent)
+                            }
+                        }
+                        _ => true,
+                    })
+                    .collect();
+                open.sort_by_key(|h| std::cmp::Reverse(h.asked_at_ms));
+                open.into_iter()
+                    .map(|h| {
+                        let mut a = agent_of(s, h);
+                        a.pr_open = (a.state == AgentPhase::Done
+                            && env.as_deref() == Some(h.environment_id.as_str()))
+                        .then_some(true);
+                        if let Some(o) = origin_of(s, &h.environment_id) {
+                            a.path = Some(o.path);
+                            a.cloud_project_id = o.cloud_project_id;
+                        }
+                        a
+                    })
+                    .collect()
+            },
+            deploys: s
+                .deploys
+                .iter()
+                // Nothing selected (the project was removed): none, not every one stored.
+                .filter(|d| env.as_deref() == Some(d.environment_id.as_str()))
+                .cloned()
+                .map(|mut d| {
+                    d.from_console = s.from_console(&d);
+                    d
+                })
+                .collect(),
+            running_deploys: s
+                .deploys
+                .iter()
+                .filter(|d| d.is_moving())
+                .map(|d| {
+                    let o = s.deploy_origins.get(&d.id);
+                    let mut deploy = d.clone();
+                    deploy.from_console = s.from_console(d);
+                    // No origin recorded: the project that owns the environment, when one does.
+                    let owner = o
+                        .is_none()
+                        .then(|| origin_of(s, &d.environment_id))
+                        .flatten();
+                    RunningDeploy {
+                        deploy,
+                        cloud_project_id: o
+                            .and_then(|o| o.cloud_project_id.clone())
+                            .or_else(|| owner.as_ref().and_then(|w| w.cloud_project_id.clone())),
+                        project_name: o
+                            .and_then(|o| o.project_name.clone())
+                            .or_else(|| owner.as_ref().and_then(|w| w.project_name.clone())),
+                        repository: o.map(|o| o.repository.clone()),
+                        environment_name: o.map(|o| o.environment_name.clone()),
+                        path: o.map(|o| o.path.clone()).or_else(|| owner.map(|w| w.path)),
+                    }
+                })
+                .collect(),
+            work_file: s.project.as_ref().and_then(|p| {
+                p.environment
+                    .as_ref()
+                    .and_then(|e| s.work_file(&e.id, e.manifest.as_deref()))
+            }),
+            skipped_problems: env
+                .as_deref()
+                .and_then(|e| s.skipped_problems.get(e))
+                .map(|codes| codes.iter().cloned().collect())
+                .unwrap_or_default(),
+            override_choices: env
+                .as_deref()
+                .map(|e| crate::console::choices_of(s, e))
+                .unwrap_or_default(),
+            refreshed_at: s.refreshed_at.clone(),
+            refresh_error: s.refresh_error.clone(),
+            compose_files,
+            candidate_compose_files,
+        }
+    }))
+}
+
+/// A done hand-off whose last word is under 24 h old (its pull request's state is not known).
+fn ended_within_a_day(a: &AgentState) -> bool {
+    a.last_activity_at
+        .as_deref()
+        .unwrap_or(&a.started_at)
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .is_ok_and(|t| chrono::Utc::now() - t < chrono::Duration::hours(24))
+}
+
+/// The hand-off's agent as the page shows it: its environment, and only what the newest check still has.
+fn agent_of(s: &crate::store::State, h: &Handoff) -> AgentState {
+    let mut a = h.agent.clone();
+    a.environment_id = Some(h.environment_id.clone());
+    // The flag matters only for a live chat.
+    a.chat_unsupported &= !matches!(a.state, AgentPhase::Done | AgentPhase::Stopped);
+    // Nothing is being worked on once it ended.
+    a.working_on = if matches!(a.state, AgentPhase::Done | AgentPhase::Stopped) {
+        vec![]
+    } else {
+        crate::handoff::still_open(s, &h.environment_id, &a.working_on)
+    };
+    a
+}
+
+/// Where an environment is used from: the folder and the cloud project, from the selected project, a recent
+/// one that owns it, or a deployment's recorded origin.
+struct Origin {
+    path: String,
+    cloud_project_id: Option<String>,
+    project_name: Option<String>,
+}
+
+fn origin_of(s: &crate::store::State, environment_id: &str) -> Option<Origin> {
+    if let Some(p) = &s.project
+        && let Some(c) = p
+            .cloud_projects
+            .iter()
+            .find(|c| c.environments.iter().any(|e| e.id == environment_id))
+    {
+        return Some(Origin {
+            path: p.path.clone(),
+            cloud_project_id: Some(c.id.clone()),
+            project_name: Some(c.name.clone()),
+        });
+    }
+    // The selected cloud project's own environment list (the project's environments need not be in `cloud_projects`).
+    if let Some(p) = &s.project
+        && p.environments.iter().any(|e| e.id == environment_id)
+    {
+        return Some(Origin {
+            path: p.path.clone(),
+            cloud_project_id: p.cloud_project.as_ref().map(|c| c.id.clone()),
+            project_name: p.cloud_project.as_ref().map(|c| c.name.clone()),
+        });
+    }
+    // ponytail: a recent project keeps only its last-used environment, so another one of it can't be placed here.
+    if let Some(r) = s
+        .recent_projects
+        .iter()
+        .find(|r| r.environment_id.as_deref() == Some(environment_id))
+    {
+        return Some(Origin {
+            path: r.path.clone(),
+            cloud_project_id: Some(r.cloud_project_id.clone()),
+            project_name: Some(r.cloud_project_name.clone()),
+        });
+    }
+    s.deploys
+        .iter()
+        .filter(|d| d.environment_id == environment_id)
+        .find_map(|d| s.deploy_origins.get(&d.id))
+        .map(|o| Origin {
+            path: o.path.clone(),
+            cloud_project_id: o.cloud_project_id.clone(),
+            project_name: o.project_name.clone(),
+        })
+}
+
+/// The worktree's compose files for the page's app file picker. Like the
+/// cloud's own picker, only a name iii cloud does not plan is not choosable.
+fn compose_choices(ctx: &Ctx) -> Vec<ImportableManifest> {
+    let Some(ws) = ctx.store.read(|s| {
+        // Before the agent's copy exists, the chosen folder's files.
+        s.project.as_ref().map(|p| {
+            p.workspace
+                .as_ref()
+                .map_or_else(|| p.path.clone(), |w| w.path.clone())
+        })
+    }) else {
+        return vec![];
+    };
+    choices_in(&ws)
+}
+
+/// The folder an add-project step read (`candidate`): its files, whether or not iii cloud knows the repository.
+fn candidate_choices(ctx: &Ctx) -> Vec<ImportableManifest> {
+    ctx.store
+        .read(|s| s.candidate.as_ref().map(|p| p.path.clone()))
+        .map_or_else(Vec::new, |ws| choices_in(&ws))
+}
+
+fn choices_in(ws: &str) -> Vec<ImportableManifest> {
+    crate::handoff::compose_files(Path::new(ws))
+        .into_iter()
+        .map(|path| {
+            let choosable = crate::local::manifest_path(&path);
+            let (workers, has_cloud_block) = crate::local::compose_facts(Path::new(ws), &path);
+            ImportableManifest {
+                choosable,
+                issue: (!choosable).then(|| "NOT_WORKER_COMPOSE".to_string()),
+                suggested_environment: None,
+                workers,
+                has_cloud_block,
+                path,
+            }
+        })
+        .collect()
+}
+
+/// Re-read the selected environment and keep the fresh values in the project.
+pub async fn refresh_environment(
+    ctx: &Arc<Ctx>,
+    sel: &crate::check::Selected,
+) -> Option<EnvironmentInfo> {
+    refresh_environment_of_project(ctx, sel)
+        .await
+        .map(|(env, _)| env)
+}
+
+/// The same, with the id of the project the environment belongs to.
+pub async fn refresh_environment_of_project(
+    ctx: &Arc<Ctx>,
+    sel: &crate::check::Selected,
+) -> Option<(EnvironmentInfo, Option<String>)> {
+    read_environment(ctx, sel).await.ok().flatten()
+}
+
+/// `Err`: iii cloud did not answer. `Ok(None)`: it answered with something this worker can't read.
+async fn read_environment(
+    ctx: &Arc<Ctx>,
+    sel: &crate::check::Selected,
+) -> Res<Option<(EnvironmentInfo, Option<String>)>> {
+    let body = ctx
+        .call(&Req::get(format!(
+            "/teams/{}/environments/{}",
+            sel.team_id, sel.env.id
+        )))
+        .await?;
+    let Some(fresh) = crate::project::env_info(&body) else {
+        return Ok(None);
+    };
+    let removed = crate::project::is_removed(&body);
+    let project_id = body
+        .get("project_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    ctx.store.update(|s| {
+        // The branch and name wherever the store copied them: a hand-off's brief
+        // and `selected_for` read these, not the selection.
+        for h in s.handoffs.iter_mut() {
+            if h.env.as_ref().is_some_and(|e| e.id == fresh.id) {
+                h.env = Some(fresh.clone());
+            }
+        }
+        if let Some(p) = s.project.as_mut() {
+            for e in p.environments.iter_mut().filter(|e| e.id == fresh.id) {
+                e.name = fresh.name.clone();
+                e.branch = fresh.branch.clone();
+            }
+            for e in p
+                .cloud_projects
+                .iter_mut()
+                .flat_map(|c| c.environments.iter_mut())
+                .filter(|e| e.id == fresh.id)
+            {
+                e.name = fresh.name.clone();
+                e.branch = fresh.branch.clone();
+                e.manifest = fresh.manifest.clone();
+            }
+        }
+        // Only the selected environment's record: a secret request's may be another.
+        if let Some(p) = s
+            .project
+            .as_mut()
+            .filter(|p| p.environment.as_ref().is_some_and(|e| e.id == fresh.id))
+        {
+            s.environment_deleted = removed;
+            p.environment = Some(fresh.clone());
+        }
+    });
+    Ok(Some((fresh, project_id)))
+}
+
+/// `store.variables`: the environment's variables as iii cloud lists them,
+/// merged with what the plan and the compose file reference. A failed read
+/// keeps the last list.
+pub async fn refresh_variables(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
+    let mut listed = None;
+    if let Ok(body) = ctx
+        .call(&Req::get(format!(
+            "/teams/{}/environments/{}/variables",
+            sel.team_id, sel.env.id
+        )))
+        .await
+    {
+        let rows: Vec<VariableRow> = body
+            .get("variables")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                let t = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+                Some(VariableRow {
+                    name: t("name")?,
+                    kind: t("type")?,
+                    status: t("status")?,
+                    required_by: v
+                        .get("required_by")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        listed = Some(rows);
+    }
+    let rows = listed.unwrap_or_else(|| ctx.store.read(|s| s.variables.clone()));
+    put_variables(ctx, sel, merged_variables(ctx, sel, rows));
+}
+
+/// `store.variables` is the selected environment's: rows of another one are dropped.
+pub fn put_variables(ctx: &Ctx, sel: &crate::check::Selected, rows: Vec<VariableRow>) {
+    // A waiting ask for the person's own database ends once iii cloud has the value.
+    let settled: Vec<SecretRequest> = ctx.store.update(|s| {
+        let mut out = vec![];
+        if s.environment_id() == Some(sel.env.id.as_str()) {
+            for r in s.secrets.iter_mut().filter(|r| {
+                r.environment_id == sel.env.id && r.external && r.state == SecretState::Waiting
+            }) {
+                if rows.iter().any(|v| v.name == r.name && v.status == "set") {
+                    r.state = SecretState::Set;
+                    r.cloud = Some(CloudOutcome::Set);
+                    r.local = Some(LocalOutcome::Skipped);
+                    r.resolved_at = Some(now());
+                    out.push(r.clone());
+                }
+            }
+            s.variables = rows;
+        }
+        out
+    });
+    for r in &settled {
+        crate::secret::emit(ctx, r);
+    }
+}
+
+/// The variables the cloud lists, plus every one the plan or the manifest
+/// references that it does not: a name with an empty default is
+/// `empty_default` ("optional, empty by default"), one with no default `missing`.
+pub fn merged_variables(
+    ctx: &Ctx,
+    sel: &crate::check::Selected,
+    mut rows: Vec<VariableRow>,
+) -> Vec<VariableRow> {
+    // Only `sel`'s latest check: never another environment's plan or file.
+    let check = ctx.store.read(|s| {
+        s.check
+            .as_ref()
+            .filter(|c| c.environment_id == sel.env.id)
+            .map(|c| (c.id.clone(), c.manifest.clone()))
+    });
+    let plan = check
+        .as_ref()
+        .map(|(id, _)| id.clone())
+        .and_then(|id| std::fs::read_to_string(crate::deploy::plan_file(ctx, &id)).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    for v in plan
+        .as_ref()
+        .and_then(|p| p.get("variables"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = v.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if rows.iter().any(|r| r.name == name) {
+            continue;
+        }
+        rows.push(VariableRow {
+            name: name.to_string(),
+            kind: v
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("variable")
+                .to_string(),
+            status: v
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("missing")
+                .to_string(),
+            required_by: v
+                .get("required_by")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+    }
+    // The latest check's file (another one than the environment's, maybe).
+    let manifest_rel = check
+        .and_then(|(_, manifest)| manifest)
+        .or(sel.env.manifest.clone());
+    if let Some(m) = crate::local::Manifest::load(&sel.workspace, manifest_rel.as_deref()) {
+        let uses = m.variable_uses().0;
+        for u in &uses {
+            if rows.iter().any(|r| r.name == u.name) {
+                continue;
+            }
+            let status = match u.default.as_deref() {
+                None => "missing",
+                Some("") => "empty_default",
+                // A real default is a value already: nothing for the person to give.
+                Some(_) => continue,
+            };
+            let mut required_by: Vec<String> = vec![];
+            for c in uses.iter().filter(|x| x.name == u.name) {
+                if !required_by.contains(&c.container) {
+                    required_by.push(c.container.clone());
+                }
+            }
+            rows.push(VariableRow {
+                name: u.name.clone(),
+                kind: "variable".into(),
+                status: status.into(),
+                required_by,
+            });
+        }
+    }
+    rows
+}
+
+/// The folder's commits its environment does not serve yet: of the branch the worktree took (`use {source}`), else
+/// of the checkout's HEAD. Read with the checkout every time: a read that shows a moved HEAD without them says
+/// there is nothing to deploy.
+pub async fn folder_not_served(ctx: &Ctx, project: &Project) -> Option<Vec<CommitLine>> {
+    let env = project.environment.as_ref()?;
+    let served = ctx.store.read(|s| {
+        s.deploys
+            .iter()
+            .find(|d| d.environment_id == env.id && d.outcome == Outcome::Ready)
+            .map(|d| d.commit.sha.clone())
+    })?;
+    let tip = project
+        .workspace
+        .as_ref()
+        .and_then(|w| w.source.as_deref())
+        .unwrap_or("HEAD");
+    not_served(Path::new(&project.path), &served, tip).await
+}
+
+/// `served..<tip>` in the checkout; `None` when the served commit is not here
+/// and can't be fetched.
+async fn not_served(checkout: &Path, served: &str, tip: &str) -> Option<Vec<CommitLine>> {
+    let have = || async {
+        crate::tool::git(
+            checkout,
+            &["cat-file", "-e", &format!("{served}^{{commit}}")],
+        )
+        .await
+        .is_ok()
+    };
+    if !have().await {
+        let _ = crate::tool::git(checkout, &["fetch", "origin", served]).await;
+        if !have().await {
+            return None;
+        }
+    }
+    Some(crate::check::commits_between(checkout, served, tip).await)
+}
+
+/// What a refresh reads without iii cloud: the checkout and the pull request (GitHub). A refresh with iii cloud
+/// unreachable still picks up local changes.
+async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
+    // The checkout.
+    if let Some(project) = ctx.store.read(|s| s.project.clone())
+        && let Ok(mut facts) = crate::project::checkout_facts(Path::new(&project.path)).await
+    {
+        facts.branches = crate::project::branches(Path::new(&project.path), &sel.env.branch).await;
+        facts.not_served = folder_not_served(ctx, &project).await;
+        ctx.store.update(|s| {
+            if let Some(p) = s.project.as_mut() {
+                p.checkout = facts;
+            }
+        });
+    }
+    // The pull request: only production deploys by one. A stale one of an
+    // assisted environment must not show.
+    if !sel.env.production {
+        ctx.store.update(|s| {
+            s.pr = None;
+            s.pr_error = None;
+        });
+    } else if let Some(project) = ctx.store.read(|s| s.project.clone())
+        && let Some(ws) = project.workspace.as_ref()
+    {
+        let base = ctx.store.read(|s| s.check.as_ref().map(|c| c.base.clone()));
+        let started = ctx.store.read(|s| {
+            s.worktree_started
+                .get(&format!("{}\n{}", ws.path, ws.branch))
+                .cloned()
+        });
+        let result = crate::deploy::read_pr(
+            &ctx.config().await.gh_bin,
+            Path::new(&ws.path),
+            &project.repository,
+            &ws.branch,
+            &sel.env.branch,
+            base.as_deref(),
+            started.as_deref(),
+        )
+        .await;
+        ctx.store.update(|s| match result {
+            Ok(pr) => {
+                // A merged one stays only while it is the checked commit's or a recorded merge:
+                // the deploy resumes from it. Any other merged one is history.
+                s.pr = pr.filter(|p| {
+                    p.state != PrState::Merged
+                        || s.merges.iter().any(|m| m.pr == p.number)
+                        || s.check.as_ref().is_some_and(|c| {
+                            !p.head_sha.is_empty() && c.commit.starts_with(&p.head_sha)
+                        })
+                });
+                s.pr_error = None;
+            }
+            // A gh failure keeps the last good answer and says what went wrong.
+            Err(e) => s.pr_error = Some(e.to_worker_error()),
+        });
+    }
+}
+
+async fn refresh(ctx: &Arc<Ctx>) {
+    let sel = selected(ctx);
+    if let Ok(sel) = &sel {
+        refresh_local(ctx, sel).await;
+    }
+    let cfg = ctx.config().await;
+    let iii = local_iii_version(&cfg.iii_bin).await;
+    // A transport failure here is iii cloud saying nothing: say so at once, the other reads would each wait as long.
+    let matrix = ctx
+        .http
+        .get(format!("{}/support-matrix", cfg.api_base()))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+    let silent = matrix.is_err();
+    let engine = match matrix {
+        Ok(r) if r.status().is_success() => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("engine")?.as_str().map(str::to_owned)),
+        _ => None,
+    };
+    ctx.store.update(|s| {
+        s.iii_version = iii;
+        s.cloud_engine = engine;
+    });
+    if silent {
+        stamp(ctx, Some(unreachable_error()));
+        return;
+    }
+    // Nothing selected to ask about: the stamp still moves, since Home's reads of the other projects key on it.
+    let Ok(sel) = sel else {
+        stamp(ctx, None);
+        return;
+    };
+    // The environment as the cloud has it now (its manifest may have changed). This read tells whether
+    // iii cloud answered at all: `refreshed_at` moves only then.
+    // Only a transport failure or a 5xx is no answer; any other error (404, 401, ...) is iii cloud speaking.
+    let no_answer = match read_environment(ctx, &sel).await {
+        Err(e) if e.code == "CLOUD_UNREACHABLE" => {
+            stamp(ctx, Some(e.to_worker_error()));
+            return;
+        }
+        Err(e) if e.status.is_some_and(|s| s >= 500) => Some(e.to_worker_error()),
+        _ => None,
+    };
+    // The variables.
+    refresh_variables(ctx, &sel).await;
+    // Every cloud project of the repository, fresh (a project made in the console shows).
+    crate::project::refresh_cloud_projects(ctx).await;
+    // Each environment's branch head on origin, so the page sees a branch that moved.
+    let mut branches: Vec<String> = ctx.store.read(|s| {
+        s.project
+            .iter()
+            .flat_map(|p| &p.cloud_projects)
+            .flat_map(|c| &c.environments)
+            .map(|e| e.branch.clone())
+            .collect()
+    });
+    branches.sort();
+    branches.dedup();
+    let mut heads = std::collections::BTreeMap::new();
+    for branch in branches {
+        let head = crate::check::remote_head(&sel.workspace, &branch)
+            .await
+            .ok();
+        heads.insert(branch, head);
+    }
+    ctx.store.update(|s| {
+        for e in s
+            .project
+            .iter_mut()
+            .flat_map(|p| &mut p.cloud_projects)
+            .flat_map(|c| &mut c.environments)
+        {
+            e.head = heads.get(&e.branch).cloned().flatten();
+        }
+    });
+    // When any environment of the cloud project in use last deployed: the page
+    // knows it is live even when the selected environment never deployed. A
+    // failed read keeps the last value.
+    let in_use = ctx.store.read(|s| {
+        s.project
+            .as_ref()
+            .and_then(|p| p.cloud_project.as_ref())
+            .map(|c| c.id.clone())
+    });
+    if let Some(id) = in_use
+        && let Some(at) = crate::project::last_deployment_at(ctx, &sel.team_id, &id).await
+    {
+        ctx.store.update(|s| {
+            if let Some(p) = s.project.as_mut() {
+                if let Some(c) = p.cloud_project.as_mut().filter(|c| c.id == id) {
+                    c.last_deployment_at = Some(at.clone());
+                }
+                for c in p.cloud_projects.iter_mut().filter(|c| c.id == id) {
+                    c.last_deployment_at = Some(at.clone());
+                }
+            }
+        });
+    }
+    // The environments as the cloud has them now (one made later in the console
+    // shows), and each one's recent deployments, console deploys included.
+    if let Some(project) = ctx.store.read(|s| s.project.clone())
+        && let (Some(team), Some(cp)) = (project.team.as_ref(), project.cloud_project.as_ref())
+        && let Ok(infos) = crate::project::read_environments(ctx, &team.id, &cp.id).await
+    {
+        ctx.store.update(|s| {
+            if let Some(p) = s.project.as_mut() {
+                p.environments = infos
+                    .iter()
+                    .map(|e| EnvironmentBrief {
+                        id: e.id.clone(),
+                        name: e.name.clone(),
+                        production: e.production,
+                        branch: e.branch.clone(),
+                    })
+                    .collect();
+            }
+        });
+        for env in &infos {
+            crate::watch::refresh_recent(ctx, &team.id, &env.id, &env.name).await;
+        }
+    } else {
+        crate::watch::refresh_recent(ctx, &sel.team_id, &sel.env.id, &sel.env.name).await;
+    }
+    // The deployments.
+    crate::watch::resume(ctx);
+    // Again, with the deployments just read.
+    if let Some(project) = ctx.store.read(|s| s.project.clone()) {
+        let not_served = folder_not_served(ctx, &project).await;
+        ctx.store.update(|s| {
+            if let Some(p) = s.project.as_mut().filter(|p| p.path == project.path) {
+                p.checkout.not_served = not_served;
+            }
+        });
+    }
+    stamp(ctx, no_answer);
+}
+
+fn unreachable_error() -> WorkerError {
+    crate::error::CloudError::new(
+        "CLOUD_UNREACHABLE",
+        "iii cloud is unreachable: it did not answer.",
+    )
+    .to_worker_error()
+}
+
+/// A refresh ended: it answered (`refreshed_at` moves, no error) or iii cloud could not be reached (the time stays).
+fn stamp(ctx: &Ctx, error: Option<WorkerError>) {
+    ctx.store.update(|s| {
+        if error.is_none() {
+            s.refreshed_at = Some(now());
+        }
+        s.refresh_error = error;
+    });
+}

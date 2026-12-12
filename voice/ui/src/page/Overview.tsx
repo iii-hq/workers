@@ -22,7 +22,7 @@ import { useEffect, useState } from 'react'
 import { modelsDownload } from '../lib/client'
 import { NONE, patchConfig, readConfig, setPath, stringAt } from '../lib/config'
 import { ModelDownload } from '../lib/ModelDownload'
-import { modelOptions } from '../lib/models'
+import { isTranscriptionModel, modelOptions, useModelConfig } from '../lib/models'
 import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import type { ProgressById } from '../lib/progress'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
@@ -32,6 +32,14 @@ import { StatusBadge } from '../ui/status'
 import { Fact, Facts, formatDuration, PanelEmpty, SectionCard, useBusyAction } from './shared'
 
 export type Notice = { kind: 'error' | 'success'; text: string } | null
+const REMOTE_MODEL = '__remote_model__'
+const COMPUTE_DEVICE_LABELS = {
+  coreml: 'Core ML',
+  cpu: 'CPU',
+  cuda: 'CUDA',
+  metal: 'Metal',
+  vulkan: 'Vulkan',
+}
 
 export function Overview({
   host,
@@ -55,13 +63,16 @@ export function Overview({
   onChanged: () => void
 }) {
   const { stt, tts } = report
+  const computeDevice = stt.whisper_device ?? stt.final_device
   const [busy, run] = useBusyAction(onNotice, onChanged)
-  const offline = (models?.models ?? []).filter((m) => m.kind === 'offline_nemo_transducer')
-  const accurate: ModelInfo | undefined = offline.find((m) => m.id === stt.final_model)
   const live: ModelInfo | undefined = models?.models.find((m) => m.id === stt.live_model)
   const streaming = (models?.models ?? []).filter((m) => m.kind === 'streaming_transducer')
-  const whisper = (models?.models ?? []).filter((m) => m.kind === 'whisper_ggml')
-  const whisperModel = whisper.find((m) => m.id === stt.model)
+  const transcriptionModels = (models?.models ?? []).filter(isTranscriptionModel)
+  const selected = stt.backend === 'local' ? stt.final_model || NONE : stt.backend === 'whisper_cpp' ? stt.model : REMOTE_MODEL
+  const selectedModel = transcriptionModels.find((model) => model.id === selected)
+  const transcriptionOptions = modelOptions(transcriptionModels, selected !== NONE && selected !== REMOTE_MODEL ? selected : '')
+  if (selected === REMOTE_MODEL) transcriptionOptions.unshift({ value: REMOTE_MODEL, label: stt.model, description: 'Configured provider' })
+  transcriptionOptions.push({ value: NONE, label: 'Live model only', description: 'English · fast · no punctuation' })
   const routerStt = useRouterSpeechModels(host.iii, 'stt', stt.backend === 'router')
   const routerTts = useRouterSpeechModels(host.iii, 'tts', tts.backend === 'router')
   const [routerTtsModel, setRouterTtsModel] = useState('')
@@ -86,6 +97,16 @@ export function Overview({
     )
 
   const download = (id: string) => run(id, modelsDownload(host.iii, { id }), `${id} is installed and ready.`)
+
+  const chooseTranscriptionModel = (id: string) => {
+    const model = transcriptionModels.find((entry) => entry.id === id)
+    if (model) {
+      run('config', patchConfig(host.iii, (current) => useModelConfig(current, model)), `Transcripts use ${model.name}.`)
+    } else if (id === NONE) {
+      run('config', patchConfig(host.iii, (current) =>
+        setPath(setPath(current, ['stt', 'backend'], 'local'), ['stt', 'final_model'], '')), 'Using the live model only.')
+    }
+  }
 
   const liveWordsFact = (
     <Fact
@@ -136,34 +157,41 @@ export function Overview({
         }
       >
         <Facts>
-          <Fact label="Engine">
+          <Fact label="Transcription model" hint="Choose a local model. Parakeet v2 supports English.">
             <span className="voice-choice">
               <OptionSelect
-                aria-label="speech to text engine"
-                value={stt.backend}
-                disabled={busy !== null}
-                onChange={(next) => choose(['stt', 'backend'], next, `Speech to text uses ${next}.`)}
-                options={[
-                  { value: 'local', label: 'Bundled local models', description: 'English, nothing leaves the machine' },
-                  {
-                    value: 'whisper_cpp',
-                    label: 'whisper.cpp on this machine',
-                    description: 'Multilingual with a compatible GGML model',
-                  },
-                  {
-                    value: 'router',
-                    label: 'A speech provider through llm-router',
-                    description: 'ElevenLabs, OpenAI, ...',
-                  },
-                  {
-                    value: 'openai',
-                    label: 'OpenAI-compatible endpoint',
-                    description: 'Any /audio/transcriptions server',
-                  },
-                ]}
+                aria-label="Transcription model"
+                value={selected}
+                disabled={busy !== null || models === null}
+                onChange={chooseTranscriptionModel}
+                options={transcriptionOptions}
               />
+              {selectedModel ? (
+                <ModelDownload
+                  model={selectedModel}
+                  progress={progress[selectedModel.id]}
+                  busy={busy === selectedModel.id || stt.final_state === 'downloading'}
+                  disabled={busy !== null}
+                  onDownload={() => download(selectedModel.id)}
+                />
+              ) : models && selected !== NONE && selected !== REMOTE_MODEL ? (
+                <StatusBadge tone={stt.backend === 'whisper_cpp' && stt.installed ? 'ok' : 'warn'}>
+                  {stt.backend === 'local' ? 'Not in the catalog' : stt.installed ? 'Custom model installed' : 'Custom model missing'}
+                </StatusBadge>
+              ) : null}
             </span>
           </Fact>
+          {computeDevice ? (
+            <Fact label="Compute device">
+              <span className="voice-row-value">{COMPUTE_DEVICE_LABELS[computeDevice]}</span>
+            </Fact>
+          ) : null}
+          {liveWordsFact}
+          {selected !== REMOTE_MODEL ? (
+            <Fact label="Runs on" hint="Audio never leaves the worker's machine.">
+              <span className="voice-row-value">This machine</span>
+            </Fact>
+          ) : null}
         </Facts>
         {stt.backend === 'router' ? (
           <Facts>
@@ -198,108 +226,13 @@ export function Overview({
                 ) : null}
               </span>
             </Fact>
-            {liveWordsFact}
-          </Facts>
-        ) : null}
-        {stt.backend === 'local' ? (
-          <Facts>
-            <Fact
-              label="Model"
-              hint={
-                stt.final_model === ''
-                  ? 'Only the live model runs: words appear instantly but without punctuation.'
-                  : 'Each sentence is re-decoded by this model after you pause, so transcripts get punctuation, casing and its accuracy.'
-              }
-            >
-              <span className="voice-choice">
-                <OptionSelect
-                  aria-label="speech to text model"
-                  value={stt.final_model === '' ? NONE : stt.final_model}
-                  disabled={busy !== null || models === null}
-                  onChange={(next) =>
-                    choose(
-                      ['stt', 'final_model'],
-                      next === NONE ? '' : next,
-                      next === NONE ? 'Using the live model only.' : `Using ${next} for transcripts.`,
-                    )
-                  }
-                  options={[
-                    ...modelOptions(offline, stt.final_model),
-                    { value: NONE, label: 'Live model only', description: 'Fast, no punctuation' },
-                  ]}
-                />
-                {accurate ? (
-                  <ModelDownload
-                    model={accurate}
-                    progress={progress[accurate.id]}
-                    busy={busy === accurate.id || stt.final_state === 'downloading'}
-                    disabled={busy !== null}
-                    onDownload={() => download(accurate.id)}
-                  />
-                ) : stt.final_model && models ? (
-                  <StatusBadge tone="warn">Not in the catalog</StatusBadge>
-                ) : null}
-              </span>
-            </Fact>
-            {liveWordsFact}
-            <Fact label="Runs on" hint="Audio never leaves the worker's machine.">
-              <span className="voice-row-value">This machine</span>
-            </Fact>
-          </Facts>
-        ) : null}
-        {stt.backend === 'whisper_cpp' ? (
-          <Facts>
-            <Fact
-              label="Model"
-              hint={
-                <>
-                  Choose a multilingual model and download it once. Larger models need more memory and processing time.
-                  whisper-cli must be installed separately; set its command, language, or a custom model path under All
-                  settings.
-                </>
-              }
-            >
-              <span className="voice-choice">
-                <OptionSelect
-                  aria-label="whisper.cpp model"
-                  value={stt.model}
-                  disabled={busy !== null || models === null}
-                  options={modelOptions(whisper, stt.model)}
-                  onChange={(next) => choose(['stt', 'whisper_cpp', 'model'], next, `Transcripts use ${next}.`)}
-                />
-                {whisperModel ? (
-                  <ModelDownload
-                    model={whisperModel}
-                    progress={progress[whisperModel.id]}
-                    busy={busy === whisperModel.id}
-                    disabled={busy !== null}
-                    onDownload={() => download(whisperModel.id)}
-                  />
-                ) : (
-                  <StatusBadge tone={stt.installed ? 'ok' : 'warn'}>
-                    {stt.installed ? 'Custom model installed' : 'Custom model missing'}
-                  </StatusBadge>
-                )}
-              </span>
-            </Fact>
-            {liveWordsFact}
-            <Fact label="Runs on" hint="Audio never leaves the worker's machine.">
-              <span className="voice-row-value">This machine</span>
-            </Fact>
           </Facts>
         ) : null}
         {stt.backend === 'openai' ? (
           <Facts>
-            <Fact
-              label="Endpoint model"
-              hint={<>Audio is sent to the configured endpoint; its address and key are under All settings.</>}
-            >
-              <span className="voice-choice">
-                <span className="voice-mono">{stt.model}</span>
-                <StatusBadge tone="ok">OpenAI-compatible</StatusBadge>
-              </span>
+            <Fact label="Runs on" hint="Change the endpoint under All settings.">
+              <span className="voice-row-value">Configured endpoint</span>
             </Fact>
-            {liveWordsFact}
           </Facts>
         ) : null}
         {stt.problem ? <p className="voice-panel-note voice-warn">{stt.problem}</p> : null}

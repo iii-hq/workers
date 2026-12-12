@@ -181,6 +181,8 @@ async fn complete_child(parent_prompt_present: bool) {
             ok: true,
             stop_reason: None,
             error: None,
+            streamed: false,
+            retried_usage: None,
         },
         durable_abort: false,
         guard: deps.locks.guard("child").await,
@@ -470,6 +472,69 @@ async fn a_generation_billing_what_the_one_before_did_is_still_kept() {
         })
         .unwrap_or_else(|| panic!("the kept usage stays on the reply: {writes:?}"));
     assert!(kept < cleared, "cleared before it was kept");
+}
+
+/// The reply's final write stamps the message with the time it finished; the
+/// placeholder's append time would otherwise end the turn at its step's
+/// start. No other write to the reply touches the time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_final_write_stamps_the_reply_time() {
+    let before = AgentMessage::now_ms();
+    let (result, calls, _) = generate(text_reply(0.25)["message"].clone()).await;
+    result.expect("the step ends");
+    let updates: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, data)| {
+            f == "session::update-message" && data["entry_id"] == "e_t1_1_assistant"
+        })
+        .map(|(_, data)| data)
+        .collect();
+    let (last, earlier) = updates.split_last().expect("the reply is written");
+    assert!(
+        last["timestamp"].as_i64().is_some_and(|t| t >= before),
+        "{last}"
+    );
+    assert!(
+        earlier.iter().all(|u| u.get("timestamp").is_none()),
+        "{updates:?}"
+    );
+}
+
+/// A turn that names only a model appends its reply with an empty provider
+/// (the router picks one): the final write records the provider that served
+/// it, so metrics and usage telemetry can name it. Streaming writes do not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_final_write_records_the_provider_the_router_chose() {
+    let (result, calls, _) = generate(text_reply(0.25)["message"].clone()).await;
+    result.expect("the step ends");
+    let updates: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, data)| {
+            f == "session::update-message" && data["entry_id"] == "e_t1_1_assistant"
+        })
+        .map(|(_, data)| data)
+        .collect();
+    let (last, earlier) = updates.split_last().expect("the reply is written");
+    assert_eq!(last["provider"], "fake", "{last}");
+    assert!(
+        earlier.iter().all(|u| u.get("provider").is_none()),
+        "{updates:?}"
+    );
+}
+
+/// A step redelivered after its reply's final write regenerates into the
+/// same entry (the append is idempotent): the clear marks it streaming
+/// again, so the old stop reason never passes for the new generation's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_regeneration_over_a_finished_reply_marks_it_streaming_again() {
+    let (_, calls, _) = redeliver(json!({}), json!([text_reply(0.25)])).await;
+    let clear = calls
+        .iter()
+        .find(|(f, data)| f == "session::update-message" && data["entry_id"] == "e_t1_1_assistant")
+        .map(|(_, data)| data)
+        .expect("the finished reply is cleared");
+    assert_eq!(clear["content"], json!([]), "{clear:?}");
+    assert_eq!(clear["streaming"], true, "{clear:?}");
 }
 
 fn hold_reply() -> Value {
@@ -929,6 +994,241 @@ async fn a_held_call_keeps_the_namespace_the_model_named() {
     assert_eq!(turn["calls"]["call_hold"]["namespace"], "zz-a");
 }
 
+/// A reply whose one call names `function` through `agent_call`.
+fn call_reply(function: &str) -> Value {
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"]["function"] = json!(function);
+    reply
+}
+
+/// A pre_call hook that holds every call, and the engine's answer to
+/// `engine::functions::info` (`null`: no answer the harness can read).
+fn holding_hook(info: Value) -> Value {
+    json!({
+        "harness::hook::on-pre-call": {"decision": "hold", "held_by": "test::gate"},
+        "engine::functions::info": info,
+    })
+}
+
+/// Step 1 with the registry snapshot loaded with `ids` (each in the namespace
+/// a bare call reaches), or never loaded when `ids` is `None`.
+async fn step_one_with_registry(
+    deps: Deps,
+    ids: Option<&[&str]>,
+) -> Result<TurnStepResult, HarnessError> {
+    if let Some(ids) = ids {
+        let listed = ids
+            .iter()
+            .map(|id| crate::clients::engine::FunctionDescriptor {
+                function_id: id.to_string(),
+                namespace: crate::clients::engine::resolve_namespace(id, None),
+                description: None,
+                parameters: None,
+            })
+            .collect();
+        crate::discovery::apply(&deps.functions, listed).await;
+    }
+    step_one(deps).await
+}
+
+fn pre_call_ran(calls: &[(String, Value)]) -> bool {
+    calls.iter().any(|(f, _)| f == "harness::hook::on-pre-call")
+}
+
+/// A call to an id no registry knows can never run: it is refused with the id
+/// the model most likely meant before any pre_call hook can hold it for a
+/// person, and the turn goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unregistered_function_is_refused_before_any_pre_call_hook() {
+    let typo = "harness__agent__extend";
+    let not_found = json!({"functions": [{"function_id": typo, "error": "not_found"}]});
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(call_reply(typo)),
+        holding_hook(not_found),
+        |deps| {
+            step_one_with_registry(
+                deps,
+                Some(&["test::hold", crate::agent_extend::EXTEND_ID][..]),
+            )
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(!pre_call_ran(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{turn}");
+    let lookup = calls
+        .iter()
+        .find(|(f, data)| f == "engine::functions::info" && data["function_ids"] == json!([typo]))
+        .map(|(_, data)| data)
+        .expect("the engine is asked before the call is refused");
+    assert_eq!(
+        lookup["namespace"],
+        crate::clients::engine::resolve_namespace(typo, None)
+    );
+    let refusal = calls
+        .iter()
+        .find(|(f, data)| f == "session::append" && data["message"]["role"] == "function_result")
+        .map(|(_, data)| &data["message"])
+        .expect("the refusal is written");
+    assert_eq!(refusal["is_error"], true, "{refusal}");
+    let text = refusal["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("harness__agent__extend: no function with this id is registered"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Did you mean harness::agent::extend?"),
+        "{text}"
+    );
+    assert_eq!(
+        refusal["details"]["error"]["code"], "function_not_found",
+        "{refusal}"
+    );
+}
+
+/// The refusal counts toward the repeated-failure breaker like the engine's
+/// own `not_found` would: a third identical call is answered locally, without
+/// another engine lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_third_call_to_an_unregistered_function_trips_the_breaker() {
+    let typo = "harness__agent__extend";
+    let not_found = json!({"functions": [{"function_id": typo, "error": "not_found"}]});
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(call_reply(typo)),
+        holding_hook(not_found),
+        |deps: Deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            Box::pin(step_one_with_registry(
+                deps.clone(),
+                Some(&["test::hold"][..]),
+            ))
+            .await
+            .unwrap();
+            for step in 2..=3 {
+                // Forget the call id so the step runs the same call again.
+                let mut record = crate::state::get_turn(&deps.iii, "s", timeout)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                record.calls.clear();
+                crate::state::put_turn(&deps.iii, &record, timeout)
+                    .await
+                    .unwrap();
+                let payload = serde_json::from_value(
+                    json!({"session_id": "s", "turn_id": "t1", "step": step}),
+                )
+                .unwrap();
+                Box::pin(run_step(&deps, payload)).await.unwrap();
+            }
+        },
+    )
+    .await;
+    let results: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, data)| f == "session::append" && data["message"]["role"] == "function_result")
+        .map(|(_, data)| &data["message"])
+        .collect();
+    assert_eq!(results.len(), 3, "{calls:?}");
+    for refusal in &results[..2] {
+        assert_eq!(
+            refusal["details"]["error"]["code"], "function_not_found",
+            "{refusal}"
+        );
+    }
+    assert_eq!(
+        results[2]["details"]["error"], "repeated_failure",
+        "{}",
+        results[2]
+    );
+    let lookups = calls
+        .iter()
+        .filter(|(f, data)| f == "engine::functions::info" && data["function_ids"] == json!([typo]))
+        .count();
+    assert_eq!(lookups, 2, "{calls:?}");
+    assert!(!pre_call_ran(&calls), "{calls:?}");
+}
+
+/// A registered function is never judged by the engine lookup: it reaches the
+/// pre_call hook as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_function_still_reaches_the_pre_call_hook() {
+    let (_, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(call_reply("test::hold")),
+        holding_hook(Value::Null),
+        |deps| step_one_with_registry(deps, Some(&["test::hold"][..])),
+    )
+    .await;
+    assert!(pre_call_ran(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "pending", "{turn}");
+}
+
+/// Before the registry snapshot is loaded nothing is known absent: even an id
+/// the engine would not know goes to the pre_call hook as before, unasked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_reaches_the_pre_call_hook_while_the_registry_snapshot_is_not_loaded() {
+    let typo = "harness__agent__extend";
+    let not_found = json!({"functions": [{"function_id": typo, "error": "not_found"}]});
+    let (_, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(call_reply(typo)),
+        holding_hook(not_found),
+        |deps| step_one_with_registry(deps, None),
+    )
+    .await;
+    assert!(pre_call_ran(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "pending", "{turn}");
+    assert!(
+        !calls.iter().any(
+            |(f, data)| f == "engine::functions::info" && data["function_ids"] == json!([typo])
+        ),
+        "{calls:?}"
+    );
+}
+
+/// The snapshot lags a fresh registration: an id it does not list yet is
+/// refused only on the engine's own `not_found`. An engine that knows it, or
+/// a lookup that fails, lets the call reach the pre_call hook as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_function_the_snapshot_has_not_seen_yet_reaches_the_pre_call_hook() {
+    let detail = json!({"functions": [{"function_id": "test::hold", "description": "Hold."}]});
+    for lookup_fails in [false, true] {
+        let refuse: fn(&str, &Value) -> bool = if lookup_fails {
+            |function, _| function == "engine::functions::info"
+        } else {
+            |_, _| false
+        };
+        let (_, calls, turn) = run_on_faulty_engine(
+            json!({}),
+            json!([]),
+            Some(call_reply("test::hold")),
+            holding_hook(detail.clone()),
+            refuse,
+            |deps| step_one_with_registry(deps, Some(&[crate::agent_extend::EXTEND_ID][..])),
+        )
+        .await;
+        assert!(
+            calls.iter().any(|(f, data)| f == "engine::functions::info"
+                && data["function_ids"] == json!(["test::hold"])),
+            "lookup_fails: {lookup_fails}: {calls:?}"
+        );
+        assert!(
+            pre_call_ran(&calls),
+            "lookup_fails: {lookup_fails}: {calls:?}"
+        );
+        assert_eq!(
+            turn["calls"]["call_hold"]["state"], "pending",
+            "lookup_fails: {lookup_fails}: {turn}"
+        );
+    }
+}
+
 /// An old approval gate cannot show a namespace: the call is refused before it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_in_another_namespace_is_refused_under_an_old_gate() {
@@ -965,7 +1265,11 @@ async fn a_released_call_in_another_namespace_is_refused_under_an_old_gate() {
 /// refused: neither answered here nor dispatched to that namespace's harness.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_control_the_model_named_in_another_namespace_is_refused() {
-    for control in [crate::functions::ASK_ID, crate::functions::SPAWN_ID] {
+    for control in [
+        crate::functions::ASK_ID,
+        crate::functions::SPAWN_ID,
+        crate::agent_extend::EXTEND_ID,
+    ] {
         let mut reply = hold_reply_in("zz-a");
         reply["content"][0]["arguments"]["function"] = json!(control);
         let (_, calls, turn) = generate(reply).await;
@@ -1057,6 +1361,7 @@ async fn a_finalize_that_drains_a_wake_reports_the_turn_as_continuing() {
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
                 channel: None,
+                turn_opts: None,
                 queued_at: 1,
             };
             crate::state::enqueue_message(&deps.iii, &wake, cfg.session_timeout_ms)
@@ -1118,12 +1423,88 @@ async fn a_failed_reseed_ends_the_exchange() {
     assert_eq!(turn["turn_id"], "t1");
     assert_eq!(turn["status"], "completed");
     assert!(turn.get("continues").is_none(), "{turn}");
+    assert_eq!(turn["exchange_finished"], true, "{turn}");
     assert!(!status.expects_wake);
     assert_eq!(
         turn["took_wakes"],
         json!(["sub"]),
         "its finalize drained the wake"
     );
+}
+
+/// A turn that completes terminally stores it: a stop's closer that dropped a wake
+/// the turn no longer waited on must not complete it a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_completion_marks_its_exchange_finished() {
+    let hooks = json!({ "harness::on-turn-completed": {} });
+    let (result, calls, turn) =
+        run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+            let cfg = deps.cfg().await;
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            finalize_completed(&deps, &deps.session().await, &mut record, None).await
+        })
+        .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(completions(&calls), [(json!("t1"), json!(true))]);
+    assert_eq!(turn["exchange_finished"], true, "{turn}");
+}
+
+/// A sub-agent's end for good emits the report event stamped for its parent: the
+/// deliver hop admits only a call made for the report's owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_child_end_emits_a_stamped_report_event() {
+    let hooks = json!({ crate::child_report::SOURCE_ID: {} });
+    let (result, calls, _) =
+        run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+            crate::child_report::register(&deps.iii, &deps);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !deps.iii.is_observed(crate::child_report::SOURCE_ID) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the report event's observer activates");
+            let cfg = deps.cfg().await;
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            record.parent = Some(crate::types::turn::ParentLink {
+                session_id: "p".into(),
+                turn_id: "t_p".into(),
+                function_call_id: "call-1".into(),
+            });
+            let result = finalize_completed(&deps, &deps.session().await, &mut record, None).await;
+            // The emit is detached from the finalize.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            result.map(|r| (r, record.updated_at))
+        })
+        .await;
+    let (result, ended_at) = result.unwrap();
+    assert_eq!(result.status, TurnStatus::Completed);
+    let emitted: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, _)| f == crate::child_report::SOURCE_ID)
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(
+        emitted,
+        [
+            &json!({"session_id": "s", "parent_session_id": "p", "turn_id": "t1",
+            "ended_at": ended_at})
+        ]
+    );
+    let stamps: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, _)| *f == format!("metadata of {}", crate::child_report::SOURCE_ID))
+        .map(|(_, metadata)| metadata)
+        .collect();
+    assert_eq!(stamps, [&json!({"__harness_session": "p"})]);
 }
 
 /// A step whose drain fails after it delivered a wake still notes the wake:
@@ -1201,6 +1582,7 @@ async fn queue_wake_then_message(deps: &Deps) {
             entry_id: entry_id.into(),
             origin,
             channel: None,
+            turn_opts: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -1991,6 +2373,16 @@ async fn finalize_with_a_queued_wake(
 }
 
 async fn finalize_t1_with_a_queued_wake(deps: &Deps, failed: bool) {
+    let finalized = finalize_t1_after_queueing_a_wake(deps, failed).await;
+    assert!(finalized.unwrap().status.is_terminal());
+}
+
+/// Queue a wake for `s`, then finalize `t1` completed or `failed`; returns
+/// what the finalize returned.
+async fn finalize_t1_after_queueing_a_wake(
+    deps: &Deps,
+    failed: bool,
+) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
     let wake = crate::state::QueuedMessage {
         id: "q_wake".into(),
@@ -2000,6 +2392,7 @@ async fn finalize_t1_with_a_queued_wake(deps: &Deps, failed: bool) {
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         queued_at: 1,
         channel: None,
+        turn_opts: None,
     };
     crate::state::enqueue_message(&deps.iii, &wake, cfg.session_timeout_ms)
         .await
@@ -2009,12 +2402,146 @@ async fn finalize_t1_with_a_queued_wake(deps: &Deps, failed: bool) {
         .unwrap()
         .unwrap();
     let session = deps.session().await;
-    let finalized = if failed {
+    if failed {
         finalize_failed(deps, &session, &mut record, "boom", INTERNAL_FAILURE).await
     } else {
         finalize_completed(deps, &session, &mut record, None).await
+    }
+}
+
+/// Whether an engine call writes `t1` failed and continuing: the terminal
+/// write of a failed turn whose finalize drained a queued wake.
+fn writes_t1_failed(function: &str, data: &Value) -> bool {
+    function == "state::set"
+        && data["scope"] == "harness_turn"
+        && data["value"]["turn_id"] == "t1"
+        && data["value"]["status"] == "failed"
+        && data["value"]["continues"] == true
+}
+
+/// The reply of a call whose caller gave up waiting.
+fn timed_out() -> Value {
+    json!({"code": "TIMEOUT", "message": "invocation timed out"})
+}
+
+/// Finalize `t1` failed with a wake queued, on an engine whose failed-turn
+/// write of `t1` (the write and its retry) answers `refused_with`, stored all
+/// the same when `lands`. Returns what the finalize returned, the engine
+/// calls and the stored turn.
+async fn finalize_failed_with_its_write_refused(
+    lands: bool,
+    refused_with: Value,
+) -> (
+    Result<TurnStepResult, HarnessError>,
+    Vec<(String, Value)>,
+    Value,
+) {
+    let landing: fn(&str, &Value) -> bool = if lands {
+        writes_t1_failed
+    } else {
+        |_, _| false
     };
-    assert!(finalized.unwrap().status.is_terminal());
+    let hooks = json!({ "harness::on-turn-completed": {} });
+    run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        None,
+        hooks,
+        writes_t1_failed,
+        landing,
+        refused_with,
+        |deps| async move { finalize_t1_after_queueing_a_wake(&deps, true).await },
+    )
+    .await
+}
+
+/// `status` of every `harness::on-turn-completed` for `t1`, in order.
+fn t1_completion_statuses(calls: &[(String, Value)]) -> Vec<Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "harness::on-turn-completed" && data["turn_id"] == "t1"
+        })
+        .map(|(_, data)| data["status"].clone())
+        .collect()
+}
+
+/// Whether the finalize started the turn its queued wake asked for.
+fn started_a_queued_turn(calls: &[(String, Value)], turn: &Value) -> bool {
+    turn["turn_id"] != "t1"
+        && calls
+            .iter()
+            .any(|(function, data)| function == "harness::turn" && reseeds(data))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_ack_failed_write_ends_the_step_failed() {
+    let (finalized, calls, _) = finalize_failed_with_its_write_refused(true, timed_out()).await;
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(function, data)| writes_t1_failed(function, data))
+            .count(),
+        2,
+        "the write and its retry both time out: {calls:?}"
+    );
+    let step = finalized.expect("a stored failed turn ends the step");
+    assert_eq!(step.status, TurnStatus::Failed);
+    assert!(!step.skipped);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_ack_failed_write_publishes_the_failed_turn() {
+    let (_, calls, _) = finalize_failed_with_its_write_refused(true, timed_out()).await;
+    assert_eq!(t1_completion_statuses(&calls), [json!("failed")]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_ack_failed_write_starts_the_queued_turn() {
+    let (_, calls, turn) = finalize_failed_with_its_write_refused(true, timed_out()).await;
+    assert!(started_a_queued_turn(&calls, &turn), "{turn} {calls:?}");
+    assert_eq!(turn["status"], "running", "{turn}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unlanded_failed_write_keeps_the_timeout_error() {
+    let (finalized, calls, turn) = finalize_failed_with_its_write_refused(false, timed_out()).await;
+    let error = finalized.expect_err("a write that did not land fails the finalize");
+    let text = error.to_string();
+    assert!(text.contains("state::set harness_turn/s"), "{text}");
+    assert!(text.contains("invocation timed out"), "{text}");
+    assert!(t1_completion_statuses(&calls).is_empty(), "{calls:?}");
+    assert!(!started_a_queued_turn(&calls, &turn), "{turn} {calls:?}");
+    assert_eq!(turn["turn_id"], "t1", "{turn}");
+    assert_eq!(turn["status"], "running", "{turn}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_write_with_a_non_timeout_reply_keeps_the_error() {
+    let (finalized, calls, turn) = finalize_failed_with_its_write_refused(true, store_busy()).await;
+    let error = finalized.expect_err("a rejected write fails the finalize");
+    assert!(error.to_string().contains("store busy"), "{error}");
+    let refused = calls
+        .iter()
+        .rposition(|(function, data)| writes_t1_failed(function, data))
+        .expect("the failed turn is written");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(function, data)| writes_t1_failed(function, data))
+            .count(),
+        1,
+        "a rejection is not retried: {calls:?}"
+    );
+    assert!(
+        !calls[refused..].iter().any(|(function, data)| {
+            (function == "state::get" || function == "harness::state::get")
+                && data["scope"] == "harness_turn"
+        }),
+        "nothing is read back: {calls:?}"
+    );
+    assert_eq!(turn["status"], "failed", "the write landed: {turn}");
+    assert!(t1_completion_statuses(&calls).is_empty(), "{calls:?}");
 }
 
 /// Whether an engine call writes `t1` settled: completed, no longer continuing.
@@ -2063,6 +2590,128 @@ async fn status_expects_a_wake_on_a_finished_turn_that_continues() {
         })
         .await;
     assert_eq!(expects, [true, false], "no binding is stored");
+}
+
+/// A wake that seeds the next turn and retires between the turn read and the
+/// wakes read leaves no wake row: the newer turn must win, not the stale one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_does_not_call_final_a_turn_a_wake_replaced_under_the_read() {
+    let seeded = json!({
+        "session_id": "s", "turn_id": "t2", "status": "running",
+        "step": 0, "turn_count": 3, "depth": 0,
+        "options": {"model": "fake", "max_turns": 16},
+        "created_at": 5, "updated_at": 5
+    });
+    let hooks = json!({ "turn_seeded_by_a_wake": seeded });
+    let (report, _, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+        let cfg = deps.cfg().await;
+        let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+            .await
+            .unwrap()
+            .unwrap();
+        record.status = TurnStatus::Completed;
+        record.continues = false;
+        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+            .await
+            .unwrap();
+        let req = crate::functions::status::StatusRequest {
+            session_id: "s".into(),
+            verbose: false,
+        };
+        crate::functions::status::handle(&deps, req)
+            .await
+            .unwrap()
+            .unwrap()
+    })
+    .await;
+    assert_eq!(report.turn_id.as_deref(), Some("t2"));
+    assert_eq!(report.status, TurnStatus::Running);
+}
+
+/// A late queue drain marks the same turn as continuing under the read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_does_not_call_final_a_turn_a_queue_drain_continued_under_the_read() {
+    let continued = json!({
+        "session_id": "s", "turn_id": "t1", "status": "completed", "continues": true,
+        "step": 0, "turn_count": 3, "depth": 0,
+        "options": {"model": "fake", "max_turns": 16},
+        "created_at": 5, "updated_at": 5
+    });
+    let hooks = json!({ "turn_seeded_by_a_wake": continued });
+    let (report, _, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+        let cfg = deps.cfg().await;
+        let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.turn_id, "t1");
+        record.status = TurnStatus::Completed;
+        record.continues = false;
+        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+            .await
+            .unwrap();
+        let req = crate::functions::status::StatusRequest {
+            session_id: "s".into(),
+            verbose: false,
+        };
+        crate::functions::status::handle(&deps, req)
+            .await
+            .unwrap()
+            .unwrap()
+    })
+    .await;
+    assert_eq!(report.turn_id.as_deref(), Some("t1"));
+    assert!(report.expects_wake);
+}
+
+/// A failed re-check keeps the first read's answer and fails closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_keeps_the_first_read_when_the_turn_re_read_fails() {
+    static WAKES_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn after_wakes_read(function: &str, data: &Value) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        if function == "harness::state::list" && data["scope"] == crate::state::BINDING_SCOPE {
+            WAKES_READ.store(true, SeqCst);
+        }
+        WAKES_READ.load(SeqCst)
+            && function.ends_with("state::get")
+            && data["scope"] == "harness_turn"
+    }
+    let (report, _, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        after_wakes_read,
+        |deps| async move {
+            let cfg = deps.cfg().await;
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            record.status = TurnStatus::Completed;
+            record.continues = false;
+            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            let req = crate::functions::status::StatusRequest {
+                session_id: "s".into(),
+                verbose: false,
+            };
+            crate::functions::status::handle(&deps, req)
+                .await
+                .unwrap()
+                .unwrap()
+        },
+    )
+    .await;
+    assert_eq!(report.turn_id.as_deref(), Some("t1"));
+    assert_eq!(report.status, TurnStatus::Completed);
+    assert!(
+        report.expects_wake,
+        "an unconfirmed final answer fails closed"
+    );
 }
 
 /// The ide's post_call answer after a `git worktree add`: move the session to
@@ -2504,6 +3153,11 @@ fn observed_hook_points(hooks: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The error a refused engine call answers unless a test names another.
+fn store_busy() -> Value {
+    json!({"code": "UNAVAILABLE", "message": "store busy"})
+}
+
 /// [`run_on_faulty_engine`], storing a refused turn write that `lands` matches all
 /// the same: the error does not tell whether the write happened.
 async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
@@ -2513,6 +3167,32 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
     hooks: Value,
     refuse: fn(&str, &Value) -> bool,
     lands: fn(&str, &Value) -> bool,
+    drive: impl FnOnce(Deps) -> F,
+) -> (T, Vec<(String, Value)>, Value) {
+    run_on_engine_refusing_with(
+        checkpoints,
+        stored,
+        reply,
+        hooks,
+        refuse,
+        lands,
+        store_busy(),
+        drive,
+    )
+    .await
+}
+
+/// [`run_on_misleading_engine`], answering every refused call with `refused_with`
+/// (`{code, message}`) instead of [`store_busy`].
+#[allow(clippy::too_many_arguments)]
+async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
+    checkpoints: Value,
+    stored: Value,
+    reply: Option<Value>,
+    hooks: Value,
+    refuse: fn(&str, &Value) -> bool,
+    lands: fn(&str, &Value) -> bool,
+    refused_with: Value,
     drive: impl FnOnce(Deps) -> F,
 ) -> (T, Vec<(String, Value)>, Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2613,6 +3293,10 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                     format!("namespace of {function}"),
                     message["namespace"].clone(),
                 ));
+                observed.push((
+                    format!("metadata of {function}"),
+                    message["metadata"].clone(),
+                ));
             }
             if refuse(&function, &data) {
                 if lands(&function, &data) {
@@ -2621,7 +3305,7 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                 let reply = json!({
                     "type": "invocationresult", "invocation_id": message["invocation_id"],
                     "function_id": function,
-                    "error": {"code": "UNAVAILABLE", "message": "store busy"}
+                    "error": refused_with.clone()
                 });
                 let frame = tokio_tungstenite::tungstenite::Message::Text(reply.to_string().into());
                 if socket.send(frame).await.is_err() {
@@ -2671,6 +3355,10 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                     json!({})
                 }
                 "harness::state::list" if data["scope"] == crate::state::BINDING_SCOPE => {
+                    // A wake that fired, seeded this turn and retired just before this read.
+                    if !hooks["turn_seeded_by_a_wake"].is_null() {
+                        *stored_turn.lock().unwrap() = hooks["turn_seeded_by_a_wake"].clone();
+                    }
                     Value::Array(bindings.values().cloned().collect())
                 }
                 "state::list" | "harness::state::list" => json!([]),
@@ -2754,112 +3442,141 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
 }
 
 /// A reply that calls `harness::set-description` through `agent_call`, with
-/// or without reply text beside it.
-fn describe_reply(with_text: bool) -> Value {
+/// or without reply text beside it, and `work_remains` when given.
+fn describe_reply(with_text: bool, work_remains: Option<bool>) -> Value {
     let mut content = Vec::new();
     if with_text {
         content.push(json!({"type": "text", "text": "Fixed the login form."}));
     }
+    let mut payload = json!({"description": "Fixing   the login form", "title": "Login form fix"});
+    if let Some(flag) = work_remains {
+        payload["work_remains"] = json!(flag);
+    }
     content.push(json!({"type": "function_call", "id": "call_describe",
         "function_id": "agent_call",
         "arguments": {"function": "harness::set-description", "description": "Describe",
-            "payload": {"description": "Fixing   the login form", "title": "Login form fix"}}}));
+            "payload": payload}}));
     json!({"role": "assistant", "stop_reason": "function_call",
         "model": "fake", "provider": "fake", "timestamp": 2,
         "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
         "content": content})
 }
 
-/// chat-projects §1.2.3, the terminal-step rule: once the turn did other
-/// work, a step whose only call is `harness::set-description`, beside reply
-/// text, ends the turn once its result is written. One session::patch-meta
-/// carries the description; the model is offered the tool and is not asked
-/// again.
+/// The reply is appended marked `streaming`, so a reader never takes its
+/// placeholder `end` for a finished reply, and the final write records the
+/// real stop reason, which ends the stream in the session store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_beside_the_reply_ends_the_turn_after_other_work() {
-    let (result, calls, turn) = run_on_fake_engine(
-        json!({"call_read": {"state": "done", "function_id": "shell::exec"}}),
+async fn the_streamed_reply_ends_with_its_real_stop_reason() {
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
         json!([]),
-        Some(describe_reply(true)),
+        Some(describe_reply(false, None)),
         json!({}),
         step_one,
     )
     .await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert!(
-        !calls
-            .iter()
-            .any(|(function, _)| function == "harness::turn"),
-        "no next step is queued: {calls:?}"
-    );
-    let patches: Vec<&Value> = calls
+    let writes: Vec<(&str, &Value)> = calls
+        .iter()
+        .filter(|(_, data)| data["entry_id"] == "e_t1_1_assistant")
+        .map(|(f, data)| (f.as_str(), data))
+        .collect();
+    let (first, placeholder) = writes.first().expect("the reply is appended");
+    assert_eq!(*first, "session::append", "{writes:?}");
+    assert_eq!(placeholder["message"]["streaming"], true);
+    let (last, final_write) = writes.last().unwrap();
+    assert_eq!(*last, "session::update-message", "{writes:?}");
+    assert_eq!(final_write["stop_reason"], "function_call");
+}
+
+fn description_result(calls: &[(String, Value)]) -> Value {
+    calls
+        .iter()
+        .find(|(function, data)| {
+            function == "session::append" && data["message"]["role"] == "function_result"
+        })
+        .map(|(_, data)| data["message"].clone())
+        .expect("the call's result is written")
+}
+
+fn patch_metas(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
         .iter()
         .filter(|(function, _)| function == "session::patch-meta")
         .map(|(_, data)| data)
-        .collect();
-    assert_eq!(patches.len(), 1, "{calls:?}");
-    assert_eq!(patches[0]["session_id"], "s");
-    assert_eq!(patches[0]["description"], "Fixing the login form");
-    assert_eq!(patches[0]["set"]["description_by"], "agent");
-    assert_eq!(patches[0]["title"], "Login form fix");
-    assert_eq!(patches[0]["set"]["title_by"], "agent");
-    assert!(
-        !calls
-            .iter()
-            .any(|(function, _)| function == "session::set-meta"),
-        "descriptions are merged, never written whole"
-    );
-    let tools = calls
-        .iter()
-        .find(|(function, _)| function == "router::chat")
-        .map(|(_, data)| data["tools"].clone())
-        .expect("the model was asked once");
-    let names: Vec<&str> = tools
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|tool| tool["name"].as_str())
-        .collect();
-    assert_eq!(names, ["agent_call", "harness::set-description"]);
-    let result = calls
-        .iter()
-        .find(|(function, data)| {
-            function == "session::append" && data["message"]["role"] == "function_result"
-        })
-        .map(|(_, data)| data["message"].clone())
-        .expect("the call's result is written");
-    assert_eq!(result["function_id"], "harness::set-description");
-    assert_eq!(result["details"]["ok"], true);
+        .collect()
 }
 
-/// At the turn's start the same step goes on: its text can be an
-/// announcement ("I'll check the tests first") that a model making one call
-/// per step pairs with the description. The result tells the model to end the
-/// turn itself when the text was its answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_beside_the_reply_at_the_turns_start_asks_the_model_again() {
-    let (result, calls, turn) = generate(describe_reply(true)).await;
-    assert_eq!(result.unwrap().next_step, Some(2));
-    assert!(
-        calls
-            .iter()
-            .any(|(function, _)| function == "harness::turn"),
-        "the next step is queued: {calls:?}"
-    );
-    let result = calls
+fn queues_a_step(calls: &[(String, Value)]) -> bool {
+    calls
         .iter()
-        .find(|(function, data)| {
-            function == "session::append" && data["message"]["role"] == "function_result"
-        })
-        .map(|(_, data)| data["message"].clone())
-        .expect("the call's result is written");
-    assert_eq!(result["details"]["ok"], true);
-    assert_eq!(result["details"]["next"], crate::description::GO_ON_NOTE);
-    assert_eq!(
-        turn["calls"]["call_describe"]["function_id"], "harness::set-description",
-        "the next step must not count the description as other work: {turn}"
-    );
-    assert_eq!(turn["opening_reply"], "Fixed the login form.", "{turn}");
+        .any(|(function, _)| function == "harness::turn")
+}
+
+/// Reply text beside a description that says no work remains is the final
+/// reply: the description is written once and the turn ends on the text with
+/// no further model step, so the answer is never asked for twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_description_beside_the_final_reply_ends_the_turn_on_it() {
+    for checkpoints in [
+        json!({}),
+        json!({"call_read": {"state": "done", "function_id": "shell::exec"}}),
+    ] {
+        let (result, calls, turn) = run_on_fake_engine(
+            checkpoints,
+            json!([]),
+            Some(describe_reply(true, Some(false))),
+            json!({}),
+            step_one,
+        )
+        .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+        assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+        assert!(!queues_a_step(&calls), "no next step: {calls:?}");
+        let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
+        assert_eq!(chats, 1, "one generation");
+        let patches = patch_metas(&calls);
+        assert_eq!(patches.len(), 1, "{calls:?}");
+        assert_eq!(patches[0]["session_id"], "s");
+        assert_eq!(patches[0]["description"], "Fixing the login form");
+        assert_eq!(patches[0]["set"]["description_by"], "agent");
+        assert_eq!(patches[0]["title"], "Login form fix");
+        assert_eq!(patches[0]["set"]["title_by"], "agent");
+        assert!(
+            !calls.iter().any(|(f, _)| f == "session::set-meta"),
+            "descriptions are merged, never written whole"
+        );
+        let tools = calls
+            .iter()
+            .find(|(function, _)| function == "router::chat")
+            .map(|(_, data)| data["tools"].clone())
+            .unwrap();
+        let names: Vec<&str> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names, ["agent_call", "harness::set-description"]);
+        let result = description_result(&calls);
+        assert_eq!(result["function_id"], "harness::set-description");
+        assert_eq!(result["details"]["ok"], true);
+        assert!(result["details"]["next"].is_null(), "{result}");
+    }
+}
+
+/// `work_remains` true or missing: the text may announce work, so the step
+/// goes on like any call step, with a plain result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_description_beside_text_with_work_remaining_asks_the_model_again() {
+    for flag in [Some(true), None] {
+        let (result, calls, turn) = generate(describe_reply(true, flag)).await;
+        assert_eq!(result.unwrap().next_step, Some(2), "{flag:?} {turn}");
+        assert!(queues_a_step(&calls), "{calls:?}");
+        assert!(turn["result"].is_null(), "{turn}");
+        assert_eq!(turn["kept_reply"], "Fixed the login form.", "{turn}");
+        let result = description_result(&calls);
+        assert_eq!(result["details"], json!({"ok": true}), "{result}");
+    }
 }
 
 fn empty_reply() -> Value {
@@ -2869,15 +3586,15 @@ fn empty_reply() -> Value {
         "content": []})
 }
 
-/// Step 1 of a turn whose record holds `opening_reply`, the reply of an
-/// opening description step, and that has read up to the base user message.
-async fn step_one_after_opening(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+/// Step 1 of a turn whose last step kept a reply beside a description and
+/// that has read up to the base user message.
+async fn step_one_keeping_a_reply(deps: Deps) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
     let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
         .await
         .unwrap()
         .unwrap();
-    record.opening_reply = Some("Paris is the capital of France.".into());
+    record.kept_reply = Some("Paris is the capital of France.".into());
     record.watermark_entry_id = Some("e_user".into());
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
         .await
@@ -2885,66 +3602,838 @@ async fn step_one_after_opening(deps: Deps) -> Result<TurnStepResult, HarnessErr
     step_one(deps).await
 }
 
-/// After an opening description, an empty end completes the turn with the
-/// opening reply: the note asked for that empty end when the reply was the
-/// answer, and a sub-agent's parent reads the result.
+/// After a reply that went on, an empty end completes with that reply: a
+/// sub-agent's parent reads the result, not an empty string.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_end_after_an_opening_description_keeps_the_opening_reply() {
-    let (result, _, turn) = run_on_fake_engine(
-        json!({"call_describe": {"state": "done", "function_id": "harness::set-description",
-            "entry_id": "e_t1_call_describe"}}),
-        json!([]),
-        Some(empty_reply()),
-        json!({}),
-        step_one_after_opening,
-    )
-    .await;
+async fn an_empty_end_after_a_reply_beside_a_description_keeps_the_reply() {
+    let (result, _, turn) = generate_keeping(empty_reply()).await;
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
     assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
 }
 
-/// With no opening reply held, an empty end is the turn's own (empty) result.
+/// Later text is the answer: the kept reply only fills an empty end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_end_without_an_opening_reply_keeps_its_empty_result() {
+async fn later_text_replaces_the_kept_reply() {
+    let mut reply = empty_reply();
+    reply["content"] = json!([{"type": "text", "text": "Tests pass."}]);
+    let (result, _, turn) = generate_keeping(reply).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Tests pass.", "{turn}");
+}
+
+/// At the step cap the turn ends on the max_turns signal, with the kept
+/// reply as its result instead of the notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_step_cap_after_a_kept_reply_completes_with_it() {
     let (result, _, turn) = run_on_fake_engine(
-        json!({"call_read": {"state": "done", "function_id": "shell::exec"}}),
+        json!({}),
         json!([]),
         Some(empty_reply()),
+        json!({}),
+        |deps: Deps| async move {
+            let cfg = deps.cfg().await;
+            let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap()
+                .unwrap();
+            record.options.max_turns = 0;
+            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            step_one_keeping_a_reply(deps).await
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
+    assert_eq!(turn["stop_reason"], "max_turns", "{turn}");
+}
+
+/// A user message the step reads is answered by that step: the kept reply
+/// is dropped, so an empty answer stays empty instead of repeating it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_user_message_drops_the_kept_reply() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([{"entry_id": "e_user_b", "message": {"role": "user", "timestamp": 3,
+            "content": [{"type": "text", "text": "And Spain?"}]}}]),
+        Some(empty_reply()),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "", "{turn}");
+    assert!(turn["kept_reply"].is_null(), "{turn}");
+}
+
+/// A lone description after a kept reply goes on, whatever its flag: the
+/// kept reply's step said work remains, so it may only announce the work.
+/// The reply stays kept for an empty end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lone_description_while_a_reply_is_kept_asks_the_model_again() {
+    let (result, calls, turn) = generate_keeping(describe_reply(false, Some(false))).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls), "{calls:?}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
+/// A lone description that goes on keeps the reply for the next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lone_description_that_goes_on_keeps_the_reply() {
+    let (result, _, turn) = generate_keeping(describe_reply(false, Some(true))).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
+async fn generate_keeping(
+    reply: Value,
+) -> (
+    Result<TurnStepResult, HarnessError>,
+    Vec<(String, Value)>,
+    Value,
+) {
+    run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await
+}
+
+/// A description alone, with no text, goes on: there is no reply yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_description_alone_in_its_step_asks_the_model_again() {
+    let (result, calls, _) = generate(describe_reply(false, Some(false))).await;
+    assert_eq!(result.unwrap().next_step, Some(2));
+    assert!(queues_a_step(&calls));
+}
+
+/// Another call beside the description needs the model to read its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_description_beside_other_work_asks_the_model_again() {
+    let mut reply = describe_reply(true, Some(false));
+    reply["content"].as_array_mut().unwrap().push(
+        json!({"type": "function_call", "id": "call_hold",
+            "function_id": "agent_trigger",
+            "arguments": {"function": "test::hold", "payload": {}}}),
+    );
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls));
+}
+
+/// A refused write (the user wrote the description) still ends on the
+/// reply: the refusal stays in the result the model reads next turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_description_beside_the_final_reply_still_ends_on_it() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        json!({"session::get": {"meta": {"session_id": "s",
+            "metadata": {"description_manual": true}}}}),
+        step_one,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+    assert!(patch_metas(&calls).is_empty(), "{calls:?}");
+    let result = description_result(&calls);
+    assert_eq!(result["details"]["ok"], false, "{result}");
+    assert_eq!(
+        result["details"]["reason"],
+        crate::description::USER_WROTE_IT
+    );
+}
+
+/// Degraded arguments never run and their flag is not trusted: the model
+/// reads why and the step goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_degraded_description_beside_text_asks_the_model_again() {
+    let mut reply = describe_reply(true, None);
+    reply["content"][1]["arguments"]["payload"] =
+        json!({"_partial": true, "description": "Fix", "work_remains": false});
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(patch_metas(&calls).is_empty(), "{calls:?}");
+}
+
+/// A user message after the watermark goes to the model, as after a
+/// text-only step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_user_message_keeps_the_final_reply_step_going() {
+    // Every read of the messages, the one after the watermark included,
+    // returns a user message: one arrived while the model wrote.
+    let messages = json!({"messages": [
+        {"entry_id": "e_user", "message": {"role": "user", "timestamp": 1,
+            "content": [{"type": "text", "text": "hold"}]}},
+        {"entry_id": "e_user_b", "message": {"role": "user", "timestamp": 3,
+            "content": [{"type": "text", "text": "And Spain?"}]}}]});
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        json!({"session::messages": messages}),
+        step_one,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls));
+}
+
+/// Step 1 of a turn whose step cap this step reaches.
+async fn step_one_at_the_step_cap(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.options.max_turns = 3;
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+/// At the step cap the final reply still ends the turn, as a text-only step
+/// does, not on the max_turns notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_final_reply_with_a_description_at_the_step_cap_completes() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        json!({}),
+        step_one_at_the_step_cap,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+    assert!(turn["stop_reason"].is_null(), "{turn}");
+    assert!(!queues_a_step(&calls));
+}
+
+/// Step 1 of a turn under a JSON output contract.
+async fn step_one_under_json(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.options.output = crate::types::OutputContract::Json { schema: None };
+    record.options.provider = Some("fake".into());
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+/// Provider-native JSON parses this step's text; under the submit_result
+/// fallback the step goes on like any call step, with no nudge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_final_reply_with_a_description_follows_the_json_contract() {
+    let mut reply = describe_reply(true, Some(false));
+    reply["content"][0]["text"] = json!("{\"answer\": 42}");
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply.clone()),
+        json!({"router::models::supports": {"supported": true}}),
+        step_one_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], json!({"answer": 42}), "{turn}");
+
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        json!({}),
+        step_one_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(turn["result"].is_null(), "{turn}");
+    assert_eq!(turn["validation_retries"], 0, "{turn}");
+    assert!(
+        !calls
+            .iter()
+            .any(|(f, data)| f == "session::append" && data["origin"]["validation"] == true),
+        "a plain call step, no submit_result nudge: {calls:?}"
+    );
+}
+
+/// A redelivered step whose description already ran ends on the reply
+/// without writing the description again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_final_reply_step_writes_the_description_once() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({"call_describe": {"state": "done", "function_id": "harness::set-description",
+            "entry_id": "e_t1_call_describe"}}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
         json!({}),
         step_one,
     )
     .await;
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "", "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+    assert!(patch_metas(&calls).is_empty(), "{calls:?}");
 }
 
-/// A user message the step reads is answered by that step: the opening reply
-/// is dropped, so an empty answer stays empty instead of repeating it.
+/// A reply the output limit cut (`stop_reason: length`) holding `content`.
+fn cut_reply(content: Value) -> Value {
+    json!({"role": "assistant", "stop_reason": "length",
+        "model": "fake", "provider": "fake", "timestamp": 2,
+        "usage": {"input": 10, "output": 16384, "cost_usd": 0.1},
+        "content": content})
+}
+
+fn reasoning() -> Value {
+    json!([{"type": "thinking", "text": "First read the module, then plan the change..."}])
+}
+
+/// The output-limit notes the step wrote for the model.
+fn length_cut_notes(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "session::append"
+                && data["custom"]["custom_type"] == crate::window::MODEL_NOTICE
+                && data["custom"]["data"]["kind"] == LENGTH_CUT_NOTICE_KIND
+        })
+        .map(|(_, data)| data)
+        .collect()
+}
+
+/// Step 1 of a turn whose last `cuts` replies were cut before any call or text.
+async fn step_one_after_cuts(deps: Deps, cuts: u32) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.length_cuts = cuts;
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+/// A reply cut at the output limit while reasoning, or with nothing in it,
+/// decided nothing: the turn goes on with a note the model reads, under the
+/// fixed id `e_<turn>_<step>_length_cut` the session store dedupes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_user_message_drops_the_opening_reply() {
-    let (result, _, turn) = run_on_fake_engine(
-        json!({"call_describe": {"state": "done", "function_id": "harness::set-description",
-            "entry_id": "e_t1_call_describe"}}),
-        json!([{"entry_id": "e_user_b", "message": {"role": "user", "timestamp": 3,
-            "content": [{"type": "text", "text": "And Spain?"}]}}]),
-        Some(empty_reply()),
-        json!({}),
-        step_one_after_opening,
-    )
-    .await;
+async fn a_reply_cut_before_any_call_or_text_goes_on_with_a_note() {
+    for content in [reasoning(), json!([])] {
+        let (result, calls, turn) = generate(cut_reply(content.clone())).await;
+        assert_eq!(result.unwrap().next_step, Some(2), "{content} {turn}");
+        assert!(queues_a_step(&calls), "{calls:?}");
+        assert!(turn["result"].is_null(), "{turn}");
+        assert_eq!(turn["length_cuts"], 1, "{turn}");
+        let notes = length_cut_notes(&calls);
+        assert_eq!(notes.len(), 1, "{calls:?}");
+        assert_eq!(notes[0]["entry_id"], "e_t1_1_length_cut");
+        assert_eq!(notes[0]["custom"]["data"]["message"]["role"], "user");
+        let text = notes[0]["custom"]["data"]["text"].as_str().unwrap();
+        assert!(text.contains("maximum output length"), "{text}");
+    }
+}
+
+/// Two continuations in a row at most: the third cut reply ends the turn as
+/// a reply with no call does, with no note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_third_cut_reply_in_a_row_ends_the_turn() {
+    let after = |cuts: u32| {
+        run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(cut_reply(reasoning())),
+            json!({}),
+            move |deps: Deps| step_one_after_cuts(deps, cuts),
+        )
+    };
+    let (result, _, turn) = after(1).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["length_cuts"], 2, "{turn}");
+
+    let (result, calls, turn) = after(2).await;
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
     assert_eq!(turn["result"], "", "{turn}");
-    assert!(turn["opening_reply"].is_null(), "{turn}");
+    assert!(!queues_a_step(&calls), "{calls:?}");
+    assert!(length_cut_notes(&calls).is_empty(), "{calls:?}");
 }
 
-/// The same call with no reply text continues like any tool step.
+/// A step that does anything else ends the streak, so a later cut reply has
+/// both continuations again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_alone_in_its_step_asks_the_model_again() {
-    let (result, calls, _) = generate(describe_reply(false)).await;
-    assert_eq!(result.unwrap().next_step, Some(2));
+async fn a_step_that_does_anything_else_resets_the_cut_streak() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(false, Some(true))),
+        json!({}),
+        |deps: Deps| step_one_after_cuts(deps, 2),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["length_cuts"], 0, "{turn}");
+}
+
+/// A failed generation is no reply: its retry leaves the cut streak as it
+/// was, so cut, cut, error, cut still ends the turn on the third cut. If the
+/// error reset it, the two retries would reset each other up to the step cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_generation_error_keeps_the_cut_streak() {
+    let failed = json!({"role": "assistant", "stop_reason": "error",
+        "error_kind": "transient", "error_message": "overloaded",
+        "model": "fake", "provider": "fake", "timestamp": 2, "content": []});
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(failed),
+        json!({}),
+        |deps: Deps| step_one_after_cuts(deps, 2),
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(turn["transient_resumes"], 1, "{turn}");
+    assert_eq!(turn["length_cuts"], 2, "{turn}");
+}
+
+/// A cut step after a kept reply goes on too, and the reply stays kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_step_after_a_kept_reply_goes_on_and_keeps_it() {
+    let (result, calls, turn) = generate_keeping(cut_reply(reasoning())).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(length_cut_notes(&calls).len(), 1, "{calls:?}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
+/// A reply cut after it wrote text still ends the turn on that text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_cut_after_writing_text_still_ends_on_it() {
+    let mut content = reasoning();
+    content
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "text", "text": "The fix is in"}));
+    let (result, calls, turn) = generate(cut_reply(content)).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "The fix is in", "{turn}");
+    assert!(!queues_a_step(&calls), "{calls:?}");
+    assert!(length_cut_notes(&calls).is_empty(), "{calls:?}");
+}
+
+/// Under the submit_result fallback a cut reply takes the contract's own
+/// retry, as before: a validation nudge, not the note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_submit_result_a_cut_reply_keeps_the_validation_retry() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(cut_reply(reasoning())),
+        json!({}),
+        step_one_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["validation_retries"], 1, "{turn}");
+    assert_eq!(turn["length_cuts"], 0, "{turn}");
+    assert!(length_cut_notes(&calls).is_empty(), "{calls:?}");
+}
+
+/// A reply that calls `harness::agent::extend` for `workflow-run`.
+fn extend_reply() -> Value {
+    json!({"role": "assistant", "stop_reason": "function_call",
+        "model": "fake", "provider": "fake", "timestamp": 2,
+        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+        "content": [{"type": "function_call", "id": "call_extend",
+            "function_id": "agent_call",
+            "arguments": {"function": "harness::agent::extend",
+                "payload": {"profile": "workflow-run"}}}]})
+}
+
+/// The directory's `workflow-run`, and the engine's contract for the one
+/// function of it that is neither preloaded already nor denied. Its model and
+/// `functions_policy` must not reach the session.
+fn extend_engine() -> Value {
+    json!({
+        "directory::agents::get": {
+            "name": "Workflow run",
+            "system_prompt": "# Workflow run protocol\n\nSteps A to G.",
+            "functions": ["shell::exec", "ext::fn", "denied::fn"],
+            "model": "other::model",
+            "functions_policy": {"allow": ["shell::*"]},
+        },
+        "engine::functions::info": {"functions": [{
+            "function_id": "ext::fn",
+            "description": "Extended fn.",
+            "request_schema": {"type": "object", "properties": {"k": {"type": "string"}}},
+        }]},
+        // The engine no longer lists `shell::exec`: the stale notice that
+        // says so makes the request differ from its assembly.
+        "context::count-tokens": {"tokens": 10},
+    })
+}
+
+/// The `harness::agent::extend` results the turn wrote, in order.
+fn extend_results(calls: &[(String, Value)]) -> Vec<Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "session::append"
+                && data["message"]["role"] == "function_result"
+                && data["message"]["function_id"] == crate::agent_extend::EXTEND_ID
+        })
+        .map(|(_, data)| data["message"].clone())
+        .collect()
+}
+
+/// The system prompt every step assembled its request with, in order.
+fn assembled_prompts(calls: &[(String, Value)]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|(function, _)| function == "context::assemble")
+        .map(|(_, data)| {
+            data["system_prompt"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Steps 1 and 2 of a turn that runs as `workflow`, preloads `shell::exec`
+/// and denies `denied::fn`, both replying with [`extend_reply`]; the call id
+/// is forgotten between them so step 2 runs the call again. Returns both
+/// outcomes and the record after step 2.
+async fn extend_twice(
+    deps: Deps,
+) -> (
+    Result<TurnStepResult, HarnessError>,
+    Result<TurnStepResult, HarnessError>,
+    TurnRecord,
+) {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let read = |deps: Deps| async move {
+        crate::state::get_turn(&deps.iii, "s", timeout)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    run_as_workflow(&deps, read(deps.clone()).await).await;
+    let first = Box::pin(step_one(deps.clone())).await;
+    let mut record = read(deps.clone()).await;
+    record.calls.clear();
+    crate::state::put_turn(&deps.iii, &record, timeout)
+        .await
+        .unwrap();
+    let payload =
+        serde_json::from_value(json!({"session_id": "s", "turn_id": "t1", "step": 2})).unwrap();
+    let second = Box::pin(run_step(&deps, payload)).await;
+    (first, second, read(deps).await)
+}
+
+/// Stores `record` as a turn that runs as `workflow`, preloads `shell::exec`
+/// and denies `denied::fn`.
+async fn run_as_workflow(deps: &Deps, mut record: TurnRecord) {
+    record.options.agent = Some(crate::types::turn::AgentIdentity {
+        id: "workflow".into(),
+        name: None,
+        icon: None,
+        color: None,
+        functions_policy: None,
+    });
+    record.options.system_prompt = Some("Core.".into());
+    record.options.preloaded_contracts = Some(std::collections::BTreeMap::from([(
+        "shell::exec".into(),
+        Some("sha256:core".into()),
+    )]));
+    record.options.functions = Some(FunctionPolicy {
+        allow: vec!["*".into()],
+        deny: vec!["denied::fn".into()],
+        expose: ExposeMode::AgentCall,
+    });
+    let timeout = deps.cfg().await.session_timeout_ms;
+    crate::state::put_turn(&deps.iii, &record, timeout)
+        .await
+        .unwrap();
+}
+
+/// A save of the extended prompt that fails fails the step before any result
+/// tells the model the profile is in its prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_save_of_an_extension_leaves_no_successful_result() {
+    let (outcome, calls, stored) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        extend_engine(),
+        |function, data| {
+            function == "state::set"
+                && data["scope"] == "harness_turn"
+                && data["value"]["options"]["agent_extensions"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+        },
+        |deps: Deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let record = crate::state::get_turn(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            run_as_workflow(&deps, record).await;
+            Box::pin(step_one(deps)).await
+        },
+    )
+    .await;
+    assert!(outcome.is_err(), "{outcome:?}");
+    // The step got as far as resolving the profile, so the refused save is
+    // what failed it.
     assert!(
         calls
             .iter()
-            .any(|(function, _)| function == "harness::turn")
+            .any(|(function, _)| function == "directory::agents::get"),
+        "{calls:?}"
     );
+    assert!(extend_results(&calls).is_empty(), "{calls:?}");
+    assert!(stored["options"]["agent_extensions"].is_null(), "{stored}");
+}
+
+/// The profile's text joins the frozen prompt after a blank line, durably,
+/// and is what the next step sends: its body, then a preloaded block that
+/// renders only the contract the session did not already hold and names the
+/// denied one as unavailable. The session's model and policy stay its own; a
+/// second call changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extend_appends_the_profile_to_the_prompt_the_next_step_sends() {
+    let (outcome, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        extend_engine(),
+        extend_twice,
+    )
+    .await;
+    let (first, second, record) = outcome;
+    assert_eq!(first.unwrap().next_step, Some(2));
+    assert_eq!(second.unwrap().next_step, Some(3));
+
+    let results = extend_results(&calls);
+    assert_eq!(results.len(), 2, "{calls:?}");
+    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
+    assert_eq!(
+        results[0]["details"],
+        json!({"extended": true, "profile": "workflow-run", "functions": 1,
+            "unavailable": ["denied::fn"],
+            "note": "The `workflow-run` profile's text is in your system prompt from your next reply."})
+    );
+    assert_eq!(
+        results[1]["details"],
+        json!({"extended": false, "profile": "workflow-run", "functions": 0,
+            "unavailable": [],
+            "note": "The `workflow-run` profile's text is already in your system prompt."})
+    );
+
+    let prompt = record.options.system_prompt.as_deref().unwrap();
+    assert!(
+        prompt.starts_with(
+            "Core.\n\n# Workflow run protocol\n\nSteps A to G.\n\n<preloaded_functions>\n"
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.contains("### `ext::fn`\nExtended fn.\nrequest_schema: "));
+    assert!(!prompt.contains("### `shell::exec`"), "already preloaded");
+    assert!(!prompt.contains("### `denied::fn`"), "denied");
+    assert!(prompt.contains("NOT available in this session — do not call: `denied::fn`."));
+    assert_eq!(prompt.matches("# Workflow run protocol").count(), 1);
+    assert_eq!(record.options.agent_extensions, ["workflow-run"]);
+    let preloaded = record.options.preloaded_contracts.as_ref().unwrap();
+    assert_eq!(preloaded["shell::exec"].as_deref(), Some("sha256:core"));
+    assert!(preloaded["ext::fn"].is_some());
+    assert_eq!(preloaded["denied::fn"], None);
+    assert_eq!(record.options.model, "fake");
+    assert_eq!(
+        record.options.functions.as_ref().unwrap().deny,
+        ["denied::fn"]
+    );
+
+    let prompts = assembled_prompts(&calls);
+    assert_eq!(prompts.len(), 2, "{calls:?}");
+    assert!(prompts[0].starts_with("Core."), "{}", prompts[0]);
+    assert!(
+        !prompts[0].contains("Workflow run protocol"),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].starts_with(prompt),
+        "step 2 sends the extended prompt: {}",
+        prompts[1]
+    );
+    // Step 2's stale check asks the engine about the added contract too.
+    let last_info = calls
+        .iter()
+        .rfind(|(function, _)| function == "engine::functions::info")
+        .map(|(_, data)| data["function_ids"].clone())
+        .unwrap();
+    assert!(
+        last_info.as_array().unwrap().contains(&json!("ext::fn")),
+        "{last_info}"
+    );
+}
+
+/// A contract lookup that fails says nothing about the function: the added
+/// text and the result list it apart from the unavailable, and its digest
+/// stays unread so a later notice can say it is available. The profile names
+/// every kind of id: found (`ext::fn`, and padding that fills its batch so
+/// `slow::fn` gets a batch of its own), unknown to the engine (`gone::fn`),
+/// denied (`denied::fn`), and in the batch that fails (`slow::fn`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extend_whose_contract_lookup_fails_lists_it_apart_from_the_unavailable() {
+    let padding: Vec<String> = (0..crate::agents::INFO_BATCH_MAX - 2)
+        .map(|i| format!("pad::f{i}"))
+        .collect();
+    let mut engine = extend_engine();
+    let mut functions = vec![json!("shell::exec"), json!("ext::fn"), json!("gone::fn")];
+    functions.extend(padding.iter().map(|id| json!(id)));
+    functions.extend([json!("slow::fn"), json!("denied::fn")]);
+    engine["directory::agents::get"]["functions"] = json!(functions);
+    let info = engine["engine::functions::info"]["functions"]
+        .as_array_mut()
+        .unwrap();
+    info.push(json!({"function_id": "gone::fn", "error": "not_found"}));
+    info.extend(padding.iter().map(|id| json!({"function_id": id})));
+    let (outcome, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        engine,
+        |function, data| {
+            function == "engine::functions::info"
+                && data["function_ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&json!("slow::fn")))
+        },
+        |deps: Deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let read = |deps: Deps| async move {
+                crate::state::get_turn(&deps.iii, "s", timeout)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            run_as_workflow(&deps, read(deps.clone()).await).await;
+            let step = Box::pin(step_one(deps.clone())).await;
+            (step, read(deps).await)
+        },
+    )
+    .await;
+    let (step, record) = outcome;
+    assert_eq!(step.unwrap().next_step, Some(2));
+    let results = extend_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(
+        results[0]["details"]["unavailable"],
+        json!(["gone::fn", "denied::fn"])
+    );
+    assert_eq!(
+        results[0]["details"]["contracts_unread"],
+        json!(["slow::fn"])
+    );
+    let prompt = record.options.system_prompt.as_deref().unwrap();
+    assert!(prompt.contains("### `ext::fn`\nExtended fn."), "{prompt}");
+    assert!(
+        prompt.contains("NOT available in this session — do not call: `gone::fn`, `denied::fn`."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("(the lookup failed, which says nothing about the functions): `slow::fn`."),
+        "{prompt}"
+    );
+    let preloaded = record.options.preloaded_contracts.as_ref().unwrap();
+    assert!(preloaded["ext::fn"].is_some());
+    for id in ["gone::fn", "denied::fn", "slow::fn"] {
+        assert_eq!(preloaded[id], None, "{id}");
+    }
+}
+
+/// A session that runs as no profile is refused with a result the model
+/// reads; the turn goes on and the directory is never asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extend_without_a_profile_is_refused_and_the_turn_goes_on() {
+    let (result, calls, turn) = generate_observed(extend_reply(), extend_engine()).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    let results = extend_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], true);
+    assert!(
+        results[0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("runs as an agent profile"),
+        "{}",
+        results[0]
+    );
+    assert!(
+        !calls.iter().any(|(f, _)| f == "directory::agents::get"),
+        "{calls:?}"
+    );
+    assert!(turn["options"]["agent_extensions"].is_null(), "{turn}");
+}
+
+/// A profile whose inheritance no longer resolves is refused with a result
+/// the model reads; the turn goes on, the session is unchanged, and each
+/// identical refusal counts toward the repeated-failure breaker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_on() {
+    let mut engine = extend_engine();
+    engine["directory::agents::get"] = json!({"name": "Workflow run", "system_prompt": "",
+        "inheritance_error": "D415 parent `base` not found"});
+    let (outcome, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        engine,
+        extend_twice,
+    )
+    .await;
+    let (first, second, record) = outcome;
+    assert_eq!(first.unwrap().next_step, Some(2));
+    assert_eq!(second.unwrap().next_step, Some(3));
+    let results = extend_results(&calls);
+    assert_eq!(results.len(), 2, "{calls:?}");
+    for result in &results {
+        assert_eq!(result["is_error"], true, "{result}");
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("agent profile resolution failed: D415"),
+            "{result}"
+        );
+    }
+    assert_eq!(record.options.system_prompt.as_deref(), Some("Core."));
+    assert!(record.options.agent_extensions.is_empty());
+    assert_eq!(
+        record.options.preloaded_contracts.as_ref().unwrap().len(),
+        1
+    );
+    // A third identical call is answered locally, without the directory.
+    let counts: Vec<u32> = record.failed_calls.values().map(|f| f.count).collect();
+    assert_eq!(counts, [crate::call::REPEATED_FAILURE_LIMIT]);
 }

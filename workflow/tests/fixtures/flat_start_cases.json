@@ -237,6 +237,166 @@
         },
         "output": { "from": ["node:notes", "node:review"] }
       }
+    },
+    {
+      "name": "fanout that follows another fanout",
+      "request": {
+        "nodes": {
+          "read": { "fanout": ["a.rs", "b.rs", "c.rs"], "task": "Read the file named in your input. List its bugs." },
+          "verify": {
+            "fanout": "read",
+            "task": "Check each bug in `fanout_item` against the file named in `original_item`."
+          }
+        }
+      },
+      "stored": {
+        "version": 1,
+        "nodes": {
+          "read": {
+            "agent": {},
+            "input": { "from": "fanout_item", "template": "Read the file named in your input. List its bugs." },
+            "depends_on": [],
+            "fanout": { "items": ["a.rs", "b.rs", "c.rs"] },
+            "on_error": "continue"
+          },
+          "verify": {
+            "agent": {},
+            "input": { "from": "fanout_item", "template": "Check each bug in `fanout_item` against the file named in `original_item`." },
+            "depends_on": ["read"],
+            "fanout": { "over": "node:read" },
+            "on_error": "continue"
+          }
+        },
+        "output": { "from": "node:verify" }
+      }
+    },
+    {
+      "name": "reads picks one field, alone and in an array",
+      "request": {
+        "nodes": {
+          "plan": {
+            "task": "Plan the change.",
+            "schema": {
+              "type": "object",
+              "properties": { "summary": { "type": "string" }, "steps": { "type": "array", "items": { "type": "string" } } },
+              "required": ["summary", "steps"]
+            }
+          },
+          "brief": { "reads": "plan.summary", "task": "Write a one-line brief from this summary." },
+          "final": { "reads": ["plan.steps", "brief"], "task": "Make the change from these steps and the brief." }
+        }
+      },
+      "stored": {
+        "version": 1,
+        "nodes": {
+          "brief": {
+            "agent": {},
+            "input": { "from": "node:plan.summary", "template": "Write a one-line brief from this summary." },
+            "depends_on": ["plan"]
+          },
+          "final": {
+            "agent": {},
+            "input": { "from": ["node:plan.steps", "node:brief"], "template": "Make the change from these steps and the brief." },
+            "depends_on": ["plan", "brief"]
+          },
+          "plan": {
+            "agent": {
+              "output": {
+                "type": "json",
+                "schema": {
+                  "type": "object",
+                  "properties": { "summary": { "type": "string" }, "steps": { "type": "array", "items": { "type": "string" } } },
+                  "required": ["summary", "steps"]
+                }
+              }
+            },
+            "input": { "from": "run_input", "template": "Plan the change." },
+            "depends_on": []
+          }
+        },
+        "output": { "from": "node:final" }
+      }
+    },
+    {
+      "name": "when gates a node on another node's field, and a reader passes the skip on",
+      "request": {
+        "nodes": {
+          "triage": {
+            "task": "Rate the risk of the change.",
+            "schema": {
+              "type": "object",
+              "properties": { "risk": { "type": "string", "enum": ["low", "high"] }, "score": { "type": "integer" } },
+              "required": ["risk", "score"]
+            }
+          },
+          "review": { "task": "Review the change adversarially.", "when": { "field": "triage.risk", "equals": "high" } },
+          "report": {
+            "reads": "review",
+            "task": "Write the report from the review.",
+            "when": { "field": "triage.score", "gt": 2 },
+            "skip_if_read_skipped": true
+          }
+        }
+      },
+      "stored": {
+        "version": 1,
+        "nodes": {
+          "report": {
+            "agent": {},
+            "input": { "from": "node:review", "template": "Write the report from the review." },
+            "depends_on": ["review", "triage"],
+            "when": { "field": "triage.score", "gt": 2 },
+            "skip_if_read_skipped": true
+          },
+          "review": {
+            "agent": {},
+            "input": { "from": "run_input", "template": "Review the change adversarially." },
+            "depends_on": ["triage"],
+            "when": { "field": "triage.risk", "equals": "high" }
+          },
+          "triage": {
+            "agent": {
+              "output": {
+                "type": "json",
+                "schema": {
+                  "type": "object",
+                  "properties": { "risk": { "type": "string", "enum": ["low", "high"] }, "score": { "type": "integer" } },
+                  "required": ["risk", "score"]
+                }
+              }
+            },
+            "input": { "from": "run_input", "template": "Rate the risk of the change." },
+            "depends_on": []
+          }
+        },
+        "output": { "from": "node:report" }
+      }
+    },
+    {
+      "name": "function node dedupes a json node",
+      "request": {
+        "nodes": {
+          "find": { "task": "List the findings, each with an id.", "schema": { "type": "array" } },
+          "dedupe": { "reads": "find", "call": { "function_id": "fp::uniqBy", "args": { "path": "/id" } } }
+        }
+      },
+      "stored": {
+        "version": 1,
+        "nodes": {
+          "dedupe": {
+            "agent": { "output": { "type": "json" } },
+            "input": { "from": "node:find" },
+            "depends_on": ["find"],
+            "call": { "function_id": "fp::uniqBy", "args": { "path": "/id" } }
+          },
+          "find": {
+            "agent": { "output": { "type": "json", "schema": { "type": "array" } } },
+            "input": { "from": "run_input", "template": "List the findings, each with an id." },
+            "depends_on": []
+          }
+        },
+        "output": { "from": "node:dedupe" }
+      }
     }
   ]
 }

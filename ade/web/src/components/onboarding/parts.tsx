@@ -1,4 +1,5 @@
 import {
+  ArrowUp,
   Check,
   ChevronRight,
   Circle,
@@ -143,6 +144,27 @@ export type Tone = 'ok' | 'warn' | 'neutral' | 'accent'
  * A small status: a bordered tag, with a dot for `ok` and `warn` so the
  * state reads from the shape before the text.
  */
+/**
+ * A quiet line for a read that is waiting on a worker to register its
+ * functions (the stack just started, or setup added the worker a moment
+ * ago): a spinner and who it waits for, never an error.
+ */
+export function WaitingNotice({ children }: { children: React.ReactNode }) {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 font-sans text-body leading-5 text-muted-foreground"
+    >
+      <LoaderCircle
+        strokeWidth={1.5}
+        className="size-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
+        aria-hidden
+      />
+      <span className="min-w-0">{children}</span>
+    </p>
+  )
+}
+
 export function StatusChip({
   tone,
   children,
@@ -617,7 +639,7 @@ function SlowRow({
   )
 }
 
-function LogGlyph({
+export function LogGlyph({
   status,
   terminal = false,
 }: {
@@ -856,6 +878,75 @@ export function KeyField({
 }
 
 export { defaultKeyInput, keyInputReady }
+
+/**
+ * Why the footer's primary button is waiting, said right beside it. With a
+ * `target`, the hint is a button that scrolls to what it waits on and puts
+ * the focus there — the field to fill, the sign-in to finish — so a reader
+ * who ticked something far up the list is never left with a grey button
+ * and no reason.
+ */
+export function FooterHint({
+  children,
+  target,
+}: {
+  children: React.ReactNode
+  /** `data-setup-target` of what the hint points at. */
+  target?: string
+}) {
+  const reduceMotion = useReducedMotion()
+  const go = () => {
+    const element = document.querySelector<HTMLElement>(
+      `[data-setup-target="${CSS.escape(target ?? '')}"]`,
+    )
+    if (!element) return
+    // `nearest`: only the step's own scroll moves, never the dialog frame
+    // around it (`center` dragged the title bar off the top).
+    element.scrollIntoView({
+      block: 'nearest',
+      behavior: reduceMotion ? 'auto' : 'smooth',
+    })
+    const field =
+      element.querySelector<HTMLElement>(
+        'input:not([type="checkbox"]):not([type="radio"]), button:not([disabled]):not([role="checkbox"])',
+      ) ?? element
+    field.focus({ preventScroll: true })
+    if (!reduceMotion) {
+      element.animate(
+        [
+          { boxShadow: '0 0 0 3px var(--color-ring)' },
+          { boxShadow: '0 0 0 3px transparent' },
+        ],
+        { duration: 1200, easing: 'ease-out' },
+      )
+    }
+  }
+  // On a phone the footer has room for the buttons only: the words stay
+  // for a screen reader, the arrow stays for everyone.
+  const body = (
+    <>
+      <span className="min-w-0 truncate @max-md:sr-only">{children}</span>
+      {target ? <ArrowUp className="size-4 shrink-0" aria-hidden /> : null}
+    </>
+  )
+  return (
+    <span aria-live="polite" className="flex min-w-0">
+      {target ? (
+        <button
+          type="button"
+          onClick={go}
+          className="flex min-w-0 items-center gap-1.5 rounded-sm font-sans text-body text-muted-foreground transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {body}
+        </button>
+      ) : (
+        <span className="flex min-w-0 items-center gap-1.5 font-sans text-body text-muted-foreground">
+          {body}
+        </span>
+      )}
+    </span>
+  )
+}
 
 /** A step: scrolling body over a footer that keeps its actions in reach. */
 export function StepLayout({

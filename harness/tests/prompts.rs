@@ -209,6 +209,46 @@ fn default_prompt_teaches_asking_the_user() {
     );
 }
 
+#[test]
+fn default_prompt_says_a_spawned_child_reports_back() {
+    // A spawn from a turn arms the parent's child report, so the prompt must
+    // not tell the model to build its own return channel for every child.
+    let path = repo_root().join("harness/prompts/default.txt");
+    let name = label(&path);
+    let normalized = std::fs::read_to_string(&path)
+        .expect("prompt is readable")
+        .replace('\n', " ");
+    assert!(
+        normalized.contains("[notification] child"),
+        "{name} never says how a spawned child's end arrives"
+    );
+    assert!(
+        !normalized.contains("does not report back"),
+        "{name} still says a child does not report back"
+    );
+}
+
+#[test]
+fn default_prompt_asks_for_folder_relative_file_references() {
+    // chat-ux W2.3: the apps turn `path:line` into a link that opens the
+    // file at that line; a path from the conversation's folder resolves.
+    let path = repo_root().join("harness/prompts/default.txt");
+    let name = label(&path);
+    let body = std::fs::read_to_string(&path).expect("prompt is readable");
+    let progress = body
+        .split("## User-visible progress")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("the prompt has a User-visible progress section");
+    assert!(
+        progress.contains(
+            "Cite a file by its path from the conversation's folder, with the line or range, \
+             as `src/webhooks/retry.ts:47-51`."
+        ),
+        "{name} never asks for folder-relative path:line file references"
+    );
+}
+
 /// Phrases that prescribe an orchestration PROCESS — a fixed ordering, a
 /// topology recipe, a mandated shared-state flow. The runtime has no
 /// event→spawn path, and the prompts must not smuggle that doctrine in:

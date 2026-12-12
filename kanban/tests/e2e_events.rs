@@ -5,9 +5,12 @@
 //!
 //! Each test boots the worker's event functions and catalog in-process on one
 //! connection (the owner, with its board in a temp folder) and observes them
-//! from another (the consumer). Without an engine at `III_ENGINE_WS_URL`
-//! (default `ws://127.0.0.1:49134`) the tests skip; `III_E2E_REQUIRE=1` makes
-//! them fail instead.
+//! from another (the consumer). They run only against the engine
+//! `III_ENGINE_WS_URL` names, which must be a throwaway one: the tests create
+//! tickets and register kanban and harness function ids there, so an engine
+//! that runs a real kanban gets them. There is no default URL. Unset, or with
+//! nothing listening there, the tests skip; `III_E2E_REQUIRE=1` makes them
+//! fail instead.
 
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -24,13 +27,15 @@ use iii_sdk::{
 };
 use serde_json::{Value, json};
 
-const DEFAULT_WS_URL: &str = "ws://127.0.0.1:49134";
-
 /// Both tests register the same function ids; one runs at a time.
 static ENGINE_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn ws_url() -> String {
-    std::env::var("III_ENGINE_WS_URL").unwrap_or_else(|_| DEFAULT_WS_URL.to_string())
+/// The engine the tests run against: `III_ENGINE_WS_URL`, set explicitly.
+fn ws_url() -> Option<String> {
+    std::env::var("III_ENGINE_WS_URL")
+        .ok()
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
 }
 
 /// Whether anything accepts connections at the engine URL's host and port.
@@ -49,25 +54,25 @@ fn listening(url: &str) -> bool {
         .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok())
 }
 
-fn skip_or_fail() -> Option<Arc<IIIClient>> {
+fn skip_or_fail(why: &str) -> Option<Arc<IIIClient>> {
     if std::env::var("III_E2E_REQUIRE").is_ok() {
-        panic!("e2e requires a running iii engine at {}", ws_url());
+        panic!("e2e requires a throwaway iii engine: {why}");
     }
-    eprintln!(
-        "[skip] no iii engine reachable at {}; set III_E2E_REQUIRE=1 to fail instead",
-        ws_url()
-    );
+    eprintln!("[skip] {why}; set III_E2E_REQUIRE=1 to fail instead");
     None
 }
 
 /// A connection under its own worker name, or `None` (skip) when no engine
 /// answers and `III_E2E_REQUIRE` is unset.
 async fn connect(name: &str) -> Option<Arc<IIIClient>> {
-    if !listening(&ws_url()) {
-        return skip_or_fail();
+    let Some(url) = ws_url() else {
+        return skip_or_fail("III_ENGINE_WS_URL is not set (there is no default engine)");
+    };
+    if !listening(&url) {
+        return skip_or_fail(&format!("no iii engine reachable at {url}"));
     }
     let iii = Arc::new(register_worker(
-        &ws_url(),
+        &url,
         InitOptions {
             metadata: Some(WorkerMetadata {
                 name: name.to_string(),
@@ -91,7 +96,7 @@ async fn connect(name: &str) -> Option<Arc<IIIClient>> {
         }
     }
     iii.shutdown_async().await;
-    skip_or_fail()
+    skip_or_fail(&format!("the iii engine at {url} did not answer"))
 }
 
 /// The kanban worker as `main` boots it, minus the configuration worker and
@@ -932,5 +937,85 @@ async fn dispatch_keeps_questions_in_progress_and_parks_stops_on_events_and_at_b
             .unwrap()
             .contains("Unfinished")
     );
+    owner.shutdown_async().await;
+}
+
+/// chat-ux #17 over the engine: `kanban::ticket::lookup` confirms keys in any
+/// case and refuses more than 100 as `invalid_request`; `kanban::sessions::links`
+/// declares `session_ids` in its request schema (the apps' probe) and refuses
+/// more than 50.
+#[tokio::test]
+async fn lookup_and_session_ids_over_the_engine() {
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(owner) = connect("kanban-e2e-lookup-owner").await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    boot_owner(&owner, folder.path());
+    let Some(consumer) = connect("kanban-e2e-lookup-consumer").await else {
+        owner.shutdown_async().await;
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let key = create_ticket(&consumer, "Warehouse retry policy").await;
+
+    let found = call(
+        &consumer,
+        "kanban::ticket::lookup",
+        json!({ "keys": [key.to_lowercase(), "KAN-999"] }),
+    )
+    .await;
+    assert_eq!(found["tickets"][0]["key"], key.as_str());
+    assert_eq!(found["tickets"][0]["status_label"], "Backlog");
+    assert_eq!(found["missing"], json!(["KAN-999"]));
+
+    let keys: Vec<String> = (1..=101).map(|n| format!("KAN-{n}")).collect();
+    let refused = consumer
+        .call(CallRequest {
+            function_id: "kanban::ticket::lookup".to_string(),
+            payload: json!({ "keys": keys }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .unwrap_err();
+    match refused {
+        Error::Remote { code, .. } => assert_eq!(code, "invalid_request"),
+        other => panic!("expected a remote error, got {other}"),
+    }
+
+    let info = call(
+        &consumer,
+        "engine::functions::info",
+        json!({ "function_ids": ["kanban::sessions::links"] }),
+    )
+    .await;
+    assert!(
+        info.to_string().contains("\"session_ids\""),
+        "session_ids is declared: {info}"
+    );
+    let links = call(
+        &consumer,
+        "kanban::sessions::links",
+        json!({ "session_ids": ["chat-1", "chat-1-sub"] }),
+    )
+    .await;
+    assert_eq!(links, json!({ "links": [], "count": 0 }));
+    let sessions: Vec<String> = (0..51).map(|n| format!("s{n}")).collect();
+    let refused = consumer
+        .call(CallRequest {
+            function_id: "kanban::sessions::links".to_string(),
+            payload: json!({ "session_ids": sessions }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .unwrap_err();
+    match refused {
+        Error::Remote { code, .. } => assert_eq!(code, "invalid_request"),
+        other => panic!("expected a remote error, got {other}"),
+    }
+
+    consumer.shutdown_async().await;
     owner.shutdown_async().await;
 }

@@ -1,0 +1,1685 @@
+/*
+ * The renderer's classes (every one starts with nui-), over the tokens of tokens.css: the host frame and its
+ * cards, layout, content, inputs, collections, page chrome and the overlays.
+ */
+
+/* ── The host ────────────────────────────────────────────────────────────── */
+
+/* A still (NativeUiStill): inline, a column at its natural size; a page, a window its caller sizes. */
+.nui-root.nui-still {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  isolation: isolate;
+  color: var(--nui-text);
+  font-family: var(--nui-font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.nui-root.nui-still[data-place="page"] {
+  overflow: hidden;
+  background: var(--nui-canvas);
+}
+
+.nui-preview {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nui-root.nui-host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--nui-canvas);
+  color: var(--nui-text);
+  font-family: var(--nui-font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.nui-root *,
+.nui-root *::before,
+.nui-root *::after {
+  box-sizing: border-box;
+}
+
+.nui-root :where(h1, h2, h3, h4, h5, h6, p, figure, blockquote, ul, ol, pre) {
+  margin: 0;
+}
+
+.nui-root :where(button) {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.nui-root :where(button:disabled) {
+  cursor: default;
+}
+
+.nui-root :focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--nui-text) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.nui-root .nui-deck {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.nui-root .nui-card-page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: var(--nui-canvas);
+  overflow: hidden;
+}
+
+/* A card's root fills it (a Page, or whatever the page's root is). */
+.nui-root .nui-card-page > [data-nui-id],
+.nui-root .nui-detail-card > [data-nui-id] {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* The cards under the top one stay mounted (they keep their scroll) but hidden. */
+.nui-root .nui-card-page:not([data-top]) {
+  visibility: hidden;
+}
+
+.nui-root .nui-card-page[data-top] {
+  animation: nui-card-in 220ms var(--nui-ease-out);
+}
+
+.nui-root .nui-card-page[data-top][data-modal] {
+  animation-name: nui-modal-in;
+}
+
+/* A still (a catalogue's picture) shows its page where it ends, with no entrance. */
+.nui-root.nui-still .nui-card-page[data-top] {
+  animation: none;
+}
+
+@keyframes nui-card-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
+@keyframes nui-modal-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+.nui-root .nui-loading {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nui-faint);
+}
+
+.nui-root .nui-failure {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+
+.nui-root .nui-failure-detail {
+  max-width: 420px;
+  color: var(--nui-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ── Shared ──────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-icon {
+  flex-shrink: 0;
+  display: block;
+}
+
+.nui-root .nui-one-line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.nui-root .nui-one-line.nui-clip {
+  text-overflow: clip;
+}
+
+.nui-root .nui-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nui-root .nui-middle {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.nui-root .nui-middle-start {
+  min-width: 0;
+  /* Each half is a flex item: keep the space at the cut (`main · ` + `push`). */
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nui-root .nui-middle-end {
+  flex-shrink: 0;
+  white-space: pre;
+}
+
+.nui-root .nui-faint {
+  color: var(--nui-faint);
+}
+
+.nui-root .nui-break {
+  word-break: break-all;
+}
+
+.nui-root .nui-pressable {
+  cursor: pointer;
+}
+
+.nui-root .nui-unknown {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 24px;
+  padding: 4px 8px;
+  border-radius: var(--nui-radius-sm);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-card);
+  color: var(--nui-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* ── Layout ──────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nui-root .nui-row {
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+}
+
+/* A stretching column fills its blocks across; a control with a size of its own keeps it. */
+.nui-root .nui-stretch > .nui-natural {
+  align-self: flex-start;
+}
+
+.nui-root .nui-row.nui-stretch > .nui-natural {
+  align-self: flex-start;
+}
+
+.nui-root .nui-box {
+  display: grid;
+  grid-template: 1fr / 1fr;
+  min-width: 0;
+}
+
+.nui-root .nui-box > * {
+  grid-area: 1 / 1;
+}
+
+.nui-root .nui-scroll {
+  min-width: 0;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nui-elevated) transparent;
+}
+
+.nui-root .nui-scroll-v {
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.nui-root .nui-scroll-content {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.nui-root .nui-scroll-content > * {
+  flex-shrink: 0;
+}
+
+.nui-root .nui-scroll-h {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.nui-root .nui-scroll-h > * {
+  flex-shrink: 0;
+}
+
+.nui-root .nui-refresh-row {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0;
+  color: var(--nui-faint);
+  flex-shrink: 0;
+}
+
+.nui-root .nui-spacer {
+  flex-shrink: 0;
+}
+
+.nui-root .nui-divider {
+  flex-shrink: 0;
+  align-self: stretch;
+  height: 1px;
+  margin: 0;
+  border: 0;
+  background: var(--nui-hairline);
+}
+
+.nui-root .nui-divider-v {
+  width: 1px;
+  height: auto;
+}
+
+/* ── Content ─────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nui-root .nui-text.nui-one-line {
+  white-space: nowrap;
+}
+
+.nui-root .nui-selectable,
+.nui-root .nui-selectable * {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.nui-root .nui-text.nui-pressable:hover {
+  opacity: 0.8;
+}
+
+.nui-root .nui-icon-node {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-badge {
+  display: inline-flex;
+  min-width: 0;
+}
+
+.nui-root .nui-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.nui-root .nui-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+
+.nui-root .nui-dot.nui-pulse {
+  animation: nui-pulse 900ms linear infinite alternate;
+}
+
+@keyframes nui-pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.35;
+  }
+}
+
+.nui-root .nui-spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-left-color: color-mix(in srgb, currentColor 25%, transparent);
+  animation: nui-spin 0.9s linear infinite;
+}
+
+@keyframes nui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.nui-root .nui-progress {
+  position: relative;
+  align-self: stretch;
+  height: 2px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--nui-hairline);
+}
+
+.nui-root .nui-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  transition: width 200ms var(--nui-ease-out);
+}
+
+.nui-root .nui-progress.nui-indeterminate .nui-progress-bar {
+  width: 35%;
+  animation: nui-indeterminate 1.4s var(--nui-ease-out) infinite;
+}
+
+@keyframes nui-indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+.nui-root .nui-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.nui-root .nui-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: var(--nui-radius-lg);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-card);
+}
+
+.nui-root .nui-empty-title {
+  margin-top: 16px;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-empty-body {
+  margin-top: 6px;
+  max-width: 360px;
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.nui-root .nui-image {
+  display: block;
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.nui-root .nui-status-panel {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--nui-radius-md);
+  border: 1px solid transparent;
+}
+
+.nui-root .nui-status-panel-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-button {
+  --nui-btn-bg: var(--nui-card);
+  --nui-btn-fg: var(--nui-text);
+  --nui-btn-edge: var(--nui-hairline);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 44px;
+  height: 44px;
+  max-width: 100%;
+  padding: 0 16px;
+  border-radius: var(--nui-radius-lg);
+  border: 1px solid var(--nui-btn-edge);
+  background: var(--nui-btn-bg);
+  color: var(--nui-btn-fg);
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    transform 120ms var(--nui-ease-out),
+    filter 120ms,
+    background-color 120ms;
+}
+
+.nui-root .nui-button[data-small] {
+  height: 32px;
+  min-width: 32px;
+  padding: 0 10px;
+}
+
+.nui-root .nui-button[data-icon-only] {
+  padding: 0;
+}
+
+.nui-root .nui-button[data-kind="primary"] {
+  --nui-btn-bg: var(--nui-text);
+  --nui-btn-fg: var(--nui-on-primary);
+  --nui-btn-edge: transparent;
+}
+
+.nui-root .nui-button[data-kind="primary"] .nui-t-strong,
+.nui-root .nui-button[data-kind="primary"] .nui-t-smallStrong {
+  font-weight: 600;
+}
+
+.nui-root .nui-button[data-kind="outline"] {
+  --nui-btn-bg: color-mix(in srgb, var(--nui-canvas) 70%, transparent);
+}
+
+.nui-root .nui-button[data-kind="ghost"] {
+  --nui-btn-bg: transparent;
+  --nui-btn-fg: var(--nui-text-secondary);
+  --nui-btn-edge: transparent;
+}
+
+.nui-root .nui-button[data-kind="destructive"] {
+  --nui-btn-bg: var(--nui-destructive);
+  --nui-btn-fg: #ffffff;
+  --nui-btn-edge: transparent;
+}
+
+.nui-root .nui-button[data-kind="soft"] {
+  --nui-btn-bg: color-mix(in srgb, var(--nui-text) 10%, transparent);
+  --nui-btn-edge: color-mix(in srgb, var(--nui-text) 15%, transparent);
+}
+
+.nui-root .nui-button:not(:disabled):hover {
+  filter: brightness(1.08);
+}
+
+.nui-root[data-theme="light"] .nui-button:not(:disabled):hover {
+  filter: brightness(0.96);
+}
+
+.nui-root .nui-button[data-kind="ghost"]:not(:disabled):hover {
+  --nui-btn-bg: color-mix(in srgb, var(--nui-text) 6%, transparent);
+  filter: none;
+}
+
+.nui-root .nui-button:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+.nui-root .nui-button:disabled {
+  opacity: 0.5;
+}
+
+.nui-root .nui-button[data-loading]:disabled {
+  opacity: 1;
+}
+
+.nui-root .nui-failure .nui-button {
+  margin-top: 10px;
+}
+
+.nui-root .nui-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--nui-radius-md);
+  background: transparent;
+  transition: background-color 120ms;
+}
+
+.nui-root .nui-icon-button[data-active] {
+  background: var(--nui-elevated);
+}
+
+.nui-root .nui-icon-button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--nui-text) 7%, transparent);
+}
+
+.nui-root .nui-icon-button:disabled {
+  opacity: 0.4;
+}
+
+/* ── Toggles ─────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-switch {
+  display: inline-flex;
+  align-items: center;
+}
+
+.nui-root .nui-switch-row {
+  display: flex;
+  gap: 12px;
+  min-height: 44px;
+}
+
+.nui-root .nui-switch-label {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-switch:disabled {
+  opacity: 0.5;
+}
+
+.nui-root .nui-toggle {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--nui-input-edge);
+  transition: background-color 150ms;
+}
+
+.nui-root .nui-toggle[data-checked] {
+  background: var(--nui-text);
+}
+
+.nui-root .nui-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--nui-canvas);
+  transition: transform 220ms cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+
+.nui-root .nui-toggle[data-checked] .nui-toggle-thumb {
+  transform: translateX(20px);
+}
+
+.nui-root .nui-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  text-align: start;
+}
+
+.nui-root .nui-checkbox:disabled {
+  opacity: 0.4;
+}
+
+.nui-root .nui-checkbox-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1.5px solid var(--nui-input-edge);
+  color: var(--nui-on-primary);
+  transition:
+    background-color 120ms,
+    border-color 120ms;
+}
+
+.nui-root .nui-checkbox-box[data-state="on"],
+.nui-root .nui-checkbox-box[data-state="mixed"] {
+  border-color: var(--nui-text);
+  background: var(--nui-text);
+}
+
+.nui-root .nui-checkbox-box svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-checkbox-label {
+  min-width: 0;
+  color: var(--nui-text);
+  overflow-wrap: anywhere;
+}
+
+.nui-root .nui-checkbox-label[data-struck] {
+  color: var(--nui-muted);
+  text-decoration: line-through;
+}
+
+.nui-root .nui-segmented {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  height: 40px;
+  padding: 3px;
+  border-radius: var(--nui-radius-md);
+  background: color-mix(in srgb, var(--nui-card) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--nui-hairline) 70%, transparent);
+}
+
+.nui-root .nui-segmented[data-compact] {
+  height: 32px;
+}
+
+.nui-root .nui-segmented-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: var(--nui-radius-sm);
+  background: var(--nui-canvas);
+  border: 1px solid var(--nui-hairline);
+  transition: transform 260ms cubic-bezier(0.3, 1.15, 0.5, 1);
+}
+
+.nui-root .nui-segment {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 8px;
+  border-radius: var(--nui-radius-sm);
+  color: var(--nui-muted);
+  transition: color 120ms;
+}
+
+.nui-root .nui-segment[data-active] {
+  color: var(--nui-text);
+}
+
+.nui-root .nui-segment:not([data-active]):hover {
+  color: var(--nui-text-secondary);
+}
+
+.nui-root .nui-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 32px;
+  max-width: 100%;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--nui-hairline);
+  white-space: nowrap;
+  transition:
+    background-color 120ms,
+    border-color 120ms;
+}
+
+.nui-root button.nui-chip:not(:disabled):hover {
+  filter: brightness(1.1);
+}
+
+.nui-root .nui-chip:disabled {
+  opacity: 0.5;
+}
+
+/* ── TextField ───────────────────────────────────────────────────────────── */
+
+.nui-root .nui-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nui-root .nui-field[data-disabled] {
+  opacity: 0.5;
+}
+
+.nui-root .nui-field-label {
+  margin-bottom: 8px;
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-field-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--nui-radius-md);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-card);
+  transition: border-color 120ms;
+}
+
+.nui-root .nui-field-box[data-multiline] {
+  align-items: flex-start;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.nui-root .nui-field-box:focus-within {
+  border-color: color-mix(in srgb, var(--nui-text) 55%, transparent);
+}
+
+.nui-root .nui-field-box[data-error] {
+  border-color: color-mix(in srgb, var(--nui-destructive) 70%, transparent);
+}
+
+.nui-root .nui-field-input {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--nui-text);
+  caret-color: var(--nui-text);
+  font-family: var(--nui-font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  resize: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.nui-root input.nui-field-input {
+  height: 42px;
+}
+
+.nui-root .nui-field-input:focus-visible {
+  outline: 0;
+}
+
+.nui-root .nui-field-input::placeholder {
+  color: var(--nui-faint);
+  opacity: 1;
+}
+
+.nui-root .nui-field-input.nui-field-mono {
+  font-family: var(--nui-font-mono);
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+
+.nui-root .nui-field-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.nui-root .nui-field-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  margin-right: -8px;
+  border-radius: var(--nui-radius-md);
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-field-clear:hover {
+  background: color-mix(in srgb, var(--nui-text) 7%, transparent);
+}
+
+.nui-root .nui-field-note {
+  margin-top: 6px;
+  color: var(--nui-faint);
+}
+
+.nui-root .nui-field-note[data-error] {
+  color: var(--nui-destructive-text);
+}
+
+/* ── List, ListRow, Card ─────────────────────────────────────────────────── */
+
+.nui-root .nui-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nui-elevated) transparent;
+}
+
+.nui-root .nui-list.nui-list-nested {
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-list-content {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.nui-root .nui-list[data-anchor="bottom"] > .nui-list-content {
+  margin-top: auto;
+}
+
+.nui-root .nui-list-content > * {
+  flex-shrink: 0;
+}
+
+.nui-root .nui-list-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nui-root .nui-list-item[draggable="true"] {
+  cursor: grab;
+}
+
+.nui-root .nui-list-item[data-dragging] {
+  opacity: 0.4;
+}
+
+.nui-root .nui-drop-line {
+  height: 2px;
+  margin: -1px 0;
+  border-radius: 1px;
+  background: var(--nui-text);
+}
+
+.nui-root .nui-list-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  transition: background-color 120ms;
+}
+
+.nui-root .nui-list-row[data-selected] {
+  background: var(--nui-nav-active);
+}
+
+.nui-root .nui-list-row.nui-pressable:hover {
+  background: color-mix(in srgb, var(--nui-text) 4%, transparent);
+}
+
+.nui-root .nui-list-row[data-selected].nui-pressable:hover {
+  background: var(--nui-nav-active);
+}
+
+.nui-root .nui-list-row[data-disabled] {
+  opacity: 0.5;
+}
+
+.nui-root .nui-list-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.nui-root .nui-list-row-trailing {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--nui-radius-lg);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-card);
+  transition:
+    background-color 120ms,
+    border-color 120ms;
+}
+
+.nui-root .nui-card.nui-pressable:hover {
+  border-color: color-mix(in srgb, var(--nui-text) 18%, var(--nui-hairline));
+}
+
+/* ── Lanes ───────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-lanes {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.nui-root .nui-lane-columns {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.nui-root .nui-lane-columns[data-scrolls] {
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+
+.nui-root .nui-lane-column {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+  scroll-snap-align: start;
+}
+
+.nui-root .nui-lane-column + .nui-lane-column {
+  border-left: 1px solid var(--nui-hairline);
+}
+
+.nui-root .nui-lane-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--nui-hairline);
+}
+
+.nui-root .nui-lane-title {
+  font-weight: 600;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-lane-count {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--nui-card);
+  color: var(--nui-faint);
+}
+
+.nui-root .nui-lane-body,
+.nui-root .nui-lane-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+
+.nui-root .nui-lane-tabs {
+  display: flex;
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--nui-hairline);
+}
+
+.nui-root .nui-lane-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 0 10px;
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-lane-tab .nui-lane-title {
+  color: inherit;
+}
+
+.nui-root .nui-lane-tab[data-active] {
+  color: var(--nui-text);
+}
+
+.nui-root .nui-lane-tab[data-active]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 2px;
+  background: var(--nui-text);
+}
+
+.nui-root .nui-lane-pager {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.nui-root .nui-lane-pager::-webkit-scrollbar {
+  display: none;
+}
+
+.nui-root .nui-lane-page {
+  flex: 0 0 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+/* ── Page chrome ─────────────────────────────────────────────────────────── */
+
+.nui-root .nui-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  background: var(--nui-canvas);
+}
+
+.nui-root .nui-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 56px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--nui-hairline);
+}
+
+.nui-root .nui-top-bar[data-back] {
+  padding-left: 4px;
+}
+
+.nui-root .nui-top-leading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 6px;
+}
+
+.nui-root .nui-top-titles {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  padding-left: 2px;
+}
+
+.nui-root .nui-top-title {
+  color: var(--nui-text);
+}
+
+.nui-root .nui-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-page-top,
+.nui-root .nui-page-bottom {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-page-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+
+.nui-root .nui-list-detail {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.nui-root .nui-list-detail[data-mode="wide"] {
+  flex-direction: row;
+}
+
+.nui-root .nui-list-detail-list {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 360px;
+  width: 360px;
+  min-height: 0;
+  min-width: 0;
+  transition: flex-basis 260ms var(--nui-ease-out);
+}
+
+.nui-root .nui-list-detail[data-fill] .nui-list-detail-list {
+  flex: 1 1 100%;
+  width: auto;
+}
+
+.nui-root .nui-list-detail-detail {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--nui-hairline);
+}
+
+.nui-root .nui-list-detail-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0;
+  padding: 24px;
+}
+
+.nui-root .nui-detail-card {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  background: var(--nui-canvas);
+  animation: nui-card-in 220ms var(--nui-ease-out);
+}
+
+.nui-root .nui-remote {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  max-height: 100%;
+  padding: 24px;
+  text-align: center;
+  border-radius: var(--nui-radius-lg);
+  border: 1px dashed var(--nui-input-edge);
+  background: var(--nui-card);
+}
+
+.nui-root .nui-remote-note {
+  max-width: 320px;
+  color: var(--nui-muted);
+}
+
+/* ── Widget (catalogue 4) ────────────────────────────────────────────────── */
+
+/* The cell a host draws a widget in: the size the Home grid gives it. */
+.nui-root .nui-widget-cell {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  margin: auto;
+}
+
+.nui-root .nui-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--nui-radius-lg);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-card);
+  overflow: hidden;
+  transition:
+    background-color 120ms var(--nui-ease-out),
+    border-color 120ms var(--nui-ease-out),
+    transform 160ms var(--nui-ease-out);
+}
+
+.nui-root .nui-widget[data-cell] {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.nui-root .nui-widget.nui-pressable {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Hover only where a pointer hovers: on touch it would latch after the tap that opens the page. */
+@media (hover: hover) and (pointer: fine) {
+  .nui-root .nui-widget.nui-pressable:hover {
+    border-color: color-mix(in srgb, var(--nui-text) 18%, var(--nui-hairline));
+  }
+}
+
+/*
+ * A press sinks the whole cell a little (a large surface: 0.98, where a button takes 0.97); a scrub over a chart
+ * inside it reads the series and leaves the cell still.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  .nui-root
+    .nui-widget.nui-pressable:active:not(
+      :has(.nui-chart-plot:active, .nui-stat-spark:active, .nui-stat-backdrop:active)
+    ) {
+    transform: scale(0.98);
+  }
+}
+
+.nui-root .nui-widget.nui-pressable:active {
+  background: color-mix(in srgb, var(--nui-text) 3%, var(--nui-card));
+}
+
+.nui-root .nui-widget-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-widget-titles {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-widget-badge {
+  flex-shrink: 0;
+  max-width: 50%;
+  padding: 1px 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* A live count or percentage: its digits keep one width, so the title beside it never jumps. */
+  font-variant-numeric: tabular-nums;
+}
+
+/* The body fills the rest of the cell and never scrolls: what does not fit is cut. */
+.nui-root .nui-widget-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nui-root .nui-widget-cut {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nui-root .nui-list.nui-list-fit {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nui-root .nui-list-more {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+/* ── Overlays ────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--nui-scrim);
+  animation: nui-fade-in 160ms ease-out;
+}
+
+.nui-root .nui-scrim[data-clear] {
+  background: transparent;
+}
+
+@keyframes nui-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.nui-root .nui-sheet-layer,
+.nui-root .nui-dialog-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.nui-root .nui-dialog-layer {
+  justify-content: center;
+  padding: 16px;
+}
+
+.nui-root .nui-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 720px;
+  max-height: 85%;
+  padding-bottom: 16px;
+  border-radius: 16px 16px 0 0;
+  border: 1px solid var(--nui-hairline);
+  border-bottom: 0;
+  background: var(--nui-popover);
+  box-shadow: var(--nui-shadow-floating);
+  animation: nui-sheet-in 240ms var(--nui-ease-out);
+}
+
+@keyframes nui-sheet-in {
+  from {
+    transform: translateY(40px);
+    opacity: 0;
+  }
+}
+
+.nui-root .nui-sheet-handle {
+  align-self: center;
+  width: 36px;
+  height: 4px;
+  margin: 8px 0 6px;
+  border-radius: 999px;
+  background: var(--nui-elevated);
+}
+
+.nui-root .nui-sheet-title {
+  padding: 6px 20px;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-sheet-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 20px;
+}
+
+.nui-root .nui-sheet-content > * {
+  flex-shrink: 0;
+}
+
+.nui-root .nui-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 400px;
+  padding: 20px;
+  border-radius: var(--nui-radius-lg);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-popover);
+  box-shadow: var(--nui-shadow-floating);
+  animation: nui-pop-in 160ms var(--nui-ease-out);
+}
+
+@keyframes nui-pop-in {
+  from {
+    transform: scale(0.97);
+    opacity: 0;
+  }
+}
+
+.nui-root .nui-dialog-title {
+  color: var(--nui-text);
+}
+
+.nui-root .nui-dialog-message {
+  color: var(--nui-muted);
+  white-space: pre-wrap;
+}
+
+.nui-root .nui-dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.nui-root .nui-dialog-buttons .nui-button {
+  height: 40px;
+}
+
+.nui-root .nui-menu {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  max-width: min(320px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--nui-radius-lg);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-popover);
+  box-shadow: var(--nui-shadow-floating);
+  animation: nui-pop-in 140ms var(--nui-ease-out);
+}
+
+.nui-root .nui-dialog-layer[data-menu="sheet"] .nui-menu {
+  width: 100%;
+  max-width: 360px;
+}
+
+.nui-root .nui-menu-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px 6px;
+}
+
+.nui-root .nui-menu-title {
+  color: var(--nui-text);
+}
+
+.nui-root .nui-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: var(--nui-radius-md);
+  color: var(--nui-text);
+}
+
+.nui-root .nui-menu-item .nui-icon {
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-menu-item[data-destructive],
+.nui-root .nui-menu-item[data-destructive] .nui-icon {
+  color: var(--nui-destructive-text);
+}
+
+.nui-root .nui-menu-item:hover,
+.nui-root .nui-menu-item:focus-visible {
+  background: var(--nui-elevated);
+  outline: 0;
+}
+
+.nui-root .nui-menu-icon-gap {
+  width: 16px;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-menu-label {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.nui-root .nui-toast-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 16px;
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+
+.nui-root .nui-toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 480px;
+  min-height: 44px;
+  padding: 6px 6px 6px 14px;
+  border-radius: var(--nui-radius-lg);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-popover);
+  box-shadow: var(--nui-shadow-floating);
+  pointer-events: auto;
+  animation: nui-toast-in 220ms var(--nui-ease-out);
+}
+
+@keyframes nui-toast-in {
+  from {
+    transform: translateY(12px);
+    opacity: 0;
+  }
+}
+
+.nui-root .nui-toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-toast-action {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--nui-radius-md);
+  color: var(--nui-text);
+  background: var(--nui-elevated);
+}
+
+.nui-root .nui-toast-action:hover {
+  background: var(--nui-active);
+}
+
+.nui-root .nui-toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--nui-radius-md);
+  color: var(--nui-faint);
+}
+
+.nui-root .nui-toast-close:hover {
+  background: var(--nui-elevated);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nui-root *,
+  .nui-root *::before,
+  .nui-root *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion wins over every component's animation */
+    animation-duration: 1ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion wins over every component's transition */
+    transition-duration: 1ms !important;
+  }
+  .nui-root .nui-spinner,
+  .nui-root .nui-progress.nui-indeterminate .nui-progress-bar {
+    /* biome-ignore lint/complexity/noImportantStyles: a spinner keeps turning (it says something is going on) */
+    animation-duration: 1.4s !important;
+  }
+}

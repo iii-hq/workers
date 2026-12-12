@@ -33,6 +33,10 @@ jobs:
       # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
       - run: pytest .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
+      # One geometry for the iii mark in every drawing and favicon (the same
+      # script and rule in iii-hq/registry and iii-hq/iii-cloud).
+      - name: The iii mark
+        run: python3 .github/scripts/iii_mark.py check
       - name: Validate GitHub Actions workflows
         run: |
           set -euo pipefail
@@ -65,6 +69,7 @@ jobs:
       provider_contract: ${{ steps.bucket.outputs.provider_contract }}
       native_ui: ${{ steps.bucket.outputs.native_ui }}
       traces_ui: ${{ steps.bucket.outputs.traces_ui }}
+      native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
       any: ${{ steps.bucket.outputs.any }}
     steps:
@@ -168,39 +173,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      # prompts/default-mcp.md is generated from prompts/default.md by
-      # scripts/derive-default-mcp.py; --check fails when the committed file
-      # is stale or an edit anchor no longer matches default.md. It runs only
-      # when a change touches prompts/ or the generator.
-      - name: Detect prompt or generator changes (iii-directory)
-        id: derive-paths
-        if: matrix.worker == 'iii-directory'
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
-          PUSH_BEFORE: ${{ github.event.before || '' }}
-        run: |
-          set -euo pipefail
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            base="$PR_BASE_SHA"
-          elif [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
-            base="$PUSH_BEFORE"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git fetch --no-tags --depth=1 origin "$base"
-          touched="$(git diff --name-only "$base" HEAD -- prompts scripts/derive-default-mcp.py)"
-          if [[ -n "$touched" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check default-mcp.md is up to date (iii-directory)
-        if: matrix.worker == 'iii-directory' && steps.derive-paths.outputs.changed == 'true'
-        run: python3 scripts/derive-default-mcp.py --check
-
       - name: Rewrite SSH to HTTPS for public deps
         run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
 
@@ -211,7 +183,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          shared-key: worker-${{ matrix.worker }}
+          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
           # PRs restore the trusted default-branch cache but never publish a
           # branch-scoped copy. The push after merge advances the canonical key.
           save-if: ${{ github.event_name == 'push' }}
@@ -303,11 +275,19 @@ jobs:
 
       # memory: the rule editor's save merges and retries; workflow: the chat
       # cards and the Context section; mcp-client: the page's rules
-      # (presentation, access, schema form). Installed by the pre-build.
+      # (presentation, access, schema form); iii-cloud: the page's model and
+      # components, plus its biome lint; iii-directory: the composer's
+      # run-settings model and menu; acp-client: the Chat cards' parsers and
+      # renderer. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
+
+      - name: UI lint (iii-cloud)
+        if: matrix.worker == 'iii-cloud'
+        working-directory: iii-cloud/ui
+        run: pnpm lint
 
       # The worker's web/, ui/ and native-ui/ projects are members of the root
       # pnpm workspace, which the pre-build above installed. Warning only.
@@ -369,6 +349,10 @@ jobs:
           sudo apt-get update && sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
           find target -xtype l -print -delete 2>/dev/null || true
 
+      - name: Provision Whisper build tools (Voice)
+        if: matrix.worker == 'voice'
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+
       - name: Run clippy
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -385,6 +369,22 @@ jobs:
           docker run -d --name redis -p 6379:6379 valkey/valkey:8.1.10-alpine
           for _ in $(seq 1 30); do docker exec redis valkey-cli ping 2>/dev/null | grep -q PONG && break; sleep 1; done
           echo "III_REDIS_REQUIRE=1" >> "$GITHUB_ENV"
+
+      # iii-cloud: its real-engine tests (delivery, traces: a secret value is
+      # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud)
+        if: matrix.worker == 'iii-cloud'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
 
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
@@ -1119,6 +1119,58 @@ jobs:
         run: pnpm --filter '@iii-dev/traces-ui' build
 
   # ──────────────────────────────────────────────────────────────
+  # The native-ui web host and docs site: @iii-dev/native-ui-web (runs a
+  # native-ui bundle in a Web Worker and draws it with React) and
+  # @iii-dev/native-ui-docs (iii.dev/components, a Next.js site whose live
+  # examples are built with the SDK's buildNativeUi). Both are private: no
+  # worker bundles them and nothing publishes them. This job runs their biome,
+  # typecheck, tests and the site's build. discover's native_ui_docs gates it.
+  # ──────────────────────────────────────────────────────────────
+  native-ui-docs:
+    name: "native-ui-docs: web host + docs site"
+    needs: discover
+    if: needs.discover.outputs.native_ui_docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The examples' smoke runs keep the device's wall-time deadlines (see native-ui).
+      III_NATIVE_UI_BUDGET_SCALE: '4'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the packages
+        run: pnpm --filter '@iii-dev/native-ui-docs...' install --frozen-lockfile
+
+      - name: Biome
+        run: npx --yes @biomejs/biome@2.4.10 ci packages/native-ui-web packages/native-ui-docs
+
+      - name: Web host typecheck
+        run: pnpm --filter '@iii-dev/native-ui-web' typecheck
+
+      - name: Web host tests
+        run: pnpm --filter '@iii-dev/native-ui-web' test
+
+      - name: Docs typecheck
+        run: pnpm --filter '@iii-dev/native-ui-docs' typecheck
+
+      - name: Docs tests
+        run: pnpm --filter '@iii-dev/native-ui-docs' test
+
+      - name: Docs build (every example through buildNativeUi, then next build)
+        run: pnpm --filter '@iii-dev/native-ui-docs' build
+
+  # ──────────────────────────────────────────────────────────────
   # The ADE console's vitest suite (ade/web, chat-app) and ade/ui's tests. The
   # suite reads every worker UI, provider icons and fixtures shared with Rust
   # crates, so discover's ade_web gates it on those paths too.
@@ -1472,7 +1524,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
         with:
-          shared-key: worker-${{ matrix.worker }}
+          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
           save-if: false
           workspaces: ${{ matrix.worker }} -> target
 
@@ -1555,12 +1607,40 @@ jobs:
           sudo apt-get install -y libcap-ng-dev \
             || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
 
+      - name: Provision Whisper build tools (Voice)
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+
       # Build with default features so we boot the same artifact that ships
       # in the GitHub Release (the release build uses default features).
       - name: Build worker binary
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary' && matrix.worker != 'voice'
         working-directory: ${{ matrix.worker }}
         run: cargo build --locked
+
+      - name: Build Voice release archive
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        env:
+          SKIP_UI_BUILD: '1'
+          SOURCE_DATE_EPOCH: '0'
+          COMPILER_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/deployment_compiler.py compile-index \
+            --root . --source-sha "$(git rev-parse HEAD)" \
+            --compiler-repository "$COMPILER_REPO" --output-dir voice-descriptors
+          python3 .github/scripts/deployment_train.py build \
+            --descriptor voice-descriptors/descriptors/voice.json \
+            --unit voice-x86_64-unknown-linux-gnu --out voice-release
+          sh voice/scripts/verify-linux-build.sh voice/target/x86_64-unknown-linux-gnu/release/voice
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        with:
+          name: voice-linux-x86_64-release
+          path: voice-release/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Build Go worker binary
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'go-binary'
@@ -1638,6 +1718,9 @@ jobs:
             collect_args+=(--config ./config.collect.yaml)
           fi
           executable="./target/debug/$bin"
+          if [[ "$WORKER" == voice ]]; then
+            executable="./target/x86_64-unknown-linux-gnu/release/$bin"
+          fi
           if [[ "$KIND" == go-binary ]]; then
             executable="./bin/$bin"
             collect_args+=(--local-config --collect-interface)
@@ -1729,10 +1812,10 @@ jobs:
       contents: read
     uses: ./.github/workflows/_harness-integration.yml
     with:
-      # The restricted larger-runner group only admits trusted branch/tag
-      # workflow refs. PR merge refs use the same topology on a standard
-      # runner; the trusted main push builds on the 8-core pool.
-      runner: ${{ github.event_name == 'push' && 'workers-ci-linux-8core' || 'ubuntu-latest' }}
+      # Pull requests and the trusted main push build on the standard runner:
+      # the 8-core pool missed the 10-minute p95 that kept it
+      # (docs/architecture/testing-and-ci.md).
+      runner: ubuntu-latest
       save-cache: ${{ github.event_name == 'push' }}
 
   # ──────────────────────────────────────────────────────────────

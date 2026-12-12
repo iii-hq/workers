@@ -171,3 +171,53 @@ export function withDatabaseField(value: JsonValue, key: 'name' | 'namespace', n
   else database[key] = next
   return { ...value, database }
 }
+
+/** One database worker connection as `whatsapp::database-connections` reports it: never its url or credentials. */
+export interface DatabaseConnection { name: string; driver: string; usable: boolean; problem: string | null }
+export interface DatabaseConnections { namespace: string; connections: DatabaseConnection[] }
+export interface DatabaseWarning { headline: string; detail: string }
+export interface DatabaseCheck {
+  /** The connection the draft points at, when it is a plain name in the listed namespace. */
+  selected: string | null
+  /** The draft namespace differs from the one the list was read from, so names cannot be checked. */
+  otherNamespace: boolean
+  warning: DatabaseWarning | null
+}
+
+const DRIVER_LABELS = new Map([['sqlite', 'SQLite'], ['postgres', 'PostgreSQL'], ['mysql', 'MySQL']])
+export function driverLabel(driver: string): string {
+  return DRIVER_LABELS.get(driver) ?? driver
+}
+
+const PROBLEM_DETAILS = new Map([
+  ['sqlite_pool', 'SQLite connections need a dedicated pool with max 1.'],
+  ['unsupported_driver', 'WhatsApp can use SQLite, PostgreSQL or MySQL connections only.'],
+  ['unavailable', 'The database worker reports this connection as unavailable. Check it in the database worker, then restart WhatsApp.'],
+])
+
+/** Returns null for a response without a `connections` array; entries without a string name are dropped. */
+export function parseDatabaseConnections(raw: unknown): DatabaseConnections | null {
+  if (!isObject(raw) || !Array.isArray(raw.connections)) return null
+  const connections: DatabaseConnection[] = []
+  for (const entry of raw.connections) {
+    if (!isObject(entry) || typeof entry.name !== 'string') continue
+    connections.push({ name: entry.name, driver: typeof entry.driver === 'string' ? entry.driver : '', usable: entry.usable === true, problem: typeof entry.problem === 'string' ? entry.problem : null })
+  }
+  return { namespace: typeof raw.namespace === 'string' ? raw.namespace : '', connections }
+}
+
+/** Names match exactly; an empty name means `whatsapp`, and a template cannot be resolved here. */
+export function checkDatabase(database: JsonValue | undefined, list: DatabaseConnections): DatabaseCheck {
+  const draft = isObject(database) ? database : {}
+  const namespace = draft.namespace === undefined ? '' : draft.namespace
+  if (namespace !== list.namespace) return { selected: null, otherNamespace: true, warning: null }
+  const raw = draft.name
+  const name = raw === undefined || raw === '' ? 'whatsapp' : typeof raw === 'string' && !raw.includes('${') ? raw : null
+  if (name === null) return { selected: null, otherNamespace: false, warning: null }
+  const match = list.connections.find((connection) => connection.name === name)
+  if (!match) return { selected: name, otherNamespace: false, warning: { headline: 'Connection not found',
+    detail: `The database worker has no connection named "${name}". ${list.connections.length > 0 ? 'Add it there or enter one of the names below.' : 'Add it there.'}` } }
+  if (!match.usable) return { selected: name, otherNamespace: false, warning: { headline: 'Connection cannot be used',
+    detail: (match.problem && PROBLEM_DETAILS.get(match.problem)) ?? 'WhatsApp cannot use this connection.' } }
+  return { selected: name, otherNamespace: false, warning: null }
+}

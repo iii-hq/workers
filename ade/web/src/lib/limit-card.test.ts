@@ -3,7 +3,6 @@ import { usageFixture } from '@/stories/fixtures/claude-accounts-fixtures'
 import type { Message, SystemMessage } from '@/types/chat'
 import type { ClaudeAccount } from './backend/claude-accounts'
 import {
-  accountFailure,
   dismissLimit,
   lastTurnFailure,
   limitCardModel,
@@ -98,19 +97,6 @@ describe('limitCardModel', () => {
     expect(limitCardModel({ ...later, failure: null })).toBeNull()
   })
 
-  it('names the last turn failing on its account', () => {
-    expect(
-      accountFailure(
-        failure({
-          usageLimit: { window: null, resetsAtMs: null, account: null },
-        }),
-      ),
-    ).toBe(true)
-    expect(accountFailure(failure({ unknownAccount: 'gone' }))).toBe(true)
-    expect(accountFailure(failure({ summary: 'billing' }))).toBe(false)
-    expect(accountFailure(null)).toBe(false)
-  })
-
   it("fills a failure's missing window from the account's reading", () => {
     const model = limitCardModel({
       ...base,
@@ -159,6 +145,19 @@ describe('limitCardModel', () => {
     expect(
       limitCardModel({ ...base, failure: failure({ summary: 'billing' }) }),
     ).toBeNull()
+  })
+
+  it("ignores another provider's usage limit after a switch to Claude Code", () => {
+    const on = (provider: string): SystemMessage => ({
+      ...failure({
+        usageLimit: { window: null, resetsAtMs: NOW + HOUR, account: null },
+      }),
+      technicalDetails: { code: 'llm.usage_limit', provider },
+    })
+    expect(limitCardModel({ ...base, failure: on('antigravity') })).toBeNull()
+    expect(
+      limitCardModel({ ...base, failure: on('claude-code') }),
+    ).toMatchObject({ kind: 'failed', account: 'default' })
   })
 })
 

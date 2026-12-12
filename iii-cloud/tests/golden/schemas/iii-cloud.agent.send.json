@@ -1,0 +1,34 @@
+{
+  "description": "The page's own: the person's text into the selected environment's agent chat. Agents never call it.",
+  "function_id": "iii-cloud::agent::send",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::agent::send` input.",
+    "properties": {
+      "text": {
+        "description": "What the person says to the agent, in its chat.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "title": "AgentSendRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`iii-cloud::agent::send` and `::answer` output.",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "AgentSent",
+    "type": "object"
+  }
+}

@@ -105,7 +105,7 @@ async fn register_bridge(iii: &Arc<IIIClient>) {
     functions::register_all(iii, &ctx);
 
     let api_path = cfg.api_path.clone();
-    for route in functions::observe_routes(iii, &api_path) {
+    for route in functions::observe_routes(iii, &api_path, &cfg.middleware_function_ids) {
         match tokio::time::timeout(Duration::from_secs(5), route.ready()).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => eprintln!(

@@ -25,7 +25,7 @@ pub struct Request {
     /// The WAV file itself, base64.
     #[serde(default)]
     pub audio_base64: Option<String>,
-    /// Language hint (ISO 639-1), used by the remote backend.
+    /// Language hint (ISO 639-1) for Whisper or a remote backend.
     #[serde(default)]
     pub language: Option<String>,
 }
@@ -38,6 +38,9 @@ pub struct Response {
     pub model: String,
     /// `local`, `whisper_cpp`, `openai`, or `router`.
     pub backend: String,
+    /// Language detected from audio by embedded Whisper in automatic mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_language: Option<String>,
 }
 
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
@@ -97,6 +100,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
         duration_secs: transcript.duration_secs,
         model,
         backend: backend.to_string(),
+        detected_language: transcript.detected_language,
     })
 }
 

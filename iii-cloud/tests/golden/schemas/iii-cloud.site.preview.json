@@ -1,0 +1,58 @@
+{
+  "description": "What the selected environment's address answers, read once for the page's deployment tile: {url, status, framable (the page lets another page frame it), title, image (its og:image)}. Only the address iii cloud gives the environment in use is read. NO_ADDRESS: another environment, or one without an address; SITE_UNREACHABLE: it did not answer in 8 s.",
+  "function_id": "iii-cloud::site::preview",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::site::preview` input: the environment in use.",
+    "properties": {
+      "environment_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "environment_id"
+    ],
+    "title": "SitePreviewRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`iii-cloud::site::preview` output: what the environment's address answers, read once.",
+    "properties": {
+      "framable": {
+        "description": "The page lets another page frame it: no X-Frame-Options, and no `frame-ancestors` but `*`.",
+        "type": "boolean"
+      },
+      "image": {
+        "description": "The page's `og:image`, as an absolute URL.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "status": {
+        "description": "The HTTP status, after redirects.",
+        "format": "uint16",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "title": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "framable",
+      "status",
+      "url"
+    ],
+    "title": "SitePreview",
+    "type": "object"
+  }
+}

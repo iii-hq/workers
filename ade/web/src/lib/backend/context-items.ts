@@ -46,6 +46,11 @@ export interface ContextLinkItem {
   title?: string
   entry_id: string
   count: number
+  /**
+   * The sub-agent conversation that fetched it, when only a sub-agent did
+   * (harness 1.15, chat-ux W3.4): `entry_id` is in that conversation.
+   */
+  session_id?: string
 }
 
 export interface ContextAttachmentItem {
@@ -176,6 +181,7 @@ export function parseContextItems(raw: unknown): ContextItems {
           title: str(l.title),
           entry_id: str(l.entry_id) ?? '',
           count: num(l.count) ?? 1,
+          ...(str(l.session_id) ? { session_id: str(l.session_id) } : {}),
         },
       ]
     }),

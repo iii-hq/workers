@@ -3,6 +3,7 @@ pub mod barrier;
 pub mod boot;
 pub mod config;
 pub mod configuration;
+mod disk_format;
 pub mod functions;
 pub mod manifest;
 pub mod on_changed;

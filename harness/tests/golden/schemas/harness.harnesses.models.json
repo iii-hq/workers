@@ -1,0 +1,170 @@
+{
+  "function_id": "harness::harnesses::models",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "harness": {
+        "default": null,
+        "description": "The harness whose models to list, an id of `harness::harnesses::list`. Omit for `iii`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "HarnessModelsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ModelGroup": {
+        "additionalProperties": true,
+        "description": "A group of models in the picker: for `iii`, a `router::provider::list` row as llm-router answers it. The fields the Chat reads are named; every other field passes through.",
+        "properties": {
+          "available": {
+            "description": "`false`: the group cannot run now (its worker is away); the picker shows its models disabled.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "configured": {
+            "description": "`false`: the group needs setting up first (a credential); the picker shows it as a setup row.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "default_model": {
+            "description": "The model to start on when nothing else names one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default_thinking_level": {
+            "description": "The effort to start with on that model; absent means none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "description": "The name on screen; the id when absent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "icon_svg": {
+            "description": "The group's mark: one monochrome `<svg>` document.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "What a model names as its `provider`, and `harness::send` takes as `provider`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "ModelRow": {
+        "additionalProperties": true,
+        "description": "A model in the picker: for `iii`, a `router::models::list` row as llm-router answers it. The fields the Chat reads are named; every other field passes through.",
+        "properties": {
+          "context_window": {
+            "description": "Tokens the model reads: the context meter's limit.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "display_name": {
+            "description": "The name on screen; the id when absent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "What `harness::send` takes as `model`.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The `id` of its group.",
+            "type": "string"
+          },
+          "reasoning_efforts": {
+            "description": "The efforts to pick from, `[{ effort, description? }]`.",
+            "items": true,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "supports_thinking": {
+            "description": "Whether the effort control applies.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "supports_thinking_off": {
+            "description": "Whether the effort can be switched off.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "supports_vision": {
+            "description": "Whether the model reads images.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "provider"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "harness": {
+        "description": "The harness the list is for.",
+        "type": "string"
+      },
+      "models": {
+        "description": "The models, in the harness's order (for `iii`, llm-router's, best first). Empty for a harness without the model control.",
+        "items": {
+          "$ref": "#/definitions/ModelRow"
+        },
+        "type": "array"
+      },
+      "providers": {
+        "description": "The groups, in the harness's order (for `iii`, llm-router's).",
+        "items": {
+          "$ref": "#/definitions/ModelGroup"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "harness",
+      "models",
+      "providers"
+    ],
+    "title": "HarnessModelsResponse",
+    "type": "object"
+  }
+}

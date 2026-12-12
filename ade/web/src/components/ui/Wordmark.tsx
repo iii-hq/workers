@@ -1,6 +1,12 @@
 import { useId } from 'react'
 import inkUrl from '@/icons/iii-ink.svg?url'
 import whiteUrl from '@/icons/iii-white.svg?url'
+import {
+  III_MARK_DOTS,
+  III_MARK_STEMS,
+  III_MARK_TRADEMARK,
+  III_MARK_VIEWBOX,
+} from '@/lib/iii-mark'
 import { cn } from '@/lib/utils'
 
 interface WordmarkProps {
@@ -21,7 +27,6 @@ interface WordmarkProps {
 }
 
 const IMG_CLASS = 'h-[32px] mx-[6px] w-auto shrink-0'
-const WORDMARK_COLUMNS = [0, 403.4, 806.81] as const
 
 const ASSEMBLE_STEM_DELAY = [
   '',
@@ -47,9 +52,9 @@ function WordmarkGlyphs({
 }) {
   return (
     <>
-      {WORDMARK_COLUMNS.map((x, index) => (
+      {III_MARK_STEMS.map((stem, index) => (
         <g
-          key={x}
+          key={stem.x}
           className={cn(
             animated && 'model-waiting-wordmark-segment',
             animated && index === 1 && '[animation-delay:120ms]',
@@ -58,10 +63,7 @@ function WordmarkGlyphs({
           )}
         >
           <rect
-            x={x}
-            y="403.45"
-            width="268.94"
-            height="672.24"
+            {...stem}
             className={cn(
               assemble && 'wordmark-assemble-stem',
               assemble && ASSEMBLE_STEM_DELAY[index],
@@ -69,10 +71,7 @@ function WordmarkGlyphs({
             )}
           />
           <rect
-            x={x}
-            y=".05"
-            width="268.94"
-            height="268.94"
+            {...III_MARK_DOTS[index]}
             className={cn(
               assemble && 'wordmark-assemble-dot',
               assemble && ASSEMBLE_DOT_DELAY[index],
@@ -81,9 +80,7 @@ function WordmarkGlyphs({
           />
         </g>
       ))}
-      {trademark ? (
-        <path d="M1008.82,1025.81h-13.67v-6.06h34.68v6.06h-13.82v37.22h-7.19v-37.22ZM1043.08,1028.77v34.26h-6.77v-43.28h9.73l13.67,27.91,13.11-27.91h9.3v43.28h-7.05v-34.82l-13.39,27.77h-5.22l-13.39-27.21Z" />
-      ) : null}
+      {trademark ? <path d={III_MARK_TRADEMARK} /> : null}
     </>
   )
 }
@@ -101,7 +98,7 @@ export function Wordmark({
   if (appearance === 'loading') {
     return (
       <svg
-        viewBox="0 0 1075.74 1075.74"
+        viewBox={III_MARK_VIEWBOX}
         aria-hidden="true"
         className={cn('size-6 shrink-0 fill-ink', className)}
       >
@@ -113,7 +110,7 @@ export function Wordmark({
   if (appearance === 'assemble') {
     return (
       <svg
-        viewBox="0 0 1075.74 1075.74"
+        viewBox={III_MARK_VIEWBOX}
         role="img"
         aria-label="iii"
         className={cn('size-12 shrink-0 fill-ink', className)}
@@ -129,7 +126,7 @@ export function Wordmark({
     return (
       <span role="img" aria-label="iii" className="wordmark-live">
         <svg
-          viewBox="0 0 1075.74 1075.74"
+          viewBox={III_MARK_VIEWBOX}
           aria-hidden="true"
           className={cn('size-6 shrink-0 fill-ink', className)}
         >
@@ -142,7 +139,7 @@ export function Wordmark({
   if (appearance === 'inset') {
     return (
       <svg
-        viewBox="0 0 1075.74 1075.74"
+        viewBox={III_MARK_VIEWBOX}
         role="img"
         aria-label="iii"
         className={cn('size-16 shrink-0 fill-ink-disabled/45', className)}

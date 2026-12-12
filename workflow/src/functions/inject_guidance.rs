@@ -4,7 +4,11 @@
 //! with the guidance as the observer's `inject_prompt` arg, and the engine
 //! disposes the observer once the worker stays disconnected, so the guidance is
 //! presence-gated: a deployment without the workflow worker never pays for it,
-//! and every static prompt variant shares this one copy.
+//! and every static prompt variant shares this one copy. The observer's filter
+//! leaves out node sessions (`wf_*`) and sessions whose hook input names the
+//! kit's own orchestrator profile, `agent_id: "workflow"`, whose prompt carries
+//! its own run protocol; a harness that sends no `agent_id` gives the guidance
+//! to every other session.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,7 +22,7 @@ pub const GUIDANCE_HOOK_DESC: &str = "Internal pre_generate hook: appends workfl
 /// copy (previously duplicated, and drifting, across default/anthropic/gpt/kimi).
 /// It is pure USAGE guidance: the hook only fires when the workflow worker is
 /// present, so the old "look for it / install it" discovery text is unnecessary.
-pub(crate) const WORKFLOW_GUIDANCE: &str = "When a task is a MULTI-AGENT PIPELINE you could diagram before starting — fan-out (one sub-agent per item of a list), barrier/join (wait for several sub-agents, then synthesize), or a multi-stage / multi-round flow such as draft → adversarial critique → revise — prefer the workflow worker over orchestrating sub-agents by hand. A workflow is a declarative DAG of agents the orchestrator drives to completion, giving you fan-out, barrier joins, retries, result-collection, and crash-resumability for free — the run survives even if this session ends. `workflow::start` returns a run_id and `next`. To get the result: make the call `next` gives (workers: pass `notify`) and then END YOUR TURN — do NOT claim the result was delivered or guess one, it arrives as a `[notification]` when the run finishes. Never poll `workflow::status` in a loop. Fetch the contract via `engine::functions::info { function_id: \"workflow::start\" }` before its first call in this session. A node names what it reads: `\"reads\":\"<id>\"`, or an array of ids for a JOIN, which arrives as one object keyed by node id. Omit a node's `model` to run it on your own model; never guess a model id. Node tools INHERIT BY DEFAULT: a node that omits `functions` inherits your reach MINUS workflow's own control plane (`workflow::*`, `configuration::*`, `approval::*`, harness hooks, `harness::send`, and the `router::chat`/`router::complete` generate calls), so you rarely set it. Set a node's `functions` only to NARROW it (e.g. `[\"web::fetch\"]` for least privilege) or `{ \"allow\": [] }` to lock it down. Reserve one-off sub-agent spawns for work you reason between step by step, not for fan-out or multi-stage orchestration you would otherwise hand-roll.";
+pub(crate) const WORKFLOW_GUIDANCE: &str = "When a task is a MULTI-AGENT PIPELINE you could diagram before starting — fan-out (one sub-agent per item of a list), barrier/join (wait for several sub-agents, then synthesize), or a multi-stage / multi-round flow such as draft → adversarial critique → revise — prefer the workflow worker over orchestrating sub-agents by hand. A workflow is a declarative DAG of agents the orchestrator drives to completion, giving you fan-out, barrier joins, retries, result-collection, and crash-resumability for free — the run survives even if this session ends. `workflow::start` returns a run_id and `next`. To get the result: make the call `next` gives (workers: pass `notify`) and then END YOUR TURN — do NOT claim the result was delivered or guess one, it arrives as a `[notification]` when the run finishes. After `workflow::start`, never poll `workflow::status` in a loop. Fetch the contract via `engine::functions::info { function_id: \"workflow::start\" }` before its first call in this session. A node names what it reads: `\"reads\":\"<id>\"`, or an array of ids for a JOIN, which arrives as one object keyed by node id. Omit a node's `model` to run it on your own model; never guess a model id. Node tools INHERIT BY DEFAULT: a node that omits `functions` inherits your reach MINUS workflow's own control plane (`workflow::*`, `configuration::*`, `approval::*`, harness hooks, `harness::send`, and the `router::chat`/`router::complete` generate calls), so you rarely set it. Set a node's `functions` only to NARROW it (e.g. `[\"web::fetch\"]` for least privilege) or `{ \"allow\": [] }` to lock it down. One-off sub-agent spawns are still fine for work you reason between step by step (not for fan-out or multi-stage orchestration): before `harness::spawn`, pick a state scope/key, tell the child to write its result there, arm a wake (`harness::observe` on `state::on-changed` filtered on `input.scope` and `input.key`, with a `lifecycle.expires_in_ms` deadline), then end your turn until it wakes you.";
 
 /// The `pre_generate` hook envelope slice we read; the generation context is nested
 /// under `generate`.
@@ -108,6 +112,15 @@ mod tests {
         assert!(
             out.contains("the call `next` gives") && !out.contains("reply_to"),
             "delivery goes through the `next` observe"
+        );
+        assert!(
+            out.contains("After `workflow::start`, never poll"),
+            "the no-poll rule covers every workflow run"
+        );
+        assert!(
+            out.contains("tell the child to write its result there, arm a wake")
+                && out.contains("`state::on-changed`"),
+            "a one-off spawn is taught to arm its wake observer first"
         );
     }
 

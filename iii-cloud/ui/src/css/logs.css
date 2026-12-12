@@ -1,0 +1,608 @@
+/* Logs as canvas Ov10 draws it: the title row, the search and the filters, the chart, the lines. Every rule starts with [data-iii-ui='iii-cloud']. */
+
+/* The place's body, like the overview's: 32 above, 40 at the sides and below, 24 between, full width. */
+/* The body and its cards take the one place skin (shell.css, .iii-cloud-place). */
+
+/* ---- the search and the filters ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-find,
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-find .iii-cloud-fsel {
+  min-width: 160px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-row > .iii-cloud-fsel:first-child {
+  min-width: 190px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-row > .iii-cloud-fsel:nth-of-type(2) {
+  min-width: 130px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-row > .iii-cloud-fsel:last-child {
+  min-width: 200px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fsel > svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fsel :where([role='combobox'], button) {
+  flex: 1;
+  justify-content: space-between;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-filters > .iii-cloud-desc {
+  margin: 0;
+  font-size: 13px;
+}
+/* A removable filter (trace, window): a chip with its own x. */
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-drop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-selected);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-drop button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-drop button:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-drop svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---- the chart ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 13px;
+  font-weight: 400;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-legend > span::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 0;
+  background: var(--seg);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-legend [data-level='error'],
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-seg[data-level='error'] {
+  --seg: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-legend [data-level='warn'],
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-seg[data-level='warn'] {
+  --seg: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-legend [data-level='info'],
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-seg[data-level='info'] {
+  --seg: var(--color-ink-ghost);
+}
+/* The counts are words: ink at 13 px; the mark carries the level. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-legend [data-level='error'] :where(span, button) {
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 400;
+  text-decoration: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-legend [data-level='error'] button:hover {
+  text-decoration: underline;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px 20px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-skeleton {
+  height: 140px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-none {
+  margin: 0;
+  padding: 48px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-bars {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 140px;
+  border-bottom: 1px solid var(--color-edge);
+  cursor: crosshair;
+  /* A finger across the bars picks a window; a finger up and down still scrolls the page. */
+  touch-action: pan-y;
+  user-select: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-bar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  cursor: inherit;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-bar[data-on] {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-bar:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+/* A bar: its errors on top, then its warnings, then the rest, to the size of the busiest. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-seg {
+  display: block;
+  flex-basis: 0;
+  min-height: 2px;
+  background: var(--seg);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-zero {
+  display: block;
+  height: 1px;
+  background: var(--color-edge);
+}
+/* What a drag is picking: the bars it covers, and the window it will read. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow: hidden;
+  border-inline: 1px solid var(--color-ink-faint);
+  background: color-mix(in oklch, var(--color-ink) 10%, transparent);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-tip {
+  position: absolute;
+  top: 4px;
+  z-index: 1;
+  padding: 7px 10px;
+  border-radius: var(--radius-field);
+  background: var(--color-ink);
+  color: var(--color-panel);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-axis {
+  position: relative;
+  height: 16px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-axis > span {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-help {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+
+/* ---- the lines ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-lrows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-note {
+  padding: 14px 20px;
+}
+/* Time, level, source, origin, message, and a mark at the end (a trace reads its offset there). */
+[data-iii-ui='iii-cloud'] :is(.iii-cloud-lrow, .iii-cloud-lhead) {
+  display: grid;
+  grid-template-columns: 92px 92px 84px 110px minmax(0, 1fr) 20px;
+  gap: 0 12px;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 20px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] :is(.iii-cloud-lrow, .iii-cloud-lhead)[data-trace] {
+  grid-template-columns: 104px 92px 84px 110px minmax(0, 1fr) 70px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow[data-open] {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lhead {
+  min-height: 36px;
+  border-top: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lhead > :last-child {
+  text-align: right;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-time,
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-dep {
+  font-size: 12px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-time {
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-dep {
+  display: flex;
+  justify-content: flex-end;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-dep > svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-src {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-src,
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-worker {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-src {
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-msg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-btn:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+/* The opened line: all of it in a box, then what to do, under the message's column. */
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail {
+  display: flex;
+  grid-column: 4 / -1;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0 16px;
+  cursor: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-text {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-sm);
+  background: var(--color-panel-raised);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-kv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-kv b {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-acts svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-day {
+  padding: 6px 20px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-gap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 20px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-gap::before,
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-gap::after {
+  content: '';
+  flex: 1;
+  border-top: 1px dashed var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-head {
+  gap: 10px;
+  justify-content: flex-start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-foot {
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 0;
+  padding: 12px 20px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+
+/* ---- a trace's workers ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-lanes {
+  padding: 8px 0 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane {
+  display: grid;
+  grid-template-columns: 76px 70px minmax(0, 1fr) 120px;
+  gap: 12px;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-track {
+  position: relative;
+  height: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-track > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--color-ink-ghost);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-range {
+  text-align: right;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-axis {
+  min-height: 20px;
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-ticks {
+  position: relative;
+  height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-ticks > span {
+  position: absolute;
+  top: 4px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-note {
+  padding: 6px 14px 12px;
+}
+
+/* ---- a phone ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body[data-page='logs'] .iii-cloud-panel-head {
+  padding-inline: 14px;
+}
+/* Search on its own row; the range and the filters under it; the row of filters scrolls sideways. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-find > .iii-cloud-find {
+  flex: 1 0 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-find input {
+  height: 44px;
+  font-size: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-fsel,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-ftoggle,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop {
+  height: 36px;
+  padding-left: 12px;
+  border-radius: var(--radius-full);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-fsel {
+  padding-right: 4px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-fsel[data-on] {
+  border-color: var(--color-surface-selected);
+  background: var(--color-surface-selected);
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-row {
+  flex-wrap: nowrap;
+  margin-right: -12px;
+  overflow-x: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-row > * {
+  flex-shrink: 0;
+  min-width: 0 !important;
+}
+/* A chip's x stays small to the eye; its hit area is 44px. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop button {
+  position: relative;
+  min-height: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop button::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+/* A line: level and origin, then the time at the end; its message under, two lines of it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lhead {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'lvl worker time'
+    'msg msg msg';
+  gap: 4px 8px;
+  min-height: 44px;
+  padding: 9px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-lvl {
+  grid-area: lvl;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-worker {
+  grid-area: worker;
+  overflow: visible;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-time {
+  grid-area: time;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-src,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-dep {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-msg {
+  display: contents;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-btn {
+  display: -webkit-box;
+  grid-area: msg;
+  line-height: 1.45;
+  white-space: normal;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow[data-open] .iii-cloud-lrow-btn {
+  display: block;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-ldetail {
+  grid-column: 1 / -1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-ldetail-acts button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-foot button {
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-gap,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-day,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-foot {
+  padding-inline: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lane {
+  grid-template-columns: 64px 52px minmax(0, 1fr);
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lane-range {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-hist-bars {
+  gap: 2px;
+  height: 96px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-hist-body {
+  padding: 14px 14px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-body > .iii-cloud-logs-bar {
+  position: sticky;
+  bottom: -12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: auto;
+  min-height: 76px;
+  margin: auto -12px -12px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-bartext {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-barhead {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-barbtn {
+  height: 44px;
+  padding: 0 18px;
+}
+/* A phone's buttons are 44 px; these sit inside a row or a bar that is itself the target. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-btn.iii-cloud-lrow-btn,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-hist-bar.iii-cloud-hist-bar {
+  min-height: 0;
+}
+
+/* An opened line: the buttons and the meta share one line (they wrap together on a phone). */
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+/* The level's chip is a 6 px chip. */
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-lvl .iii-cloud-state {
+  border-radius: 6px;
+}

@@ -144,17 +144,27 @@ pub fn register_all(iii: &Arc<IIIClient>, ctx: &Ctx) {
     );
 }
 
-pub fn route_args(method: &str, api_path: &str) -> Value {
-    json!({ "method": method, "path": api_path })
+/// A route of the endpoint: `method` at `api_path`, with `middleware` (the
+/// config's `middleware_function_ids`) when there is any.
+pub fn route_args(method: &str, api_path: &str, middleware: &[String]) -> Value {
+    let mut args = json!({ "method": method, "path": api_path });
+    if !middleware.is_empty() {
+        args["middleware_function_ids"] = json!(middleware);
+    }
+    args
 }
 
 /// The [`ROUTE_METHODS`] routes of the endpoint.
-pub fn observe_routes(iii: &IIIClient, api_path: &str) -> Vec<ObserverHandle> {
+pub fn observe_routes(
+    iii: &IIIClient,
+    api_path: &str,
+    middleware: &[String],
+) -> Vec<ObserverHandle> {
     ROUTE_METHODS
         .iter()
         .map(|m| {
             iii.observe(
-                Source::function(HTTP_ON_REQUEST_FN).args(route_args(m, api_path)),
+                Source::function(HTTP_ON_REQUEST_FN).args(route_args(m, api_path, middleware)),
                 FUNCTION_ID,
             )
         })
@@ -167,6 +177,7 @@ pub fn observe_routes(iii: &IIIClient, api_path: &str) -> Vec<ObserverHandle> {
 pub struct Routes {
     iii: Arc<IIIClient>,
     api_path: String,
+    middleware: Vec<String>,
     handles: tokio::sync::Mutex<Option<Vec<ObserverHandle>>>,
     /// Held across a whole [`recheck_bind`]: one reads `http::status` only
     /// after the previous one acted, so a stale read cannot undo a newer one.
@@ -180,10 +191,11 @@ pub struct Routes {
 }
 
 impl Routes {
-    pub fn new(iii: Arc<IIIClient>, api_path: String) -> Arc<Self> {
+    pub fn new(iii: Arc<IIIClient>, api_path: String, middleware: Vec<String>) -> Arc<Self> {
         Arc::new(Self {
             iii,
             api_path,
+            middleware,
             handles: tokio::sync::Mutex::new(None),
             rechecking: tokio::sync::Mutex::new(()),
             recovery: std::sync::atomic::AtomicU64::new(0),
@@ -202,7 +214,7 @@ impl Routes {
         if handles.is_some() {
             return;
         }
-        let routes = observe_routes(&self.iii, &self.api_path);
+        let routes = observe_routes(&self.iii, &self.api_path, &self.middleware);
         let (watch, api_path) = (routes.clone(), self.api_path.clone());
         tokio::spawn(async move {
             for route in watch {
@@ -381,7 +393,12 @@ pub async fn recheck_bind(ctx: &Ctx, routes: &Routes) -> bool {
         .map_err(|e| e.to_string());
     let flag = http_guard::parse_flag(std::env::var(http_guard::PUBLIC_HTTP_ENV).ok().as_deref());
     let known = !http_guard::status_unknown(&status);
-    let bind = http_guard::decide(status, flag, &ctx.cfg.api_path);
+    let bind = http_guard::decide(
+        status,
+        flag,
+        &ctx.cfg.api_path,
+        &ctx.cfg.middleware_function_ids,
+    );
     let watched = routes.watching.load(std::sync::atomic::Ordering::SeqCst) || unwatched_override();
     match http_guard::transition(routes.serving().await, &bind, watched) {
         RouteAction::Keep => {}
@@ -625,12 +642,27 @@ mod tests {
     #[test]
     fn routes_cover_post_and_delete_on_the_api_path() {
         assert_eq!(
-            route_args("POST", "/mcp"),
+            route_args("POST", "/mcp", &[]),
             json!({ "method": "POST", "path": "/mcp" })
         );
         assert_eq!(
-            route_args("DELETE", "/x"),
+            route_args("DELETE", "/x", &[]),
             json!({ "method": "DELETE", "path": "/x" })
         );
+    }
+
+    #[test]
+    fn every_route_carries_the_configured_middleware_in_order() {
+        let middleware = ["app::mcp-auth".to_string(), "app::log".to_string()];
+        for m in ROUTE_METHODS {
+            assert_eq!(
+                route_args(m, "/mcp", &middleware),
+                json!({
+                    "method": m,
+                    "path": "/mcp",
+                    "middleware_function_ids": ["app::mcp-auth", "app::log"],
+                })
+            );
+        }
     }
 }

@@ -3,17 +3,22 @@ import {
   agentStateLabel,
   agentStateTone,
   buildSessionTree,
+  CLAUDE_MISSING,
+  claudeMissing,
   compactRequest,
   findSession,
   groupPorts,
   newerSnapshot,
   pickInitialSession,
   portUrl,
+  runsClaude,
+  shellWords,
   shortPath,
   subagentCountLabel,
   terminalGone,
   transcriptItemLabel,
   transcriptPollMs,
+  validateClaudeCommand,
   validateCommand,
   validateDirectory,
   validateName,
@@ -352,6 +357,51 @@ describe('validation', () => {
   it('refuses a command that looks like a flag', () => {
     expect(validateCommand('claude --resume')).toBeNull()
     expect(validateCommand('-c foo')).toMatch(/start/)
+  })
+
+  it('refuses a claude command only when the worker says Claude Code is missing', () => {
+    expect(runsClaude('claude --resume')).toBe(true)
+    expect(runsClaude('env -u CLAUDE_CONFIG_DIR claude')).toBe(true)
+    expect(runsClaude('FOO=1 claude')).toBe(true)
+    expect(runsClaude('env -C /tmp claude')).toBe(true)
+    expect(runsClaude('env --chdir /tmp -u X claude')).toBe(true)
+    expect(runsClaude('env -P /opt/bin claude')).toBe(true)
+    expect(runsClaude("'claude' --resume a")).toBe(true)
+    expect(runsClaude('NOTE="a b" claude')).toBe(true)
+    expect(runsClaude('claude>/dev/null')).toBe(true)
+    expect(runsClaude('claude;ls')).toBe(true)
+    expect(runsClaude('env FOO=1>/dev/null claude')).toBe(true)
+    expect(runsClaude('env FOO=1 claude>/dev/null')).toBe(true)
+    expect(runsClaude('>/dev/null claude')).toBe(true)
+    expect(runsClaude('2>&1 claude --resume a')).toBe(true)
+    expect(runsClaude('</dev/null >>log claude')).toBe(true)
+    expect(runsClaude('</dev/null sleep 1')).toBe(false)
+    // A function named claude: no program runs.
+    expect(runsClaude("claude() { printf '%s\\n' ready; }; claude")).toBe(false)
+    expect(runsClaude('claude () { :; }')).toBe(false)
+    expect(runsClaude("printf '%s' 'claude>/dev/null'")).toBe(false)
+    expect(runsClaude("'claude>/dev/null'")).toBe(false)
+    expect(runsClaude('claude\\>x')).toBe(false)
+    expect(runsClaude('claude-code')).toBe(false)
+    expect(runsClaude('vim claude')).toBe(false)
+    expect(runsClaude('env -C /tmp sleep 60')).toBe(false)
+    // A quoted value is one word: `claude` is not its program.
+    expect(runsClaude('NOTE="hello claude world" sleep 60')).toBe(false)
+    expect(runsClaude("NOTE='hello claude' sleep 60")).toBe(false)
+    expect(runsClaude('NOTE=hello\\ claude sleep 60')).toBe(false)
+    expect(runsClaude('')).toBe(false)
+    expect(shellWords(`  a 'b c'"d \\"e\\" \\x" f\\ g  `)).toEqual(['a', 'b cd "e" \\x', 'f g'])
+    expect(shellWords("x=''")).toEqual(['x='])
+    expect(shellWords("a>b|'c;d'\\&e")).toEqual(['a', '>', 'b', '|', 'c;d&e'])
+    expect(shellWords('2>&1 a2>x')).toEqual(['>', '&', '1', 'a2', '>', 'x'])
+    expect(shellWords(' \t ')).toEqual([])
+    expect(claudeMissing(null)).toBe(false)
+    expect(claudeMissing({ ...tmux, claude_path: null })).toBe(true)
+    expect(claudeMissing({ ...tmux, claude_path: '/usr/bin/claude' })).toBe(false)
+    expect(claudeMissing({ ...tmux })).toBe(false)
+    expect(validateClaudeCommand('claude', true)).toBe(CLAUDE_MISSING)
+    expect(validateClaudeCommand('claude', false)).toBeNull()
+    expect(validateClaudeCommand('htop', true)).toBeNull()
   })
 
   it('drops empty optionals so the worker applies its defaults', () => {

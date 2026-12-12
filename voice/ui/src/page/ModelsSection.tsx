@@ -5,20 +5,22 @@
  * writes the same `voice` configuration the Settings form edits.
  */
 
-import { ConfirmDialog, type Host, ShadcnButton } from '@iii-dev/console-ui'
+import { ConfirmDialog, type Host, Selector, ShadcnButton, ShadcnCheckbox } from '@iii-dev/console-ui'
 import { Check, Mic, Trash2, Volume2 } from 'lucide-react'
 import { useState } from 'react'
 import { modelsDownload, modelsRemove } from '../lib/client'
 import { patchConfig } from '../lib/config'
 import { ModelDownload } from '../lib/ModelDownload'
-import { modelUseLabel, splitModelsByPurpose, useModelConfig } from '../lib/models'
+import { modelUseLabel, splitModelsByPurpose, supportsLanguage, useModelConfig } from '../lib/models'
 import { PiperLanguageFilter } from '../lib/PiperVoicePicker'
-import { filterPiperVoices } from '../lib/piper-languages'
+import { filterPiperVoices, languageSearchTerms, normalizeLanguageSearch } from '../lib/piper-languages'
 import type { ProgressById } from '../lib/progress'
+import { voiceSetupTranscriptionOptions } from '../lib/setup'
 import type { DoctorResponse, ModelInfo, ModelsListResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
 import type { Notice } from './Overview'
 import { Fact, Facts, formatBytes, LoadingRows, PanelBody, PanelEmpty, SectionCard, useBusyAction } from './shared'
+import { CustomModelsSection } from './CustomModelsSection'
 
 export function ModelsSection({
   host,
@@ -38,9 +40,26 @@ export function ModelsSection({
   const [busy, run] = useBusyAction(onNotice, onChanged)
   const [removing, setRemoving] = useState<ModelInfo | null>(null)
   const [piperLanguage, setPiperLanguage] = useState('')
+  const [listeningLanguage, setListeningLanguage] = useState('')
+  const [recommendedOnly, setRecommendedOnly] = useState(false)
   const { listening, reading } = splitModelsByPurpose(models?.models ?? [])
+  const locale = typeof navigator === 'undefined' ? 'en' : navigator.language
+  const languageNames = new Intl.DisplayNames(['en'], { type: 'language' })
+  const languageOptions = [...new Set([
+    ...(models?.whisper_languages ?? []),
+    ...listening.flatMap((model) => model.languages.filter((code) => code !== 'multilingual').map((code) => code.split('-')[0])),
+  ])].map((code) => {
+    const keywords = languageSearchTerms(code, locale)
+    return { value: code, label: languageNames.of(code) ?? code, keywords: [...keywords, ...keywords.map(normalizeLanguageSearch)] }
+  }).sort((a, b) => a.label.localeCompare(b.label))
+  const recommendations = listeningLanguage ? voiceSetupTranscriptionOptions(listening, listeningLanguage) : []
+  const recommendedIds = new Set(recommendations.map(({ model }) => model.id))
+  const visibleListening = listeningLanguage ? [
+    ...recommendations.map(({ model }) => model),
+    ...(!recommendedOnly ? listening.filter((model) => supportsLanguage(model, listeningLanguage) && !recommendedIds.has(model.id)) : []),
+  ] : listening
   const visibleReading = piperLanguage.trim()
-    ? filterPiperVoices(reading, piperLanguage, typeof navigator === 'undefined' ? 'en' : navigator.language)
+    ? filterPiperVoices(reading, piperLanguage, locale)
     : reading.filter((m) => m.installed)
 
   const roleOf = (m: ModelInfo): 'transcripts' | 'live words' | 'read aloud' | null => {
@@ -89,7 +108,7 @@ export function ModelsSection({
           m.kind === 'piper_onnx'
             ? 'neural read aloud · requires Piper'
             : m.kind === 'whisper_ggml'
-              ? 'multilingual transcripts · requires whisper-cli'
+              ? 'multilingual transcripts · embedded Whisper'
               : m.kind === 'offline_nemo_transducer'
                 ? 'accurate transcripts, punctuation'
                 : 'live words while speaking'
@@ -98,6 +117,7 @@ export function ModelsSection({
             <div className="voice-model-main">
               <span className="voice-choice">
                 <span className="voice-row-label">{m.name}</span>
+                {m.id === recommendations[0]?.model.id ? <StatusBadge tone="ok">Recommended</StatusBadge> : null}
                 {role ? <StatusBadge tone="ok">In use for {role}</StatusBadge> : null}
               </span>
               <span className="voice-row-hint">
@@ -171,22 +191,44 @@ export function ModelsSection({
             Listening models
           </span>
         }
-        description="Speech to text for Dictate and Transcribe. Zipformer shows live words; Parakeet refines English; Whisper is multilingual and needs whisper-cli."
-        actions={installedCount(listening)}
+        description="Speech to text for Dictate and Transcribe. Zipformer shows live words. Parakeet, Orukeet, and Whisper produce final transcripts."
+        actions={installedCount(visibleListening)}
       >
+        <Facts>
+          <Fact label="Language" stack>
+            <div className="voice-inline-actions">
+              <Selector aria-label="Listening model language" value={listeningLanguage} disabled={!models}
+                searchPlaceholder="Search languages…" emptyMessage="No matching languages."
+                options={[{ value: '', label: 'All languages' }, ...languageOptions]}
+                onChange={(language) => {
+                  setListeningLanguage(language)
+                  if (!language) setRecommendedOnly(false)
+                }} />
+              <label className="voice-choice voice-row-hint">
+                <ShadcnCheckbox aria-label="Setup suggestions only" checked={recommendedOnly}
+                  disabled={!listeningLanguage} onCheckedChange={setRecommendedOnly} />
+                Setup suggestions only
+              </label>
+            </div>
+          </Fact>
+        </Facts>
         {!models ? (
           <PanelBody>
             <LoadingRows rows={2} />
           </PanelBody>
-        ) : listening.length > 0 ? (
-          renderModels(listening, 'Listening models')
+        ) : visibleListening.length > 0 ? (
+          renderModels(visibleListening, 'Listening models')
         ) : (
           <PanelEmpty
             title="No listening models available"
-            description="The worker did not return any local speech-to-text models."
+            description={listeningLanguage ? 'Choose another language or clear the filter.' : 'The worker did not return any local speech-to-text models.'}
           />
         )}
       </SectionCard>
+
+      <CustomModelsSection host={host} models={models?.custom_models ?? []}
+        activePath={report.stt.backend === 'whisper_cpp' ? report.stt.model : undefined}
+        onNotice={onNotice} onChanged={onChanged} />
 
       <SectionCard
         title={

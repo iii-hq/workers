@@ -66,10 +66,8 @@ const NARROW_BELOW = 760
 export interface BrowserRow {
   /** Stable key + the id/name passed to load/save. */
   key: string
-  /** Optional leading glyph (agents: the tree-icon token). */
+  /** Optional leading glyph (agents: the shared agent mark). */
   icon?: ReactNode
-  /** Agent color token, rendered as `data-color` on the glyph box. */
-  iconTone?: string
   title: string
   description: string
   /** Fine-print line (size · modified), shown in the document header. */
@@ -116,10 +114,16 @@ export interface FormContext extends ExtraFieldsContext {
   saving: boolean
   saved: boolean
   deleting: boolean
+  /** Why the last save failed, until the next edit or attempt. */
+  saveError: string | null
   onSave: () => void
+  /** Leave a new entry (asks first when it has unsaved work). */
+  onCancel?: () => void
   onRemove?: () => void
   /** Copy the open entry to `<id>-copy` and open the copy. */
   onDuplicate?: () => void
+  /** Start a new entry that builds on the open one (`extends: <id>`). */
+  onUseAsBase?: () => void
 }
 
 export interface BrowserAdapter {
@@ -145,6 +149,11 @@ export interface BrowserAdapter {
   filePath?: (id: string) => string
   /** Offer "Duplicate" (a create of the open file under `<id>-copy`). */
   duplicate?: boolean
+  /**
+   * The frontmatter key a new entry names its base with (`extends`): offers
+   * "Use as base", a create that starts with the open entry in that key.
+   */
+  baseKey?: string
   /** The entry's key is a slug SEPARATE from its free-text display name
       (agents: the id is the file stem, frontmatter `name` is display
       only). The id is derived from the name (slugified) at create time. */
@@ -170,6 +179,9 @@ export interface BrowserAdapter {
   /** The custom form provides its own identity header, so omit the
       document header and the view switch. */
   customFormOwnsWorkspaceHeader?: boolean
+  /** The custom form carries its own Create action while a new entry is
+      being written, so the floating save bar stays away until it exists. */
+  customFormOwnsCreateBar?: boolean
   /** Show the skill's "manual only" (disable-model-invocation) control. */
   modelInvocationOption?: boolean
   /** Library group order (ids); the rest follow alphabetically. */
@@ -498,6 +510,26 @@ export function CollectionBrowser({
       resetDocState()
     })
   }, [setStoredDraft, guardDirty, adapter])
+
+  /** A new entry that builds on the open one: the create flow, with the
+      open entry already named as its base. Nothing is written until Create. */
+  const startFromBase = useCallback(() => {
+    const base = loaded?.key
+    const baseKey = adapter.baseKey
+    if (!base || !baseKey || creating) return
+    guardDirty(() => {
+      const template = setFrontmatterField(adapter.newTemplate ?? NEW_TEMPLATE, baseKey, base, true)
+      setStoredDraft(null)
+      setCreating(true)
+      setSelected(null)
+      setLoaded({
+        key: '',
+        content: adapter.newTemplateStartsClean ? template : '',
+      })
+      setDraft(template)
+      resetDocState()
+    })
+  }, [setStoredDraft, guardDirty, adapter, loaded, creating])
 
   const appliedOpenRef = useRef(0)
   useEffect(() => {
@@ -864,9 +896,12 @@ export function CollectionBrowser({
                 saving,
                 saved: savedFlash,
                 deleting,
+                saveError,
                 onSave: save,
+                onCancel: creating ? goBack : undefined,
                 onRemove: canDelete ? remove : undefined,
                 onDuplicate: adapter.duplicate && adapter.create && !creating && !duplicating ? duplicate : undefined,
+                onUseAsBase: adapter.baseKey && adapter.create && !creating ? startFromBase : undefined,
               })}
         </div>
       </>
@@ -1196,7 +1231,11 @@ export function CollectionBrowser({
         <section className="dir-doc" onKeyDown={onWorkspaceKeyDown} aria-label={`${adapter.noun} document`}>
           {doc}
           <SaveBar
-            visible={!readOnly && (dirty || saving || savedFlash || !!saveError)}
+            visible={
+              !readOnly &&
+              !(creating && adapter.customFormOwnsCreateBar) &&
+              (dirty || saving || savedFlash || !!saveError)
+            }
             creating={creating}
             noun={adapter.noun}
             dirty={dirty}

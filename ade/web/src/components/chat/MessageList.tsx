@@ -30,6 +30,7 @@ import {
 import {
   firstRendered,
   rawRedactor,
+  rowSummaryOf,
   useFunctionCallRenderers,
 } from '@/components/function-call/renderer-registry'
 import {
@@ -41,6 +42,7 @@ import {
 } from '@/components/observer-activity/grouping'
 import {
   type ObserverRegistration,
+  observerDisplayName,
   registrationFromCall,
   registrationFromRow,
 } from '@/components/observer-activity/model'
@@ -72,6 +74,7 @@ import type {
   FunctionCallMessage,
   Message as MessageType,
 } from '@/types/chat'
+import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
@@ -91,10 +94,12 @@ import {
   scrollTopAfterPrepend,
   TAIL_GLIDE_SETTLE_DISTANCE_PX,
   TAIL_REARM_DISTANCE_PX,
+  type TailGlideWrite,
   type TailScrollState,
   tailDistanceFromBottom,
   tailScrollTarget,
   tailStateAfterScroll,
+  wasTailGlideOverridden,
 } from './tail-scroll'
 import { mergeThoughtRuns } from './thought-runs'
 import {
@@ -171,6 +176,9 @@ interface MessageListProps {
   onManageFilesystemAccess?: () => void
   /** Open the model/provider picker from the empty provider state. */
   onConfigureProvider?: () => void
+  /** The chat's harness brings its own model list (not iii's): the empty
+   *  state then never asks for an iii provider. */
+  ownModelList?: boolean
   /** Current child-session identity shown by direct spawn seed messages. */
   spawnContext?: SpawnTaskContext
   /** Session agent profile name shown on assistant message headers. */
@@ -541,6 +549,7 @@ export function MessageList({
   onResolveFilesystemAccess,
   onManageFilesystemAccess,
   onConfigureProvider,
+  ownModelList,
   spawnContext,
   agentName,
   sessionId,
@@ -566,6 +575,10 @@ export function MessageList({
   const didInitialScrollRef = useRef(false)
   const animationFrameRef = useRef<number | null>(null)
   const lastAnimationTimeRef = useRef<number | null>(null)
+  // Where the tail glide's last step left the list, to catch the browser
+  // putting it back; set means this list follows by direct writes instead.
+  const lastGlideWriteRef = useRef<TailGlideWrite | null>(null)
+  const glideOverriddenRef = useRef(false)
   const lastScrollTopRef = useRef(0)
   const lastTouchYRef = useRef<number | null>(null)
   // A mouse button held on the list: a scrollbar drag or a selection
@@ -886,6 +899,7 @@ export function MessageList({
       animationFrameRef.current = null
     }
     lastAnimationTimeRef.current = null
+    lastGlideWriteRef.current = null
   }, [])
 
   /** Whether the write moved the window, so a commit with new rows is coming. */
@@ -960,7 +974,7 @@ export function MessageList({
     if (!container || tailStateRef.current !== 'following') return
 
     const target = tailScrollTarget(container)
-    if (reducedMotionRef.current) {
+    if (reducedMotionRef.current || glideOverriddenRef.current) {
       cancelTailAnimation()
       writeScrollTop(container, target)
       return
@@ -977,6 +991,23 @@ export function MessageList({
 
       const nextTarget = tailScrollTarget(currentContainer)
       const current = currentContainer.scrollTop
+      // The browser put the last step back (WebKit's threaded scrolling):
+      // gliding on would restart from there every few frames and judder short
+      // of the tail forever. One direct write lands, and this list follows by
+      // direct writes from now on.
+      if (
+        wasTailGlideOverridden(lastGlideWriteRef.current, {
+          scrollTop: current,
+          scrollHeight: currentContainer.scrollHeight,
+          clientHeight: currentContainer.clientHeight,
+        })
+      ) {
+        glideOverriddenRef.current = true
+        lastGlideWriteRef.current = null
+        writeScrollTop(currentContainer, nextTarget)
+        lastAnimationTimeRef.current = null
+        return
+      }
       const remaining = nextTarget - current
       if (Math.abs(remaining) <= TAIL_GLIDE_SETTLE_DISTANCE_PX) {
         writeScrollTop(currentContainer, nextTarget)
@@ -998,9 +1029,15 @@ export function MessageList({
         lastAnimationTimeRef.current = null
         return
       }
+      lastGlideWriteRef.current = {
+        scrollTop: currentContainer.scrollTop,
+        scrollHeight: currentContainer.scrollHeight,
+        clientHeight: currentContainer.clientHeight,
+      }
       animationFrameRef.current = requestAnimationFrame(step)
     }
 
+    lastGlideWriteRef.current = null
     animationFrameRef.current = requestAnimationFrame(step)
   }, [cancelTailAnimation, writeScrollTop])
 
@@ -1562,13 +1599,19 @@ export function MessageList({
   ) {
     return (
       <EmptyState
-        {...resolveEmptyState(ctx, density, onConfigureProvider, {
-          workingDir,
-          onWorkingDirChange,
-          workingDirError,
-          defaultWorkingDir,
-          worktreePicker,
-        })}
+        {...resolveEmptyState(
+          ctx,
+          density,
+          onConfigureProvider,
+          {
+            workingDir,
+            onWorkingDirChange,
+            workingDirError,
+            defaultWorkingDir,
+            worktreePicker,
+          },
+          ownModelList,
+        )}
       />
     )
   }
@@ -1694,6 +1737,7 @@ export function MessageList({
           spawnContext={spawnContext}
           agentName={agentName}
           showHeader={m.role === 'assistant' ? headerIds.has(m.id) : undefined}
+          waitingOnPerson={awaitingQuestionSet.has(m.id)}
           sessionId={sessionId}
           copyText={copyText}
           turnDurationMs={
@@ -2062,6 +2106,9 @@ function FunctionCallGroup({
   onLoadActivityEntries,
   onShowObservers,
 }: FunctionCallGroupProps) {
+  // Only the set of calls whose item runs: a notice that changes nothing
+  // there does not redraw the group.
+  const liveBackgroundCalls = useLiveBackgroundCalls()
   // A batch observed live opens in full: its rows arrive one by one and the
   // reader watches them settle. Once the agent moves past it, and for a settled
   // batch from the transcript, it folds to its latest call (plus anything a
@@ -2089,7 +2136,9 @@ function FunctionCallGroup({
       item.kind === 'function-call' &&
       !item.message.running &&
       !item.message.pendingApproval &&
-      isErrorOutput(item.message.output),
+      // The same two signs the row's own status reads.
+      (isErrorOutput(item.message.output) ||
+        rowSummaryOf(renderers, item.message)?.failed === true),
   ).length
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.
@@ -2120,6 +2169,10 @@ function FunctionCallGroup({
     )
   const collapsedItems = collapsedTimelineActivities(row.items, (call) => {
     if (awaitingQuestionIds?.has(call.id)) return true
+    // A call whose shell or monitor still runs keeps its chip or live card
+    // in sight in a folded batch (acp-agents §3.4, §4).
+    if (call.functionCallId && liveBackgroundCalls.has(call.functionCallId))
+      return true
     // Observe receipts stay visible as durable activity receipts without
     // opting the engine renderer into the richer `display` presentation.
     if (call.functionId === 'harness::observe') return true
@@ -2190,6 +2243,27 @@ function FunctionCallGroup({
     for (const id of ids) requestedEntryIdsRef.current.add(id)
     return onLoadActivityEntries(ids)
   }
+  // A placeholder the folded batch keeps in sight because its background
+  // shell or monitor still runs: fetched once, so the row shows its title
+  // and command, not a bare function id. (The batch's last call stays the
+  // lazy skeleton it always was; `display` placeholders MessageList fetches.)
+  const keptUnloaded = expanded
+    ? []
+    : collapsedItems.flatMap((item) =>
+        item.kind === 'function-call' &&
+        item.message.unloaded &&
+        item.message.functionCallId !== undefined &&
+        liveBackgroundCalls.has(item.message.functionCallId)
+          ? [item.message]
+          : [],
+      )
+  const keptUnloadedSignature = keptUnloaded
+    .map((call) => call.id)
+    .join('\u0000')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the ids' signature is the set's identity; requestEntries asks once per id.
+  useEffect(() => {
+    if (keptUnloaded.length > 0) void requestEntries(keptUnloaded)
+  }, [keptUnloadedSignature])
   const toggleExpanded = () => {
     if (!expanded) requestEntries(unloadedCalls, true)
     expandedGroups.set(groupKey, !expanded)
@@ -2257,6 +2331,7 @@ function FunctionCallGroup({
             (notification ? registrations.get(notification.id) : undefined)
           }
           defaultOpenCalls={defaultOpenCalls}
+          waitingOnPerson={awaitingQuestionIds?.has(message.id) ?? false}
           onLoadDetails={
             item.kind === 'function-call'
               ? () => requestEntries([item.message], true)
@@ -2280,8 +2355,12 @@ function FunctionCallGroup({
     for (let i = row.items.length - 1; i >= 0; i--) {
       const fired = row.items[i].message
       const name =
-        fired.role === 'system'
-          ? (fired.observer?.label ?? fired.observer?.action)
+        fired.role === 'system' && fired.observer
+          ? observerDisplayName({
+              action: fired.observer.action,
+              label: fired.observer.label,
+              functionId: fired.observer.function_id,
+            }) || undefined
           : undefined
       if (name && !names.includes(name)) names.push(name)
     }
@@ -2528,7 +2607,7 @@ type ChatCtx = ReturnType<typeof useConversationsCtxOptional>
  * `EmptyState` variant. Loading flags hold the `ready` hero so the first paint
  * never flashes an install/configure prompt before the probes resolve.
  */
-function resolveEmptyState(
+export function resolveEmptyState(
   ctx: ChatCtx,
   density: 'route' | 'dock',
   onConfigureProvider?: () => void,
@@ -2540,6 +2619,7 @@ function resolveEmptyState(
     | 'defaultWorkingDir'
     | 'worktreePicker'
   >,
+  ownModelList = false,
 ): EmptyStateProps {
   if (!ctx) return { variant: 'ready', density, ...directory }
 
@@ -2553,6 +2633,7 @@ function resolveEmptyState(
     onStartHarness: harnessStatus.start,
     onUpdateHarness: harnessStatus.updateAndStart,
     onRetryInstall: harnessStatus.retry,
+    installNote: harnessStatus.note,
     onConfigureProvider,
     ...directory,
   }
@@ -2564,7 +2645,8 @@ function resolveEmptyState(
   // start (or an update and start) instead.
   if (harnessStatus.stopped) return { ...base, variant: 'harness-stopped' }
   if (!harnessStatus.present) return { ...base, variant: 'no-harness' }
-  if (catalogLoading) return base
+  // iii's catalog says nothing about a chat that runs on another harness.
+  if (ownModelList || catalogLoading) return base
   if (modelOptions.length === 0) return { ...base, variant: 'no-provider' }
   return base
 }

@@ -3,6 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { setHarnessCatalogForTests } from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
 
@@ -188,6 +190,11 @@ describe('ConversationRow row actions', () => {
     expect(row({})).not.toContain('iii-ui-tree-item__caret')
   })
 
+  it('names its session, since the model may rename the title', () => {
+    const html = renderRow('Run printf with shell::exec', { id: 'session-42' })
+    expect(html).toContain('data-conversation-id="session-42"')
+  })
+
   it('escapes conversation titles in action labels', () => {
     expect(renderRow('Chat "one"')).toContain(
       'aria-label="more actions for Chat &quot;one&quot;"',
@@ -334,5 +341,79 @@ describe('ConversationRow menu', () => {
     expect(item('Move down')?.hasAttribute('data-disabled')).toBe(true)
     act(() => item('Move up')?.click())
     expect(onMove).toHaveBeenCalledWith(-1)
+  })
+})
+
+describe('ConversationRow harness mark (chat harnesses D7)', () => {
+  afterEach(() => {
+    setChatCapabilitiesForTests(null)
+    setHarnessCatalogForTests(null)
+  })
+
+  function withHarnesses() {
+    setChatCapabilitiesForTests({ harnesses: true })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        {
+          id: 'iii',
+          name: 'iii',
+          description: '',
+          worker: 'harness',
+          state: 'ready',
+          capabilities: {
+            model: true,
+            effort: true,
+            profiles: true,
+            attachments: true,
+            compact: true,
+            stop: true,
+            switch_from: false,
+            switch_to: false,
+          },
+        },
+      ],
+    })
+  }
+
+  it('shows no mark on an engine without the harness catalogue', () => {
+    expect(renderRow('Plain chat')).not.toContain('data-harness-mark')
+  })
+
+  it('marks a plain chat with iii, where it had no glyph', () => {
+    withHarnesses()
+    const html = renderRow('Plain chat')
+    expect(html).toContain('data-harness-mark="iii"')
+    expect(html).toContain('iii runs this chat')
+  })
+
+  it('keeps a profile’s glyph on an iii chat (profiles are iii’s, D2)', () => {
+    withHarnesses()
+    const html = renderRow('Reviewing', {
+      agentProfile: { id: 'reviewer', name: 'Reviewer', icon: 'search' },
+    })
+    expect(html).not.toContain('data-harness-mark')
+    expect(html).toContain('iii-ui-tree-item__icon')
+  })
+
+  it('marks a conversation another harness runs with that harness, even a child', () => {
+    withHarnesses()
+    const html = renderToStaticMarkup(
+      <ConversationRow
+        conversation={conversation('Write the tests', {
+          harness: 'claude-code',
+          parentId: 'parent',
+          spawnedBy: 'agent',
+        })}
+        depth={1}
+        active={false}
+        onSelect={vi.fn()}
+        onRename={vi.fn()}
+        onRemove={vi.fn()}
+        onTogglePin={vi.fn()}
+      />,
+    )
+    expect(html).toContain('data-harness-mark="claude-code"')
+    expect(html).toContain('claude-code runs this chat')
   })
 })

@@ -114,19 +114,36 @@ export function nodeById(id: unknown): ElementNode | undefined {
   return liveById.get(id as number)
 }
 
-/** The catalogue version the app declared in `defineApp` (what its `ready` says). */
-export const appCatalog = { version: 1 }
+/**
+ * The catalogue version the app declared in `defineApp` (what its `ready`
+ * says), and the one its widgets run at (0 without widgets): a widget's
+ * declaration states its own minimum (at least 4), so what catalogue 4
+ * added needs no newer catalogue for the app's pages.
+ */
+export const appCatalog = { version: 1, widgets: 0 }
+
+/** The catalogue that added widgets: what it added runs at a widget's catalogue. */
+const WIDGETS_SINCE = 4
+
+/** What only a widget's view uses (the widget surface). */
+const WIDGET_ONLY = new Set(['Widget', 'List.fit'])
 
 /**
  * Warns once when `name` (a type, `Type.prop` or `Type.onEvent`) is newer
  * than the declared catalogue: an iii app of that older catalogue would
- * still run the bundle, and draw a placeholder or ignore the prop.
+ * still run the bundle, and draw a placeholder or ignore the prop. A node
+ * can't tell a widget's view from a page, so in an app with widgets what
+ * catalogue 4 or later added is checked against the widgets' catalogue (a
+ * page that uses `Stat.chart` gets the older look on an older app).
  */
-export function checkSince(name: string): void {
-  const since = SINCE[name]
-  if (since !== undefined && since > appCatalog.version) {
+export function checkSince(name: string, since: number | undefined = SINCE[name]): void {
+  if (since === undefined) return
+  const declared = since >= WIDGETS_SINCE ? Math.max(appCatalog.version, appCatalog.widgets) : appCatalog.version
+  if (since > declared) {
     warnOnce(
-      `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
+      WIDGET_ONLY.has(name)
+        ? `${name} is for a widget's view: declare the widget in defineApp({ widgets })`
+        : `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
     )
   }
 }

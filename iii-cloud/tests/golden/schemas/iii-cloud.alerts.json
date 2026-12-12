@@ -1,0 +1,141 @@
+{
+  "description": "What iii cloud says now that needs a look, newest first: a deployment that failed, one waiting for the person's approval, an engine restarting or down, a worker that keeps restarting (a crash loop). They come from each watched environment's own event stream, so deployments started elsewhere count too. Each is {id, environment_id, cloud_project_id, project, environment, kind (failed, needs_action, engine_restarting, engine_down, crashloop), deployment {id, number}, title, detail, at}. It reads only; the page draws them over every screen and the person dismisses them there. Every change also reaches iii-cloud::on-change as kind alerts.",
+  "function_id": "iii-cloud::alerts",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::alerts` input: none.",
+    "title": "AlertsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Alert": {
+        "description": "What iii cloud says while the person works elsewhere: one per event that needs a look.",
+        "properties": {
+          "at": {
+            "description": "When it began (RFC 3339).",
+            "type": "string"
+          },
+          "cloud_project_id": {
+            "default": null,
+            "description": "The cloud project's id, to open it when it is not the selected one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AlertDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "detail": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "environment_id": {
+            "type": "string"
+          },
+          "id": {
+            "description": "The event's: `failed:<deployment>`, `needs_action:<deployment>` or `engine:<environment>:<since>`. A dismissed id does not come back.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/AlertKind"
+          },
+          "project": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "detail",
+          "environment",
+          "environment_id",
+          "id",
+          "kind",
+          "project",
+          "title"
+        ],
+        "type": "object"
+      },
+      "AlertDeployment": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "description": "The project's own count, not the environment's.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "number"
+        ],
+        "type": "object"
+      },
+      "AlertKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "engine_restarting",
+              "engine_down"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A deployment failed.",
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A deployment waits for the person's approval.",
+            "enum": [
+              "needs_action"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A worker of the environment keeps restarting.",
+            "enum": [
+              "crashloop"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::alerts` output, and the record of an `alerts` change event: newest first.",
+    "properties": {
+      "alerts": {
+        "items": {
+          "$ref": "#/definitions/Alert"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "alerts"
+    ],
+    "title": "Alerts",
+    "type": "object"
+  }
+}

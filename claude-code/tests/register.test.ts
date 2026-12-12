@@ -108,7 +108,7 @@ describe('register', () => {
       expect(ensure?.payload).toMatchObject({
         session_id: res.session_id,
         title: 'review the diff',
-        metadata: { parent_session_id: 'parent-1', agent: 'claude-code' },
+        metadata: { parent_session_id: 'parent-1', agent: 'claude-code', spawned_by: 'agent' },
       });
     });
     await vi.waitFor(() => {

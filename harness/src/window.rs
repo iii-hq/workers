@@ -242,6 +242,9 @@ pub fn build(
             // Failed generations can leave a blank streamed entry. Keep it in
             // the log for accounting and retry with the original model input.
             (Some(AgentMessage::Assistant(reply)), _) if !reply.has_content() => None,
+            // A reply cut while reasoning is not resent: most adapters drop it,
+            // provider-llamacpp's would send an empty assistant row.
+            (Some(AgentMessage::Assistant(reply)), _) if reply.cut_before_reply() => None,
             (Some(message), _) => {
                 let mut message = message.clone();
                 // Each stored file becomes an <attachment> block that names
@@ -379,6 +382,7 @@ fn apply_order(list: &mut Vec<(String, AgentMessage)>, order: &MessageOrder) {
 mod tests {
     use super::*;
     use crate::clients::session::LoadedCustom;
+    use crate::types::event::StopReason;
     use crate::types::message::empty_assistant;
 
     fn msg(id: &str, message: AgentMessage) -> LoadedEntry {
@@ -386,6 +390,7 @@ mod tests {
             entry_id: id.into(),
             message: Some(message),
             custom: None,
+            origin: None,
         }
     }
 
@@ -397,6 +402,7 @@ mod tests {
                 custom_type: custom_type.into(),
                 data,
             }),
+            origin: None,
         }
     }
 
@@ -412,6 +418,36 @@ mod tests {
 
     fn ids(window: &Window) -> Vec<&str> {
         window.candidate.iter().map(|(id, _)| id.as_str()).collect()
+    }
+
+    /// chat-ux W1.3: the `command` row a `/compact` leaves, and the
+    /// compaction's notices, never reach the model.
+    #[test]
+    fn command_row_is_not_sent_to_the_model() {
+        let entries = [
+            msg("u1", user("Add per-hook retry policies.")),
+            msg("a1", reply("Done.")),
+            custom(
+                "e_idem_msg-1",
+                crate::compaction::COMMAND_ROW,
+                crate::compaction::command_data(
+                    "/compact keep the retry decisions",
+                    Some("keep the retry decisions"),
+                    "cmp_1",
+                    1,
+                ),
+            ),
+            custom(
+                "e_cmp_1_started",
+                "notice",
+                json!({ "reason": "compacting", "message": "compacting the conversation…" }),
+            ),
+            msg("u2", user("Now the queue.")),
+        ];
+        let w = build("s_test", &entries, 0, None, None);
+        assert_eq!(ids(&w), ["u1", "a1", "u2"]);
+        let text = serde_json::to_string(&w.candidate).unwrap();
+        assert!(!text.contains("/compact"), "{text}");
     }
 
     #[test]
@@ -435,6 +471,40 @@ mod tests {
         assert_eq!(
             ids(&build("s_test", &entries, 0, None, None)),
             ["question", "call", "result", "followup"]
+        );
+    }
+
+    /// A reply cut at the output limit before any call or text is not sent
+    /// again (adapters that keep it send a bare assistant row); a cut reply
+    /// with text, and reasoning that ended on its own, still are.
+    #[test]
+    fn a_reply_cut_before_any_call_or_text_is_not_resent() {
+        let answer = |stop_reason: StopReason, content: Vec<ContentBlock>| {
+            let mut a = empty_assistant("p", "m");
+            a.stop_reason = stop_reason;
+            a.content = content;
+            AgentMessage::Assistant(a)
+        };
+        let thought = || ContentBlock::Thinking {
+            text: "planning".into(),
+            signature: None,
+        };
+        let entries = [
+            msg("question", user("go")),
+            msg("cut", answer(StopReason::Length, vec![thought()])),
+            msg(
+                "cut_text",
+                answer(
+                    StopReason::Length,
+                    vec![thought(), ContentBlock::text("Half")],
+                ),
+            ),
+            msg("thought", answer(StopReason::End, vec![thought()])),
+            msg("followup", user("continue")),
+        ];
+        assert_eq!(
+            ids(&build("s_test", &entries, 0, None, None)),
+            ["question", "cut_text", "thought", "followup"]
         );
     }
 

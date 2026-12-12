@@ -47,7 +47,7 @@ describe('ActiveSubagentChips', () => {
     expect(html).toContain('data-session-id="frontend"')
     expect(html).toContain('data-color="purple"')
     expect(html).toContain('data-status="working"')
-    expect(html).toContain('lucide-code-xml')
+    expect(html).toContain('data-agent-symbol="code"')
     expect(html).toContain('width="16"')
     expect(html).toContain(
       'aria-label="Open Frontend sub-agent in a new panel (working)"',

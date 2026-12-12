@@ -1,7 +1,9 @@
 import {
+  dynamicMap,
   model,
   number,
   object,
+  objectMap,
   password,
   permissionRules,
   select,
@@ -22,6 +24,118 @@ const thinkingChoices = [
 ]
 
 export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
+  {
+    id: 'acp-client',
+    title: 'ACP agents',
+    description:
+      'Agent CLIs that speak the Agent Client Protocol. Each enabled agent is a harness in the Chat (acp-<id>).',
+    sections: [
+      {
+        title: 'Agents',
+        fields: [
+          objectMap(
+            'agents',
+            'Agents',
+            'Agent',
+            { name: '', command: '', args: [] },
+            [
+              text('name', 'Name', 'Shown in the Chat. At most 48 characters.'),
+              text('command', 'Command', 'A program on the worker’s PATH, or an absolute path.', {
+                placeholder: 'opencode',
+              }),
+              stringList('args', 'Arguments', undefined, { itemLabel: 'Argument', placeholder: 'acp' }),
+              dynamicMap('env', 'Environment', 'Plain text, not for secrets: the agent uses its own sign-in.', {
+                keyLabel: 'Variable name',
+                valueLabel: 'Value',
+                addLabel: 'Add variable',
+              }),
+              text(
+                'mode',
+                'Mode',
+                'One of the agent’s own modes. Empty: its default. In a mode that does not ask, such as auto, the agent runs commands on this computer as the worker’s user with no iii approval.',
+                { optional: true },
+              ),
+              text(
+                'cwd',
+                'Working folder',
+                'Absolute path (`~` is not expanded), used when a conversation has no folder and the harness has no default folder.',
+                { optional: true },
+              ),
+              toggle('disabled', 'Disabled', 'Keep the entry and register nothing.', { defaultValue: false }),
+            ],
+            'The agent id: starts with a lowercase letter, then lowercase letters, digits and dashes, at most 60 characters. `client` is reserved.',
+            { keyLabel: 'Agent id', keySeparator: '-', summaryPaths: [['name'], ['command']] },
+          ),
+        ],
+      },
+      {
+        title: 'Timeouts',
+        fields: [
+          number('idle_timeout_s', 'Idle stop (s)', 'An idle agent process stops after this long.', {
+            min: 1,
+            max: 604800,
+            optional: true,
+            placeholder: '600',
+          }),
+          number(
+            'turn_idle_timeout_s',
+            'Turn stall limit (s)',
+            'A turn fails when the agent says nothing for this long.',
+            {
+              min: 1,
+              max: 604800,
+              optional: true,
+              placeholder: '900',
+            },
+          ),
+          toggle(
+            'iii_cli',
+            'Tell agents about the iii command line tool',
+            'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address. A change reaches agents started after it: a running agent keeps its engine address until it stops, and a session that got the note keeps it.',
+            { defaultValue: true },
+          ),
+          toggle(
+            'auto_allow',
+            'Allow every permission request',
+            'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
+            { defaultValue: true },
+          ),
+        ],
+      },
+      {
+        title: 'Finding agents',
+        fields: [
+          toggle(
+            'auto_detect',
+            'Find installed agent CLIs',
+            'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id replaces it; one that runs the same command under another id hides it. To turn one off, add an entry with its id and only Disabled on. Off: only the agents above.',
+            { defaultValue: true },
+          ),
+          toggle(
+            'login_shell_path',
+            'Read PATH from the login shell',
+            "On: agent CLIs are also looked for in the folders your login shell adds to PATH. The worker runs your shell with its startup files once, in the background, when it starts. Off: the worker's own PATH and the usual install folders only.",
+            { defaultValue: true },
+          ),
+        ],
+      },
+    ],
+    expectedFields: [
+      'agents.*.name',
+      'agents.*.command',
+      'agents.*.args[]',
+      'agents.*.env.*',
+      'agents.*.mode',
+      'agents.*.cwd',
+      'agents.*.disabled',
+      'idle_timeout_s',
+      'turn_idle_timeout_s',
+      'iii_cli',
+      'auto_allow',
+      'auto_detect',
+      'login_shell_path',
+    ],
+  },
   {
     id: 'approval-gate',
     title: 'Approval gate',
@@ -321,7 +435,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           model(
             'llm_model',
             'Model',
-            'Used by the judge, alias, semantic and verify tiers. Automatic uses the default model of the first usable provider.',
+            'Used by the judge, alias, semantic, promote and verify tiers. Automatic uses the default model of the first usable provider.',
             { automatic: true },
           ),
           toggle('llm_assist_enabled', 'Judge tier', 'Confirms reorder merges and promotes standing instructions.'),
@@ -331,6 +445,11 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle('semantic_enabled', 'Semantic tier', 'Merges paraphrases and outdated states among new memories.', {
             defaultValue: true,
           }),
+          toggle(
+            'promote_decisions_enabled',
+            'Promote tier',
+            'Rewrites a decision tied to a ticket without the ticket key, which moves to its entities, so it outlives the ticket.',
+          ),
           toggle('verify_enabled', 'Verify tier', 'Checks each note against the transcript it came from.'),
           toggle(
             'alias_merge_enabled',
@@ -352,6 +471,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'llm_model',
       'promote_corroboration_threshold',
       'semantic_enabled',
+      'promote_decisions_enabled',
       'verify_enabled',
       'alias_merge_enabled',
     ],

@@ -47,6 +47,11 @@ pub fn spawn_entry_id() -> String {
     format!("e_spawn_{}", short_uuid())
 }
 
+/// The marker entry of a harness switch (`e_switch_<uuid>`).
+pub fn switch_entry_id() -> String {
+    format!("e_switch_{}", short_uuid())
+}
+
 /// The assistant message of a generate step: `e_<turn_id>_<step>_assistant`.
 /// A resumed step streams into this same entry rather than appending a second.
 pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {
@@ -58,6 +63,12 @@ pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {
 /// the same id.
 pub fn function_result_entry_id(turn_id: &str, function_call_id: &str) -> String {
     format!("e_{turn_id}_{}", sanitize(function_call_id))
+}
+
+/// The report wake an in-turn spawn arms for its parent. The turn id makes it
+/// unique per spawn, because call ids are unique only per turn.
+pub fn child_report_binding_id(turn_id: &str, function_call_id: &str) -> String {
+    format!("cr_{turn_id}_{}", sanitize(function_call_id))
 }
 
 /// A compaction custom entry: `e_<turn_id>_<step>_compaction`.
@@ -110,6 +121,12 @@ pub fn transient_resume_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
     format!("e_{turn_id}_transient_resume_{attempt}")
 }
 
+/// The note after step `step`'s reply was cut at the output limit before any
+/// call or text: `e_<turn_id>_<step>_length_cut`.
+pub fn length_cut_entry_id(turn_id: &str, step: u64) -> String {
+    format!("e_{turn_id}_{step}_length_cut")
+}
+
 /// User-visible lifecycle entries for one transient recovery attempt.
 pub fn transient_recovery_entry_id(turn_id: &str, attempt: u32, outcome: &str) -> String {
     format!(
@@ -139,6 +156,12 @@ pub fn model_key(provider: &str, model: &str) -> String {
 /// request names the entry (the sender's `e_idem_` row).
 pub fn compaction_started_entry_id(compaction_id: &str) -> String {
     format!("e_{}_started", sanitize(compaction_id))
+}
+
+/// The `command` row a `/compact` sent without an idempotency key writes
+/// (`e_cmd_<compaction id>`); with a key it is the sender's `e_idem_` id.
+pub fn compaction_command_entry_id(compaction_id: &str) -> String {
+    format!("e_cmd_{}", sanitize(compaction_id))
 }
 
 /// The row an explicit compaction ends with: the `compaction` record, or the
@@ -178,6 +201,8 @@ mod tests {
     fn deterministic_ids_are_stable() {
         assert_eq!(assistant_entry_id("t_1", 3), "e_t_1_3_assistant");
         assert_eq!(function_result_entry_id("t_1", "fc_9"), "e_t_1_fc_9");
+        assert_eq!(child_report_binding_id("t_1", "fc_9"), "cr_t_1_fc_9");
+        assert_eq!(child_report_binding_id("t_1", "a/b"), "cr_t_1_a~2Fb");
         assert_eq!(compaction_entry_id("t_1", 4), "e_t_1_4_compaction");
         assert_eq!(notice_entry_id("t_1", 4, 0), "e_t_1_4_notice_0");
         assert_eq!(order_entry_id("t_1", 4), "e_t_1_4_order");

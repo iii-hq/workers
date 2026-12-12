@@ -64,9 +64,11 @@ worker keeps no config of its own:
 "anthropic": {
   "api_key": "sk-ant-…",                               // or ANTHROPIC_API_KEY in the router's env
   "api_url": "https://api.anthropic.com/v1/messages",  // override for proxies / gateways
-  "max_tokens": 8192                                   // output ceiling when a request sets none
+  "max_tokens": 32000                                  // optional cap on every request's output; empty: the model's maximum
 }
 ```
+
+A gateway in front of several vendors may list all of their models on its `/models`. A row is Anthropic's when its `owned_by` starts with `anthropic`, in any case (so `anthropic-vertex` counts). When the list mixes vendors (some model row, one with an `id`, is Anthropic's), discovery drops the rows another vendor owns and keeps the rest: Anthropic's rows and rows with no owner (`owned_by` missing, empty or not a string). A list where no row is Anthropic's is kept whole.
 
 Worker-side environment variables:
 
@@ -118,7 +120,24 @@ The API does not publish pricing, so that is the one hand-maintained table:
 it only loses cost enrichment, and the harness refuses `max_cost_usd`
 budgets on it. Update the table against
 [platform.claude.com/docs/en/about-claude/pricing](https://platform.claude.com/docs/en/about-claude/pricing)
-when Anthropic ships or reprices a model.
+when Anthropic ships or reprices a model. A model billed on a second card
+past a prompt size publishes it as a pricing tier: Claude Haiku 5.5's
+`pricing.tiers` is `[{"above_prompt_tokens": 100000, "input": 0.5, "output": 2.5,
+"cache_read": 0.05, "cache_write": 0.625}]`, the card this provider bills a
+prompt past 100k on (it reports its own `cost_usd` for those requests).
+
+## Fast mode
+
+`provider_options.anthropic.speed: "fast"` sends `speed: "fast"` (GA, no
+beta header) on Opus 5.5, Fable 5.2 and Mythos 5.2, and on Opus 5 as a
+research preview with the `fast-mode-2026-02-01` beta header (an account
+without fast-mode access is refused and falls back to standard). The catalog
+advertises it as a `speeds` tier with its card (2x the standard price on
+every token class). A response that reports `usage.speed: "fast"` is
+priced on that card. A 429 (fast mode has its own rate limit) or a 400/403
+about the speed is retried once without `speed`, with a warning; the log line
+carries Anthropic's reason. Any other model runs at standard speed with a
+warning.
 
 ## Notes
 

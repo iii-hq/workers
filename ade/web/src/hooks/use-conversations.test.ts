@@ -20,6 +20,7 @@ import {
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
   bumpSessionWatchEpoch,
+  CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
   completeFailedHydration,
   completePreSendMetaUpdate,
@@ -28,6 +29,7 @@ import {
   emptyConversation,
   type HydrationRun,
   type HydrationUpsert,
+  harnessStartingModel,
   markBackgroundedStale,
   markDurableStarted,
   markUnwatchedStale,
@@ -206,6 +208,34 @@ describe('applyCatalogModelFallback', () => {
     expect(next).toBe(sessions)
   })
 
+  it('never fills an iii model into a chat on another harness', () => {
+    const fallback = 'provider::current-model'
+    const foreign = [
+      conversation({ id: 'switched', harness: 'claude-code', model: null }),
+      conversation({ id: 'acp', harness: 'codex', model: 'codex::gpt-5.5' }),
+      conversation({
+        id: 'acp-draft',
+        harness: 'codex',
+        model: null,
+        draft: true,
+      }),
+    ]
+    expect(
+      applyCatalogModelFallback(
+        foreign,
+        new Set([fallback]),
+        fallback,
+        null,
+        fallback,
+      ),
+    ).toBe(foreign)
+    // An iii chat still moves off a model the catalogue lost.
+    const iii = [conversation({ id: 'iii', harness: 'iii' })]
+    expect(
+      applyCatalogModelFallback(iii, new Set([fallback]), fallback)[0].model,
+    ).toBe(fallback)
+  })
+
   it('never replaces an agent profile model that left the live catalog', () => {
     const profileModel = 'openai-codex::codex/gpt-retired'
     const sessions = [
@@ -273,6 +303,27 @@ describe('draftSaveIsRedundant', () => {
 })
 
 describe('mergeConversationMeta', () => {
+  it('marks a session whose harness comes only from the legacy agent field', () => {
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({ metadata: { agent: 'claude-code' } }),
+      ).legacyHarness,
+    ).toBe(true)
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({
+          harness: 'claude-code',
+          metadata: { agent: 'claude-code' },
+        }),
+      ).legacyHarness,
+    ).toBeUndefined()
+    expect(
+      mergeConversationMeta(undefined, sessionMeta({})).legacyHarness,
+    ).toBeUndefined()
+  })
+
   it('restores the parked composer draft from SessionMeta.draft', () => {
     const next = mergeConversationMeta(
       undefined,
@@ -666,6 +717,74 @@ describe('unordered directory events', () => {
   })
 })
 
+describe('a harness switch made in another tab', () => {
+  const metaEvent = (
+    timestamp: number,
+    harness?: string,
+  ): MetaUpdatedEvent => ({
+    session_id: 'console-1',
+    title: 'old session',
+    description: '',
+    metadata: {},
+    timestamp,
+    ...(harness ? { harness } : {}),
+  })
+
+  it('follows the new harness and drops the old model', () => {
+    const before = conversation({
+      harness: 'codex',
+      model: 'codex::gpt-5.5',
+      thinkingLevel: 'high',
+      speed: 'fast',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(before, metaEvent(3_000, 'claude-code')),
+    ).toMatchObject({
+      harness: 'claude-code',
+      model: null,
+      thinkingLevel: 'default',
+      speed: 'standard',
+    })
+  })
+
+  it('keeps the model when the event names the harness it holds (a tab that already switched), or none', () => {
+    const acp = conversation({
+      harness: 'claude-code',
+      model: 'claude-code::one',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(acp, metaEvent(3_000, 'claude-code'))
+        .model,
+    ).toBe('claude-code::one')
+    expect(applyConversationMetadataEvent(acp, metaEvent(3_000))).toMatchObject(
+      {
+        harness: 'claude-code',
+        model: 'claude-code::one',
+      },
+    )
+    // An iii chat stores no harness; an event naming iii is no change.
+    const iii = conversation({
+      model: 'provider::m',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(iii, metaEvent(3_000, 'iii')).model,
+    ).toBe('provider::m')
+  })
+
+  it('ignores an older switch', () => {
+    const before = conversation({
+      harness: 'claude-code',
+      serverMetadataUpdatedAt: 4_000,
+    })
+    expect(
+      applyConversationMetadataEvent(before, metaEvent(3_000, 'codex')),
+    ).toBe(before)
+  })
+})
+
 describe('working directory moved by the harness', () => {
   const open = conversation({
     workingDir: '/repo',
@@ -837,6 +956,33 @@ describe('reconnect hydration', () => {
 })
 
 describe('metadataFor', () => {
+  it('persists a chosen speed and reads it back; standard stays off the wire', () => {
+    const fast = metadataFor(conversation({ speed: 'fast' }))
+    expect(fast.speed).toBe('fast')
+    const restored = mergeConversationMeta(
+      undefined,
+      sessionMeta({ metadata: fast, message_count: 2 }),
+    )
+    expect(restored.speed).toBe('fast')
+
+    const standard = metadataFor(conversation({ speed: 'standard' }))
+    expect(standard).not.toHaveProperty('speed')
+    // A session written before speeds existed reads as standard.
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({ metadata: standard, message_count: 2 }),
+      ).speed,
+    ).toBe('standard')
+    // Switching back to standard removes the key on the next write.
+    expect(
+      metadataFor(
+        conversation({ speed: 'standard', sessionMetadata: { speed: 'fast' } }),
+      ),
+    ).not.toHaveProperty('speed')
+    expect(CONSOLE_METADATA_KEYS).toContain('speed')
+  })
+
   it('round-trips the frozen agent profile identity and configuration', () => {
     const agentProfile = {
       id: 'reviewer',
@@ -2533,5 +2679,31 @@ describe('startingModel', () => {
     expect(startingModel(gone, valid, opus, sonnet)).toBe(opus)
     expect(startingModel(gone, valid, null, sonnet)).toBe(sonnet)
     expect(startingModel(null, valid, null, sonnet)).toBe(sonnet)
+  })
+})
+
+describe('harnessStartingModel', () => {
+  const keys = ['acp-a/one', 'acp-a/two']
+
+  it('starts on the last pick when this harness lists it', () => {
+    expect(
+      harnessStartingModel('acp-a', 'acp-a', 'acp-a/two', keys, 'acp-a/one'),
+    ).toBe('acp-a/two')
+  })
+
+  it("falls back to the harness's default, then its first model", () => {
+    expect(
+      harnessStartingModel('acp-a', 'acp-a', 'iii/x', keys, 'acp-a/two'),
+    ).toBe('acp-a/two')
+    expect(harnessStartingModel('acp-a', 'acp-a', 'iii/x', keys, null)).toBe(
+      'acp-a/one',
+    )
+  })
+
+  it('never picks from a list read for another harness, or outside the list', () => {
+    expect(
+      harnessStartingModel('acp-a', 'acp-b', null, keys, 'acp-a/one'),
+    ).toBeNull()
+    expect(harnessStartingModel('acp-a', 'acp-a', 'iii/x', [], null)).toBeNull()
   })
 })

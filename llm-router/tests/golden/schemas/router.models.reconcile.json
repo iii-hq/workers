@@ -127,6 +127,16 @@
             ],
             "description": "Set on speech models only; see [`SpeechModel`]."
           },
+          "speeds": {
+            "description": "Faster inference routes beyond standard; `None`/empty = standard only.",
+            "items": {
+              "$ref": "#/definitions/SpeedTier"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "supports_cache": {
             "type": [
               "boolean",
@@ -190,7 +200,51 @@
         ],
         "type": "object"
       },
+      "PriceTier": {
+        "description": "The card a request is billed on once its prompt passes `above_prompt_tokens`, USD per million tokens like the base card. A rate left out is the base card's.",
+        "properties": {
+          "above_prompt_tokens": {
+            "description": "The prompt size (input, cache read and cache write tokens) past which this card applies.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cache_read": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cache_write": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "output": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "above_prompt_tokens"
+        ],
+        "type": "object"
+      },
       "Pricing": {
+        "description": "A model's price card, USD per million tokens.",
         "properties": {
           "cache_read": {
             "format": "double",
@@ -217,6 +271,16 @@
             "format": "double",
             "type": [
               "number",
+              "null"
+            ]
+          },
+          "tiers": {
+            "description": "The prices past a prompt size, lowest threshold first, for a model whose provider bills a long prompt on another card (Claude Haiku 5.5 past 100k prompt tokens). The rates above are the card below the first tier's threshold. Absent when the model has one card. Published for readers (a usage panel); the router fills `cost_usd` from the rates above, and a provider that bills tiers reports its own `cost_usd`.",
+            "items": {
+              "$ref": "#/definitions/PriceTier"
+            },
+            "type": [
+              "array",
               "null"
             ]
           }
@@ -281,6 +345,37 @@
         },
         "required": [
           "modality"
+        ],
+        "type": "object"
+      },
+      "SpeedTier": {
+        "description": "A faster inference route a model offers beyond its standard one (e.g. Anthropic's `speed: \"fast\"`, OpenAI's priority processing). A caller asks for it with `provider_options.<provider>.speed = <speed>`; the provider maps that neutral value onto its own wire field, so clients never carry provider-specific knobs. A model without tiers runs at standard speed only.",
+        "properties": {
+          "description": {
+            "description": "What the tier trades, in the provider's words, shown beside the choice.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Pricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Per-MTok card billed when a request runs at this speed; `None` when the provider does not know (cost then falls back to the model card)."
+          },
+          "speed": {
+            "description": "The value a caller sends as `speed` (`fast`). Strings, like efforts, so a provider can add a tier without a router-wide enum release.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "speed"
         ],
         "type": "object"
       }

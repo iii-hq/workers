@@ -9,13 +9,15 @@ import {
   structuredAnswers,
   type AskQuestionView,
   type AskView,
-  DISMISS_TEXT,
+  dismissText,
   formatAnswer,
   movedOn,
   parseAsk,
   sendLanded,
   settlementsOf,
   SKIPPED_ANSWER,
+  splitQuestion,
+  detailLines,
   type TurnPosition,
   turnPositionOf,
   watchAskSession,
@@ -329,10 +331,49 @@ describe('formatAnswer', () => {
   })
 })
 
-describe('DISMISS_TEXT', () => {
-  it('is a notice, not an answer line: no header prefix', () => {
-    expect(DISMISS_TEXT.startsWith('I dismissed')).toBe(true)
-    expect(DISMISS_TEXT).not.toContain('Approach:')
+describe('splitQuestion', () => {
+  it('ends the heading at the first question mark that more text follows', () => {
+    expect(splitQuestion('Build this? You get: all 22 items. Left out: tests?')).toEqual({
+      lead: 'Build this?',
+      detail: 'You get: all 22 items. Left out: tests?',
+    })
+  })
+
+  it('keeps a lone question whole', () => {
+    expect(splitQuestion('  How should builds run?  ')).toEqual({ lead: 'How should builds run?', detail: '' })
+  })
+
+  it('keeps a short statement whole', () => {
+    expect(splitQuestion('Pick a runner. Both work.')).toEqual({ lead: 'Pick a runner. Both work.', detail: '' })
+  })
+
+  it('splits a long statement at its first sentence end', () => {
+    const rest =
+      'The second sentence carries the context: which files change, which tickets run first, and what is left out of the plan for the time being.'
+    expect(splitQuestion(`Choose how the work lands. ${rest}`)).toEqual({ lead: 'Choose how the work lands.', detail: rest })
+  })
+})
+
+describe('dismissText', () => {
+  // The same cases as ask_store/tests.rs `a_dismissal_names_the_cards_questions`:
+  // the harness and the card must build the same text.
+  it('names each question of the card, by header and its lead', () => {
+    const q = (header: string, question: string) => ({ header, question, multiSelect: false, options: [] })
+    expect(
+      dismissText({
+        questions: [
+          q('Colour', 'Which colour?  It sets the theme.\nPick one.'),
+          q(' Days ', 'Pick days'),
+          q('Long', 'x'.repeat(130)),
+        ],
+      }),
+    ).toBe(
+      'I dismissed your question card without answering it:\n' +
+        '- Colour: "Which colour?"\n' +
+        '- Days: "Pick days"\n' +
+        `- Long: "${'x'.repeat(119)}…"\n` +
+        'Go on with your best judgement on these; ask again later only if you really must.',
+    )
   })
 })
 
@@ -670,5 +711,49 @@ describe('durable asks', () => {
     fire('harness::on-ask-settled', { ...entry, state: 'withdrawn' })
     fire('harness::on-ask-settled', { ...entry, session_id: 'other' })
     expect(onChange.mock.calls).toEqual([['ask']])
+  })
+})
+
+describe('detailLines', () => {
+  it('breaks a semicolon inventory into a label and one item a line', () => {
+    expect(
+      detailLines('You get: INDEX.md (kept by me); map/<area>.md x14; world.md; VISION.md, all in /Users/me/x'),
+    ).toEqual({
+      label: 'You get:',
+      items: ['INDEX.md (kept by me)', 'map/<area>.md x14', 'world.md', 'VISION.md, all in /Users/me/x'],
+    })
+  })
+
+  it('lists parts without a label as they are', () => {
+    expect(detailLines('a.md; b.md; c.md;')).toEqual({ label: '', items: ['a.md', 'b.md', 'c.md'] })
+  })
+
+  it('leaves prose with fewer than three parts alone', () => {
+    expect(detailLines('Both work; pick one.')).toBeNull()
+  })
+
+  it('leaves text the agent already broke into lines alone', () => {
+    expect(detailLines('a; b; c\nd; e')).toBeNull()
+  })
+
+  it('leaves code alone: semicolons in code are not a list', () => {
+    for (const code of [
+      'Change the loop to for (i = 0; i < n; i++) and rebuild.',
+      'Set a = 1; b = 2; c = 3 before the run.',
+      'It runs init(); load(); start() in order.',
+      'Guard it: if (ok) { a(); b(); c(); }',
+      'Run `npm ci; npm test; npm run build` first.',
+      'Use x && y; then a || b; then z++ last.',
+      'const f = (a) => a; f(1); f(2)',
+    ]) {
+      expect(detailLines(code), code).toBeNull()
+    }
+  })
+
+  it('still lists an inventory with parentheses and placeholders', () => {
+    expect(detailLines('Files: src/a.ts (new); src/<name>.ts x3; README.md (updated)')).toEqual({
+      label: 'Files:',
+      items: ['src/a.ts (new)', 'src/<name>.ts x3', 'README.md (updated)'],
+    })
   })
 })

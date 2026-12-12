@@ -3,6 +3,13 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "report_to_parent": {
+        "description": "For a sub-agent whose parent already heard it end: wake the parent again when the retried turn ends (chat-ux W3.6). Default true.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }

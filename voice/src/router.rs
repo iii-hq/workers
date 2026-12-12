@@ -162,6 +162,7 @@ pub async fn transcribe_within(
             text: wire.text,
             segments,
             duration_secs,
+            detected_language: None,
         },
         format!("{}::{}", wire.provider, wire.model),
     ))

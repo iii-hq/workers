@@ -6,7 +6,9 @@ use crate::{
     dag,
     error::WorkflowError,
     ids, state,
-    types::{NodeCheckpoint, NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord},
+    types::{
+        CallAt, NodeCheckpoint, NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord,
+    },
 };
 
 use super::Deps;
@@ -27,9 +29,13 @@ pub enum TickDecision {
 // ---------------------------------------------------------------------------
 
 pub fn decide(def: &WorkflowDef, record: &WorkflowRunRecord) -> TickDecision {
-    // Abort flag always wins.
+    // Abort flag always wins, over pause too.
     if record.abort {
         return TickDecision::Finalize(RunStatus::Cancelled);
+    }
+    // Before quiescence: a tolerant node's budget failure would let the run go on.
+    if crate::budget::exceeded(record).is_some() {
+        return TickDecision::Finalize(RunStatus::Failed);
     }
 
     // Check quiescence for terminal states.
@@ -38,12 +44,22 @@ pub fn decide(def: &WorkflowDef, record: &WorkflowRunRecord) -> TickDecision {
         return TickDecision::Finalize(q);
     }
 
-    // If there are nodes ready to fire, Fire them; otherwise Park.
-    let ready = cap_ready(
-        dag::ready_frontier(def, record),
-        record,
-        def.max_concurrency,
-    );
+    // If there are nodes ready to fire, Fire them; otherwise Park. A function node
+    // holds no session, so it takes no slot.
+    let (mut ready, sessions): (Vec<String>, Vec<String>) = dag::ready_frontier(def, record)
+        .into_iter()
+        .partition(|uid| is_call(def, uid));
+    ready.extend(cap_ready(sessions, record, def.max_concurrency));
+    if record.paused {
+        // Only an attempt whose session is already reserved goes on (a probe or send
+        // retry, as `reserve` tells them); new nodes, function nodes and refires wait.
+        ready.retain(|uid| {
+            record.nodes.get(uid).is_some_and(|cp| {
+                cp.session_id.as_deref()
+                    == Some(ids::attempt_session_id(&record.run_id, uid, cp.retries).as_str())
+            })
+        });
+    }
     if ready.is_empty() {
         TickDecision::Park
     } else {
@@ -78,10 +94,152 @@ fn cap_ready(ready: Vec<String>, record: &WorkflowRunRecord, max: Option<u32>) -
 }
 
 // ---------------------------------------------------------------------------
+// Function nodes
+// ---------------------------------------------------------------------------
+
+/// `uid` is a copy or pass of a function node (`call`), settled inline. Pure.
+fn is_call(def: &WorkflowDef, uid: &str) -> bool {
+    let base_id = uid.split('#').next().unwrap_or(uid);
+    def.nodes.get(base_id).is_some_and(|n| n.call.is_some())
+}
+
+/// The call a function node uid makes: its function and `args` plus `"value"`,
+/// the input a session node with the same wiring would receive, or the value(s)
+/// `call.at` points at in it. `None` for a session node. Pure.
+pub fn call_request(
+    def: &WorkflowDef,
+    record: &WorkflowRunRecord,
+    uid: &str,
+    results: &BTreeMap<String, Value>,
+) -> Option<(String, Value)> {
+    let node = def.nodes.get(uid.split('#').next().unwrap_or(uid))?;
+    let call = node.call.as_ref()?;
+    let mut payload = call.args.clone().unwrap_or_default();
+    let input = node_input(def, record, node, uid, results);
+    let at = |p: &String| input.pointer(p).cloned().unwrap_or(Value::Null);
+    let value = match &call.at {
+        None => input,
+        Some(CallAt::One(p)) => at(p),
+        Some(CallAt::Many(ps)) => Value::Array(ps.iter().map(at).collect()),
+    };
+    payload.insert("value".into(), value);
+    Some((call.function_id.clone(), Value::Object(payload)))
+}
+
+/// A function node's result from its call's response: not null, within the node's
+/// `schema` (the validator submit uses) and the result size cap. Pure.
+pub fn call_outcome(
+    def: &WorkflowDef,
+    uid: &str,
+    response: Result<Value, String>,
+) -> Result<Value, String> {
+    let value = response?;
+    // A stored null reads back as "no result", so it could never settle the node.
+    if value.is_null() {
+        return Err("the function returned null, which a node cannot store".into());
+    }
+    let schema = def
+        .nodes
+        .get(uid.split('#').next().unwrap_or(uid))
+        .and_then(|n| n.agent.json_output())
+        .and_then(crate::reconcile::output_schema);
+    crate::reconcile::validate_value(schema, &value)?;
+    if let Some(len) = crate::reconcile::oversized_result(&value) {
+        return Err(format!(
+            "the result is {len} bytes, over the {}-byte cap",
+            crate::reconcile::MAX_RESULT_BYTES
+        ));
+    }
+    Ok(value)
+}
+
+/// Call each ready function node and settle it Done or Failed: no session, no
+/// usage, no retry. Each call is bounded by `dispatch_timeout_ms`, and no new call
+/// starts once the pass has spent that long, so the run lock is held for at most
+/// about twice it; the rest stay ready for the next tick. Whether any call was made.
+async fn settle_calls(
+    deps: &Deps,
+    def: &WorkflowDef,
+    record: &mut WorkflowRunRecord,
+    uids: &[String],
+    results: &BTreeMap<String, Value>,
+) -> Result<bool, WorkflowError> {
+    let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    let mut called = false;
+    for uid in uids {
+        if called && std::time::Instant::now() >= deadline {
+            break;
+        }
+        let Some((function_id, payload)) = call_request(def, record, uid, results) else {
+            continue;
+        };
+        called = true;
+        let started_at = deps.now_ms();
+        let response = deps
+            .iii
+            .call(iii_sdk::CallRequest {
+                function_id: function_id.clone(),
+                payload,
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            })
+            .await
+            .map_err(|e| format!("{function_id} failed: {e}"));
+        let outcome = call_outcome(def, uid, response);
+        if let Ok(value) = &outcome {
+            state::put_node_result(&deps.iii, &record.run_id, uid, value).await?;
+        }
+        crate::telemetry::record_node_terminal(outcome.is_ok(), 0.0);
+        settle_call(record, uid, outcome.err(), started_at);
+    }
+    Ok(called)
+}
+
+/// Settle function node `uid`, whose call went out at `started_at`: Done with its
+/// stored result, or Failed with `error`. Pure.
+pub fn settle_call(
+    record: &mut WorkflowRunRecord,
+    uid: &str,
+    error: Option<String>,
+    started_at: i64,
+) {
+    let result_ref = ids::node_result_key(&record.run_id, uid);
+    // A fanout copy or loop pass already holds a Pending checkpoint.
+    let cp = record.nodes.entry(uid.to_string()).or_default();
+    // `workflow::status` reads a node's start time and elapsed time from it.
+    cp.pending_at = Some(started_at);
+    match error {
+        None => {
+            cp.state = NodeState::Done;
+            cp.result_ref = Some(result_ref);
+        }
+        Some(e) => {
+            cp.state = NodeState::Failed;
+            cp.result_error = Some(e);
+        }
+    }
+}
+
+/// The sessions of a Fire that still start once its function nodes settled: none
+/// when a call ended the run, since the next tick would only cancel them. Pure.
+fn sessions_after_calls(
+    def: &WorkflowDef,
+    record: &WorkflowRunRecord,
+    sessions: Vec<String>,
+) -> Vec<String> {
+    if dag::quiescence(def, record).is_terminal() {
+        Vec::new()
+    } else {
+        sessions
+    }
+}
+
+// ---------------------------------------------------------------------------
 // normalize_functions
 // ---------------------------------------------------------------------------
 
-fn normalize_functions(functions: Option<Value>) -> Option<Value> {
+pub(crate) fn normalize_functions(functions: Option<Value>) -> Option<Value> {
     let mut policy = match functions {
         None | Some(Value::Null) => return None,
         Some(Value::Array(items)) => json!({ "allow": items }),
@@ -157,17 +315,21 @@ fn with_submit(policy: Option<Value>, json_node: bool) -> Option<Value> {
 /// needs one of these opts back in with an explicit `functions` (e.g.
 /// `["workflow::start", ...]`, or an explicit `["*"]`); the deny is only injected
 /// on the implicit fallback, so explicit allows win.
-fn node_functions(node: &NodeDef, def: &WorkflowDef) -> Value {
+pub(crate) fn node_functions(node: &NodeDef, def: &WorkflowDef) -> Value {
     node.agent
         .functions
         .clone()
         .or_else(|| def.default_functions.clone())
-        .unwrap_or_else(|| {
-            json!({
-                "allow": ["*"],
-                "deny": ["workflow::*", "configuration::*", "approval::*", "harness::hook::*", "harness::send"]
-            })
-        })
+        .unwrap_or_else(implicit_node_functions)
+}
+
+/// The implicit default of a node without `functions` in a run without
+/// `default_functions`; see [`node_functions`].
+pub(crate) fn implicit_node_functions() -> Value {
+    json!({
+        "allow": ["*"],
+        "deny": ["workflow::*", "configuration::*", "approval::*", "harness::hook::*", "harness::send"]
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -221,7 +383,8 @@ fn node_session(title: String, caller_session_id: Option<&str>, run_id: &str) ->
 }
 
 /// Readable node-session title: the node's `label` (`"<label> #<i>"` for a fanout
-/// item, `"<label> #it<k>"` for a loop pass), else `"<uid> · <profile or model>"`, so the console shows which agent ran
+/// item, `"<label> #it<k>"` for a loop pass, `"<label> #it<k>#<i>"` for a copy in a
+/// pass), else `"<uid> · <profile or model>"`, so the console shows which agent ran
 /// instead of the opaque `wf_<run>_<uid>` id.
 // The profile wins: a model it pins overrides the definition's (possibly inherited) model.
 fn node_title(node_uid: &str, node: &NodeDef) -> String {
@@ -292,6 +455,20 @@ fn node_send_payload(
     if let Some(profile) = &node.agent.profile {
         payload["options"]["agent"] = json!(profile);
     }
+    // Set only when present: a `null` level would make the harness resolve it afresh.
+    // workflow::start refuses a native effort without a provider.
+    match (
+        node.agent.thinking_level(),
+        &node.agent.effort,
+        &node.agent.provider,
+    ) {
+        (Some(level), _, _) => payload["options"]["thinking_level"] = json!(level),
+        (None, Some(effort), Some(provider)) => {
+            payload["options"]["provider_options"] =
+                json!({ provider: { "reasoning_effort": effort } });
+        }
+        _ => {}
+    }
     // Only with a root: an explicit empty `fs_scope` clears the session's folder.
     if let Some(root) = node
         .agent
@@ -301,6 +478,7 @@ fn node_send_payload(
     {
         payload["options"]["metadata"] = json!({ "fs_scope": { "root": root } });
     }
+    crate::budget::apply_to_send(&mut payload, record);
     payload
 }
 
@@ -317,20 +495,46 @@ fn node_input(
     node_uid: &str,
     results: &BTreeMap<String, Value>,
 ) -> Value {
-    let (base_id, item) = node_uid.split_once('#').unwrap_or((node_uid, ""));
-    let element = || {
+    // A copy's element sits in its pass's group: `find#it2#3` → `fanout_src["find#it2"][3]`.
+    let element = |uid: &str| {
+        let (id, pass, copy) = ids::split_uid(uid);
         record
             .fanout_src
-            .get(base_id)
-            .and_then(|items| items.get(item.parse::<usize>().ok()?))
+            .get(&ids::iter_uid(id, pass))
+            .and_then(|items| items.get(copy? as usize))
             .cloned()
             .unwrap_or(Value::Null)
     };
+    let (base_id, _, copy) = ids::split_uid(node_uid);
     let input = match node.fanout {
-        Some(_) if node.input.from.is_literal("fanout_item") => element(),
+        Some(_) if dag::follows(def, base_id).is_some() => {
+            let src = dag::followed_copy(def, record, node_uid).and_then(|u| results.get(&u));
+            debug_assert!(
+                src.is_some(),
+                "a follower copy fires only after its source copy is Done"
+            );
+            // The chain's first copy holds the item; later stages hold placeholders.
+            let mut first = node_uid.to_string();
+            for _ in 0..def.nodes.len() {
+                match dag::followed_copy(def, record, &first) {
+                    Some(up) => first = up,
+                    None => break,
+                }
+            }
+            let mut v = json!({
+                "fanout_item": src.cloned().unwrap_or(Value::Null),
+                "original_item": element(&first),
+                "index": copy,
+            });
+            if !node.input.from.is_literal("fanout_item") {
+                v["input"] = dag::gather_input(def, record, node_uid, results);
+            }
+            v
+        }
+        Some(_) if node.input.from.is_literal("fanout_item") => element(node_uid),
         Some(_) => json!({
             "input": dag::gather_input(def, record, node_uid, results),
-            "fanout_item": element(),
+            "fanout_item": element(node_uid),
         }),
         None => dag::gather_input(def, record, node_uid, results),
     };
@@ -561,6 +765,11 @@ async fn finalize(
         }
         None => {}
     }
+    if status == RunStatus::Failed
+        && let Some(error) = crate::budget::run_error(deps, record).await
+    {
+        record.result_error = Some(error);
+    }
 
     // Stop any sibling nodes still Running. `quiescence` returns Failed the instant
     // one required node fails, so a fast-fail (or a Completed run with branches that
@@ -590,22 +799,38 @@ async fn finalize(
     Ok(())
 }
 
-/// Stamp `finished_at = now` on every Done/Failed/Cancelled checkpoint that has none.
+/// Stamp `finished_at = now` on every ended checkpoint (`NodeState::has_ended`) that has none.
 /// Runs before each run write, so one pass covers every transition site. Whether it
 /// stamped any. Pure.
-pub(crate) fn stamp_finished(nodes: &mut BTreeMap<String, NodeCheckpoint>, now: i64) -> bool {
+fn stamp_finished(nodes: &mut BTreeMap<String, NodeCheckpoint>, now: i64) -> bool {
     let mut stamped = false;
     for cp in nodes.values_mut() {
-        let ended = matches!(
-            cp.state,
-            NodeState::Done | NodeState::Failed | NodeState::Cancelled
-        );
-        if ended && cp.finished_at.is_none() {
+        if cp.state.has_ended() && cp.finished_at.is_none() {
             cp.finished_at = Some(now);
             stamped = true;
         }
     }
     stamped
+}
+
+/// The sessions of attempts that ended since the last run write (ended, no
+/// `finished_at` yet) and whose send may have reached the harness. Pure.
+fn newly_ended(record: &WorkflowRunRecord) -> Vec<super::status::LiveTarget> {
+    record
+        .nodes
+        .iter()
+        .filter(|(_, cp)| cp.state.has_ended() && cp.finished_at.is_none() && cp.was_sent())
+        .filter_map(|(uid, cp)| Some((uid.clone(), cp.session_id.clone()?, false)))
+        .collect()
+}
+
+/// Before a run write: adds the usage of each attempt that ended since the last
+/// write to the run's total, then stamps its `finished_at`, so the same write
+/// counts it once. Whether it stamped any.
+pub(crate) async fn settle_ended(deps: &Deps, record: &mut WorkflowRunRecord, now: i64) -> bool {
+    let ended = newly_ended(record);
+    super::status::record_usage(deps, record, ended).await;
+    stamp_finished(&mut record.nodes, now)
 }
 
 /// The completed run's result from `output.from`, or the error that fails the run
@@ -638,21 +863,25 @@ pub(crate) fn summarize_failure(nodes: &BTreeMap<String, NodeCheckpoint>) -> Opt
     }
 }
 
-/// One sorted `node '<uid>': <error>` line per node in one of `states`.
+/// One `node '<uid>': <error>` line per node in one of `states`, by uid with a
+/// loop's passes and fanout copies in number order (`v#it2` before `v#it10`,
+/// `f#it1#9` before `f#it1#10`).
 pub(crate) fn node_errors(
     nodes: &BTreeMap<String, NodeCheckpoint>,
     states: &[NodeState],
 ) -> Vec<String> {
-    let mut errs: Vec<String> = nodes
+    let mut failed: Vec<_> = nodes
         .iter()
         .filter(|(_, cp)| states.contains(&cp.state))
+        .collect();
+    failed.sort_by_key(|&(uid, _)| ids::split_uid(uid));
+    failed
+        .into_iter()
         .map(|(uid, cp)| match &cp.result_error {
             Some(e) => format!("node '{uid}': {e}"),
             None => format!("node '{uid}' failed"),
         })
-        .collect();
-    errs.sort();
-    errs
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -684,6 +913,8 @@ fn next_step(record_step: u64, req_step: u64) -> u64 {
 /// `timeout::apply_send_failure`); after the first transient one the remaining
 /// nodes are marked without calling the harness, bounding time under the run lock.
 /// A node skipped that way fails out only on its own attempt (`timeout::defer_send`).
+/// A sweep refire whose old session has a call held by approval-gate is undone
+/// (`timeout::keep_held`): the old session is not stopped and nothing is sent.
 async fn fire_ready(
     deps: &Deps,
     def: &WorkflowDef,
@@ -698,27 +929,46 @@ async fn fire_ready(
 
     let mut probes = BTreeSet::new();
     let mut reserved = false;
+    let mut replaced = Vec::new();
+    // Refires undone because a call of the old session is held.
+    let mut kept = BTreeSet::new();
     for uid in uids {
+        let prior = record.nodes.get(uid).cloned();
         match reserve(record, uid) {
             Reserve::Probe => {
                 probes.insert(uid.as_str());
             }
             Reserve::Fresh => reserved = true,
             Reserve::Replaces(old) => {
+                // A call held after the sweep's read: the stop would cancel it and the
+                // new attempt could repeat it. A failed read refires as before.
+                if let Some(mut cp) = prior
+                    && let Some(at) =
+                        crate::holds::held_from(&deps.iii, cfg.dispatch_timeout_ms, &old).await
+                {
+                    crate::timeout::keep_held(&mut cp, at, record.updated_at);
+                    record.nodes.insert(uid.clone(), cp);
+                    kept.insert(uid.as_str());
+                    continue;
+                }
                 super::harness_stop_session(deps, &old, cfg.dispatch_timeout_ms).await;
+                // The refired attempt ended with its stop.
+                replaced.push((uid.clone(), old, false));
                 reserved = true;
             }
         }
     }
     if reserved {
-        stamp_finished(&mut record.nodes, record.updated_at);
+        super::status::record_usage(deps, record, replaced).await;
+        let now = record.updated_at;
+        settle_ended(deps, record, now).await;
         state::put_run(&deps.iii, record).await?;
     }
     record.step = floor;
 
     let mut transient: Option<String> = None;
     let mut expired = Vec::new();
-    for uid in uids {
+    for uid in uids.iter().filter(|uid| !kept.contains(uid.as_str())) {
         if let Some(err) = &transient {
             if let Some(cp) = record.nodes.get_mut(uid) {
                 crate::timeout::defer_send(cp, err, deps.now_ms());
@@ -755,7 +1005,8 @@ async fn fire_ready(
     }
 
     record.updated_at = deps.now_ms();
-    stamp_finished(&mut record.nodes, record.updated_at);
+    let now = record.updated_at;
+    settle_ended(deps, record, now).await;
     state::put_run(&deps.iii, record).await?;
     if needs_follow_up(record, uids, &probes)
         && let Err(e) = super::start::enqueue_tick(&deps.iii, &record.run_id, record.step + 1).await
@@ -799,28 +1050,41 @@ pub async fn handle(
     // 6. Load done results.
     let results = state::load_done_results(&deps.iii, &mut record).await?;
 
-    // 7. Start the next pass of finished loops, then expand any ready fanouts.
-    dag::expand_ready_loops(&def, &mut record, &results);
-    dag::expand_ready_fanouts(&def, &mut record, &results);
+    // 7. Start the next pass of finished loops, then settle skips and expand ready fanouts.
+    dag::materialize(&def, &mut record, &results);
 
     // 8. Decide and act.
     match decide(&def, &record) {
         TickDecision::Finalize(status) => {
             finalize(deps, &def, &mut record, status, &results).await?;
             record.step = floor;
-            stamp_finished(&mut record.nodes, record.updated_at);
+            let now = record.updated_at;
+            settle_ended(deps, &mut record, now).await;
             state::put_run(&deps.iii, &record).await?;
             Ok(super::TickResponse { skipped: false })
         }
         TickDecision::Fire(uids) => {
-            fire_ready(deps, &def, &mut record, &uids, &results, floor).await?;
+            let (calls, sessions): (Vec<String>, Vec<String>) =
+                uids.into_iter().partition(|uid| is_call(&def, uid));
+            let called = settle_calls(deps, &def, &mut record, &calls, &results).await?;
+            let sessions = sessions_after_calls(&def, &record, sessions);
+            // Writes the run, also with no session to fire.
+            fire_ready(deps, &def, &mut record, &sessions, &results, floor).await?;
+            // A settled function node's readers fire on the next tick.
+            if called
+                && let Err(e) =
+                    super::start::enqueue_tick(&deps.iii, &record.run_id, record.step + 1).await
+            {
+                tracing::warn!(run_id = %record.run_id, error = %e, "follow-up tick enqueue failed");
+            }
             Ok(super::TickResponse { skipped: false })
         }
         TickDecision::Park => {
             record.step = floor;
             record.status = RunStatus::AwaitingNodes;
             record.updated_at = deps.now_ms();
-            stamp_finished(&mut record.nodes, record.updated_at);
+            let now = record.updated_at;
+            settle_ended(deps, &mut record, now).await;
             state::put_run(&deps.iii, &record).await?;
             Ok(super::TickResponse { skipped: false })
         }
@@ -917,6 +1181,7 @@ mod tests {
             step: 0,
             status: RunStatus::Running,
             abort: false,
+            paused: false,
             def_ref: "run_test".to_string(),
             input: json!({"topic": "rust"}),
             nodes: BTreeMap::new(),
@@ -924,10 +1189,13 @@ mod tests {
             result: None,
             result_error: None,
             notify: None,
+            budget: None,
             caller_session_id: None,
             caller_fs_root: None,
             title: None,
+            from_run: None,
             idem_key: None,
+            usage: Default::default(),
             created_at: 0,
             updated_at: 0,
         }
@@ -1076,6 +1344,55 @@ mod tests {
         match decide(&def, &record) {
             TickDecision::Fire(uids) => assert_eq!(uids, vec!["read#2"]),
             other => panic!("expected Fire([read#2]), got {other:?}"),
+        }
+    }
+
+    /// A run started without `max_concurrency` and more ready nodes than the
+    /// worker's configured default fires the default's worth; the rest queue for
+    /// a slot. A run that sets its own cap keeps it.
+    #[test]
+    fn a_run_without_max_concurrency_queues_past_the_default_cap() {
+        use crate::config::WorkerConfig;
+        use crate::functions::start::{StartRequest, default_concurrency};
+        let cfg = WorkerConfig::from_json(&json!({ "default_max_concurrency": 2 })).unwrap();
+        let start = |max_concurrency: Option<u32>| {
+            let nodes: serde_json::Map<String, Value> = (0..5)
+                .map(|i| (format!("n{i}"), json!({ "task": "t", "model": "m" })))
+                .collect();
+            let request = json!({ "nodes": nodes, "max_concurrency": max_concurrency });
+            let mut req: StartRequest = serde_json::from_value(request).expect("request parses");
+            default_concurrency(&mut req.definition, &cfg);
+            req.definition
+        };
+
+        assert_eq!(start(Some(5)).max_concurrency, Some(5));
+        let def = start(None);
+        assert_eq!(def.max_concurrency, Some(2));
+        let mut unset = def.clone();
+        unset.max_concurrency = None;
+        default_concurrency(&mut unset, &WorkerConfig::default());
+        assert_eq!(
+            unset.max_concurrency,
+            Some(WorkerConfig::default().default_max_concurrency().get()),
+            "an unset key falls back to the host's parallelism"
+        );
+
+        let mut record = fresh_record();
+        let TickDecision::Fire(first) = decide(&def, &record) else {
+            panic!("expected Fire");
+        };
+        assert_eq!(first, ["n0", "n1"]);
+        for uid in &first {
+            record.nodes.insert(uid.clone(), running_cp());
+        }
+        assert!(
+            matches!(decide(&def, &record), TickDecision::Park),
+            "n2..n4 queue while both slots are live"
+        );
+        record.nodes.insert("n0".into(), done_cp());
+        match decide(&def, &record) {
+            TickDecision::Fire(uids) => assert_eq!(uids, ["n2"]),
+            other => panic!("expected Fire([n2]), got {other:?}"),
         }
     }
 
@@ -1295,6 +1612,49 @@ mod tests {
         assert_eq!(
             normalize_functions(Some(node_functions(&node, &def))),
             Some(json!({ "allow": [], "deny": ["router::chat", "router::complete"] }))
+        );
+    }
+
+    /// MOT-6005: a session that may call only `workflow::start` must not start a
+    /// node that may call more. Red before the clamp (every allow stays `["*"]`).
+    #[test]
+    fn a_narrowed_caller_cannot_start_a_wider_node() {
+        let mut def = def_with_default(None);
+        def.nodes.insert("a".into(), node_with(Some(json!(["*"]))));
+        def.nodes.insert("b".into(), node_with(None));
+        let mut json_node = node_with(None);
+        json_node.agent.output = Some(json!({"type": "json", "schema": {"type": "object"}}));
+        def.nodes.insert("c".into(), json_node);
+        let caller = crate::functions::start::CallerPolicy {
+            allow: vec!["workflow::start".into()],
+            deny: vec![],
+        };
+        crate::functions::start::clamp_to_caller(&mut def, &caller);
+
+        let functions = |uid: &str| {
+            node_send_payload(
+                &def.nodes[uid],
+                &def,
+                &chat_record(),
+                uid,
+                "sid",
+                "go".into(),
+            )["options"]["functions"]
+                .clone()
+        };
+        assert_eq!(functions("a")["allow"], json!(["workflow::start"]));
+        let b = functions("b");
+        assert_eq!(b["allow"], json!(["workflow::start"]));
+        assert!(
+            b["deny"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("workflow::*")),
+            "{b}"
+        );
+        assert_eq!(
+            functions("c")["allow"],
+            json!(["workflow::start", "workflow-result::submit"])
         );
     }
 
@@ -1631,6 +1991,67 @@ mod tests {
         assert!(payload["options"].get("metadata").is_none(), "{payload}");
     }
 
+    fn capped(record: WorkflowRunRecord) -> WorkflowRunRecord {
+        WorkflowRunRecord {
+            budget: Some(crate::budget::RunBudget {
+                max_total_tokens: Some(1000),
+                max_cost_usd: None,
+            }),
+            ..record
+        }
+    }
+
+    #[test]
+    fn every_node_send_of_a_capped_run_joins_its_ledger() {
+        let record = capped(WorkflowRunRecord {
+            run_id: "r1".into(),
+            ..chat_record()
+        });
+        let def = def_with_default(None);
+        // The opening send of a copy, a loop pass and a refire.
+        for (uid, attempt) in [("a", 0), ("a#1", 0), ("v#it2", 0), ("a", 1)] {
+            let sid = ids::attempt_session_id("r1", uid, attempt);
+            let payload =
+                node_send_payload(&node_with(None), &def, &record, uid, &sid, "go".into());
+            assert_eq!(
+                payload["options"]["budget_ledger"],
+                json!({"id": "wf:r1", "max_total_tokens": 1000}),
+                "{uid}"
+            );
+            // The implicit policy already denies harness::send: listed once.
+            assert_eq!(
+                payload["options"]["functions"]["deny"],
+                json!([
+                    "workflow::*",
+                    "configuration::*",
+                    "approval::*",
+                    "harness::hook::*",
+                    "harness::send",
+                    "router::chat",
+                    "router::complete",
+                    "workflow::start"
+                ]),
+                "{uid}"
+            );
+        }
+        // A node that allows itself a nested run still cannot start one.
+        let node = node_with(Some(json!(["workflow::start", "harness::send"])));
+        let payload = node_send_payload(&node, &def, &record, "a", "sid", "go".into());
+        assert_eq!(
+            payload["options"]["functions"],
+            json!({
+                "allow": ["workflow::start", "harness::send"],
+                "deny": ["router::chat", "router::complete", "workflow::start", "harness::send"]
+            })
+        );
+        // A run without a ceiling sends no ledger.
+        let payload = node_send_payload(&node, &def, &chat_record(), "a", "sid", "go".into());
+        assert!(
+            payload["options"].get("budget_ledger").is_none(),
+            "{payload}"
+        );
+    }
+
     #[test]
     fn json_node_is_sent_with_a_text_contract() {
         let schema = json!({"type": "object", "required": ["verdict"]});
@@ -1672,6 +2093,34 @@ mod tests {
         assert!(
             !opening.contains("workflow-result::submit") && !opening.contains("JSON Schema"),
             "{opening}"
+        );
+    }
+
+    #[test]
+    fn node_send_payload_sends_the_node_effort() {
+        let send = |effort: Option<&str>, provider: Option<&str>| {
+            let def = def_with_default(None);
+            let mut node = node_with(None);
+            node.agent.effort = effort.map(str::to_string);
+            node.agent.provider = provider.map(str::to_string);
+            node_send_payload(&node, &def, &chat_record(), "n", "sid", "go".into())["options"]
+                .clone()
+        };
+        let options = send(Some("XHigh"), Some("claude-code"));
+        assert_eq!(options["thinking_level"], json!("xhigh"));
+        assert!(options.get("provider_options").is_none(), "{options}");
+
+        let options = send(Some("max"), Some("claude-code"));
+        assert_eq!(
+            options["provider_options"],
+            json!({"claude-code": {"reasoning_effort": "max"}})
+        );
+        assert!(options.get("thinking_level").is_none(), "{options}");
+
+        let options = send(None, Some("claude-code"));
+        assert!(
+            options.get("thinking_level").is_none() && options.get("provider_options").is_none(),
+            "{options}"
         );
     }
 
@@ -1773,6 +2222,112 @@ mod tests {
         assert_eq!(nodes["done"].finished_at, Some(10));
         assert_eq!(nodes["failed"].finished_at, Some(10));
         assert_eq!(nodes["live"].finished_at, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_ended_reads_only_attempts_that_just_ended_after_a_send() {
+        let ended = |state, sent: bool, finished_at| NodeCheckpoint {
+            state,
+            session_id: Some("s".into()),
+            pending_at: sent.then_some(1),
+            finished_at,
+            ..Default::default()
+        };
+        let mut record = fresh_record();
+        record.usage.complete = true;
+        record.nodes = BTreeMap::from([
+            ("unsent".into(), ended(NodeState::Cancelled, false, None)),
+            ("counted".into(), ended(NodeState::Done, true, Some(5))),
+            ("live".into(), ended(NodeState::Running, true, None)),
+            // Settled at start from `from_run`: it never ran here.
+            (
+                "reused".into(),
+                NodeCheckpoint {
+                    state: NodeState::Done,
+                    result_ref: Some("r/reused".into()),
+                    finished_at: Some(1),
+                    reused: true,
+                    ..Default::default()
+                },
+            ),
+        ]);
+        assert_eq!(newly_ended(&record), vec![]);
+        let (deps, _) = recording_deps(false);
+        assert!(settle_ended(&deps, &mut record, 10).await);
+        assert!(record.usage.complete, "no session was read");
+        assert_eq!(record.nodes["unsent"].finished_at, Some(10));
+
+        record
+            .nodes
+            .insert("failed".into(), ended(NodeState::Failed, true, None));
+        assert_eq!(
+            newly_ended(&record),
+            vec![("failed".to_string(), "s".to_string(), false)]
+        );
+        // The client never connects: the failed read leaves the total incomplete.
+        assert!(settle_ended(&deps, &mut record, 20).await);
+        assert!(!record.usage.complete);
+        assert_eq!(record.nodes["failed"].finished_at, Some(20));
+        assert_eq!(record.nodes["counted"].finished_at, Some(5));
+        // Stamped in the same write: the next settle reads it no more.
+        assert_eq!(newly_ended(&record), vec![]);
+        assert!(!settle_ended(&deps, &mut record, 30).await);
+    }
+
+    #[test]
+    fn a_refired_attempt_is_left_to_its_stop_and_the_next_one_reads_its_own_session() {
+        let mut record = fresh_record();
+        let mut cp = NodeCheckpoint {
+            state: NodeState::Running,
+            session_id: Some("wf_run_test_plan@r0".into()),
+            pending_at: Some(5),
+            ..Default::default()
+        };
+        crate::timeout::mark_refire(&mut cp, 1);
+        record.nodes.insert("plan".into(), cp);
+        // Pending until the tick stops it, which reads it (`Reserve::Replaces`).
+        assert_eq!(newly_ended(&record), vec![]);
+        assert!(matches!(reserve(&mut record, "plan"), Reserve::Replaces(_)));
+        assert_eq!(newly_ended(&record), vec![]);
+        let cp = record.nodes.get_mut("plan").unwrap();
+        mark_running(cp, None, 9);
+        cp.state = NodeState::Done;
+        assert_eq!(
+            newly_ended(&record),
+            vec![("plan".to_string(), "wf_run_test_plan@r1".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_run_that_ends_before_a_failed_send_is_probed_still_reads_its_session() {
+        let mut record = fresh_record();
+        for uid in ["timed_out", "deferred", "refused"] {
+            assert_eq!(reserve(&mut record, uid), Reserve::Fresh);
+        }
+        // `fire_node` stamps `sent_at` before the send; the harness may have taken
+        // a send that timed out, while a refusal made no session.
+        for (uid, err) in [
+            ("timed_out", "timeout"),
+            ("refused", "remote error (x): harness/invalid_request"),
+        ] {
+            let cp = record.nodes.get_mut(uid).unwrap();
+            cp.sent_at = Some(3);
+            crate::timeout::apply_send_failure(cp, err, 60_000, 3);
+        }
+        crate::timeout::defer_send(record.nodes.get_mut("deferred").unwrap(), "timeout", 3);
+        // The refused node has ended, but nothing in its session can hold usage.
+        assert_eq!(record.nodes["refused"].state, NodeState::Failed);
+        assert_eq!(newly_ended(&record), vec![]);
+        // The run is stopped before a later tick probes the timed-out send.
+        cancel_running_checkpoints(&mut record.nodes);
+        assert_eq!(
+            newly_ended(&record),
+            vec![(
+                "timed_out".to_string(),
+                "wf_run_test_timed_out@r0".to_string(),
+                false
+            )]
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1934,6 +2489,25 @@ mod tests {
     }
 
     #[test]
+    fn summarize_failure_lists_loop_passes_in_number_order() {
+        let mut nodes = BTreeMap::new();
+        for uid in [
+            "v#it10", "v#it2", "v", "w", "f#it10#0", "f#it2#10", "f#it2#9", "f#3",
+        ] {
+            nodes.insert(uid.to_string(), failed_cp(None));
+        }
+        assert_eq!(
+            summarize_failure(&nodes),
+            Some(
+                "node 'f#3' failed; node 'f#it2#9' failed; node 'f#it2#10' failed; \
+                 node 'f#it10#0' failed; node 'v' failed; node 'v#it2' failed; \
+                 node 'v#it10' failed; node 'w' failed"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
     fn summarize_failure_lists_cancelled_nodes() {
         let mut nodes = BTreeMap::new();
         let mut stopped = failed_cp(Some("cancelled"));
@@ -1949,7 +2523,24 @@ mod tests {
     fn summarize_failure_none_when_nothing_failed() {
         let mut nodes = BTreeMap::new();
         nodes.insert("a".to_string(), done_cp());
-        assert_eq!(summarize_failure(&nodes), None);
+        nodes.insert(
+            "gated".to_string(),
+            NodeCheckpoint {
+                state: NodeState::Skipped,
+                ..Default::default()
+            },
+        );
+        assert_eq!(summarize_failure(&nodes), None, "a skip is not a failure");
+        // A skipped node ended without a send: stamped, no usage read.
+        assert!(
+            newly_ended(&WorkflowRunRecord {
+                nodes: nodes.clone(),
+                ..fresh_record()
+            })
+            .is_empty()
+        );
+        assert!(stamp_finished(&mut nodes, 10));
+        assert_eq!(nodes["gated"].finished_at, Some(10));
     }
 
     // -----------------------------------------------------------------------
@@ -2067,6 +2658,80 @@ mod tests {
 
         assert_eq!(record.status, RunStatus::Completed);
         assert!(events.calls().is_empty());
+    }
+
+    const BUDGET_ERROR: &str = "run budget exceeded: generation requires up to 600 tokens, \
+        but only 400 remain in the shared 1000-token budget";
+
+    #[test]
+    fn a_budget_failure_ends_a_capped_run_even_on_a_tolerant_node() {
+        let mut def = one_node_def();
+        let mut side = def.nodes["only"].clone();
+        side.on_error = crate::types::OnError::Continue;
+        def.nodes.insert("side".into(), side);
+        let mut record = capped(fresh_record());
+        record
+            .nodes
+            .insert("side".into(), failed_cp(Some(BUDGET_ERROR)));
+        assert!(matches!(
+            decide(&def, &record),
+            TickDecision::Finalize(RunStatus::Failed)
+        ));
+        // A paused run stops on its budget too: the pause holds new nodes only.
+        record.paused = true;
+        assert!(matches!(
+            decide(&def, &record),
+            TickDecision::Finalize(RunStatus::Failed)
+        ));
+        record.paused = false;
+        // Without a ceiling the text is only a tolerated failure.
+        record.budget = None;
+        assert!(matches!(decide(&def, &record), TickDecision::Fire(u) if u == ["only"]));
+        // A stop still wins.
+        let mut record = capped(record);
+        record.abort = true;
+        assert!(matches!(
+            decide(&def, &record),
+            TickDecision::Finalize(RunStatus::Cancelled)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finalize_names_the_run_budget_and_stops_the_rest() {
+        let mut def = one_node_def();
+        let sibling = def.nodes["only"].clone();
+        def.nodes.insert("sibling".into(), sibling);
+        let mut record = capped(fresh_record());
+        record
+            .nodes
+            .insert("only".into(), failed_cp(Some(BUDGET_ERROR)));
+        // No session, so the stop cascade makes no bus call.
+        let live = NodeCheckpoint {
+            state: NodeState::Running,
+            ..Default::default()
+        };
+        record.nodes.insert("sibling".into(), live);
+        let (deps, events) = recording_deps(true);
+
+        finalize(
+            &deps,
+            &def,
+            &mut record,
+            RunStatus::Failed,
+            &BTreeMap::new(),
+        )
+        .await
+        .expect("finalize");
+
+        assert_eq!(record.status, RunStatus::Failed);
+        // The ledger read fails offline, so no `(used …)`.
+        let want = "run budget exceeded: max_total_tokens 1000; node 'only': generation \
+                    requires up to 600 tokens, but only 400 remain in the shared 1000-token budget";
+        assert_eq!(record.result_error.as_deref(), Some(want));
+        assert_eq!(record.nodes["sibling"].state, NodeState::Cancelled);
+        let event: RunCompletedEvent =
+            serde_json::from_value(events.calls()[0].payload.clone()).expect("event shape");
+        assert_eq!(event.result_error.as_deref(), Some(want));
     }
 
     #[tokio::test]
@@ -2310,5 +2975,349 @@ mod tests {
         assert_eq!(node_title("kan#it2", &node), "kan#it2 · deepwork-lead");
         node.label = Some("KAN-12 verify".into());
         assert_eq!(node_title("kan#it2", &node), "KAN-12 verify #it2");
+        assert_eq!(node_title("kan#it1#1", &node), "KAN-12 verify #it1#1");
+    }
+
+    #[test]
+    fn a_copy_in_a_pass_reads_its_element_of_that_pass() {
+        let mut def = loop_def();
+        def.nodes.get_mut("w").unwrap().fanout = Some(crate::types::FanoutSpec {
+            over: String::new(),
+            items: Some(vec![json!("first"), json!("second")]),
+        });
+        def.nodes.get_mut("w").unwrap().input.from = "fanout_item".into();
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("w".into(), vec![json!("a0"), json!("a1")]);
+        record
+            .fanout_src
+            .insert("w#it1".into(), vec![json!("b0"), json!("b1")]);
+        let results = BTreeMap::from([
+            ("w#1".to_string(), json!("done a1")),
+            ("v".to_string(), json!({"verdict": "reject"})),
+        ]);
+        let node = &def.nodes["w"];
+        assert_eq!(
+            node_input(&def, &record, node, "w#1", &results),
+            json!({"input": "a1", "loop_previous": null, "own_previous": null})
+        );
+        assert_eq!(
+            node_input(&def, &record, node, "w#it1#1", &results),
+            json!({"input": "b1", "loop_previous": {"verdict": "reject"}, "own_previous": null}),
+            "a copy has no previous copy of its own"
+        );
+    }
+
+    #[test]
+    fn a_body_follower_copy_reads_its_source_copy_of_that_pass() {
+        let def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "a": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "fanout": {"items": ["x", "y"]}},
+                "b": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["a"], "fanout": {"over": "node:a"}},
+                "v": {"agent": {"model": "m", "output": {"type": "json"}},
+                      "input": {"from": "node:b"}, "depends_on": ["b"],
+                      "loop": {"body": ["a", "b"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 2}}
+            },
+            "output": {"from": "node:v"}
+        }))
+        .expect("def");
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("a".into(), vec![json!("x0"), json!("y0")]);
+        record
+            .fanout_src
+            .insert("a#it1".into(), vec![json!("x1"), json!("y1")]);
+        for group in ["b", "b#it1"] {
+            record
+                .fanout_src
+                .insert(group.into(), vec![Value::Null, Value::Null]);
+        }
+        let results = BTreeMap::from([
+            ("a#0".to_string(), json!("pass 0")),
+            ("a#it1#0".to_string(), json!("pass 1")),
+            ("v".to_string(), json!({"verdict": "reject"})),
+        ]);
+        assert_eq!(
+            node_input(&def, &record, &def.nodes["b"], "b#it1#0", &results),
+            json!({"input": {"fanout_item": "pass 1", "original_item": "x1", "index": 0},
+                   "loop_previous": {"verdict": "reject"}, "own_previous": null})
+        );
+    }
+
+    #[test]
+    fn a_follower_copy_receives_result_item_and_index() {
+        let mut def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "plan": {"agent": {"model": "m"}, "input": {"from": "run_input"}},
+                "a": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "fanout": {"items": ["x", "y"]}},
+                "b": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["a"], "fanout": {"over": "node:a"}},
+                "c": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["b"], "fanout": {"over": "node:b"}}
+            },
+            "output": {"from": "node:c"}
+        }))
+        .expect("def");
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("a".into(), vec![json!("x"), json!("y")]);
+        for stage in ["b", "c"] {
+            record
+                .fanout_src
+                .insert(stage.into(), vec![Value::Null, Value::Null]);
+        }
+        let results = BTreeMap::from([
+            ("plan".to_string(), json!("the plan")),
+            ("a#1".to_string(), json!({"bugs": 2})),
+            ("b#1".to_string(), json!("verified")),
+        ]);
+        let input = |def: &WorkflowDef, uid: &str| {
+            node_input(def, &record, &def.nodes[&uid[..1]], uid, &results)
+        };
+        assert_eq!(
+            input(&def, "b#1"),
+            json!({"fanout_item": {"bugs": 2}, "original_item": "y", "index": 1})
+        );
+        assert_eq!(
+            input(&def, "c#1"),
+            json!({"fanout_item": "verified", "original_item": "y", "index": 1}),
+            "the first stage's item at every stage"
+        );
+
+        let b = def.nodes.get_mut("b").unwrap();
+        b.input.from = "node:plan".into();
+        b.depends_on.push("plan".into());
+        assert_eq!(
+            input(&def, "b#1"),
+            json!({"fanout_item": {"bugs": 2}, "original_item": "y", "index": 1,
+                   "input": "the plan"})
+        );
+
+        def.nodes.get_mut("b").unwrap().call = Some(
+            serde_json::from_value(json!({"function_id": "fp::size", "at": "/fanout_item"}))
+                .unwrap(),
+        );
+        assert_eq!(
+            call_request(&def, &record, "b#1", &results),
+            Some(("fp::size".to_string(), json!({"value": {"bugs": 2}})))
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Function nodes
+    // -----------------------------------------------------------------------
+
+    fn start_def(request: Value) -> WorkflowDef {
+        let req: crate::functions::start::StartRequest =
+            serde_json::from_value(request).expect("request parses");
+        req.definition
+    }
+
+    #[test]
+    fn decide_fires_a_ready_function_node_with_every_slot_taken() {
+        let def = start_def(json!({"max_concurrency": 1, "nodes": {
+            "busy": {"task": "t", "model": "m"},
+            "wait": {"task": "t", "model": "m"},
+            "count": {"call": {"function_id": "fp::size"}}
+        }}));
+        let mut record = fresh_record();
+        record.nodes.insert("busy".into(), running_cp());
+        match decide(&def, &record) {
+            TickDecision::Fire(uids) => assert_eq!(uids, vec!["count"]),
+            other => panic!("expected Fire([count]), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn call_request_sends_args_plus_the_node_input_at_value() {
+        let def = start_def(json!({"nodes": {
+            "find": {"task": "t", "model": "m", "schema": {"type": "array"}},
+            "dedupe": {"reads": "find", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}}},
+            "each": {"fanout": [1, 2], "reads": "find", "call": {"function_id": "fp::size"}},
+            "tally": {"call": {"function_id": "fp::size"},
+                      "schema": {"type": "object", "properties": {"value": {"type": "integer"}},
+                                 "required": ["value"]},
+                      "loop": {"while": {"field": "value", "lt": 3}, "max_repeats": 2}}
+        }}));
+        let mut record = fresh_record();
+        let results = BTreeMap::from([("find".to_string(), json!([{"id": 1}]))]);
+        assert_eq!(call_request(&def, &record, "find", &results), None);
+        assert_eq!(
+            call_request(&def, &record, "dedupe", &results),
+            Some((
+                "fp::uniqBy".into(),
+                json!({"path": "/id", "value": [{"id": 1}]})
+            ))
+        );
+        record
+            .fanout_src
+            .insert("each".into(), vec![json!(1), json!(2)]);
+        assert_eq!(
+            call_request(&def, &record, "each#1", &results),
+            Some((
+                "fp::size".into(),
+                json!({"value": {"input": [{"id": 1}], "fanout_item": 2}})
+            ))
+        );
+        let results = BTreeMap::from([("tally".to_string(), json!({"value": 1}))]);
+        assert_eq!(
+            call_request(&def, &record, "tally#it1", &results).map(|(_, p)| p),
+            Some(json!({"value": {"input": {"topic": "rust"}, "loop_previous": {"value": 1}}}))
+        );
+    }
+
+    #[test]
+    fn call_at_passes_the_value_at_each_pointer() {
+        let def = |at: Value| {
+            start_def(json!({"nodes": {
+                "count": {"call": {"function_id": "fp::size", "at": at}},
+                "v": {"call": {"function_id": "fp::get", "args": {"path": "/input"}},
+                      "reads": "count",
+                      "loop": {"body": ["count"], "while": {"field": "value", "lt": 3},
+                               "max_repeats": 2}}
+            }}))
+        };
+        let record = fresh_record();
+        let results = BTreeMap::from([("v".to_string(), json!({"value": 1}))]);
+        let value = |at: Value| {
+            call_request(&def(at), &record, "count#it1", &results).map(|(_, p)| p["value"].clone())
+        };
+        assert_eq!(value(json!("/input")), Some(json!({"topic": "rust"})));
+        assert_eq!(
+            value(json!([
+                "/loop_previous/value",
+                "/own_previous",
+                "/input/topic"
+            ])),
+            Some(json!([1, null, "rust"]))
+        );
+        assert_eq!(value(json!("/missing")), Some(Value::Null));
+        assert_eq!(
+            value(json!("")),
+            Some(
+                json!({"input": {"topic": "rust"}, "loop_previous": {"value": 1},
+                        "own_previous": null})
+            )
+        );
+    }
+
+    #[test]
+    fn call_outcome_stores_a_checked_response_or_fails() {
+        let def = start_def(json!({"nodes": {
+            "free": {"call": {"function_id": "fp::compact"}},
+            "typed": {"call": {"function_id": "fp::compact"},
+                      "schema": {"type": "object", "required": ["value"]}}
+        }}));
+        let v = json!({"value": [1]});
+        assert_eq!(call_outcome(&def, "free", Ok(v.clone())), Ok(v.clone()));
+        assert_eq!(
+            call_outcome(&def, "typed#0", Ok(v)),
+            Ok(json!({"value": [1]}))
+        );
+        assert_eq!(
+            call_outcome(&def, "free", Ok(Value::Null)),
+            Err("the function returned null, which a node cannot store".into())
+        );
+        let err = call_outcome(&def, "typed", Ok(json!({"other": 1}))).unwrap_err();
+        assert!(
+            err.starts_with("the result does not match the node's output schema"),
+            "{err}"
+        );
+        let big = json!({"value": "x".repeat(crate::reconcile::MAX_RESULT_BYTES)});
+        let err = call_outcome(&def, "free", Ok(big)).unwrap_err();
+        assert!(err.contains("over the 1048576-byte cap"), "{err}");
+        assert_eq!(
+            call_outcome(
+                &def,
+                "free",
+                Err("fp::compact failed: invocation timed out".into())
+            ),
+            Err("fp::compact failed: invocation timed out".into())
+        );
+    }
+
+    #[test]
+    fn settle_call_marks_the_node_done_or_failed_with_its_start_time() {
+        let mut record = fresh_record();
+        settle_call(&mut record, "clean", None, 7);
+        let cp = &record.nodes["clean"];
+        assert_eq!(
+            (cp.state, cp.result_ref.as_deref(), cp.pending_at),
+            (NodeState::Done, Some("run_test/clean"), Some(7))
+        );
+        settle_call(&mut record, "each#1", Some("boom".into()), 9);
+        let cp = &record.nodes["each#1"];
+        assert_eq!(
+            (cp.state, cp.result_error.as_deref(), cp.pending_at),
+            (NodeState::Failed, Some("boom"), Some(9))
+        );
+    }
+
+    #[test]
+    fn no_session_starts_once_a_call_failed_the_run() {
+        let def = start_def(json!({"nodes": {
+            "count": {"call": {"function_id": "fp::size"}},
+            "write": {"task": "t", "model": "m"}
+        }}));
+        let mut record = fresh_record();
+        settle_call(&mut record, "count", None, 1);
+        assert_eq!(
+            sessions_after_calls(&def, &record, vec!["write".into()]),
+            vec!["write"]
+        );
+        settle_call(&mut record, "count", Some("boom".into()), 1);
+        assert_eq!(
+            sessions_after_calls(&def, &record, vec!["write".into()]),
+            Vec::<String>::new()
+        );
+    }
+
+    // `when` on a node with `effort` keeps both: a false gate never sends, a true
+    // one sends the level.
+    #[test]
+    fn when_on_a_node_with_effort() {
+        let req: crate::functions::start::StartRequest = serde_json::from_value(json!({"nodes": {
+            "triage": {"task": "t", "schema": {"type": "object",
+                "properties": {"risk": {"type": "string", "enum": ["low", "high"]}},
+                "required": ["risk"]}},
+            "review": {"task": "Review.", "effort": "high", "provider": "claude-code", "model": "m",
+                       "when": {"field": "triage.risk", "equals": "high"}}
+        }}))
+        .expect("parses");
+        let def = req.definition;
+        crate::functions::start::validate_def(&def).expect("valid");
+
+        let run = |risk: &str| {
+            let mut record = fresh_record();
+            record.nodes.insert("triage".into(), done_cp());
+            let results = BTreeMap::from([("triage".to_string(), json!({ "risk": risk }))]);
+            dag::materialize(&def, &mut record, &results);
+            (decide(&def, &record), record)
+        };
+        let (decision, record) = run("low");
+        assert!(matches!(
+            decision,
+            TickDecision::Finalize(RunStatus::Completed)
+        ));
+        assert_eq!(record.nodes["review"].state, NodeState::Skipped);
+
+        let (decision, record) = run("high");
+        assert!(matches!(&decision, TickDecision::Fire(u) if u == &["review".to_string()]));
+        let payload = node_send_payload(
+            &def.nodes["review"],
+            &def,
+            &record,
+            "review",
+            "sid",
+            "go".into(),
+        );
+        assert_eq!(payload["options"]["thinking_level"], json!("high"));
     }
 }

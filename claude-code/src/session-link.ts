@@ -33,7 +33,12 @@ export async function linkChildSession(
   options: { sessionId: string; parentSessionId?: string; task: string },
 ): Promise<{ linked: boolean; detail: string; owner: Ownership }> {
   const metadata: Record<string, unknown> = { agent: 'claude-code' };
-  if (options.parentSessionId) metadata.parent_session_id = options.parentSessionId;
+  if (options.parentSessionId) {
+    metadata.parent_session_id = options.parentSessionId;
+    // A delegated run is a sub-agent: `session::list { roots: true }` leaves
+    // it out of the top-level conversations, as it does the harness's own.
+    metadata.spawned_by = 'agent';
+  }
   try {
     // `ensure` answers with the session's STORED metadata — for a session it
     // just created that is ours, for an existing one it is whoever made it.

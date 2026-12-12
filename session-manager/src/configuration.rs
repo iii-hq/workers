@@ -648,6 +648,7 @@ mod tests {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: SessionKind::User,
+            harness: None,
             metadata: metadata.map(|m| m.as_object().unwrap().clone()),
             forked_from: None,
             draft: None,

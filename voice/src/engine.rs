@@ -11,8 +11,8 @@
 //! pass is optional: while its model is still downloading, the streaming
 //! text stands.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use sherpa_onnx::{
@@ -54,6 +54,8 @@ pub struct Transcript {
     pub text: String,
     pub segments: Vec<Segment>,
     pub duration_secs: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_language: Option<String>,
 }
 
 /// The streaming recognizer settings that require a reload when they change.
@@ -128,30 +130,81 @@ impl Loaded {
             text: join_segments(&segments),
             segments,
             duration_secs: samples.len() as f32 / TARGET_SAMPLE_RATE as f32,
+            detected_language: None,
         }
     }
 }
 
 /// A loaded second-pass recognizer.
 pub struct FinalLoaded {
-    recognizer: OfflineRecognizer,
+    cpu: OnceLock<Result<OfflineRecognizer, String>>,
+    config: OfflineRecognizerConfig,
+    #[cfg(voice_accelerator)]
+    accelerator: Mutex<Option<crate::sherpa_accel::Recognizer>>,
+    #[cfg(voice_accelerator)]
+    accelerator_device: OnceLock<&'static str>,
     pub key: FinalKey,
     pub load_ms: u128,
 }
 
 impl FinalLoaded {
-    /// Decode one utterance. Empty when the model heard nothing.
-    pub fn refine(&self, samples: &[f32]) -> String {
-        if samples.is_empty() {
-            return String::new();
+    /// Execution provider used for the final pass.
+    pub fn device(&self) -> &'static str {
+        #[cfg(voice_accelerator)]
+        if self
+            .accelerator
+            .try_lock()
+            .map_or(true, |accelerator| accelerator.is_some())
+        {
+            return self.accelerator_device.get().copied().unwrap_or("cpu");
         }
-        let stream = self.recognizer.create_stream();
-        stream.accept_waveform(TARGET_SAMPLE_RATE as i32, samples);
-        self.recognizer.decode(&stream);
-        stream
-            .get_result()
-            .map(|r| r.text.trim().to_string())
-            .unwrap_or_default()
+        "cpu"
+    }
+
+    fn cpu(&self) -> Result<&OfflineRecognizer, String> {
+        self.cpu
+            .get_or_init(|| {
+                OfflineRecognizer::create(&self.config)
+                    .ok_or_else(|| format!("the CPU recognizer refused model `{}`", self.key.model))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Decode one utterance. Empty when the model heard nothing.
+    pub async fn refine(self: &Arc<Self>, samples: &[f32]) -> Result<String, String> {
+        if samples.is_empty() {
+            return Ok(String::new());
+        }
+        #[cfg(voice_accelerator)]
+        {
+            let mut slot = self.accelerator.lock().await;
+            // If the request is cancelled, drop the child with its partial request.
+            if let Some(mut accelerator) = slot.take() {
+                let budget = std::time::Duration::from_secs(15)
+                    + std::time::Duration::from_secs_f64(
+                        samples.len() as f64 / TARGET_SAMPLE_RATE as f64,
+                    );
+                let result = tokio::time::timeout(budget, accelerator.decode(samples)).await;
+                match result {
+                    Ok(Ok(text)) => {
+                        *slot = Some(accelerator);
+                        return Ok(text);
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(model = %self.key.model, %error, "accelerated speech decode failed; using CPU")
+                    }
+                    Err(_) => {
+                        tracing::warn!(model = %self.key.model, "accelerated speech decode timed out; using CPU")
+                    }
+                }
+            }
+        }
+        let loaded = self.clone();
+        let samples = samples.to_vec();
+        tokio::task::spawn_blocking(move || Ok(decode_final(loaded.cpu()?, &samples)))
+            .await
+            .map_err(|e| format!("second pass task failed: {e}"))?
     }
 
     /// Re-decode every segment of a streaming transcript, keeping its
@@ -159,7 +212,11 @@ impl FinalLoaded {
     /// previous segment's end to the next segment's start (the whole buffer
     /// for a lone segment), so audio the streaming model missed at an
     /// utterance's onset still reaches the second pass.
-    pub fn refine_transcript(&self, samples: &[f32], transcript: Transcript) -> Transcript {
+    pub async fn refine_transcript(
+        self: &Arc<Self>,
+        samples: &[f32],
+        transcript: Transcript,
+    ) -> Result<Transcript, String> {
         let to_index = |secs: f32| ((secs * TARGET_SAMPLE_RATE as f32) as usize).min(samples.len());
         let count = transcript.segments.len();
         let bounds: Vec<(usize, usize)> = (0..count)
@@ -188,32 +245,63 @@ impl FinalLoaded {
                 (start, end)
             })
             .collect();
-        let segments: Vec<Segment> = transcript
-            .segments
-            .into_iter()
-            .zip(bounds)
-            .map(|(seg, (start, end))| {
-                let refined = if start < end {
-                    self.refine(&samples[start..end])
+        let mut segments = Vec::with_capacity(count);
+        for (seg, (start, end)) in transcript.segments.into_iter().zip(bounds) {
+            let refined = if start < end {
+                self.refine(&samples[start..end]).await?
+            } else {
+                String::new()
+            };
+            segments.push(Segment {
+                text: if refined.is_empty() {
+                    seg.text
                 } else {
-                    String::new()
-                };
-                Segment {
-                    text: if refined.is_empty() {
-                        seg.text
-                    } else {
-                        refined
-                    },
-                    ..seg
-                }
-            })
-            .collect();
-        Transcript {
+                    refined
+                },
+                ..seg
+            });
+        }
+        Ok(Transcript {
             text: join_segments(&segments),
             segments,
             duration_secs: transcript.duration_secs,
-        }
+            detected_language: transcript.detected_language,
+        })
     }
+}
+
+pub(crate) fn final_config(
+    spec: &ModelSpec,
+    dir: &Path,
+    threads: usize,
+    provider: &str,
+) -> OfflineRecognizerConfig {
+    OfflineRecognizerConfig {
+        model_config: OfflineModelConfig {
+            transducer: OfflineTransducerModelConfig {
+                encoder: Some(dir.join(spec.encoder).to_string_lossy().into_owned()),
+                decoder: Some(dir.join(spec.decoder).to_string_lossy().into_owned()),
+                joiner: Some(dir.join(spec.joiner).to_string_lossy().into_owned()),
+            },
+            tokens: Some(dir.join(spec.tokens).to_string_lossy().into_owned()),
+            num_threads: threads as i32,
+            provider: Some(provider.to_string()),
+            model_type: Some("nemo_transducer".to_string()),
+            ..Default::default()
+        },
+        decoding_method: Some("greedy_search".to_string()),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn decode_final(recognizer: &OfflineRecognizer, samples: &[f32]) -> String {
+    let stream = recognizer.create_stream();
+    stream.accept_waveform(TARGET_SAMPLE_RATE as i32, samples);
+    recognizer.decode(&stream);
+    stream
+        .get_result()
+        .map(|r| r.text.trim().to_string())
+        .unwrap_or_default()
 }
 
 /// What one feed step produced.
@@ -396,8 +484,11 @@ pub enum FinalState {
 /// Owns the loaded recognizers and reloads them when the configuration
 /// changes.
 pub struct Engine {
+    pub(crate) whisper: crate::whisper_cpp::Runtime,
     loaded: Mutex<Option<Arc<Loaded>>>,
     final_loaded: Mutex<Option<Arc<FinalLoaded>>>,
+    #[cfg(voice_accelerator)]
+    accelerator: Option<Arc<crate::sherpa_accel::Backend>>,
     load_lock: Mutex<()>,
     final_download: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -411,11 +502,39 @@ impl Default for Engine {
 impl Engine {
     pub fn new() -> Self {
         Self {
+            whisper: crate::whisper_cpp::Runtime::new(),
             loaded: Mutex::new(None),
             final_loaded: Mutex::new(None),
+            #[cfg(voice_accelerator)]
+            accelerator: None,
             load_lock: Mutex::new(()),
             final_download: Mutex::new(None),
         }
+    }
+
+    /// Use the Voice executable to isolate the optional speech accelerator.
+    #[cfg(voice_accelerator)]
+    pub fn with_accelerator_helper(mut self, executable: PathBuf) -> Self {
+        self.accelerator = Some(Arc::new(crate::sherpa_accel::Backend::new(executable)));
+        self
+    }
+
+    /// Prepare optional acceleration while the setup downloads model weights.
+    pub(crate) async fn prepare_final_device(
+        &self,
+        spec: &ModelSpec,
+        dir: &Path,
+        progress: &ProgressSink,
+    ) {
+        #[cfg(voice_accelerator)]
+        if spec.kind == ModelKind::OfflineNemoTransducer
+            && let Some(accelerator) = &self.accelerator
+            && let Err(error) = accelerator.prepare(spec, dir, progress).await
+        {
+            tracing::debug!(%error, "optional speech accelerator setup did not complete");
+        }
+        #[cfg(not(voice_accelerator))]
+        let _ = (spec, dir, progress);
     }
 
     /// The streaming recognizer if it is loaded for exactly this
@@ -600,40 +719,80 @@ impl Engine {
             return Ok(Some(loaded));
         }
         let key = FinalKey::from_config(cfg);
-        let load_key = key.clone();
         let load_dir = spec.dir(&models_dir);
-        let (recognizer, load_ms) = tokio::task::spawn_blocking(move || {
-            let started = Instant::now();
-            let config = OfflineRecognizerConfig {
-                model_config: OfflineModelConfig {
-                    transducer: OfflineTransducerModelConfig {
-                        encoder: Some(load_dir.join(spec.encoder).to_string_lossy().into_owned()),
-                        decoder: Some(load_dir.join(spec.decoder).to_string_lossy().into_owned()),
-                        joiner: Some(load_dir.join(spec.joiner).to_string_lossy().into_owned()),
-                    },
-                    tokens: Some(load_dir.join(spec.tokens).to_string_lossy().into_owned()),
-                    num_threads: load_key.num_threads as i32,
-                    provider: Some("cpu".to_string()),
-                    model_type: Some("nemo_transducer".to_string()),
-                    ..Default::default()
-                },
-                decoding_method: Some("greedy_search".to_string()),
-                ..Default::default()
-            };
-            let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
-                format!("the recognizer refused the model in {}", load_dir.display())
-            })?;
-            Ok::<_, String>((recognizer, started.elapsed().as_millis()))
-        })
-        .await
-        .map_err(|e| format!("model load task failed: {e}"))??;
-        tracing::info!(model = spec.id, load_ms, "second-pass speech model loaded");
-        let loaded = Arc::new(FinalLoaded {
-            recognizer,
+        let started = Instant::now();
+        #[cfg(voice_accelerator)]
+        let accelerator = if let Some(accelerator) = &self.accelerator {
+            match accelerator
+                .start(spec, &load_dir, key.num_threads, false, None)
+                .await
+            {
+                Ok(accelerator) => accelerator,
+                Err(error) => {
+                    tracing::warn!(model = spec.id, %error, "accelerated speech model could not load; using CPU");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut loaded = FinalLoaded {
+            config: final_config(spec, &load_dir, key.num_threads, "cpu"),
+            cpu: OnceLock::new(),
+            #[cfg(voice_accelerator)]
+            accelerator_device: accelerator
+                .as_ref()
+                .map(|worker| OnceLock::from(worker.device))
+                .unwrap_or_default(),
+            #[cfg(voice_accelerator)]
+            accelerator: Mutex::new(accelerator),
             key,
-            load_ms,
-        });
+            load_ms: 0,
+        };
+        if loaded.device() == "cpu" {
+            loaded = tokio::task::spawn_blocking(move || {
+                loaded.cpu()?;
+                Ok::<_, String>(loaded)
+            })
+            .await
+            .map_err(|e| format!("model load task failed: {e}"))??;
+        }
+        loaded.load_ms = started.elapsed().as_millis();
+        tracing::info!(
+            model = spec.id,
+            device = loaded.device(),
+            load_ms = loaded.load_ms,
+            "second-pass speech model loaded"
+        );
+        let loaded = Arc::new(loaded);
         *self.final_loaded.lock().await = Some(loaded.clone());
+        #[cfg(voice_accelerator)]
+        if loaded.device() == "cpu"
+            && let Some(backend) = self.accelerator.clone()
+        {
+            let threads = loaded.key.num_threads;
+            let loaded = Arc::downgrade(&loaded);
+            tokio::spawn(async move {
+                match backend
+                    .start(spec, &load_dir, threads, true, progress.as_ref())
+                    .await
+                {
+                    Ok(Some(recognizer)) => {
+                        if let Some(loaded) = loaded.upgrade() {
+                            let mut slot = loaded.accelerator.lock().await;
+                            let device = recognizer.device;
+                            let _ = loaded.accelerator_device.set(device);
+                            *slot = Some(recognizer);
+                            tracing::info!(model = spec.id, device, "speech accelerator ready");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::debug!(model = spec.id, %error, "optional speech accelerator setup did not complete");
+                    }
+                }
+            });
+        }
         Ok(Some(loaded))
     }
 
@@ -674,7 +833,7 @@ impl Engine {
                     .to_string(),
             ),
             SttBackend::WhisperCpp => {
-                let transcript = crate::whisper_cpp::transcribe(cfg, &samples, language).await?;
+                let transcript = self.whisper.transcribe(cfg, samples, language).await?;
                 Ok((transcript, "whisper_cpp", cfg.stt.whisper_cpp.model.clone()))
             }
             SttBackend::Local => {
@@ -684,15 +843,16 @@ impl Engine {
                     Some(r) => r.key.model.clone(),
                     None => loaded.key.model.clone(),
                 };
-                let transcript = tokio::task::spawn_blocking(move || {
+                let (transcript, samples) = tokio::task::spawn_blocking(move || {
                     let transcript = loaded.transcribe(&samples);
-                    match refiner {
-                        Some(refiner) => refiner.refine_transcript(&samples, transcript),
-                        None => transcript,
-                    }
+                    (transcript, samples)
                 })
                 .await
                 .map_err(|e| format!("transcription task failed: {e}"))?;
+                let transcript = match refiner {
+                    Some(refiner) => refiner.refine_transcript(&samples, transcript).await?,
+                    None => transcript,
+                };
                 Ok((transcript, "local", model))
             }
             SttBackend::Openai => {
@@ -803,6 +963,7 @@ fn parse_remote_transcript(body: &str, duration_secs: f32) -> Result<Transcript,
         text,
         segments,
         duration_secs,
+        detected_language: None,
     })
 }
 
@@ -890,5 +1051,24 @@ mod tests {
         cfg.stt.final_model = "nope".into();
         assert_eq!(engine.final_state(&cfg).await, FinalState::Unknown);
         assert!(engine.ensure_final_loaded(&cfg, None).await.is_err());
+    }
+
+    #[cfg(voice_accelerator)]
+    #[tokio::test]
+    async fn failed_accelerated_decode_switches_the_cached_recognizer_to_cpu() {
+        let loaded = Arc::new(FinalLoaded {
+            config: OfflineRecognizerConfig::default(),
+            cpu: OnceLock::from(Err("CPU used for retry".into())),
+            accelerator: Mutex::new(Some(crate::sherpa_accel::Recognizer::failed_child())),
+            accelerator_device: OnceLock::from("accelerated"),
+            key: FinalKey::from_config(&WorkerConfig::default()),
+            load_ms: 0,
+        });
+        assert_eq!(loaded.device(), "accelerated");
+        assert_eq!(
+            loaded.refine(&[0.1]).await.unwrap_err(),
+            "CPU used for retry"
+        );
+        assert_eq!(loaded.device(), "cpu");
     }
 }

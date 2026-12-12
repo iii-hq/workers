@@ -1,0 +1,826 @@
+[
+  {
+    "code": "PERSON_ONLY",
+    "message": "iii-cloud::api only reads (GET). Changes to iii cloud (deploys, variables, settings) are the person's: ask them to make it on the iii cloud page."
+  },
+  {
+    "code": "SECRET_VIA_API",
+    "message": "Secret values go through the page, not through the agent."
+  },
+  {
+    "code": "NOT_AUTOMATIC",
+    "message": "This hand-off is not an automatic one: the person starts that with \"Do it for me\" on the page."
+  },
+  {
+    "code": "HANDOFF_ENDED",
+    "message": "This hand-off has ended (the person stopped it, or it has been quiet too long). The person starts a new one on the page."
+  },
+  {
+    "code": "HANDOFF_ENDED",
+    "message": "This hand-off has ended (the person stopped or replaced it). The person starts a new one on the page."
+  },
+  {
+    "code": "PRODUCTION_IS_THE_PERSONS",
+    "message": "The person deploys production on the page with \"Merge and deploy\"; you only deploy an environment that is not production."
+  },
+  {
+    "code": "CLOUD_UNREADABLE",
+    "message": "iii cloud's environment can't be read now, so production can't be ruled out. Try again."
+  },
+  {
+    "code": "CLOUD_UNREADABLE",
+    "message": "iii cloud's variables can't be read now, so nothing more was filled. Try again."
+  },
+  {
+    "code": "NOT_READY",
+    "message": "The newest check of this hand-off is not ready. Run `iii-cloud::check {run: true}` and fix what it finds first."
+  },
+  {
+    "code": "NOT_READY",
+    "message": "The check does not exist, is of another environment, or has a blocking problem."
+  },
+  {
+    "code": "NOT_READY",
+    "message": "The checked commit does not contain the base it was checked against. Check again."
+  },
+  {
+    "code": "NOT_READY",
+    "message": "The deployment is not waiting for action."
+  },
+  {
+    "code": "NOT_TEST_MODE",
+    "message": "Only the person's \"just test the deploy\" choice lets the worker fill names. Ask the person for the rest, with `iii-cloud::secret`."
+  },
+  {
+    "code": "NOT_READ_BY_FILE",
+    "message": "{manifest} can't be read, so no name can be checked against it."
+  },
+  {
+    "code": "NOT_READ_BY_FILE",
+    "message": "`{}` is not read by {manifest}. Add `${{{}}}` where it is used first, or ask the person with `harness::ask`."
+  },
+  {
+    "code": "NOT_FILLED",
+    "message": "{why} Filled before it: {}."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "origin has no branch {branch}."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "origin has no branch {branch}."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "Could not fetch {} from origin."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "Could not read the default branch from GitHub, so nothing was pushed. Try again."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "Could not fetch {own} from GitHub, so nothing was pushed. Try again."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "origin did not name its default branch."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "git lists no worktree here."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "The folder could not be read."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "The folder could not be read."
+  },
+  {
+    "code": "GIT_FAILED",
+    "message": "cannot create the run folder: {e}"
+  },
+  {
+    "code": "NOT_AVAILABLE",
+    "message": "The kept files of that run are not available to read."
+  },
+  {
+    "code": "NOT_AVAILABLE",
+    "message": "The folder of that run is gone (only the latest runs are kept)."
+  },
+  {
+    "code": "PUSH_REFUSED",
+    "message": "An environment deploys {branch}: only the person's deploy pushes it."
+  },
+  {
+    "code": "PUSH_REFUSED",
+    "message": "{branch} is not a fix branch: the check pushes only an iii-cloud/ branch."
+  },
+  {
+    "code": "PUSH_REFUSED",
+    "message": "See Deployments."
+  },
+  {
+    "code": "WRONG_WORKTREE",
+    "message": "This hand-off works on {} in {}; the worktree is on {}."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "The cloud planned {} instead of {}."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud planned {} instead of {want}."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud is unreachable: {}"
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud is unreachable: {}"
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud is unreachable: it took too long to answer."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud is unreachable: the deployment's events could not be read."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud is unreachable: {}"
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent no device code."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent the repository without an id."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent a project without its ids."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent an environment without an id."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "Could not read the project's environments from iii cloud, so nothing was pushed. Try again."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud has no deployment of {} waiting for you after 120 s. Press the deploy button again, or redeploy it on iii cloud's website."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent a deployment without a commit."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "Could not read {} from iii cloud. Try again."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent an environment without its project, so nothing was pushed. Try again."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent a deployment this worker can't read."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent the repository without an id."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent an environment without a branch."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud answered a deployment this worker can't read."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud answered a rollback preview this worker can't read."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "This environment has no deployment yet."
+  },
+  {
+    "code": "CLOUD_ERROR",
+    "message": "iii cloud sent a deployment this worker can't read."
+  },
+  {
+    "code": "NO_COMMITS",
+    "message": "The repository has no commits yet: commit first, then check."
+  },
+  {
+    "code": "NO_COMMITS",
+    "message": "This folder has no commits yet. Commit something, then pick the folder again."
+  },
+  {
+    "code": "NOT_CONNECTED",
+    "message": "Sign-in is waiting for approval of code {}."
+  },
+  {
+    "code": "NEEDS_BROWSER_SIGN_IN",
+    "message": "This route needs a person's session; the API key can't call it."
+  },
+  {
+    "code": "NEEDS_BROWSER_SIGN_IN",
+    "message": "An API key can't move {} to its own branch. Sign in with the browser, then deploy again."
+  },
+  {
+    "code": "NEEDS_BROWSER_SIGN_IN",
+    "message": "An API key can't write values. Set them on iii cloud's website, or sign in with the browser."
+  },
+  {
+    "code": "BROWSER_SESSION_ONLY",
+    "message": "This route needs a browser session; use iii cloud's website."
+  },
+  {
+    "code": "KEY_REJECTED",
+    "message": "iii cloud rejected the API key."
+  },
+  {
+    "code": "BROWSER_SIGN_IN_UNAVAILABLE",
+    "message": "This iii cloud does not accept worker sign-in yet; use an API key."
+  },
+  {
+    "code": "DEVICE_CODE_EXPIRED",
+    "message": "The sign-in code expired. Start again."
+  },
+  {
+    "code": "DEVICE_CODE_EXPIRED",
+    "message": "The sign-in code expired. Start again."
+  },
+  {
+    "code": "INVALID_REQUEST",
+    "message": "The vault changed while signing in. Sign in again."
+  },
+  {
+    "code": "INVALID_REQUEST",
+    "message": "the vault refused the call ({code})"
+  },
+  {
+    "code": "INVALID_REQUEST",
+    "message": "the vault did not answer"
+  },
+  {
+    "code": "INVALID_REQUEST",
+    "message": "cannot write {}: {}"
+  },
+  {
+    "code": "KEY_SIGN_IN_UNAVAILABLE",
+    "message": "This iii cloud can't sign in with an API key alone yet. Sign in with the browser, or send team_id and environment_id with the key."
+  },
+  {
+    "code": "KEY_WRONG_ENVIRONMENT",
+    "message": "The API key can't read that team and environment."
+  },
+  {
+    "code": "ENVIRONMENT_CHANGED",
+    "message": "Another environment is selected now: read it again."
+  },
+  {
+    "code": "ENVIRONMENT_CHANGED",
+    "message": "Another environment is selected now: read the values again."
+  },
+  {
+    "code": "ENVIRONMENT_CHANGED",
+    "message": "Another environment is selected now: check again."
+  },
+  {
+    "code": "ENVIRONMENT_CHANGED",
+    "message": "Another environment is selected now: read the values again."
+  },
+  {
+    "code": "NO_LOCAL_CONFIG",
+    "message": "The compose file keeps no config folder (engine.workers.configuration with the fs adapter)."
+  },
+  {
+    "code": "CONFIG_FOLDER_MISSING",
+    "message": "The project folder is gone."
+  },
+  {
+    "code": "CONFIG_FOLDER_MISSING",
+    "message": "{directory} isn't there next to the compose file: nothing to copy."
+  },
+  {
+    "code": "CONFIG_FOLDER_MISSING",
+    "message": "{directory} can't be read."
+  },
+  {
+    "code": "CONFIG_FOLDER_REFUSED",
+    "message": "{directory} is a link or outside the repository: only a folder inside it is copied."
+  },
+  {
+    "code": "CONFIG_CHANGED",
+    "message": "Someone changed {env}'s config; review again."
+  },
+  {
+    "code": "ROLE_REQUIRED",
+    "message": "Changing {env}'s config takes a role that edits config in iii cloud (Developer, or Admin in production)."
+  },
+  {
+    "code": "ROLE_REQUIRED",
+    "message": "Changing production's values takes Owner or Admin."
+  },
+  {
+    "code": "MANIFEST_UNREADABLE",
+    "message": "{manifest} can't be read in your folder."
+  },
+  {
+    "code": "CONFIG_DRAFT_PENDING",
+    "message": "{env} has config edits in iii cloud that aren't applied yet: apply or drop them there, then copy again."
+  },
+  {
+    "code": "NOTHING_TO_IMPORT",
+    "message": "No field of the config folder can be copied: see what was left out."
+  },
+  {
+    "code": "NO_SUCH_OVERRIDE",
+    "message": "The newest check has no setting of {} from iii cloud's website: check again."
+  },
+  {
+    "code": "MANIFEST_NOT_FOUND",
+    "message": "That compose file is not one of the repository's choosable manifests."
+  },
+  {
+    "code": "MANIFEST_NOT_FOUND",
+    "message": "{manifest} isn't in {}, or isn't YAML."
+  },
+  {
+    "code": "PROJECT_EXISTS",
+    "message": "{} already has a project in {team}: open it from Add a project {2192} Use a project already in iii cloud."
+  },
+  {
+    "code": "BRANCH_NOT_FOUND",
+    "message": "{branch} is not on origin: push it first, or pick another branch."
+  },
+  {
+    "code": "ENGINE_CALL_FAILED",
+    "message": "{function} failed ({code})"
+  },
+  {
+    "code": "ENGINE_CALL_FAILED",
+    "message": "{function} did not answer"
+  },
+  {
+    "code": "GH_FAILED",
+    "message": "gh printed no JSON."
+  },
+  {
+    "code": "GH_FAILED",
+    "message": "gh printed no JSON."
+  },
+  {
+    "code": "GH_FAILED",
+    "message": "GitHub did not report the merge commit in 30 s."
+  },
+  {
+    "code": "GH_FAILED",
+    "message": "gh printed no JSON."
+  },
+  {
+    "code": "GH_FAILED",
+    "message": "gh printed no pull request URL."
+  },
+  {
+    "code": "GH_NOT_LOGGED_IN",
+    "message": "The GitHub CLI is not signed in. Run `gh auth login` in a terminal, then check again."
+  },
+  {
+    "code": "PROJECT_DELETED",
+    "message": "This project is gone from iii cloud, so nothing was pushed."
+  },
+  {
+    "code": "PROJECT_DELETED",
+    "message": "{name} no longer exists in iii cloud."
+  },
+  {
+    "code": "MAIN_MOVED",
+    "message": "Something else landed on {branch} before the merge. Check again."
+  },
+  {
+    "code": "MAIN_MOVED",
+    "message": "The merged commit is not the commit that was checked. Check again."
+  },
+  {
+    "code": "MAIN_MOVED",
+    "message": "{} moved since the check. Check again."
+  },
+  {
+    "code": "MAIN_MOVED",
+    "message": "{from} moved since the check. Check again."
+  },
+  {
+    "code": "MAIN_MOVED",
+    "message": "{was_on} moved since the check. Check again."
+  },
+  {
+    "code": "MAIN_MOVED",
+    "message": "{branch} moved since the check. Check again."
+  },
+  {
+    "code": "PLAN_CHANGED",
+    "message": "The plan changed between the read and the deploy. Check again."
+  },
+  {
+    "code": "PLAN_CHANGED",
+    "message": "The plan changed since the check{}. Check again."
+  },
+  {
+    "code": "DEPLOY_BUSY",
+    "message": "A deploy of {} is already being sent."
+  },
+  {
+    "code": "SOURCE_CHANGED",
+    "message": "{}'s source or compose file changed after this check. Check again."
+  },
+  {
+    "code": "SOURCE_CHANGED",
+    "message": "{}'s source or compose file changed after this check. Check again."
+  },
+  {
+    "code": "NO_PULL_REQUEST",
+    "message": "{} is not production: it gets an assisted deploy, with no pull request to merge. Deploy it without one."
+  },
+  {
+    "code": "PR_HEAD_CHANGED",
+    "message": "The pull request was merged with a head that is not the commit that was checked."
+  },
+  {
+    "code": "PR_HEAD_CHANGED",
+    "message": "The pull request's head is not the commit that was checked."
+  },
+  {
+    "code": "PR_NOT_MERGEABLE",
+    "message": "The pull request is merged but GitHub reports no merge commit."
+  },
+  {
+    "code": "PR_NOT_MERGEABLE",
+    "message": "The pull request does not target {}."
+  },
+  {
+    "code": "PR_NOT_MERGEABLE",
+    "message": "The pull request is closed."
+  },
+  {
+    "code": "NOW_PRODUCTION",
+    "message": "{} is production now: it deploys by pull request. Check again."
+  },
+  {
+    "code": "OWN_BRANCH_TAKEN",
+    "message": "{target} is followed by {who}, so {} can't push it. Set {}'s branch (or {who}'s) in iii cloud. Nothing changed."
+  },
+  {
+    "code": "OWN_BRANCH_TAKEN",
+    "message": "GitHub already has a branch {own} with other commits. Delete it, or set {}'s branch in iii cloud. Nothing changed."
+  },
+  {
+    "code": "OWN_BRANCH_TAKEN",
+    "message": "GitHub got a branch {branch} with other commits while this deploy was pushing. Nothing was deployed. Delete it or set the environment's branch in iii cloud, then deploy again."
+  },
+  {
+    "code": "MERGE_FIRST",
+    "message": "Merge the pull request first: \"Merge to {} and deploy to {}\" merges it and deploys the merged commit."
+  },
+  {
+    "code": "PUSH_STILL_RUNNING",
+    "message": "The plan changed since the check, and the deployment of {} was not cancelled (it is {}). Follow it in Deployments.{kept}"
+  },
+  {
+    "code": "PUSH_UNKNOWN",
+    "message": "See Deployments."
+  },
+  {
+    "code": "BRANCH_NOT_MOVED",
+    "message": "{} could not move to its own branch {own} (iii cloud {what}). Nothing was deployed. {next}"
+  },
+  {
+    "code": "NOT_IMPORTED",
+    "message": "The project is not in iii cloud yet: the person imports it first, then asks for the whole way."
+  },
+  {
+    "code": "CHECK_FIRST",
+    "message": "The whole way starts from a check of the environment: check it first."
+  },
+  {
+    "code": "MODE_REQUIRED",
+    "message": "The person chooses how far to go (test or production) on the page."
+  },
+  {
+    "code": "NO_AGENT",
+    "message": "No agent has a chat for this environment."
+  },
+  {
+    "code": "NOT_SENT",
+    "message": "The agent's chat did not take the message. Try again, or open the full chat."
+  },
+  {
+    "code": "NOT_OPEN",
+    "message": "The agent is not waiting for that answer any more."
+  },
+  {
+    "code": "NO_ADDRESS",
+    "message": "only the environment in use, once it has an address"
+  },
+  {
+    "code": "SITE_UNREACHABLE",
+    "message": "See Deployments."
+  },
+  {
+    "code": "WORKTREE_FAILED",
+    "message": "Couldn't make your agent's copy of the code. Check that the folder is a clean git repository with room on disk, then try again."
+  },
+  {
+    "code": "NOT_A_GIT_REPO",
+    "message": "The folder does not exist. Pick another one."
+  },
+  {
+    "code": "NOT_A_GIT_REPO",
+    "message": "The folder is not inside a git repository. Pick the folder of your project's code, or run git init in this one and commit first."
+  },
+  {
+    "code": "AGENT_COPY",
+    "message": "This is the copy your agent works in. Pick your own folder: {}"
+  },
+  {
+    "code": "NO_GITHUB_REMOTE",
+    "message": "This folder's origin remote is {}, which is not on GitHub. iii cloud builds from GitHub."
+  },
+  {
+    "code": "NO_GITHUB_REMOTE",
+    "message": "This folder has no origin remote. Add one (git remote add origin <url>) and pick the folder again."
+  },
+  {
+    "code": "REPOSITORY_MISMATCH",
+    "message": "This folder is {}. {} is built from {}: pick a folder of that repository."
+  },
+  {
+    "code": "NO_ACCESS",
+    "message": "You're no longer in the team that owns {name}."
+  },
+  {
+    "code": "NO_ENVIRONMENT",
+    "message": "This project has no environment yet. Create one first."
+  },
+  {
+    "code": "ENVIRONMENT_DELETED",
+    "message": "This environment was removed in iii cloud; choose another."
+  },
+  {
+    "code": "WORKTREE_PATH_TAKEN",
+    "message": "{} exists and is not a worktree on {branch}."
+  },
+  {
+    "code": "MERGE_CONFLICT",
+    "message": "{branch} holds your agent's earlier work, and it conflicts with {env_branch}: your agent can run `git merge {origin}` in the worktree {} and resolve them. Conflicting files: {}."
+  },
+  {
+    "code": "MERGE_CONFLICT",
+    "message": "The commits of {mine} conflict with {env_branch}: your agent can merge {mine} in the worktree {} and resolve them. Conflicting files: {}."
+  },
+  {
+    "code": "GIT_IDENTITY_MISSING",
+    "message": "Git here has no name and email, and the worktree needs a merge commit. Set them with git config --global user.name \"Your Name\" and git config --global user.email you@example.com, then retry."
+  },
+  {
+    "code": "MERGE_IN_PROGRESS",
+    "message": "Your agent started merging {mine} in {} and hasn't committed it; it can finish the merge (commit) and check again."
+  },
+  {
+    "code": "RUN_BUSY",
+    "message": "A local run{of} is going since {since}: stop it, or wait for it to end."
+  },
+  {
+    "code": "RUN_WAITS_FOR_VALUES",
+    "message": "The local run waits for a value: {}. The page asks for it; it runs again once the value is saved."
+  },
+  {
+    "code": "RUN_TIMEOUT",
+    "message": "The previous run is still stopping; check again."
+  },
+  {
+    "code": "RUN_TIMEOUT",
+    "message": "The run did not start in time; check again."
+  },
+  {
+    "code": "NO_RUN",
+    "message": "No local run is going."
+  },
+  {
+    "code": "NO_RUN",
+    "message": "No local run is going."
+  },
+  {
+    "code": "NOT_A_SECRET",
+    "message": "`iii-cloud::secret` asks the person for the value of one secret the compose file reads. `name` is not a variable name. A decision goes to the person with `harness::ask`."
+  },
+  {
+    "code": "DATABASE_FROM_CLOUD",
+    "message": "Do not ask for {}: iii cloud creates the database. Add the `database` worker (package://database, `version: latest`) to the compose file and set `{}: ${{DATABASE_PRIMARY_URL}}` on the container that reads it. iii cloud creates a managed Postgres (pgvector included) when the deploy is confirmed; the run here starts a local one. Pass `external: true` only when the person chose a database outside iii cloud."
+  },
+  {
+    "code": "BOUND_BY_CLOUD",
+    "message": "Do not ask for {}: iii cloud sets it at each deploy for the managed state, queue or storage worker {manifest} declares. The run here leaves it empty."
+  },
+  {
+    "code": "LOCAL_NOT_SAVED",
+    "message": "{name} can't be written to {} so that it reads back the same."
+  },
+  {
+    "code": "CLOUD_UNREACHABLE",
+    "message": "iii cloud is unreachable: connection refused"
+  },
+  {
+    "code": "VAULT_UNAVAILABLE",
+    "message": "the vault did not answer"
+  },
+  {
+    "code": "VAULT_UNAVAILABLE",
+    "message": "the vault refused the call (timeout)"
+  },
+  {
+    "code": "invocation_stopped",
+    "message": "Invocation stopped"
+  },
+  {
+    "code": "NO_DEPLOYMENT",
+    "message": "This environment has no deployment yet."
+  },
+  {
+    "code": "NO_PROJECT",
+    "message": "No project is selected: call project::use first."
+  },
+  {
+    "code": "INVALID_REQUEST",
+    "message": "`path` does not match the function's input: expected a string"
+  },
+  {
+    "code": "INVALID_REQUEST",
+    "message": "missing field `path`"
+  },
+  {
+    "code": "NAME_NOT_ALLOWED",
+    "message": "Names that start with III_ or IIICLOUD_ are iii cloud's own."
+  },
+  {
+    "code": "NOT_ANSWERABLE",
+    "message": "That question has several parts. Answer it in your agent's full chat."
+  },
+  {
+    "code": "ALREADY_LIVE",
+    "message": "#7 is already what production serves, so there is nothing to roll back."
+  },
+  {
+    "code": "ALREADY_SET",
+    "message": "it is already set: the person's value stays."
+  },
+  {
+    "code": "FILE_CHANGED",
+    "message": "API_KEY is no longer in worker-compose.yaml."
+  },
+  {
+    "code": "FORBIDDEN",
+    "message": "production could not switch to worker-compose.yaml: You can't change this environment. (FORBIDDEN)"
+  },
+  {
+    "code": "IDEMPOTENCY_KEY_REUSED",
+    "message": "That request was already sent with other contents. (IDEMPOTENCY_KEY_REUSED)"
+  },
+  {
+    "code": "NOT_A_ROLLBACK_TARGET",
+    "message": "#7 never went live on production (it is failed), so it can't be rolled back to."
+  },
+  {
+    "code": "NOT_RETRYABLE",
+    "message": "#7 did not fail or get canceled on production (it is ready), so there is nothing to retry."
+  },
+  {
+    "code": "NOT_RUNNING",
+    "message": "#7 is not running or waiting on production (it is ready), so there is nothing to cancel."
+  },
+  {
+    "code": "NOT_SAVED",
+    "message": "iii cloud did not copy API_KEY."
+  },
+  {
+    "code": "NOT_TRIED",
+    "message": "Not sent: iii cloud refused an earlier value for your role, so the rest waited."
+  },
+  {
+    "code": "NO_ROUTE",
+    "message": "No route answers on the address"
+  },
+  {
+    "code": "NO_URL",
+    "message": "production has no address yet."
+  },
+  {
+    "code": "RESERVED_NAME",
+    "message": "iii cloud and the engine own this name."
+  },
+  {
+    "code": "RUN_PANIC",
+    "message": "The run stopped on an internal error."
+  },
+  {
+    "code": "RUN_TIMEOUT_SETUP",
+    "message": "The run took too long. A first install or image pull on this machine is slow; run the check again."
+  },
+  {
+    "code": "SIGN_IN_REQUIRED",
+    "message": "Not signed in to iii cloud"
+  },
+  {
+    "code": "TOOL_MISSING",
+    "message": "`git` is not installed or not on PATH."
+  },
+  {
+    "code": "WORKER_RESTARTED",
+    "message": "The worker restarted while the run was going. Run the check again."
+  },
+  {
+    "code": "BUILD_FAILED",
+    "message": "Pulling rust:1.91 timed out after 10 min"
+  },
+  {
+    "code": "COMPOSE_FAILED",
+    "message": "The compose file could not be rewritten for the run here: containers.web has no image."
+  },
+  {
+    "code": "DOCKER_NOT_RUNNING",
+    "message": "Docker is not running. Start Docker, then run the check again."
+  },
+  {
+    "code": "HEALTHCHECK_FAILED",
+    "message": "GET /health did not answer 2xx in 60 s (last: 503)."
+  },
+  {
+    "code": "INSTALL_FAILED",
+    "message": "The compose file is missing or is not YAML."
+  },
+  {
+    "code": "INSTALL_FAILED",
+    "message": "`npm ci` in workers/api exited 1."
+  },
+  {
+    "code": "INVALID_BRANCH",
+    "message": "That is not a valid branch name."
+  },
+  {
+    "code": "LOCAL_ENGINE_VERSION",
+    "message": "iii 0.26.3 here, the cloud runs 0.27.1"
+  },
+  {
+    "code": "PLAN_LIMIT",
+    "message": "The team's plan limit is reached."
+  },
+  {
+    "code": "POSTGRES_NOT_READY",
+    "message": "Postgres did not accept connections in 30 s. This machine may be slow; run the check again."
+  },
+  {
+    "code": "RELEASE_FAILED",
+    "message": "The release command exited 1."
+  },
+  {
+    "code": "ROUTE_OUTSIDE_HTTP_GROUP",
+    "message": "The route /api/x is registered by a worker outside the http group: iii cloud routes traffic only to `package://http`, and this manifest has none."
+  },
+  {
+    "code": "ROUTE_OUTSIDE_PREFIX",
+    "message": "Routes outside /api: /health, /admin"
+  },
+  {
+    "code": "RUN_CANCELLED",
+    "message": "You stopped the local run."
+  },
+  {
+    "code": "TEAM_FORBIDDEN",
+    "message": "Your role in this team can't do that."
+  },
+  {
+    "code": "WORKERS_NOT_READY",
+    "message": "api exited before it connected. Did not connect: api, web."
+  },
+  {
+    "code": "CHAT_UNSUPPORTED",
+    "message": "This machine's harness can't read the agent's chat. Update the harness worker."
+  },
+  {
+    "code": "FOLDER_MISSING",
+    "message": "The folder is no longer at ~/work/hello-iii: put it back, or remove the project from this list."
+  }
+]

@@ -19,6 +19,8 @@ pub struct Deps {
     pub store: StoreCell,
     pub config: ConfigCell,
     pub emitter: Arc<Emitter>,
+    /// The kanban board's closed tickets: their lines are given to no turn.
+    pub closed_tickets: crate::resolved::ClosedTickets,
 }
 
 impl Deps {
@@ -44,5 +46,6 @@ pub(crate) fn offline_deps(dir: &std::path::Path, cfg: WorkerConfig) -> Deps {
         iii,
         store: Arc::new(tokio::sync::RwLock::new(Arc::new(store))),
         config: Arc::new(tokio::sync::RwLock::new(Arc::new(cfg))),
+        closed_tickets: Default::default(),
     }
 }

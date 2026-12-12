@@ -114,8 +114,15 @@ pub enum Bind {
     Refuse(String),
 }
 
-/// Decide from the answer to `http::status` (the error as text) and the flag.
-pub fn decide(status: Result<Value, String>, flag: Result<bool, String>, api_path: &str) -> Bind {
+/// Decide from the answer to `http::status` (the error as text) and the flag;
+/// `middleware` (the config's `middleware_function_ids`) is named in the
+/// warning of a public bind.
+pub fn decide(
+    status: Result<Value, String>,
+    flag: Result<bool, String>,
+    api_path: &str,
+    middleware: &[String],
+) -> Bind {
     let allow_public = match flag {
         Ok(f) => f,
         Err(msg) => return Bind::Refuse(msg),
@@ -150,7 +157,8 @@ pub fn decide(status: Result<Value, String>, flag: Result<bool, String>, api_pat
     if allow_public {
         return Bind::Serve {
             warnings: vec![format!(
-                "mcp-server: WARNING: serving {api_path} on an http worker bound to {host} ({PUBLIC_HTTP_ENV}=true). Anyone who can reach it can use every MCP tool, within what rbac-proxy allows."
+                "mcp-server: WARNING: serving {api_path} on an http worker bound to {host} ({PUBLIC_HTTP_ENV}=true). {}",
+                checked_by(middleware)
             )],
         };
     }
@@ -161,6 +169,18 @@ pub fn decide(status: Result<Value, String>, flag: Result<bool, String>, api_pat
   To serve on {host} anyway (behind your own firewall or proxy):
     {PUBLIC_HTTP_ENV}=true"
     ))
+}
+
+/// Who checks a caller of the public endpoint, besides any global middleware
+/// of the http worker.
+fn checked_by(middleware: &[String]) -> String {
+    if middleware.is_empty() {
+        return "middleware_function_ids is empty: unless the http worker's global middleware checks callers, anyone who can reach it can use every MCP tool, within what rbac-proxy allows.".to_string();
+    }
+    format!(
+        "{} check who calls it (after any global middleware of the http worker); anyone let in can use every MCP tool, within what rbac-proxy allows.",
+        middleware.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -299,7 +319,7 @@ mod tests {
     #[test]
     fn a_loopback_bind_serves_quietly() {
         assert_eq!(
-            decide(status("127.0.0.1"), Ok(false), "/mcp"),
+            decide(status("127.0.0.1"), Ok(false), "/mcp", &[]),
             Bind::Serve { warnings: vec![] }
         );
     }
@@ -307,7 +327,7 @@ mod tests {
     #[test]
     fn a_public_bind_is_refused_with_the_fix() {
         for host in ["0.0.0.0", "192.168.1.10", "::"] {
-            let Bind::Refuse(msg) = decide(status(host), Ok(false), "/mcp") else {
+            let Bind::Refuse(msg) = decide(status(host), Ok(false), "/mcp", &[]) else {
                 panic!("{host}")
             };
             assert!(msg.contains(host), "{msg}");
@@ -318,7 +338,7 @@ mod tests {
 
     #[test]
     fn the_flag_serves_a_public_bind_with_a_warning() {
-        let Bind::Serve { warnings } = decide(status("0.0.0.0"), Ok(true), "/mcp") else {
+        let Bind::Serve { warnings } = decide(status("0.0.0.0"), Ok(true), "/mcp", &[]) else {
             panic!()
         };
         assert_eq!(warnings.len(), 1);
@@ -326,9 +346,27 @@ mod tests {
             warnings[0].contains("0.0.0.0") && warnings[0].contains("WARNING"),
             "{warnings:?}"
         );
+        assert!(
+            warnings[0].contains("middleware_function_ids is empty")
+                && warnings[0].contains("anyone"),
+            "{warnings:?}"
+        );
+        // With middleware, the warning names it.
+        let Bind::Serve { warnings } = decide(
+            status("0.0.0.0"),
+            Ok(true),
+            "/mcp",
+            &["app::mcp-auth".to_string()],
+        ) else {
+            panic!()
+        };
+        assert!(
+            warnings[0].contains("app::mcp-auth check who calls it"),
+            "{warnings:?}"
+        );
         // On loopback the flag changes nothing.
         assert_eq!(
-            decide(status("127.0.0.1"), Ok(true), "/mcp"),
+            decide(status("127.0.0.1"), Ok(true), "/mcp", &[]),
             Bind::Serve { warnings: vec![] }
         );
     }
@@ -340,20 +378,20 @@ mod tests {
             Ok(json!({ "port": 1 })),
             Err("function_not_found".to_string()),
         ] {
-            let Bind::Refuse(msg) = decide(status.clone(), Ok(false), "/mcp") else {
+            let Bind::Refuse(msg) = decide(status.clone(), Ok(false), "/mcp", &[]) else {
                 panic!("{status:?}")
             };
             assert!(
                 msg.contains("http::status") && msg.contains(PUBLIC_HTTP_ENV),
                 "{msg}"
             );
-            let Bind::Serve { warnings } = decide(status, Ok(true), "/mcp") else {
+            let Bind::Serve { warnings } = decide(status, Ok(true), "/mcp", &[]) else {
                 panic!()
             };
             assert_eq!(warnings.len(), 1);
         }
         assert!(matches!(
-            decide(status("127.0.0.1"), parse_flag(Some("on")), "/mcp"),
+            decide(status("127.0.0.1"), parse_flag(Some("on")), "/mcp", &[]),
             Bind::Refuse(_)
         ));
     }

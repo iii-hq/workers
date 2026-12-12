@@ -17,7 +17,7 @@ pub const GUIDANCE_HOOK_DESC: &str = "Internal pre_generate hook: appends web::f
 /// copy (previously hand-duplicated, and drifting, across the harness prompt variants).
 /// Pure USAGE guidance: the hook only fires when the web worker is present, so the old
 /// "look for it / install it" discovery text is unnecessary.
-pub(crate) const WEB_GUIDANCE: &str = "For any HTTP(S) request — fetching a URL, calling a JSON/REST API, or downloading a file — ALWAYS use `web::fetch`, never `shell::exec` with `curl` or `wget`. It returns a parsed `{ ok, status, headers, body }` envelope, enforces size/timeout caps, and applies server-side SSRF protection a shell `curl` cannot. This includes localhost and endpoints YOU just bound: to test an HTTP route, call `web::fetch` with its local URL — that call IS the verification, and it counts only once you READ the envelope (`ok: true`, the expected `status`, and a body matching what the handler should return). There is no quick-local-test exception for `curl`. To READ a web page or docs, pass `format: \"markdown\"` — it converts HTML to compact Markdown instead of raw HTML that floods your context. `ok: true` means the request completed, not that HTTP succeeded — branch on `status` for 4xx/5xx and on `error` (one of invalid_payload, invalid_url, blocked_host, timeout, too_many_redirects, transport_error), never on message text. Fetch its exact request shape via `engine::functions::info { function_id: \"web::fetch\" }` before its first call in this session.";
+pub(crate) const WEB_GUIDANCE: &str = "For any HTTP(S) request — fetching a URL, calling a JSON/REST API, or downloading a file — ALWAYS use `web::fetch`, never `shell::exec` with `curl` or `wget`. It returns a parsed `{ ok, status, headers, body }` envelope, enforces size/timeout caps, and applies server-side SSRF protection a shell `curl` cannot. This includes localhost and endpoints YOU just bound: to test an HTTP route, call `web::fetch` with its local URL — that call IS the verification, and it counts only once you READ the envelope (`ok: true`, the expected `status`, and a body matching what the handler should return). There is no quick-local-test exception for `curl`. To READ a web page or docs, pass `format: \"markdown\"` — it converts HTML to compact Markdown instead of raw HTML that floods your context. `ok: true` means the request completed, not that HTTP succeeded — branch on `status` for 4xx/5xx and on `error` (one of invalid_payload, invalid_url, blocked_host, timeout, too_many_redirects, transport_error), never on message text. Its exact request shape is in your preloaded functions when listed there; otherwise fetch it via `engine::functions::info { function_id: \"web::fetch\" }` before its first call in this session.";
 
 /// The slice of the `pre_generate` hook envelope we read (lenient: ignores every other
 /// field the harness sends). The harness nests the live generation context under
@@ -151,5 +151,17 @@ mod tests {
         ] {
             assert!(WEB_GUIDANCE.contains(needle), "missing: {needle}");
         }
+    }
+
+    /// chat-ux W3.1: a folder conversation starts with `web::fetch`'s contract
+    /// preloaded, so the guidance sends the model there before a lookup.
+    #[test]
+    fn guidance_mentions_preloaded() {
+        assert!(WEB_GUIDANCE.ends_with(
+            "Its exact request shape is in your preloaded functions when listed there; otherwise \
+             fetch it via `engine::functions::info { function_id: \"web::fetch\" }` before its \
+             first call in this session."
+        ));
+        assert!(!WEB_GUIDANCE.contains("Fetch its exact request shape"));
     }
 }

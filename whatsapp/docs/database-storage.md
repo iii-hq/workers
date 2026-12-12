@@ -2,8 +2,9 @@
 
 The WhatsApp executable stores native whatsmeow keys, message archives, Cloud
 delivery receipts and webhook deduplication markers through the existing iii
-database worker. It does not link SQLite. The worker remains a Go executable;
-the database worker owns the SQLite connection and persistence.
+database worker. The executable does not link a local database driver; the
+database worker owns the connection and persistence for SQLite, PostgreSQL or
+MySQL.
 
 Local `data_dir` still contains session metadata, the process lock, development
 tunnel preferences and immutable legacy database backups after migration.
@@ -12,8 +13,11 @@ worker does not connect a native WhatsApp account or send a message.
 
 ## Configuration
 
-Create a **dedicated** SQLite database in the database worker's configuration.
-Add this entry to its existing `databases` map; keep unrelated entries intact:
+In the database worker configuration, add **one** of these alternatives under
+`databases`. Keep unrelated entries intact. The selected driver's schema is
+chosen from the named connection; WhatsApp has no separate dialect setting.
+
+### SQLite (dedicated connection)
 
 ```yaml
 databases:
@@ -25,13 +29,54 @@ databases:
       acquire_timeout_ms: 5000
 ```
 
+SQLite alone requires the dedicated single-connection pool (`max: 1`),
+connection-scoped PRAGMAs (foreign keys, busy timeout and secure deletion), and
+SQLite 3.41 or later with `unhex()` ([SQLite release notes](https://sqlite.org/releaselog/3_41_0.html)).
+Create the parent directory with mode `0700` and run the database worker with
+`umask 077`. Do not share this connection with workloads that change its PRAGMAs.
+
+### PostgreSQL
+
+```yaml
+databases:
+  whatsapp:
+    driver: postgres
+    host: postgres.example.com
+    port: 5432
+    database: whatsapp
+    user: whatsapp
+    password: secret://WHATSAPP_POSTGRES_PASSWORD
+    tls: { mode: verify-full }
+    pool: { max: 4 }
+```
+
+### MySQL
+
+```yaml
+databases:
+  whatsapp:
+    driver: mysql
+    host: mysql.example.com
+    port: 3306
+    database: whatsapp
+    user: whatsapp
+    password: secret://WHATSAPP_MYSQL_PASSWORD
+    tls: { mode: verify-full }
+    pool: { max: 4 }
+```
+
+Server pools do not use SQLite PRAGMAs or the `max: 1` requirement. Use a role
+with DDL and DML privileges in the dedicated database/schema. MySQL uses InnoDB;
+the native store's schema and statements are tested with MySQL 8.4. Configure
+passwords, TLS and any CA certificates in the database worker, not in WhatsApp.
+See the [database worker's configuration and TLS guide](../../database/README.md#tls).
+
 The database worker's own `III_CONFIG_NAME` determines its configuration ID.
 In the current development session it is `my-project-database`, with functions
 registered in `my-project`. The default ID is `database` when no override exists.
 Do not replace its complete configuration with the example above.
 
-Create the parent directory with mode `0700`, run the database worker with
-`umask 077`, and back up this database along with WhatsApp's local metadata.
+Back up the selected database along with WhatsApp's local metadata.
 Native keys require the same protection as paired-device credentials.
 Set `III_DISABLE_TRACE_PAYLOADS=1` on the **database worker**, as WhatsApp already
 does for its own SDK. SQL statements use bound parameters; the database worker's
@@ -50,16 +95,16 @@ data_dir: data/whatsapp-go
 
 `database.name` defaults to `whatsapp`. Empty `database.namespace` uses the
 WhatsApp worker's namespace. The ADE configuration form exposes both fields.
-Changes to `database` require a restart and do not copy an existing database
-to a new target. Configure and start the database worker first. The Compose
-definition declares that startup dependency and disables database payload traces.
+Changing `database` requires a restart. It selects another store; it does not
+copy native keys, history, receipts or deduplication markers. Configure and
+start the database worker first. The Compose definition declares that startup
+dependency and disables database payload traces.
 
-SQLite 3.41 or later with `unhex()` is required ([SQLite 3.41 release notes](https://sqlite.org/releaselog/3_41_0.html)); the installed database worker
-uses SQLite 3.45.0. PostgreSQL/MySQL are not supported by this adapter. The
-single-connection pool preserves SQLite connection settings used by the pinned
-whatsmeow SQL store. Foreign keys and secure deletion are enabled around writes
-and transactions. Increasing the pool size is rejected rather than risking
-incorrect schema upgrades or lost key cleanup.
+The database worker can replace the driver behind a connection name, for
+example from SQLite to PostgreSQL, while `database.name` stays the same.
+WhatsApp does not detect that replacement. Stop WhatsApp before the database
+worker replaces the driver of the configured connection, and start WhatsApp
+once the replacement is active.
 
 ## Isolation and SQL contracts
 
@@ -74,12 +119,15 @@ wa_<different prefix>_whatsmeow_device
 Native sessions use `session:<session_id>` and separate `inbox` / `device`
 stores. Cloud archives use `cloud:<phone_number_id>` and `inbox`. Namespaces,
 configuration IDs, sessions and transports therefore cannot select each
-other's tables. Keep namespace and configuration ID stable across upgrades.
+other's tables. Server identifiers are shortened deterministically when needed;
+existing SQLite names are unchanged. Keep namespace and configuration ID stable
+across upgrades.
 Run only one WhatsApp process for a given namespace/configuration ID; use
 different identities for independent deployments. Local file locks prevent
 two processes from opening the same `data_dir` on one host.
 
-The adapter uses the installed contracts directly:
+The adapter uses the installed contracts directly. The following statements
+show SQLite placeholder syntax and synthetic values:
 
 ```json
 {"function":"database::query","request":{"db":"whatsapp","sql":"SELECT text FROM wa_<scope>_inbox_messages WHERE message_id=?1","params":["wamid.example"]}}
@@ -89,9 +137,10 @@ The adapter uses the installed contracts directly:
 {"function":"database::execute","request":{"db":"whatsapp","sql":"INSERT INTO wa_<scope>_whatsmeow_sessions(our_jid,their_id,session) VALUES(?1,?2,unhex(?3))","params":["15550000001@s.whatsapp.net","peer","00ff2a"]}}
 ```
 
-Binary values use hex **bound parameters** and SQLite `unhex()`, because the
-database worker's current parameter contract has no binary input type. Returned
-`bytea`/`BLOB` columns are decoded from the worker's base64 representation.
+Binary values use hex **bound parameters** because the database worker's
+parameter contract has no binary input type. SQLite uses its `unhex()`,
+PostgreSQL uses `decode(..., 'hex')`, and MySQL uses its built-in `UNHEX`.
+Returned binary columns are decoded from the worker's base64 representation.
 JSON numbers are decoded without losing integer precision above `2^53`.
 
 Transactions use `database::beginTransaction`, `transactionQuery`,
@@ -104,12 +153,18 @@ Database error details are suppressed to keep keys and message values out of
 WhatsApp results. Prepared `database/sql` statements do not create long-lived
 database-worker prepared handles.
 
-Session deletion clears only that session's device and inbox rows. Logout clears
-device rows, including independent LID maps, and retires its migrated local
-credential backup. Schema versions remain so a recreated session can safely
-reuse its tables. A stopped session retains its persisted keys.
+Logout and deletion clear only that session's native credentials and inbox,
+including auxiliary rows such as LID maps and privacy tokens. SQLite also
+retires the session's migrated local credential backup. Schema versions remain
+so a recreated session can reuse its empty tables. An ordinary stop retains
+persisted keys and inbox rows.
 
 ## Migrate existing Go storage
+
+The offline migration command is **SQLite-only**: it copies local legacy
+SQLite stores to the selected SQLite database-worker connection. It does not
+move records to PostgreSQL or MySQL. Existing databases already managed by the
+SQLite database worker do not need migration or re-pairing when upgrading.
 
 Migration is explicit. If a nonempty legacy `inbox.db` or `device.db` exists,
 the new worker refuses to open an empty remote store. It requires a committed
@@ -170,6 +225,24 @@ legacy backups. Recovery requires stopping consumers and choosing a consistent
 backup; changing the configured database is not a merge operation.
 
 ## Verification and size
+
+Run the strict integration matrix from the WhatsApp directory with local engine
+and database worker executables. PostgreSQL and MySQL cases require a running
+local Docker daemon and pre-pulled `postgres:16-alpine` / `mysql:8.4` images.
+They provision their own loopback databases and never use application URLs.
+
+```sh
+III_BINARY=/path/to/iii \
+DATABASE_BINARY=/path/to/database \
+WA_DB_REQUIRED=1 GOWORK=off go test -count=1 -v \
+  -run '^Test(NativeDB|ArchiveDB|ArchiveSQLitePriorFormat)$' .
+```
+
+Report the result separately for `sqlite`, `postgres` and `mysql`. In strict
+mode an unavailable prerequisite fails the requested case. Without strict mode,
+missing prerequisites can produce skips; only an executed backend subtest
+with a `PASS` is verified. Use `WA_DB_CONTAINERS=1` to opt into Docker fixtures
+outside strict mode. Run fixture commands that use MySQL one at a time.
 
 ```sh
 GOWORK=off go test ./...

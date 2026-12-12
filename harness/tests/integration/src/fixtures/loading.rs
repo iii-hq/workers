@@ -19,6 +19,9 @@ pub struct ScenarioFixture {
     /// The status of a terminal completion that comes from no turn, so
     /// `expected_terminal_turns` may be 0. The run still waits for it.
     pub terminal_outside_traces: Option<String>,
+    /// A spawned child's turn is scripted to fail, so error spans from other
+    /// sessions in the run's traces are the child's outcome, not the run's.
+    pub child_errors_expected: bool,
     /// Each completion's lifecycle status, in completion order — parked
     /// completions first, then terminal turns. The last status is also the
     /// durable outcome that the floor requires from `harness::status`.
@@ -123,6 +126,15 @@ pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
 
 /// Race two identical human answers and require one winner and one refusal.
 pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";
+
+/// Wait until a generation entered the payload's `gate`; then make the
+/// payload's optional `call` (`{function_id, payload}`); then release the gate.
+pub const GATE_ACTION: &str = "probe::gate";
+
+/// Poll `harness::status {session_id}` every 100 ms until it reads `completed`
+/// with `expects_wake: true`, then make the payload's `call`. For a session the
+/// scenario does not track (a child), where `after_parked` cannot see the park.
+pub const CALL_WHEN_PARKED_ACTION: &str = "probe::call-when-parked";
 
 /// A function the PROBE (test infra, not a model turn) invokes at a completion
 /// boundary — the seam that lets a scenario trip a state key after the main

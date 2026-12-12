@@ -1,0 +1,106 @@
+{
+  "description": "Called for each event of a followed log tail (logs::follow): type line (with line), gap (with missed) or end (with reason); carries follow_id. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.",
+  "function_id": "iii-cloud::on-log",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "LogEventType": {
+        "enum": [
+          "line",
+          "gap",
+          "end"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`iii-cloud::on-log` event: one event of a followed log tail.",
+    "properties": {
+      "environment_id": {
+        "type": "string"
+      },
+      "follow_id": {
+        "type": "string"
+      },
+      "line": {
+        "description": "On `line`: the cloud's LogLine."
+      },
+      "missed": {
+        "description": "On `gap`: how many lines were dropped.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "reason": {
+        "description": "On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "type": {
+        "$ref": "#/definitions/LogEventType"
+      }
+    },
+    "required": [
+      "environment_id",
+      "follow_id",
+      "type"
+    ],
+    "title": "LogEvent",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "LogEventType": {
+        "enum": [
+          "line",
+          "gap",
+          "end"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`iii-cloud::on-log` event: one event of a followed log tail.",
+    "properties": {
+      "environment_id": {
+        "type": "string"
+      },
+      "follow_id": {
+        "type": "string"
+      },
+      "line": {
+        "description": "On `line`: the cloud's LogLine."
+      },
+      "missed": {
+        "description": "On `gap`: how many lines were dropped.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "reason": {
+        "description": "On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "type": {
+        "$ref": "#/definitions/LogEventType"
+      }
+    },
+    "required": [
+      "environment_id",
+      "follow_id",
+      "type"
+    ],
+    "title": "LogEvent",
+    "type": "object"
+  }
+}

@@ -17,7 +17,8 @@ pub fn new_run_id() -> String {
     format!("r_{}", short_uuid())
 }
 
-/// node_uid: node_id for a normal node, "{node_id}#{i}" for a fanned item.
+/// node_uid: node_id for a normal node, "{node_id}#{i}" for a fanned item. Inside a
+/// loop `node_id` is the pass's group uid (`iter_uid`), so copy 3 of pass 2 is `find#it2#3`.
 pub fn node_uid(node_id: &str, item: Option<u32>) -> String {
     match item {
         None => node_id.to_string(),
@@ -34,13 +35,30 @@ pub fn iter_uid(node_id: &str, k: u32) -> String {
     }
 }
 
-/// Split a uid into its node part and loop pass: `"v#it2"` → `("v", 2)`; any other
-/// uid (a plain id, a fanout item) is pass 0 of itself.
-pub fn split_iteration(uid: &str) -> (&str, u32) {
-    uid.rsplit_once("#it")
-        .filter(|(_, k)| k.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|(id, k)| Some((id, k.parse().ok()?)))
-        .unwrap_or((uid, 0))
+/// Split a uid `<id>[#it<k>][#<i>]` into its node id, loop pass and fanout copy:
+/// `"v#it2"` → `("v", 2, None)`, `"read#3"` → `("read", 0, Some(3))`,
+/// `"find#it2#3"` → `("find", 2, Some(3))`. A uid that does not parse is
+/// `(uid, 0, None)`. Sorting by the tuple orders passes and copies by number.
+pub fn split_uid(uid: &str) -> (&str, u32, Option<u32>) {
+    let num = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    let pass = |s: &str| s.strip_prefix("it").and_then(num);
+    let mut parts = uid.split('#');
+    let id = parts.next().unwrap_or(uid);
+    let rest: Vec<&str> = parts.collect();
+    let parsed = match rest[..] {
+        [] => Some((0, None)),
+        [p] => pass(p)
+            .map(|k| (k, None))
+            .or_else(|| num(p).map(|i| (0, Some(i)))),
+        [p, c] => pass(p).zip(num(c)).map(|(k, i)| (k, Some(i))),
+        _ => None,
+    };
+    parsed.map_or((uid, 0, None), |(k, i)| (id, k, i))
 }
 
 /// Deterministic child session id (opaque idempotency handle; never parsed back).
@@ -79,20 +97,35 @@ mod tests {
     }
 
     #[test]
-    fn iter_uid_and_split_iteration_round_trip() {
+    fn iter_uid_node_uid_and_split_uid_round_trip() {
         assert_eq!(iter_uid("v", 0), "v");
         assert_eq!(iter_uid("v", 3), "v#it3");
         for k in 0..=9 {
             assert_eq!(
-                split_iteration(&iter_uid("kan-12-verify", k)),
-                ("kan-12-verify", k)
+                split_uid(&iter_uid("kan-12-verify", k)),
+                ("kan-12-verify", k, None)
             );
+            for i in [0, 3, 10] {
+                let copy = node_uid(&iter_uid("read", k), Some(i));
+                assert_eq!(split_uid(&copy), ("read", k, Some(i)), "{copy}");
+            }
         }
-        // A fanout item, or a node id that merely contains "it", is not a pass.
-        assert_eq!(split_iteration("read#3"), ("read#3", 0));
-        assert_eq!(split_iteration("edit"), ("edit", 0));
-        assert_eq!(split_iteration("v#it"), ("v#it", 0));
-        assert_eq!(split_iteration("v#itx"), ("v#itx", 0));
+        assert_eq!(node_uid(&iter_uid("find", 2), Some(3)), "find#it2#3");
+        assert_eq!(split_uid("edit"), ("edit", 0, None));
+        // `#it0` is the first pass, as input.
+        assert_eq!(split_uid("find#it0#1"), ("find", 0, Some(1)));
+        // Not uids: a bare `#it`, a non-number, the copy before the pass, a third part.
+        for bad in [
+            "v#it",
+            "v#itx",
+            "read#x",
+            "read#",
+            "read#3#it2",
+            "f#it1#2#3",
+            "f#it1#x",
+        ] {
+            assert_eq!(split_uid(bad), (bad, 0, None), "{bad}");
+        }
     }
 
     #[test]

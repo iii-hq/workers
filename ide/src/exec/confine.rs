@@ -131,6 +131,15 @@ pub fn apply(_cmd: &mut tokio::process::Command, _write_roots: &[PathBuf]) -> Re
     Err(unavailable("Landlock needs Linux"))
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn windows_scoped_exec_is_refused_before_spawn() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = tokio::process::Command::new("cmd.exe");
+    let error = apply(&mut command, &[root.path().to_owned()]).unwrap_err();
+    assert!(error.starts_with("S222:"), "{error}");
+}
+
 /// Landlock through raw syscalls (no crate): write rights only, so reads stay
 /// open. See `Documentation/userspace-api/landlock.rst` for the constants.
 #[cfg(target_os = "linux")]

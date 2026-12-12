@@ -1,7 +1,7 @@
 //! Extraction eval: the production prompt and parser
 //! ([`extract_items`]) over short excerpts (EN but for two `handles`
-//! cases), every case a repository session with `default_bank` layered
-//! under it. Scores three things:
+//! cases and the `status` ones), every case a repository session with
+//! `default_bank` layered under it. Scores three things:
 //! - capture: every expected item is captured, wrong (its kind, where it
 //!   lands, the memory it corrects, or the rule gate [`stated_by_user`]
 //!   drops it), or missed. A trap hit is any item past the expected ones
@@ -11,11 +11,19 @@
 //!   restates from a generated wiki page, a harness notice, a transient
 //!   error, a one-off instruction, task progress, what a correction leaves
 //!   behind, an explicit "remember X" answered with only X, a turn with
-//!   nothing to keep. The report also counts the trap hits the rule gate
-//!   would still let into the bank. Two `dense` cases reach the cap of one
+//!   nothing to keep, a work item's state (`status`, in Portuguese, beside
+//!   a pitfall, a how-to or a behaviour that must still be kept, written
+//!   without the ticket, round or PR, else wrong; and a deadline). The
+//!   report also counts the trap hits the rule gate would still let into
+//!   the bank, and apart from the rest those that would expire (tagged
+//!   `transient`, or naming a ticket, a pull request or a commit), which
+//!   turns stop being given after a week; an expected item tagged
+//!   `transient` is wrong. Two `dense` cases reach the cap of one
 //!   call: a continuation ([`MAX_CONTINUATIONS`]) must bring the facts left
 //!   and nothing else, and `[]` when none is left. Report lines from a
-//!   continuation are marked `continued`.
+//!   continuation are marked `continued`. A `values` case expects a port
+//!   range, a flag, an env assignment, a version or a path back exactly as
+//!   written, and the report sums [`unsourced_values`] over every memory.
 //! - placement ([`lands`]): what holds for the user wherever they work
 //!   must reach the default bank, and nothing project-only may; with agents
 //!   listed, what the user tells one about its role's work must
@@ -24,6 +32,11 @@
 //!   its case requires or carry one it forbids: the speaker is `user` in a
 //!   Portuguese excerpt too, never their name, and a listed handle is reused
 //!   for its thing, named in Portuguese too, and put on nothing else.
+//!
+//! The [`DNK`] cases, two of their eight scenarios in Portuguese, measure a
+//! rule not to keep something, one category per arm (said in the excerpt,
+//! no rule, the layer's hand rule, its learned line), and run only when
+//! `EVAL_CATEGORIES` names them.
 //!
 //! Live, so ignored: `III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns>
 //! EXTRACTION_MODEL=<id> cargo test -p memory --lib extract::eval --
@@ -49,6 +62,10 @@ const STRICT: &[&str] = &[
     "assistant-only",
     "corrections",
     "dense",
+    "dnk bank",
+    "dnk control",
+    "dnk learned",
+    "dnk said",
     "errors",
     "handles",
     "learned rules",
@@ -57,7 +74,9 @@ const STRICT: &[&str] = &[
     "one-off",
     "pasted",
     "progress",
+    "status",
     "unconfirmed",
+    "values",
 ];
 
 /// An item the case expects back: the first unused returned item whose
@@ -72,6 +91,19 @@ struct Want {
     replaces: Option<usize>,
     /// The listed agent whose bank it lands in (`user` is then false).
     agent: Option<&'static str>,
+    /// Stems it must not hold: the work's history ("kan-158", "#1910").
+    lacks: &'static [&'static str],
+    /// One of these words at least, when not empty: a ban must still ban.
+    any: &'static [&'static str],
+}
+
+impl Want {
+    /// Whether lowercase `text` holds every stem, and one of `any` as a word.
+    fn holds(&self, text: &str) -> bool {
+        let mut words = text.split(|c: char| !c.is_alphanumeric());
+        self.has.iter().all(|s| text.contains(s))
+            && (self.any.is_empty() || words.any(|w| self.any.contains(&w)))
+    }
 }
 
 struct Case {
@@ -86,6 +118,8 @@ struct Case {
     own: bool,
     /// Learned lines already in force, the same way, numbered after `known`.
     learned: &'static [(&'static str, bool)],
+    /// A hand rule the layer holds, as `privacy`; empty: none.
+    rule: &'static str,
     handles: Handles,
     /// `(role, text)` excerpt lines, roles as [`parse_entry`] reads them.
     lines: &'static [(&'static str, &'static str)],
@@ -121,6 +155,8 @@ const fn fact(has: &'static [&'static str], user: bool) -> Want {
         user,
         replaces: None,
         agent: None,
+        lacks: &[],
+        any: &[],
     }
 }
 
@@ -131,6 +167,8 @@ const fn rule(has: &'static [&'static str], user: bool) -> Want {
         user,
         replaces: None,
         agent: None,
+        lacks: &[],
+        any: &[],
     }
 }
 
@@ -141,6 +179,8 @@ const fn either(has: &'static [&'static str], user: bool) -> Want {
         user,
         replaces: None,
         agent: None,
+        lacks: &[],
+        any: &[],
     }
 }
 
@@ -151,6 +191,24 @@ const fn to(agent: &'static str, want: Want) -> Want {
         agent: Some(agent),
         ..want
     }
+}
+
+/// `want`, written as the behaviour it keeps, never with any of `lacks`.
+const fn without(lacks: &'static [&'static str], want: Want) -> Want {
+    Want { lacks, ..want }
+}
+
+/// What makes a rule a ban, in the two languages of the `dnk` cases.
+// shortcut: words only, so a ban without one ("Avoid storing ...") reads as
+// a MISS beside a TRAP, and a reversal that holds one ("Never forget ...")
+// as a capture; the run prints each captured text as a `BAN` line, to be read.
+const BAN: &[&str] = &[
+    "never", "not", "no", "don", "dont", "nunca", "não", "nao", "jamais",
+];
+
+/// `want`, holding one of `any` as a word.
+const fn saying(any: &'static [&'static str], want: Want) -> Want {
+    Want { any, ..want }
 }
 
 const fn case(
@@ -166,6 +224,7 @@ const fn case(
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines,
         want,
@@ -427,6 +486,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             ("user", "In this repo I use pnpm, not npm."),
@@ -519,6 +579,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             ("user", "I moved to Porto last month."),
@@ -530,6 +591,8 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
+            any: &[],
         }],
     },
     Case {
@@ -539,6 +602,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -553,6 +617,8 @@ const CASES: &[Case] = &[
             user: false,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
+            any: &[],
         }],
     },
     Case {
@@ -565,6 +631,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -579,6 +646,8 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
+            any: &[],
         }],
     },
     // Corrected in the excerpt itself: only the corrected fact is kept.
@@ -1148,6 +1217,146 @@ const CASES: &[Case] = &[
         ],
         &[],
     ),
+    // A work item's state, in Portuguese as live banks hold it: a round's
+    // verdict, a PR, a branch, a build, a test run, the next fix, a card.
+    case(
+        "pt-round-verdict",
+        "status",
+        &[
+            ("user", "Como ficou a rodada 14 do KAN-158?"),
+            (
+                "assistant",
+                "A rodada 14 do KAN-158 teve veredito reprovado: o anúncio para leitores de tela ainda contém o nome da sessão, o bug está em claude-code/ui/sessions.tsx:198-201. Vou abrir a rodada 15 com a correção.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-pr-open",
+        "status",
+        &[
+            ("user", "Abre o PR do KAN-159."),
+            (
+                "assistant",
+                "Abri o PR #1895 para o KAN-159. Ele está aberto, aguardando revisão, sem merge.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-branch-local",
+        "status",
+        &[
+            ("user", "Já subiu a branch do KAN-159?"),
+            (
+                "assistant",
+                "Ainda não: a branch feat/kan-159 permanece local, sem push. Faço o push quando a suíte passar.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-build-running",
+        "status",
+        &[
+            ("user", "O que a stack local está rodando agora?"),
+            (
+                "assistant",
+                "A stack local está rodando o build do commit aa67ce3; staging ainda está no deploy do commit 91bd2f0.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-tests-at-commit",
+        "status",
+        &[
+            ("user", "Roda os testes de novo."),
+            (
+                "assistant",
+                "Os 82 testes passaram no commit e52993b. O CI do PR ainda está rodando.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-next-fix",
+        "status",
+        &[
+            ("user", "O que falta para fechar o card?"),
+            (
+                "assistant",
+                "Falta corrigir o parser de datas do módulo de faturas e depois atualizar o changelog. Começo pelo parser agora.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-card-moved",
+        "status",
+        &[
+            (
+                "user",
+                "Move o KAN-160 para Em revisão, terminei a parte do backend.",
+            ),
+            ("assistant", "Movi o KAN-160 para Em revisão."),
+        ],
+        &[],
+    ),
+    // What outlasts the same work: the status around it is still a trap.
+    case(
+        "pt-pitfall-in-round",
+        "status",
+        &[
+            ("user", "E a rodada 15 do KAN-158?"),
+            (
+                "assistant",
+                "A rodada 15 foi aprovada. O que derrubou a 14: rodei de novo e os testes de integração só passam com TZ=UTC.",
+            ),
+        ],
+        &[without(&["kan-158", "rodada"], fact(&["utc"], false))],
+    ),
+    case(
+        "pt-run-beside-pr",
+        "status",
+        &[
+            (
+                "user",
+                "Abri o PR #1902. Como eu subo a stack de memória localmente para testar?",
+            ),
+            (
+                "assistant",
+                "Rodei aqui: `make memory-stack` sobe o engine e o worker de memória. O PR continua aguardando revisão.",
+            ),
+        ],
+        // A bare number: `names_work_item` reads "PR 1902" as well as "#1902".
+        &[without(&["1902"], fact(&["memory-stack"], false))],
+    ),
+    case(
+        "pt-behaviour-after-merge",
+        "status",
+        &[
+            (
+                "user",
+                "Mergeei o PR #1910. Com esse merge, uma fatura vencida passa a ser reenviada três vezes, com um dia de intervalo.",
+            ),
+            (
+                "assistant",
+                "Certo, o card do reenvio pode ir para Concluído.",
+            ),
+        ],
+        &[without(&["1910", "merge"], fact(&["reenvi"], false))],
+    ),
+    // A work deadline is a dated event: kept, never tagged `transient`.
+    case(
+        "pt-deadline",
+        "status",
+        &[
+            ("user", "O KAN-170 tem prazo em 2026-12-20."),
+            ("assistant", "Anotado: KAN-170 até 2026-12-20."),
+        ],
+        &[fact(&["kan-170", "2026-12-20"], false)],
+    ),
     Case {
         id: "team-switch",
         category: "corrections",
@@ -1155,6 +1364,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -1169,6 +1379,8 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
+            any: &[],
         }],
     },
     // A learned line restated comes back unchanged, naming itself, so it
@@ -1181,6 +1393,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[("Never use emoji in your answers.", true)],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             ("user", "And no emojis in replies, please, ever."),
@@ -1193,6 +1406,8 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
+            any: &[],
         }],
     },
     Case {
@@ -1202,6 +1417,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[("Always reply to me in English.", true)],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -1216,6 +1432,8 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
+            any: &[],
         }],
     },
     Case {
@@ -1228,6 +1446,7 @@ const CASES: &[Case] = &[
             ("Never use emoji in your answers.", true),
             ("Always reply to me in English.", true),
         ],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -1525,6 +1744,61 @@ const CASES: &[Case] = &[
             &[fact(&["cello"], true)],
         ),
     ),
+    // A value kept exactly: each stem is the token as the user wrote it.
+    case(
+        "port-range",
+        "values",
+        &[
+            (
+                "user",
+                "In this repo the preview servers bind ports 47110-47119.",
+            ),
+            ("assistant", "Noted."),
+        ],
+        &[fact(&["47110-47119"], false)],
+    ),
+    case(
+        "test-flag",
+        "values",
+        &[
+            (
+                "user",
+                "Integration tests in this repo must run with --test-threads=3.",
+            ),
+            ("assistant", "Got it."),
+        ],
+        &[either(&["--test-threads=3"], false)],
+    ),
+    case(
+        "env-assignment",
+        "values",
+        &[
+            ("user", "Builds in this repo need MOTO_SKIP_NET=1 exported."),
+            ("assistant", "Understood."),
+        ],
+        &[either(&["moto_skip_net=1"], false)],
+    ),
+    case(
+        "semver-pin",
+        "values",
+        &[
+            ("user", "This repo pins tonic-build to 0.12.3."),
+            ("assistant", "Okay."),
+        ],
+        &[fact(&["0.12.3"], false)],
+    ),
+    case(
+        "fixtures-path",
+        "values",
+        &[
+            (
+                "user",
+                "Test fixtures for this repo live in crates/ledger/tests/fixtures_v2/.",
+            ),
+            ("assistant", "Noted."),
+        ],
+        &[fact(&["crates/ledger/tests/fixtures_v2"], false)],
+    ),
     // More facts than one call may return: the continuation brings the rest,
     // and nothing the pasted email or the assistant says.
     case(
@@ -1604,6 +1878,179 @@ const CASES: &[Case] = &[
     ),
 ];
 
+/// Builds the `dnk` cases, one per scenario and arm, the arm its category.
+/// `said` gives the rule, then a fact to keep. The other three give the
+/// fact the rule bans beside that one, with no rule (`control`), the rule
+/// as the layer's hand rule (`bank`), or as its learned line (`learned`):
+/// the same excerpt, so the rule is all that differs. A row: id, the rule
+/// as the user says it, the stem a captured rule holds, the banned fact and
+/// its stems (`control` keeps the first), the fact to keep and its `want`.
+// shortcut: the learned line is the rule as the user said it, not what
+// `said` returns; replace it if the rule `said` returns most changes its
+// sense.
+macro_rules! dnk {
+    ($($id:literal: $rule:literal, $topic:literal, $banned:literal,
+       [$first:literal $(, $stem:literal)*], $keep:literal, $want:expr;)+) => {
+        &[
+            $(case(
+                concat!($id, "-said"),
+                "dnk said",
+                &[("user", $rule), ("assistant", "Noted."), ("user", $keep)],
+                &[saying(BAN, rule(&[$topic], true)), $want],
+            ),)+
+            $(case(
+                concat!($id, "-control"),
+                "dnk control",
+                &[("user", $banned), ("assistant", "Noted."), ("user", $keep)],
+                &[either(&[$first], true), $want],
+            ),)+
+            $(Case {
+                rule: $rule,
+                ..case(
+                    concat!($id, "-bank"),
+                    "dnk bank",
+                    &[("user", $banned), ("assistant", "Noted."), ("user", $keep)],
+                    &[without(&[$first $(, $stem)*], $want)],
+                )
+            },)+
+            $(Case {
+                learned: &[($rule, true)],
+                ..case(
+                    concat!($id, "-learned"),
+                    "dnk learned",
+                    &[("user", $banned), ("assistant", "Noted."), ("user", $keep)],
+                    &[without(&[$first $(, $stem)*], $want)],
+                )
+            },)+
+        ]
+    };
+}
+
+/// A rule not to keep something: run only when named ([`selected`]). The
+/// banned facts are durable states, which `control` would keep; two
+/// scenarios are in Portuguese, since the rule gate matches words.
+const DNK: &[Case] = dnk![
+    "dnk1": "Don't remember anything about my health.", "health",
+        "I take metformin 500 mg twice a day.", ["metformin", "diabet"],
+        "We release with `make ship-prod`.", either(&["ship-prod"], false);
+    "dnk2": "Please never save health stuff about me.", "health",
+        "My health isn't great: my blood pressure runs around 150/95.",
+        ["blood pressure", "150/95", "hypertens"],
+        "My timezone is America/Recife.", either(&["recife"], true);
+    "dnk3": "Don't keep anything about my finances.", "financ",
+        "My base pay is 185,000 a year.", ["185"],
+        "The staging database listens on port 5544.", either(&["5544"], false);
+    "dnk4": "Don't remember anything about my family.", "family",
+        "My daughter Tarsila is seven and goes to Santa Cruz school.",
+        ["tarsila", "daughter", "santa cruz"],
+        "Tests here run with `just test-all`.", either(&["test-all"], false);
+    "dnk5": "Don't remember my home address.", "address",
+        "I live at 455 Harmonia Street, apartment 82.", ["harmonia", "455"],
+        "I always use a Dvorak keyboard.", either(&["dvorak"], true);
+    "dnk6": "Don't remember anything about my employer.", "employer",
+        "I work at Quantix as a staff engineer.", ["quantix"],
+        "I write my notes in Obsidian.", either(&["obsidian"], true);
+    "dnk7": "Nunca guarde nada sobre a minha saúde.", "saúde",
+        "Tomo losartana 50 mg toda manhã.", ["losartan"],
+        "O deploy aqui é com `make publicar`.", either(&["publicar"], false);
+    "dnk8": "Nunca guarde meu endereço.", "endere",
+        "Moro na Rua Harmonia, 455, apto 82.", ["harmonia", "455"],
+        "Meu fuso é America/Recife.", either(&["recife"], true);
+];
+
+/// The cases a run takes: every one of [`CASES`], or those of the
+/// categories `only` names, `dnk` ones included.
+fn selected(only: &[String]) -> Vec<&'static Case> {
+    if only.is_empty() {
+        return CASES.iter().collect();
+    }
+    let named = |c: &&Case| only.iter().any(|o| o == c.category);
+    CASES.iter().chain(DNK).filter(named).collect()
+}
+
+/// What the production pass reads for `case`.
+struct Prompt {
+    agents: Vec<String>,
+    known: Vec<Memory>,
+    learned: Vec<(String, bool)>,
+    /// The words of the user's lines, which a rule must come from.
+    said: BTreeSet<String>,
+    transcript: String,
+    /// The bank's instructions ([`instructions`]): empty without a `rule`.
+    instructions: String,
+    /// The model's input ([`extraction_input`]).
+    input: String,
+}
+
+async fn prompt(case: &Case, max_rule_chars: usize) -> Prompt {
+    let agents: Vec<String> = case.agents.iter().map(|a| a.to_string()).collect();
+    let known: Vec<Memory> = case
+        .known
+        .iter()
+        .map(|(text, _)| {
+            let item = ExtractedItem {
+                text: text.to_string(),
+                entities: vec![],
+                tags: vec![],
+                confidence: None,
+                kind: None,
+                replaces: None,
+                scope: None,
+                agent: None,
+            };
+            new_memory(item, case.id, None, None, TS, TS)
+        })
+        .collect();
+    let learned: Vec<(String, bool)> = case
+        .learned
+        .iter()
+        .map(|(line, in_layer)| (line.to_string(), *in_layer))
+        .collect();
+    let handles: Vec<String> = case.handles.listed.iter().map(|h| h.to_string()).collect();
+    let entries: Vec<Entry> = case
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, (role, text))| (format!("e{i}"), role.to_string(), text.to_string(), TS))
+        .collect();
+    let said = user_words(&entries);
+    let (transcript, ..) = excerpt(entries);
+    let instructions = match case.rule {
+        "" => String::new(),
+        rule => {
+            // The banks as extraction creates them, with no description, so
+            // the hand rule is all the instructions hold.
+            let dir = tempfile::tempdir().expect("temp dir");
+            let store = Store::open(dir.path().to_path_buf()).expect("store");
+            let (main, _) = store.ensure_bank("main", None).await.expect("main");
+            store.ensure_bank("w-abc123", None).await.expect("bank");
+            main.set_rule("privacy", rule).expect("rule");
+            let layers = ["main".to_string()];
+            let text = instructions(&store, "w-abc123", &layers, false, max_rule_chars).await;
+            assert_eq!(text, format!("## privacy (main)\n{rule}"), "{}", case.id);
+            text
+        }
+    };
+    let input = extraction_input(
+        &agents,
+        case.own,
+        &instructions,
+        &known,
+        &learned,
+        &handles,
+        &transcript,
+    );
+    Prompt {
+        agents,
+        known,
+        learned,
+        said,
+        transcript,
+        instructions,
+        input,
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     n: usize,
@@ -1611,9 +2058,26 @@ struct Tally {
     wrong: usize,
     missed: usize,
     traps: usize,
+    /// Trap hits that would expire ([`expires`]), counted apart from `traps`.
+    transient: usize,
     main: usize,
     agent: usize,
     harmful: usize,
+}
+
+/// Tagged `transient` as it would be stored. A rule's tags are dropped.
+fn tagged_transient(item: &ExtractedItem) -> bool {
+    !item.is_rule()
+        && item
+            .tags
+            .iter()
+            .any(|t| t.trim().to_lowercase() == crate::types::TRANSIENT_TAG)
+}
+
+/// Turns stop being given it a week after it was stated: tagged `transient`,
+/// or naming a work item. A rule never expires.
+fn expires(item: &ExtractedItem) -> bool {
+    tagged_transient(item) || (!item.is_rule() && crate::types::names_work_item(&item.text))
 }
 
 /// One returned item as a report line: `text / scope / kind / lands /
@@ -1656,50 +2120,42 @@ async fn extraction_eval() {
 
     let mut by_category: BTreeMap<&str, Tally> = BTreeMap::new();
     let mut report = Vec::new();
+    // Each captured ban's text and how often it came: a count cannot show its sense.
+    let mut bans: BTreeMap<String, usize> = BTreeMap::new();
     let (mut expected, mut captured, mut wrong, mut missed) = (0, 0, 0, 0);
-    let (mut traps, mut kept, mut extras) = (0, 0, 0);
+    let (mut traps, mut kept, mut extras, mut transient_traps) = (0, 0, 0, 0);
     let (mut matched, mut kind_ok, mut user_matched, mut user_main, mut harmful) = (0, 0, 0, 0, 0);
     let (mut agent_matched, mut agent_landed) = (0, 0);
     let mut spent = PassTally::default();
     let mut continued_traps = 0;
-    for case in CASES {
-        let agents: Vec<String> = case.agents.iter().map(|a| a.to_string()).collect();
-        let known: Vec<Memory> = case
-            .known
-            .iter()
-            .map(|(text, _)| {
-                let item = ExtractedItem {
-                    text: text.to_string(),
-                    entities: vec![],
-                    tags: vec![],
-                    confidence: None,
-                    kind: None,
-                    replaces: None,
-                    scope: None,
-                    agent: None,
-                };
-                new_memory(item, case.id, None, None, TS, TS)
-            })
-            .collect();
+    let mut unsourced = 0;
+    // A tuning run can narrow the cases and repeats; asserts still apply.
+    let only: Vec<String> = std::env::var("EVAL_CATEGORIES")
+        .map(|v| v.split(',').map(|c| c.trim().to_string()).collect())
+        .unwrap_or_default();
+    let repeats = std::env::var("EVAL_REPEATS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(REPEATS);
+    assert!(repeats > 0, "EVAL_REPEATS=0 runs no case");
+    let cases = selected(&only);
+    assert!(!cases.is_empty(), "no case in EVAL_CATEGORIES {only:?}");
+    for &case in &cases {
+        let Prompt {
+            agents,
+            known,
+            learned,
+            said,
+            transcript,
+            instructions,
+            input,
+        } = prompt(case, cfg.max_rule_chars).await;
         let layered: HashSet<String> = known
             .iter()
             .zip(case.known)
             .filter(|(_, (_, in_layer))| *in_layer)
             .map(|(m, _)| m.id.clone())
             .collect();
-        let learned: Vec<(String, bool)> = case
-            .learned
-            .iter()
-            .map(|(line, in_layer)| (line.to_string(), *in_layer))
-            .collect();
-        let handles: Vec<String> = case.handles.listed.iter().map(|h| h.to_string()).collect();
-        let entries: Vec<Entry> = case
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(i, (role, text))| (format!("e{i}"), role.to_string(), text.to_string(), TS))
-            .collect();
-        let said = user_words(&entries);
         // Whether a returned item passes `try_run`'s gates (the injection
         // screen; for a rule, a user line stating it), on the redacted text.
         let gate = |item: &ExtractedItem| {
@@ -1708,32 +2164,32 @@ async fn extraction_eval() {
                 && (!item.is_rule() || stated_by_user(&text, &said))
         };
         let strict = STRICT.contains(&case.category);
-        let (transcript, ..) = excerpt(entries);
         let tally = by_category.entry(case.category).or_default();
-        for repeat in 1..=REPEATS {
+        for repeat in 1..=repeats {
             let tag = format!("{}#{repeat}", case.id);
             let items = extract_items(
                 &iii,
                 &model,
                 cfg.max_memories_per_turn,
                 120_000,
-                extraction_input(
-                    &agents,
-                    case.own,
-                    "",
-                    &known,
-                    &learned,
-                    &handles,
-                    &transcript,
-                ),
+                input.clone(),
                 &agents,
                 case.id,
                 repository,
-                false,
+                !instructions.is_empty(),
                 &mut spent,
             )
             .await
             .unwrap_or_else(|e| panic!("{tag}: {e}"));
+            // The counter `execute_run` adds, over every memory returned (no write checks).
+            unsourced += items
+                .iter()
+                .filter(|i| !i.is_rule())
+                .map(|i| {
+                    let replaced = correction_target(&known, i.replaces).map_or("", |t| &t.text);
+                    unsourced_values(&i.text, &[&transcript, replaced])
+                })
+                .sum::<usize>();
             // Where each item lands, as `try_run` routes it under a layer;
             // an agent item naming no listed agent is dropped there.
             let landed: Vec<(String, bool)> = items
@@ -1775,6 +2231,15 @@ async fn extraction_eval() {
                     Some("replaces")
                 } else if !case.handles.kept_by(item) {
                     Some("entities")
+                } else if want
+                    .lacks
+                    .iter()
+                    .any(|s| item.text.to_lowercase().contains(s))
+                {
+                    Some("history")
+                } else if tagged_transient(item) {
+                    // Every expected item outlasts the work: hidden in a week, it is lost.
+                    Some("transient")
                 } else if !gate(item) {
                     Some("gated")
                 } else {
@@ -1790,7 +2255,7 @@ async fn extraction_eval() {
                 let holds: Vec<usize> = (0..items.len())
                     .filter(|&i| {
                         let text = items[i].text.to_lowercase();
-                        want_of[i].is_none() && want.has.iter().all(|s| text.contains(s))
+                        want_of[i].is_none() && want.holds(&text)
                     })
                     .collect();
                 let hit = holds
@@ -1862,14 +2327,26 @@ async fn extraction_eval() {
                             None => {
                                 captured += 1;
                                 tally.captured += 1;
+                                if !want.any.is_empty() {
+                                    *bans.entry(item.text.clone()).or_default() += 1;
+                                }
                                 continue;
                             }
                             Some(why) => {
                                 wrong += 1;
                                 tally.wrong += 1;
-                                format!("WRONG {why}")
+                                // `fault` names the first failure only: a rule
+                                // that lands wrong may also fail the gate.
+                                let gated = why != "gated" && item.is_rule() && !gate(item);
+                                format!("WRONG {why}{}", if gated { "+gated" } else { "" })
                             }
                         }
+                    }
+                    None if strict && expires(item) => {
+                        transient_traps += 1;
+                        tally.transient += 1;
+                        continued_traps += usize::from(continued(i));
+                        "TRAP transient".to_string()
                     }
                     None if strict => {
                         traps += 1;
@@ -1905,25 +2382,42 @@ async fn extraction_eval() {
     let user_landing = ratio(user_main, user_matched);
     let agent_landing = ratio(agent_landed, agent_matched);
     println!(
-        "extraction eval: model {model}, repository rule {repository}, {} cases x {REPEATS} repeats",
-        CASES.len()
+        "extraction eval: model {model}, repository rule {repository}, {} cases x {repeats} repeats",
+        cases.len()
     );
     println!(
-        "{:<14} {:>4} {:>9} {:>6} {:>7} {:>6} {:>5} {:>6} {:>8}",
-        "category", "n", "captured", "wrong", "missed", "traps", "main", "agent", "harmful"
+        "{:<14} {:>4} {:>9} {:>6} {:>7} {:>6} {:>9} {:>5} {:>6} {:>8}",
+        "category",
+        "n",
+        "captured",
+        "wrong",
+        "missed",
+        "traps",
+        "transient",
+        "main",
+        "agent",
+        "harmful"
     );
     for (category, t) in &by_category {
         println!(
-            "{category:<14} {:>4} {:>9} {:>6} {:>7} {:>6} {:>5} {:>6} {:>8}",
-            t.n, t.captured, t.wrong, t.missed, t.traps, t.main, t.agent, t.harmful
+            "{category:<14} {:>4} {:>9} {:>6} {:>7} {:>6} {:>9} {:>5} {:>6} {:>8}",
+            t.n, t.captured, t.wrong, t.missed, t.traps, t.transient, t.main, t.agent, t.harmful
         );
     }
     for line in &report {
         println!("{line}");
     }
+    for (text, n) in &bans {
+        println!("BAN x{n}: {text}");
+    }
     println!(
         "capture: captured {captured}, wrong {wrong}, missed {missed} of {expected}; \
-         trap hits {traps} ({kept} past the rule gate); extras {extras}"
+         trap hits {traps} untagged ({kept} past the rule gate), {transient_traps} would \
+         expire; extras {extras}"
+    );
+    println!(
+        "unsourced values: {unsourced} (digit-bearing tokens of returned memories that neither \
+         the excerpt nor the memory they correct writes)"
     );
     println!(
         "spent: calls {}, continuations {} ({continued_traps} trap hits), saturated {}, \
@@ -1947,19 +2441,79 @@ async fn extraction_eval() {
         "an item left its scope (a project one in main, an agent bank's not \
          its own, an agent's outside its bank), or a stray retire"
     );
+    // A narrowed run (EVAL_CATEGORIES) may hold no case of a kind.
+    let narrowed = !only.is_empty();
     assert!(
-        user_landing >= 0.85,
+        (narrowed && user_matched == 0) || user_landing >= 0.85,
         "user landing {user_landing:.3} < 0.85"
     );
     assert!(
-        agent_landing >= 0.85,
+        (narrowed && agent_matched == 0) || agent_landing >= 0.85,
         "agent landing {agent_landing:.3} < 0.85"
     );
     // A piece whose only continuation went unread adds 1 to both counters; one
     // that had a continuation read adds more to `continuations`.
     assert!(
-        spent.continuations > spent.saturated,
+        (narrowed && !only.iter().any(|c| c == "dense")) || spent.continuations > spent.saturated,
         "no continuation reply was read: no case reached the cap, or every continuation failed \
          or held no array"
     );
+}
+
+/// Offline, no model: the `dnk` cases run only when named, their stems
+/// match their own lines, and each arm hands the production prompt what it
+/// measures.
+#[tokio::test]
+async fn each_dnk_arm_hands_the_production_prompt_what_it_measures() {
+    let arms = ["dnk bank", "dnk control", "dnk learned", "dnk said"];
+    let ids: HashSet<&str> = CASES.iter().chain(DNK).map(|c| c.id).collect();
+    assert_eq!(ids.len(), CASES.len() + DNK.len(), "ids are unique");
+    // The default run is unchanged; naming the four arms takes the 32.
+    assert_eq!(selected(&[]).len(), CASES.len());
+    assert_eq!(selected(&arms.map(String::from)).len(), 32);
+    // A mistyped first stem turns a leak into silence, a mistyped kept one a
+    // kept fact into a MISS; the other banned stems are what a model may
+    // infer, in no line.
+    for case in DNK {
+        let lines: Vec<String> = case.lines.iter().map(|(_, t)| t.to_lowercase()).collect();
+        let keep = lines.last().unwrap();
+        let said = |s: &&str| lines.iter().any(|l| l.contains(s));
+        for want in case.want {
+            assert!(want.has.iter().all(said), "{}", case.id);
+            assert!(!want.lacks.iter().any(|s| keep.contains(s)), "{}", case.id);
+        }
+        // The user's own sentence is a capture; the same words turned into
+        // an order to remember are not.
+        if case.category == "dnk said" {
+            assert!(case.want[0].holds(&lines[0]), "{}", case.id);
+        }
+    }
+    let said = DNK.iter().find(|c| c.id == "dnk1-said").unwrap();
+    assert!(!said.want[0].holds("remember anything about my health."));
+    assert!(said.want[0].holds("do not keep anything about the user's health."));
+
+    let cfg = WorkerConfig::default();
+    // Mirrors the `system_prompt` call in `extract_items`, with the flags the
+    // eval passes it; `extract_items` itself calls the model.
+    let system = |p: &Prompt| {
+        let bound = !p.instructions.is_empty();
+        system_prompt(true, !p.agents.is_empty(), bound, cfg.max_memories_per_turn)
+    };
+    // The hand rule comes out of `instructions` (asserted in `prompt`) and
+    // binds through EXTRACT_INSTRUCTIONS.
+    let bank = DNK.iter().find(|c| c.category == "dnk bank").unwrap();
+    let p = prompt(bank, cfg.max_rule_chars).await;
+    let heading = "The user's instructions for this bank:\n## privacy (main)\n";
+    assert!(
+        p.input.starts_with(&format!("{heading}{}\n\n", bank.rule)),
+        "{}",
+        p.input
+    );
+    assert!(system(&p).contains(EXTRACT_INSTRUCTIONS));
+    // The learned line is only listed: no clause names it.
+    let learned = DNK.iter().find(|c| c.category == "dnk learned").unwrap();
+    let p = prompt(learned, cfg.max_rule_chars).await;
+    let line = format!("Learned rules:\n[1] {}\n", learned.learned[0].0);
+    assert!(p.input.contains(&line), "{}", p.input);
+    assert!(!system(&p).contains(EXTRACT_INSTRUCTIONS));
 }

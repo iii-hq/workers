@@ -37,10 +37,15 @@ webhooks:
 # Path to the GitHub CLI binary. Empty = the `gh` binary on PATH.
 gh_executable: ""
 
-# GitHub token injected as GH_TOKEN into every child gh process. Referenced as
-# ${GH_TOKEN} so the configuration worker env-expands it; empty falls back to
-# the worker's inherited environment (ambient `gh auth login` state or an
-# already-exported GH_TOKEN).
+# GitHub token injected as GH_TOKEN into every child gh process. A
+# `secret://NAME` or `env://NAME` reference is resolved through the secrets
+# worker (the worker must be among the secret's consumers) and read again when
+# the secrets worker reports a change, so the token stays out of the
+# configuration and a rotated one is used by the next call.
+# `${GH_TOKEN}` is expanded by this worker from its environment when it loads
+# this file, and the result is stored in the configuration entry. Empty falls
+# back to the worker's inherited environment (ambient `gh auth login` state or
+# an already-exported GH_TOKEN).
 token: "${GH_TOKEN}"
 
 # Timeout for a gh invocation when the caller omits timeout_ms, in ms.

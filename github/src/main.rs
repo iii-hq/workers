@@ -59,6 +59,10 @@ async fn main() -> Result<()> {
         },
     ));
 
+    // A `secret://` or `env://` token is resolved through the secrets worker,
+    // as this worker, and re-read when the secrets worker reports a change.
+    github::token::install(&iii);
+
     // Seed from config.yaml when present; a missing file means defaults.
     let seed = match Config::load(&cli.config) {
         Ok(cfg) => Some(cfg),
@@ -100,7 +104,7 @@ async fn main() -> Result<()> {
     // attribute the assets.
     github::ui::register(&iii);
 
-    tracing::info!("github worker ready: 30 typed functions + github::exec + github::api");
+    tracing::info!("github worker ready: 32 typed functions + github::exec + github::api");
 
     wait_for_shutdown_signal().await?;
     tracing::info!("github worker shutting down");

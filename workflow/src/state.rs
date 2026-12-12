@@ -209,6 +209,12 @@ pub async fn put_def(
     state_set(iii, SCOPE_DEF, &key, v).await
 }
 
+/// The harness's turn record of `session_id` (`Null` when there is none): its
+/// `options.functions` is the session's dispatch policy.
+pub async fn get_harness_turn(iii: &IIIClient, session_id: &str) -> Result<Value, WorkflowError> {
+    state_get(iii, "harness_turn", session_id).await
+}
+
 pub async fn get_def(iii: &IIIClient, run_id: &str) -> Result<Option<WorkflowDef>, WorkflowError> {
     let key = def_key(run_id);
     let v = state_get(iii, SCOPE_DEF, &key).await?;

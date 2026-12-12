@@ -1,0 +1,382 @@
+/* The values editor (ValuesEditor), the dialog of the check and of the secrets place: "Secrets & variables for dev".
+   Needed and Optional are two groups; a row is the name and its kind, then where the value comes from and the field.
+   On a phone the dialog is the whole screen: 44 px controls, the footer fixed at the bottom. Rules start with [data-iii-ui='iii-cloud']. */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-vdialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: min(760px, calc(100vw - 32px));
+  max-width: min(760px, calc(100vw - 32px));
+  max-height: min(800px, calc(100dvh - 64px));
+  padding: 0;
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-dhead {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px 24px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-dtext {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-dtext > :first-child {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-dtext > :nth-child(2) {
+  margin: 0;
+  font-size: 13px;
+  line-height: 19px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-body > .iii-cloud-panel,
+[data-iii-ui='iii-cloud'] .iii-cloud-val-body > .iii-ui-notice {
+  margin: 0 24px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-lead {
+  margin: 0;
+  padding: 0 24px 16px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-skel {
+  height: 160px;
+  margin: 0 24px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-area {
+  width: 100%;
+  font-family: var(--font-code);
+  font-size: 12px;
+}
+/* A secret typed on several lines stays dots until the person presses Show. */
+[data-iii-ui='iii-cloud'] .iii-cloud-val-area[data-masked] {
+  -webkit-text-security: disc;
+}
+
+/* ── the groups ── */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-val-ghead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 24px;
+  border-top: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-ghead h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-gnote {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-fold {
+  margin-left: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-more {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 48px;
+  margin: 0;
+  padding: 0 24px;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-more .iii-cloud-val-link {
+  font-size: 13px;
+}
+
+/* ── the rows ── */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-val-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-row {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'name name kind'
+    'pick field field'
+    'extra extra extra';
+  align-items: center;
+  gap: 10px 8px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-name {
+  grid-area: name;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-key {
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: break-word;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-reads {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-kindcell {
+  grid-area: kind;
+  display: flex;
+  justify-content: flex-end;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-pick {
+  grid-area: pick;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-select {
+  width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-field {
+  grid-area: field;
+  display: flex;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-wide {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-one {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-one > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-multi {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+/* A source that gives the value itself (an env file, this environment's address): a field that is not typed in. */
+[data-iii-ui='iii-cloud'] .iii-cloud-val-fake {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  min-height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  font-size: 13px;
+  color: var(--color-ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-fake .iii-cloud-mono {
+  font-size: 12px;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-note,
+[data-iii-ui='iii-cloud'] .iii-cloud-val-fixed {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-extra {
+  grid-area: extra;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-err {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-err > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-err b {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-filled {
+  grid-column: 1 / -1;
+  height: auto;
+  min-height: 24px;
+  white-space: normal;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-roacts {
+  margin-top: 8px;
+}
+
+/* ── the Paste a .env step ── */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-val-paste {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 24px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-paste .iii-cloud-val-area {
+  min-height: 196px;
+  line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-kept {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-kept b {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ── the footer: what will be saved, then the buttons ── */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-val-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-bg);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-sum {
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-ink-faint);
+}
+
+/* ── a phone: the dialog is the screen; rows stack; every control is 44 px; Save is fixed at the bottom ── */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-vdialog[data-narrow] {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-dhead {
+  align-items: center;
+  padding: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-dhead > :last-child {
+  order: -1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-ghead,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-more {
+  padding: 0 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'name kind'
+    'pick pick'
+    'field field'
+    'extra extra';
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-wide {
+  grid-row: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-name {
+  flex-direction: column;
+  align-items: flex-start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] button,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] input,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] select,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-fake {
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-link {
+  min-height: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-paste,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-lead,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-body > .iii-cloud-panel,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-body > .iii-ui-notice {
+  padding-right: 16px;
+  padding-left: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-foot {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-sum {
+  flex: none;
+  text-align: center;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-foot button {
+  height: auto;
+  min-height: 48px;
+  white-space: normal;
+}
+/* The close button of the header is the phone's Cancel. */
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-cancel {
+  display: none;
+}

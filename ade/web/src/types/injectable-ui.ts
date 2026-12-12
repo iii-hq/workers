@@ -300,6 +300,12 @@ export interface PaletteSource {
   prefix?: string
   /** Fewest characters before the source is asked without its prefix. Default 1. */
   minQuery?: number
+  /**
+   * Answer a typed query in the unfiltered palette too, beside pages and
+   * commands. For a small inventory people look up by name (agents, skills);
+   * a large one (tables, files) stays behind its prefix. Default false.
+   */
+  bare?: boolean
   search(
     query: string,
     context: PaletteSearchContext,
@@ -325,6 +331,20 @@ export interface PageRegistration {
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
+}
+
+/** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
+export interface FunctionCallRowSummary {
+  /** Replaces the function id as the row's title. */
+  title: string
+  /** Replaces the line under the title, including a failed call's error digest. */
+  subtitle?: string
+  /**
+   * The settled call failed though its output is no `{ error }` envelope (a
+   * command that exited nonzero): the row shows the error status. Ignored
+   * while the call is pending or running.
+   */
+  failed?: boolean
 }
 
 /**
@@ -375,6 +395,15 @@ export interface FunctionCallRenderer {
    * CLOSED to a placeholder, never back to the raw value.
    */
   redactRaw?(value: unknown): unknown
+  /**
+   * Words for the collapsed row of a call this renderer claims. `title`
+   * replaces the function id (an agent's own `description` still wins);
+   * `subtitle` replaces the line under it, a failed call's error digest
+   * included (a pending approval and a gate denial keep theirs). Plain text:
+   * the host makes both one line and clips them. Receives the message after
+   * `redactRaw`. Pure; a throw or `null` keeps the host's row.
+   */
+  rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
 }
 
 /**
@@ -699,6 +728,12 @@ export interface ComposerControlProps {
    * predate it; `isStreaming` is the fallback.
    */
   locked?: boolean
+  /**
+   * The chat's selected Directory agent profile. A draft's is included: a draft's
+   * profile is not in `metadata` until its first send. Absent when the chat has
+   * none, and on consoles that predate it; then read `metadata.agent_profile`.
+   */
+  agentProfile?: { id: string; name?: string; icon?: string; color?: string }
 }
 
 /**
@@ -715,10 +750,19 @@ export interface ComposerControlRegistration {
    * `footer` (the default) sits beside the model picker. `project` sits in
    * the working-directory strip above the composer, right after the folder,
    * for what belongs to that folder (its git branch); it shows only where
-   * the console shows that strip. Consoles that predate it render every
-   * control in the footer.
+   * the console shows that strip. `agent` sits right after the agent
+   * picker, for what belongs to the chat's agent profile (its run
+   * settings); a chat without that picker shows it in the footer.
+   * Consoles that predate a placement render the control in the footer.
    */
-  placement?: 'footer' | 'project'
+  placement?: 'footer' | 'project' | 'agent'
+  /**
+   * The control's name when the composer folds its pickers into a list
+   * (a row too narrow for every pill): "Judge" beside the judge's own pill.
+   * A control without one fills its row alone, and takes no row when it
+   * renders `null`.
+   */
+  label?: string
 }
 
 /**

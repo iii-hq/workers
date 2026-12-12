@@ -16,6 +16,15 @@ export const BATCH = {
     test: { done: 1, failed: 0, running: 0, total: 1 },
   },
   result: { verdict: 'pass' },
+  usage: {
+    input_tokens: 78188,
+    output_tokens: 3348,
+    cache_read_tokens: 210816,
+    cache_write_tokens: 0,
+    reasoning_tokens: 969,
+    cost_usd: null,
+    complete: true,
+  },
   node_details: {
     'batch-check': {
       attempt: 0,
@@ -84,6 +93,15 @@ export const LIVE = {
     a_report: 'pending',
   },
   node_errors: { 'work#it1': 'no provider registered for model x' },
+  // verify and work#it1 started, but their usage is missing.
+  usage: {
+    input_tokens: 1010,
+    output_tokens: 205,
+    cache_read_tokens: 300,
+    cache_write_tokens: null,
+    cost_usd: 0.4234,
+    complete: false,
+  },
   phases: {
     work: { total: 2, done: 1, failed: 1, running: 0 },
     check: { total: 2, done: 1, failed: 0, running: 1 },

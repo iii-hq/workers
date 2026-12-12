@@ -4,14 +4,17 @@
 //! the same `handle` functions directly (SOP §7).
 
 pub mod ask_settle;
+pub mod budget;
 pub mod chat_settings;
 pub mod compact;
 pub mod context_policy;
 pub mod delete_session_tree;
+pub mod ext_turn;
 pub mod filesystem;
 pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
+pub mod harnesses;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
@@ -25,6 +28,7 @@ pub mod spawn;
 pub mod status;
 pub mod stop;
 pub mod sweep_pending;
+pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
@@ -54,13 +58,16 @@ pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait fo
 
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
-     { child_session_id, child_turn_id } immediately; the child's outcome reaches you only \
-     through whatever destination its task names. Check `harness::status` for child health; children are leaves unless \
-     options.orchestrator is true.";
+     { child_session_id, child_turn_id } immediately. When the child ends, its final reply \
+     wakes you as `[notification] child <name> finished: …`; if you armed another wake in \
+     the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
+     failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
+     poll. `harness::status` gives child health; a child transcript read while its status \
+     is running is partial. Children are leaves unless options.orchestrator is true.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
-     the UI adds a free-text \"Other\" choice, so do not include one. The questions are shown \
+     the UI adds a free-text \"Something else\" choice, so do not include one. The questions are shown \
      as a clickable card in the chat and stay open while you do other work. The answer arrives as a \
      user message (one `Header: answer` line per question; a skipped question reads `(skipped)`, and \
      a dismissed card sends a notice instead of answers), so do not repeat the questions in \
@@ -103,7 +110,9 @@ pub const METRICS_DESC: &str = "Aggregate durable model usage, function outcomes
      for the session tree `root_session_id` belongs to (`session_id` is accepted as an alias, \
      and a sub-agent id is resolved to its root). `complete` is true only after every session \
      in the durable tree has reached a terminal turn. Pass `omit_context: true` when you only \
-     need the counters and cost: each session's context snapshot is then left out.";
+     need the counters and cost: each session's context snapshot is then left out. A forked \
+     session (a side chat) does not count the history it copied: its row reports it apart \
+     as `forked`, and `totals` leave it out.";
 
 pub const TEARDOWN_ID: &str = "harness::teardown";
 pub const TEARDOWN_DESC: &str =
@@ -279,6 +288,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
+    crate::child_report::register(iii, deps);
     register_internal(
         iii,
         deps,
@@ -322,12 +332,27 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::description::TOOL_DESC,
         |_d, r| async move { crate::description::direct_handle(r).await },
     );
+    // Same pattern: the turn loop answers it with the turn's own record.
+    register(
+        iii,
+        deps,
+        crate::agent_extend::EXTEND_ID,
+        crate::agent_extend::TOOL_DESC,
+        |_d, r| async move { crate::agent_extend::direct_handle(r).await },
+    );
     register_internal(
         iii,
         deps,
         crate::ask_store::ANSWER_ID,
         "Answer a durable ask; only human console/operator calls may answer.",
         |d, r| async move { crate::ask_store::answer(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::ask_store::DISMISS_ID,
+        "Dismiss a stale ask without telling the agent; only human console/operator calls may dismiss.",
+        |d, r| async move { crate::ask_store::dismiss(&d, r).await },
     );
     register(
         iii,
@@ -351,25 +376,21 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { link_card::handle(&d, r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
-    // intercepts the calls, and these handlers only answer direct calls
-    // (always an error).
+    // intercepts the calls, and these handlers answer direct calls, which
+    // name the session they act for.
     register(
         iii,
         deps,
         observe::OBSERVE_ID,
-        observe::OBSERVE_TOOL_DESC,
-        |_d, _r: observe::ObserveRequest| async move {
-            observe::direct_handle::<observe::ObserveResponse>(observe::OBSERVE_ID).await
-        },
+        observe::OBSERVE_DIRECT_DESC,
+        |d, r| async move { observe::direct_observe(&d, r).await },
     );
     register(
         iii,
         deps,
         observe::UNOBSERVE_ID,
-        observe::UNOBSERVE_TOOL_DESC,
-        |_d, _r: observe::UnobserveRequest| async move {
-            observe::direct_handle::<observe::UnobserveResponse>(observe::UNOBSERVE_ID).await
-        },
+        observe::UNOBSERVE_DIRECT_DESC,
+        |d, r| async move { observe::direct_unobserve(&d, r).await },
     );
     // The ONE target every agent-created observer delivers to. Registered,
     // kept off the catalog: agents describe their target when they observe
@@ -650,6 +671,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::accounts::ACCOUNT_SPLIT_DESC,
         |d, r| async move { crate::accounts::account_split(&d, r).await },
     );
+    // Usage over a window, from the daily ledger (chat-ux W1.9): the
+    // settings page's usage part, found by presence.
+    register_internal(
+        iii,
+        deps,
+        crate::usage_daily::USAGE_ID,
+        crate::usage_daily::USAGE_DESC,
+        |d, r| async move { crate::usage_daily::usage(&d, r).await },
+    );
 
     // Autocompact (chat-projects phase 3, D165, D166): control-plane for the
     // settings page, denied to agents. `harness::autocompact::models` is how
@@ -667,6 +697,82 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::autocompact::LOG_ID,
         crate::autocompact::LOG_DESC,
         |d, r| async move { crate::autocompact::log(&d, r).await },
+    );
+    // MOT-6023: a workflow run's shared budget ledger.
+    register_internal(
+        iii,
+        deps,
+        budget::GET_ID,
+        budget::GET_DESC,
+        |d, r| async move { budget::get(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        budget::DELETE_ID,
+        budget::DELETE_DESC,
+        |d, r| async move { budget::delete(&d, r).await },
+    );
+
+    // Chat harnesses (tech-specs/2026-12-chat-harnesses): the harnesses a
+    // conversation can run in, for the selector — console and app
+    // control-plane, off the default catalog.
+    register_internal(
+        iii,
+        deps,
+        harnesses::LIST_ID,
+        harnesses::LIST_DESC,
+        |d, r| async move { harnesses::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        harnesses::MODELS_ID,
+        harnesses::MODELS_DESC,
+        |d, r| async move { harnesses::models(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        harnesses::COMMANDS_ID,
+        harnesses::COMMANDS_DESC,
+        |d, r| async move { harnesses::commands(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        ext_turn::REPORT_ID,
+        ext_turn::REPORT_DESC,
+        |d, r| async move { ext_turn::report(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        ext_turn::ASK_OPEN_ID,
+        ext_turn::ASK_OPEN_DESC,
+        |d, r| async move { ext_turn::ask_open(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::handoff::RENDER_ID,
+        crate::handoff::RENDER_DESC,
+        |d, r| async move { crate::handoff::render(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        switch::SWITCH_ID,
+        switch::SWITCH_DESC,
+        |d, r| async move { switch::handle(&d, r).await },
+    );
+    // Internal llm-router change observer — registered, kept off the catalog.
+    register_internal(
+        iii,
+        deps,
+        harnesses::ON_ROUTER_CHANGED_ID,
+        harnesses::ON_ROUTER_CHANGED_DESC,
+        |d, r| async move { harnesses::on_router_changed(&d, r).await },
     );
 
     // Internal cron target — registered, but kept off the public catalog.
@@ -758,6 +864,7 @@ mod tests {
             crate::accounts::ACCOUNT_SPLIT_ID,
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
+            "harness::harnesses::on-models-changed",
         ];
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
@@ -788,8 +895,8 @@ mod tests {
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::set-description`, which the
-    /// model must find. The sidechat
+    /// `harness::link-card`) plus `harness::set-description` and
+    /// `harness::agent::extend`, which the model must find. The sidechat
     /// functions of phase 2 are control-plane too (D37), and so are phase
     /// 4's `harness::retry` and `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -816,6 +923,16 @@ mod tests {
             "harness::side-chat::summarize",
             "harness::retry",
             "harness::metrics::account-split",
+            "harness::metrics::usage",
+            "harness::harnesses::list",
+            "harness::harnesses::models",
+            "harness::harnesses::commands",
+            "harness::harnesses::on-router-changed",
+            "harness::harnesses::on-models-changed",
+            "harness::turn::report",
+            "harness::ask::open",
+            "harness::handoff::render",
+            "harness::switch",
         ] {
             assert_eq!(
                 seen.get(id),
@@ -831,6 +948,7 @@ mod tests {
         assert_eq!(
             public,
             [
+                "harness::agent::extend",
                 "harness::ask",
                 "harness::ask::list",
                 "harness::ask::withdraw",
@@ -849,13 +967,16 @@ mod tests {
     }
 
     #[test]
-    fn spawn_tool_description_includes_a_one_shot_child_health_cue() {
+    fn spawn_tool_description_says_the_child_reports_back() {
         assert_eq!(
             SPAWN_DESC,
             "Spawn a sub-agent in a child session (never an observer target) and return \
-             { child_session_id, child_turn_id } immediately; the child's outcome reaches you only \
-             through whatever destination its task names. Check `harness::status` for child health; children are leaves unless \
-             options.orchestrator is true."
+             { child_session_id, child_turn_id } immediately. When the child ends, its final reply \
+             wakes you as `[notification] child <name> finished: …`; if you armed another wake in \
+             the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
+             failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
+             poll. `harness::status` gives child health; a child transcript read while its status \
+             is running is partial. Children are leaves unless options.orchestrator is true."
         );
     }
 }

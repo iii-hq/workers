@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,6 +21,7 @@ type databaseStorage struct {
 	call                          databasestore.Call
 	db, root, namespace, configID string
 	timeout                       time.Duration
+	dialect                       databasestore.Dialect
 }
 
 func databaseCall(client *iii.Client, namespace string, timeout time.Duration) databasestore.Call {
@@ -40,10 +40,11 @@ func newDatabaseStorage(ctx context.Context, client *iii.Client, config Config) 
 	}
 	timeout := time.Duration(config.OperationTimeoutSecs) * time.Second
 	call := databaseCall(client, namespace, timeout)
-	if err := databasestore.Validate(ctx, call, config.Database.Name, timeout); err != nil {
+	dialect, err := databasestore.Discover(ctx, call, config.Database.Name, timeout)
+	if err != nil {
 		return nil, err
 	}
-	return &databaseStorage{call: call, db: config.Database.Name, root: config.DataDir, namespace: Namespace(), configID: ConfigID(), timeout: timeout}, nil
+	return &databaseStorage{call: call, db: config.Database.Name, root: config.DataDir, namespace: Namespace(), configID: ConfigID(), timeout: timeout, dialect: dialect}, nil
 }
 func (s *databaseStorage) prefix(dir, kind string) (string, error) {
 	rel, err := filepath.Rel(s.root, dir)
@@ -71,10 +72,16 @@ func (s *databaseStorage) Open(ctx context.Context, dir, kind string) (*sql.DB, 
 	if err = privateInboxDirectory(dir); err != nil {
 		return nil, err
 	}
-	db := databasestore.Open(s.call, s.db, prefix, s.timeout)
+	db := databasestore.Open(s.call, s.db, prefix, s.timeout, s.dialect)
 	if err = databasestore.CheckLegacy(ctx, db, filepath.Join(dir, kind+".db")); err != nil {
 		db.Close()
+		if s.dialect != databasestore.SQLite {
+			return nil, legacyServerError{err}
+		}
 		return nil, err
+	}
+	if s.dialect != databasestore.SQLite {
+		return db, nil
 	}
 	// These statements target the database worker's single SQLite connection.
 	if _, err = db.ExecContext(ctx, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON"); err != nil {
@@ -88,34 +95,28 @@ func (s *databaseStorage) Open(ctx context.Context, dir, kind string) (*sql.DB, 
 	}
 	return db, nil
 }
-func (s *databaseStorage) ClearDevice(ctx context.Context, dir string) error {
-	prefix, err := s.prefix(dir, "device")
+
+// legacyServerError marks a store refused because a legacy SQLite file remains
+// beside a PostgreSQL or MySQL connection. Its message is the refusal itself.
+type legacyServerError struct{ err error }
+
+func (e legacyServerError) Error() string { return e.err.Error() }
+
+// clearRefusedArchive deletes the server archive rows of a session whose
+// legacy inbox.db keeps the archive itself refused. The legacy file is not
+// read or changed, and the handle is closed before returning.
+func (s *databaseStorage) clearRefusedArchive(ctx context.Context, dir string) error {
+	if s.dialect == databasestore.SQLite {
+		return errors.New("a refused archive can only be cleared on a server connection")
+	}
+	prefix, err := s.prefix(dir, "inbox")
 	if err != nil {
 		return err
 	}
-	db := databasestore.Open(s.call, s.db, prefix, s.timeout)
-	defer db.Close()
-	if err = databasestore.CheckLegacy(ctx, db, filepath.Join(dir, "device.db")); err != nil {
+	// Every row is deleted next, so the widest retention limit trims nothing.
+	box, err := initializeInboxContext(ctx, databasestore.Open(s.call, s.db, prefix, s.timeout, s.dialect), 100000)
+	if err != nil {
 		return err
 	}
-	if err = databasestore.Clear(ctx, db, prefix, "whatsmeow_"); err != nil {
-		return err
-	}
-	// Logout/delete also retires the migrated local credential backup.
-	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
-		path := filepath.Join(dir, "device.db") + suffix
-		if _, err = os.Lstat(path); os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return errors.New("cannot inspect legacy credential backup")
-		}
-		if err = regularPrivateFile(path); err != nil {
-			return err
-		}
-		if err = os.Remove(path); err != nil {
-			return errors.New("cannot remove legacy credential backup")
-		}
-	}
-	return nil
+	return errors.Join(box.ClearContext(ctx), box.Close())
 }

@@ -36,7 +36,7 @@ func bootFrames(t *testing.T, observeCount int) (map[string]map[string]json.RawM
 	for _, entry := range NewRegistry(nil).Catalog() {
 		want[entry.ID] = true
 	}
-	for _, id := range []string{"whatsapp::on-events", "whatsapp::cloud::on-events", "whatsapp::configuration-id", "whatsapp::config-status", "whatsapp::on-config-change", "whatsapp::ui-content", "whatsapp::cloud::webhook::verify", "whatsapp::cloud::webhook::receive", "whatsapp::cloud::flows::endpoint", "whatsapp::cloud::tunnel::changed"} {
+	for _, id := range []string{"whatsapp::on-events", "whatsapp::cloud::on-events", "whatsapp::configuration-id", "whatsapp::config-status", "whatsapp::database-connections", "whatsapp::on-config-change", "whatsapp::ui-content", "whatsapp::cloud::webhook::verify", "whatsapp::cloud::webhook::receive", "whatsapp::cloud::flows::endpoint", "whatsapp::cloud::tunnel::changed"} {
 		want[id] = true
 	}
 	registered := make(map[string]map[string]json.RawMessage)

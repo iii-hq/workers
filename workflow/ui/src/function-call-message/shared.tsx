@@ -32,6 +32,7 @@ const NODE_STATE_GLYPH: Record<NodeState, string> = {
   pending: '○',
   failed: '✕',
   cancelled: '◌',
+  skipped: '⊘',
 }
 
 /** A single-glyph state marker for a node row. Color (by `data-node-state`) +
@@ -137,16 +138,18 @@ function DagEdges({ deps, fanoutOver }: { deps: string[]; fanoutOver?: string })
 /* ---------------- progress bar (status view) ---------------- */
 
 /** Thin segmented bar: done (accent) / running (accent dim) / failed (alert) /
- *  remaining (surface). A glanceable completion read for a long run. */
+ *  skipped (ghost) / remaining (surface). A glanceable completion read for a long run. */
 export function ProgressBar({
   done,
   running,
   failed,
+  skipped,
   total,
 }: {
   done: number
   running: number
   failed: number
+  skipped: number
   total: number
 }) {
   if (total === 0) return null
@@ -156,6 +159,7 @@ export function ProgressBar({
       <div data-part="done" style={{ width: pct(done) }} />
       <div data-part="running" style={{ width: pct(running) }} />
       <div data-part="failed" style={{ width: pct(failed) }} />
+      <div data-part="skipped" style={{ width: pct(skipped) }} />
     </div>
   )
 }

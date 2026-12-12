@@ -2,13 +2,13 @@
 
 Speak to the console. The voice worker turns microphone audio into text as
 you talk, transcribes recordings to timestamped segments, and reads replies
-aloud. Speech-to-text can use bundled English models or a host-installed
-`whisper.cpp` command and multilingual GGML model; nothing leaves the machine
+aloud. Speech-to-text can use bundled English models or embedded
+Whisper with a multilingual GGML model. Audio stays on the worker host
 unless you select a remote backend.
 
 Dictation is two passes. A small streaming model produces words as you speak
 and decides where utterances end. The final pass can use the bundled Parakeet
-TDT 0.6B v2 model, a local `whisper-cli` process, or a remote speech backend.
+TDT 0.6B v2 model, embedded Whisper, or a remote speech backend.
 The selected final pass re-decodes each finished utterance with punctuation and
 casing; until it answers, the streaming text remains visible.
 
@@ -50,7 +50,39 @@ well under a second; the second-pass model (about 660 MB, CC-BY-4.0) follows
 in the background. `voice::models::download id=parakeet-tdt-0.6b-v2` fetches
 it ahead of time.
 
-## Direct whisper.cpp
+### Hardware acceleration for Parakeet and Orukeet
+
+Choose a model in **Voice → Setup**. On Linux x86-64, Voice tries CUDA for
+Parakeet and Orukeet when an NVIDIA GPU, its driver, CUDA 12 or 13, and cuDNN 9
+are available to the worker. Voice downloads and checks the matching ONNX
+Runtime from the sherpa-onnx release and keeps it under `data/voice/runtime`
+for offline reuse. During dictation startup, Voice uses an installed runtime
+or its bundled CPU runtime. Missing accelerator files download in the
+background and Voice switches to acceleration when the recognizer is ready.
+
+On Windows x64, Voice tries CUDA first when the NVIDIA driver reports a device
+and CUDA 12 runtime and cuBLAS DLLs are on `PATH`. It loads a checksum-pinned
+`transcribe.cpp` CUDA runtime and GGUF weights in a separate process. No CUDA
+toolkit is needed to build Voice or use its CPU fallback.
+
+On Windows or Linux x86-64 with a Vulkan GPU, when CUDA is unavailable or fails, Voice uses
+`transcribe.cpp` for Parakeet v2, Parakeet v3, and Orukeet. Voice downloads the
+runtime and the model's verified Q8 GGUF weights automatically. The ONNX
+weights remain available for CPU fallback. The selected model ID stays the
+same for file transcription and dictation.
+
+On macOS 15.5 or newer, Voice prefers Core ML when a Metal device is available.
+Voice downloads the matching shared runtime from the same release. Core ML
+decides which operations use the GPU, Neural Engine, or CPU. If the runtime
+cannot load or a decode fails, Voice retries with its bundled CPU runtime.
+Both providers use the same ONNX model files. Older macOS versions use CPU.
+
+After the model loads, **Overview → Compute device** and
+`voice::doctor` (`stt.final_device`) report `cuda`, `vulkan`, `coreml`, or `cpu`.
+GPU runtimes can still assign operations to CPU. Zipformer live words use CPU.
+Whisper selects its own compute device as described below.
+
+## Embedded Whisper
 
 On **Voice → Overview**, select **whisper.cpp on this machine**, choose a
 Whisper model, then click **Download** when it is missing. Tiny, base, small,
@@ -66,10 +98,17 @@ from Settings; download actions use the saved directory, not the form draft.
 The live streaming model can also be selected and downloaded on Overview,
 regardless of the final transcription backend.
 
-Set `stt.backend` to `whisper_cpp` to invoke an existing `whisper-cli` binary
-without running an HTTP server. The worker writes a temporary 16 kHz mono WAV,
-asks the CLI for JSON, parses its timestamped segments, and removes the
-temporary files. The command is executed directly, never through a shell.
+Set `stt.backend` to `whisper_cpp` to use Whisper for file transcription and
+the final dictation pass. The prebuilt worker includes whisper.cpp and
+processes 16 kHz mono audio in memory. The default `device: auto` prefers
+Metal on macOS or Vulkan on Linux or Windows x64. Voice uses CPU when the GPU is unavailable
+or fails to initialize. Set `device: cpu` to force CPU. On Linux and Windows, that setting
+skips Vulkan driver initialization. Vulkan acceleration requires a driver and
+a Vulkan 1.2 or newer loader on the worker host.
+Embedded Whisper on Linux x86-64 requires AVX, AVX2, FMA, F16C, BMI2 and SSE4.2.
+On older CPUs, configure an external Whisper executable built for that CPU.
+For remote clients, install the model on the worker host. Once downloaded,
+the model works offline.
 
 ```yaml
 stt:
@@ -77,24 +116,39 @@ stt:
   model: zipformer-en-20m       # live dictation preview and boundaries
   num_threads: 4
   whisper_cpp:
-    command: whisper-cli
-    model: whisper-large-v3-turbo # or /models/ggml-large-v3-turbo.bin
-    language: pt
+    device: auto
+    model: whisper-tiny          # or /models/ggml-tiny.bin
+    language: auto
     timeout_secs: 300
 ```
 
-Install `whisper-cli` separately; downloading weights does not install the
-command. Download a catalog model ahead of use with:
+Download a catalog model before the first transcription:
 
 ```bash
-iii call voice::models::download id=whisper-large-v3-turbo
+iii call voice::models::download id=whisper-tiny
+iii call voice::doctor
+iii call voice::transcribe path=./portuguese.wav
 ```
 
-Whisper weights are downloaded only when requested, not during transcription.
 Use a multilingual GGML model for Portuguese. `.en` models only recognize
-English. `voice::doctor` reports a missing command or model before the first
-transcription. The configured language is used unless a `voice::transcribe`
-request supplies its own `language` value.
+English. `voice::doctor` reports whether the model is installed and whether it
+has been loaded into memory. It also reports missing or unreadable models.
+After the embedded model loads, `stt.whisper_device` reports `metal`, `vulkan`, or `cpu`.
+`voice::transcribe` includes `detected_language` when embedded Whisper identifies
+the language from audio in automatic mode. Set `language: pt` on a request to
+force Portuguese and override the configured language. A forced language
+omits `detected_language`.
+
+**Upgrading from the external CLI:** An empty `stt.whisper_cpp.command` and the
+legacy stock value `whisper-cli` both select embedded Whisper. To keep using a
+CUDA-enabled or otherwise customized CLI, set the field to a
+custom command on `PATH` or an explicit path such as `/usr/local/bin/whisper-cli`.
+The worker calls that program directly with a temporary WAV and reads its
+timestamped JSON. In this mode, `voice::doctor` also checks for the executable.
+
+Whisper processes one request at a time. The transcription timeout includes
+time in the queue. The final dictation pass has an additional 30-second limit
+and keeps the streaming text if Whisper fails or times out.
 
 ## Quickstart
 
@@ -173,8 +227,8 @@ an empty-text error instead of generating audio for formatting symbols.
 The Models page separates model selection and downloads into two independent
 sections rather than a single Speech models list:
 
-- **Listening models · Speech to text**: Zipformer (live dictation), Parakeet
-  and Whisper (final transcription). These process microphone or recorded audio
+- **Listening models · Speech to text**: Zipformer (live dictation), Parakeet,
+  Orukeet, and Whisper (final transcription). These process microphone or recorded audio
   into text; translation into another language is not configured on this page.
 - **Reading models · Text to speech**: Piper voices used by Read aloud and
   Voice chat to speak text in the requesting browser. The language filter is
@@ -186,7 +240,38 @@ Choosing a listening model preserves the configured reading voice and vice versa
 Download, progress, error and removal controls remain available in both groups.
 This is a model-configuration layout change, not a new microphone/playback mode.
 
-### Choose your language before downloading
+### Set up Voice with the microphone
+
+The Voice page opens **Setup** until you finish it. After that it opens
+**Overview**. You can reopen Setup from the first item in the sidebar. Start
+the microphone and speak a full sentence. The worker
+downloads Whisper tiny if needed and detects the spoken language locally.
+
+Review the detected language and choose a transcription model. Setup recommends
+Parakeet TDT 0.6B v2 for English and Parakeet v3 for the other languages it
+supports. For other languages, Setup recommends Whisper base. It also
+shows compatible alternatives with their sizes and installed status. Voice
+selects the embedded recognizer when you choose a model. Select
+**Download selected models** to see
+progress for the chosen transcription model and the live dictation model.
+When Piper is available, Setup recommends a read-aloud voice for the detected
+language and prefers your browser's region when it matches the language. Setup
+applies the settings after the downloads finish. You can change the speech model
+later in **Voice → Overview → Transcription model**.
+
+### Find and add transcription models
+
+In **Voice → Models**, search by language name or code under **Listening models**
+and choose a language to see compatible models. Select **Setup suggestions only** to see the same
+recommendation and alternatives as the microphone setup for that language.
+
+Under **Custom transcription models**, enter the path to a Whisper GGML file
+on the worker and select **Add custom model**. Paths can be absolute or relative
+to the Compose project directory. The worker checks that it can read the file
+and that it has a GGML header. Choose **Use for transcription** to activate the
+saved model. **Remove saved path** clears its entry and keeps the file on disk.
+
+### Choose a read-aloud voice manually
 
 Piper is not limited to Brazilian Portuguese. In Overview → Neural voice,
 Settings → Read aloud, or Models, the **What language do you speak?** field
@@ -356,7 +441,7 @@ endpointing change reloads the recognizer on next use.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `models_dir` | `data/voice/models` | Where models live (relative to the project directory). |
-| `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (host `whisper-cli`), `openai` (any `/v1/audio/transcriptions` server), or `router` (any speech provider registered with llm-router). |
+| `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), or `router` (any speech provider registered with llm-router). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |
 | `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. Empty disables the second pass. |
 | `stt.num_threads` | `2` | Decoder threads. |
@@ -369,9 +454,11 @@ endpointing change reloads the recognizer on next use.
 | `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the default model of the first configured provider. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
-| `stt.whisper_cpp.command` | `whisper-cli` | Command on `PATH`, or an explicit executable path. |
+| `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |
+| `stt.whisper_cpp.device` | `auto` | Embedded Whisper compute device. `auto` prefers Metal on macOS or Vulkan on Linux or Windows x64 and falls back to CPU. `cpu` forces CPU. |
 | `stt.whisper_cpp.model` | `whisper-large-v3-turbo` | Catalog id (`whisper-tiny`, `whisper-base`, `whisper-small`, `whisper-medium`, `whisper-large-v3-turbo`) or a custom GGML file path. Download catalog models from the Voice page or `voice::models::download`; custom paths remain user-managed. |
-| `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or detection, and the per-process timeout. |
+| `stt.whisper_cpp.custom_models` | `[]` | Saved local GGML paths shown under Custom transcription models. |
+| `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or automatic detection, and the transcription timeout in seconds. |
 | `tts.backend` | `host` | `piper` (natural local neural voice), `host` (local WAV synthesis with `say` on macOS or `espeak-ng` on Linux, returned to the browser), `openai` (`/v1/audio/speech`, audio returned to the caller), `router` (llm-router's `router::speak`, any registered speech provider, audio returned to the caller), or `off`. |
 | `tts.piper.device` | `auto` | Prefer NVIDIA CUDA, with CPU fallback; `cpu` forces CPU. Requires GPU dependencies in the Piper environment to accelerate. |
 | `tts.piper.command`, `tts.piper.model` | `piper`, `piper-pt-br-faber-medium` | Local neural TTS executable and downloaded voice catalog id. Audio plays in the browser. |
@@ -397,6 +484,7 @@ the `openai` backend with an empty `api_key`.
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
+| `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions. |
 
 ## Events
@@ -436,15 +524,16 @@ page observes `voice::on-model-progress` and `voice::on-hotkey`, and
 
 ## Limits
 
-- The streaming Zipformer and Parakeet transcription models are English-only.
-  Multilingual transcription uses whisper.cpp or a remote backend; Piper reading
-  voices cover the languages listed in the catalog.
+- Zipformer live words and Parakeet v2 are English-only. Parakeet v3 and Orukeet
+  produce final transcripts in 25 European languages, including Portuguese.
+  Whisper and remote backends offer additional transcription languages. Piper
+  reading voices cover the languages listed in the catalog.
 - WAV is the only container decoded. Convert other formats first, for
   example `ffmpeg -i in.m4a -ac 1 -ar 16000 out.wav`.
 - Every read-aloud backend returns audio to the requesting browser; nothing
   plays on the worker machine. Local synthesis returns a complete WAV, not a stream.
-- Prebuilt binaries cover macOS (Intel and Apple silicon) and x86_64 glibc
-  Linux. The speech engine publishes no static no-TTS archive for Linux on
+- Prebuilt binaries cover macOS (Intel and Apple silicon), Windows x64 (MSVC), and
+  x86_64 glibc Linux. The speech engine publishes no static no-TTS archive for Linux on
   aarch64, musl or 32-bit ARM, and the build only accepts archives whose
   SHA-256 it pins.
 
@@ -453,6 +542,27 @@ page observes `voice::on-model-progress` and `voice::on-hotkey`, and
 The worker is Apache-2.0. [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) lists bundled components and the documented child-process and service integrations with their licenses and sources. If you configure a custom child-process command or model, review that artifact and its license separately. In short: sherpa-onnx and its Kaldi-derived libraries are Apache-2.0, ONNX Runtime is MIT, KISS FFT is BSD-3-Clause; the streaming Zipformer model is Apache-2.0 and Parakeet TDT 0.6B v2 is NVIDIA's under CC BY 4.0, with the attribution text in the notices file. The build links the no-TTS archives and drops espeak-ng and its `ucd` tables (GPL-3.0), so no GPL code is in the binary; on Linux, read-aloud runs `espeak-ng` as a separate program when it is installed. Models are downloaded on the worker machine from Hugging Face (ONNX transcription models may download on first use; Whisper and Piper require an explicit download), and `voice::models::list` reports each model's license, author and source.
 
 ## Development
+
+Building Voice requires CMake 3.19 or later and a C++ compiler. Install libclang to generate Whisper bindings for the host ABI. On Linux,\n`WHISPER_DONT_GENERATE_BINDINGS=1` can use the bindings shipped with\n`whisper-rs-sys` instead. Do not set this on Windows: those bindings use glibc layouts.
+Windows x64 builds need the MSVC C++ tools and the Vulkan SDK (`VULKAN_SDK`
+set, `glslc` on `PATH`). Build from the repository with:
+
+```powershell
+cargo build --locked --release --manifest-path voice/Cargo.toml
+```
+
+The SDK is not needed to run Voice.
+Linux builds also need the Vulkan development headers and `glslc` to compile
+the embedded GPU backend. Build from the Workers checkout so Cargo reads the
+Whisper CMake hook in the root `.cargo/config.toml`. After a change to that
+hook, run `cargo clean -p whisper-rs-sys` in the Voice crate before rebuilding
+against an existing target directory.
+
+The Linux build omits Whisper's unused text-prompt tokenizer and regex token
+suppression. Whisper built with GCC 15.2 and the pinned ONNX Runtime archive
+built with GCC 11.2 emitted incompatible libstdc++ regex scanner symbols.
+The release check verifies that the Whisper archive contributes no regex
+symbols.
 
 ```bash
 cd voice
@@ -465,4 +575,16 @@ Run the recognizer against real audio with the model on disk:
 
 ```bash
 VOICE_TEST_DOWNLOAD=1 VOICE_TEST_WAV=./clip.wav cargo test --test engine_live -- --nocapture
+```
+
+For the embedded Whisper smoke test, keep `whisper-cli` off `PATH`. Supply a
+Portuguese WAV and a directory containing `whisper-tiny/ggml-tiny.bin`. Set
+`VOICE_TEST_WHISPER_EXPECT` to text from the clip. For example, use
+`2932522176903992902.wav` from the `pt_br` test split of [Google FLEURS](https://huggingface.co/datasets/google/fleurs)
+(CC BY 4.0), converted to 16-bit PCM WAV.
+
+```bash
+VOICE_TEST_WHISPER_MODELS_DIR=/path/to/models VOICE_TEST_WAV=./portuguese.wav \
+  VOICE_TEST_WHISPER_EXPECT=governador cargo test --locked --test engine_live \
+  embedded_whisper_transcribes_portuguese_without_cli -- --nocapture
 ```

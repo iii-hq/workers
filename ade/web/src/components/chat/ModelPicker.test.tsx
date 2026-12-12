@@ -251,3 +251,110 @@ describe('ModelPicker automatic choice', () => {
     expect(pinned[0]).toContain('aria-pressed="false"')
   })
 })
+
+describe('Speed', () => {
+  const FAST_OPTIONS: ModelOption[] = [
+    {
+      id: 'anthropic::claude-opus-5-5',
+      label: 'claude opus 5.5',
+      speeds: [
+        {
+          speed: 'fast',
+          description: 'Up to 2.5x faster output at 2x the token price',
+        },
+      ],
+    },
+    { id: 'anthropic::claude-sonnet-5-5', label: 'claude sonnet 5.5' },
+  ]
+
+  const panel = (
+    value: string,
+    speed: string,
+    onSpeedChange: ((next: string) => void) | null = () => {},
+  ) =>
+    render(
+      <ModelPickerPanel
+        value={value}
+        options={FAST_OPTIONS}
+        providers={PROVIDERS}
+        thinkingLevel="default"
+        onChange={() => {}}
+        onThinkingLevelChange={() => {}}
+        speed={speed}
+        onSpeedChange={onSpeedChange ?? undefined}
+      />,
+    )
+
+  it('shows one Fast row with its chord and a switch for a model that offers fast', () => {
+    const html = panel('anthropic::claude-opus-5-5', 'standard')
+    expect(html).toContain('data-speed-control')
+    expect(html).toMatch(/<label[^>]*>Fast<\/label>/)
+    expect(html).toContain('data-speed-shortcut')
+    expect(html).toContain('data-slot="switch"')
+    // What Fast trades rides as the row's description.
+    expect(html).toContain(
+      'Prioritizes response speed. Up to 2.5x faster output at 2x the token price.',
+    )
+    expect(html).not.toContain('Standard')
+    expect(html).toMatch(
+      /role="switch"[^>]*aria-checked="false"|aria-checked="false"[^>]*role="switch"/,
+    )
+    expect(panel('anthropic::claude-opus-5-5', 'fast')).toMatch(
+      /role="switch"[^>]*aria-checked="true"|aria-checked="true"[^>]*role="switch"/,
+    )
+  })
+
+  it('hides the switch for a model without tiers and for pickers that configure no sends', () => {
+    expect(panel('anthropic::claude-sonnet-5-5', 'fast')).not.toContain(
+      'data-speed-control',
+    )
+    expect(panel('anthropic::claude-opus-5-5', 'fast', null)).not.toContain(
+      'data-speed-control',
+    )
+  })
+
+  it('names Fast on the trigger only when the model runs it', () => {
+    const trigger = (value: string, speed: string) =>
+      render(
+        <ModelPicker
+          value={value}
+          options={FAST_OPTIONS}
+          providers={PROVIDERS}
+          thinkingLevel="default"
+          onChange={() => {}}
+          onThinkingLevelChange={() => {}}
+          speed={speed}
+          onSpeedChange={() => {}}
+        />,
+      )
+    const fast = trigger('anthropic::claude-opus-5-5', 'fast')
+    expect(fast).toContain('data-speed-label')
+    expect(fast).toContain('speed: fast')
+    expect(trigger('anthropic::claude-opus-5-5', 'standard')).not.toContain(
+      'data-speed-label',
+    )
+    // A chat still set to Fast on a model without the tier runs standard.
+    expect(trigger('anthropic::claude-sonnet-5-5', 'fast')).not.toContain(
+      'data-speed-label',
+    )
+  })
+})
+
+describe('inEffortOrder', () => {
+  it('puts a provider’s levels least to most, whatever order it listed them in', async () => {
+    const { inEffortOrder } = await import('./ModelPicker')
+    expect(
+      inEffortOrder([
+        { effort: 'max' },
+        { effort: 'high' },
+        { effort: 'low' },
+      ]).map((option) => option.effort),
+    ).toEqual(['low', 'high', 'max'])
+    // A level it does not know keeps its place after the known ones.
+    expect(
+      inEffortOrder([{ effort: 'turbo' }, { effort: 'medium' }]).map(
+        (option) => option.effort,
+      ),
+    ).toEqual(['medium', 'turbo'])
+  })
+})

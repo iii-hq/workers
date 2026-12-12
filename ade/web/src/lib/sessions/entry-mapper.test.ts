@@ -10,6 +10,7 @@ import {
   applyFcallPatch,
   clearTransientFlags,
   entrySegments,
+  imageBlockAttachment,
   isCallSettled,
   observerFiredSummary,
   prependTranscript,
@@ -1553,6 +1554,157 @@ describe('entrySegments', () => {
     expect(resolved).toMatchObject({
       functionId: 'shell::run',
       unresolvedTarget: undefined,
+    })
+  })
+
+  it('maps a harness_switch entry to a divider naming both harnesses, live or read back', () => {
+    const [divider] = entrySegments({
+      entry_id: 'e_sw_1',
+      custom: {
+        custom_type: 'harness_switch',
+        data: { from: 'codex', to: 'claude-code' },
+      },
+    })
+    expect(divider).toMatchObject({
+      id: 'e_sw_1',
+      role: 'system',
+      kind: 'harness-switch',
+      content: 'Switched from codex to claude-code',
+      harnessSwitch: { from: 'codex', to: 'claude-code' },
+    })
+    const [readBack] = entrySegments({
+      entry_id: 'e_sw_1',
+      message: {
+        role: 'custom',
+        custom_type: 'harness_switch',
+        content: [],
+        details: { from: 'codex', to: 'claude-code' },
+        timestamp: 9,
+      },
+    })
+    expect(readBack).toMatchObject({ kind: 'harness-switch', createdAt: 9 })
+    expect(
+      entrySegments({
+        entry_id: 'e_sw_2',
+        custom: { custom_type: 'harness_switch', data: { to: 'claude-code' } },
+      }),
+    ).toEqual([])
+  })
+})
+
+/* An ACP agent's reply can carry pictures between its text (chat-media-composer
+   §1.1, §1.6): each follows the prose it came after, in order. */
+describe('entrySegments · reply pictures', () => {
+  const picture = (id: string, data = '') => ({
+    type: 'image' as const,
+    mime: 'image/png',
+    data,
+    attachment_id: id,
+  })
+
+  it('builds a data: url only for PNG, JPEG, GIF and WebP bytes', () => {
+    expect(
+      imageBlockAttachment({ mime: 'image/WEBP', data: 'AAAA' }, 1).dataUrl,
+    ).toBe('data:image/WEBP;base64,AAAA')
+    for (const mime of ['image/svg+xml', 'text/html', 'image/heic']) {
+      expect(
+        imageBlockAttachment({ mime, data: 'PHN2Zy8+' }, 1).dataUrl,
+      ).toBeUndefined()
+    }
+  })
+
+  it('puts a picture under the prose it came after, and the text after it in a segment of its own', () => {
+    const segments = entrySegments(
+      assistantItem('e_r', [
+        { type: 'text', text: 'Here is the p95:' },
+        picture('a_1'),
+        { type: 'text', text: 'The spike is the retry burst.' },
+      ]),
+    )
+    expect(segments).toMatchObject([
+      {
+        id: 'e_r:0',
+        role: 'assistant',
+        content: 'Here is the p95:',
+        pictures: [
+          {
+            id: 'a_1',
+            name: 'image 1',
+            type: 'image/png',
+            attachmentId: 'a_1',
+            size: 0,
+          },
+        ],
+      },
+      {
+        id: 'e_r:2',
+        role: 'assistant',
+        content: 'The spike is the retry burst.',
+      },
+    ])
+    // Read without its bytes: the picture fetches them by id.
+    const [first] = segments as Array<{ pictures?: Attachment[] }>
+    expect(first.pictures?.[0].dataUrl).toBeUndefined()
+  })
+
+  it('keeps the bytes a full read carried', () => {
+    const [segment] = entrySegments(
+      assistantItem('e_r', [
+        { type: 'text', text: 'A' },
+        picture('a_1', 'QUJD'),
+      ]),
+    )
+    expect(segment).toMatchObject({
+      pictures: [{ dataUrl: 'data:image/png;base64,QUJD', size: 3 }],
+    })
+  })
+
+  it('gives a picture that opens the reply, or follows a call, a segment of its own', () => {
+    const segments = entrySegments(
+      assistantItem(
+        'e_r',
+        [
+          picture('a_1'),
+          { type: 'text', text: 'Let me read the screen.' },
+          {
+            type: 'function_call',
+            id: 'c1',
+            function_id: 'agent::read',
+            arguments: {},
+          },
+          picture('a_2'),
+        ],
+        'function_call',
+      ),
+      's1',
+    )
+    expect(
+      segments.map((m) => [
+        m.role,
+        m.role === 'assistant' ? m.content : '',
+        m.role === 'assistant' ? (m.pictures ?? []).map((p) => p.id) : [],
+      ]),
+    ).toEqual([
+      ['assistant', '', ['a_1']],
+      ['assistant', 'Let me read the screen.', []],
+      ['function-call', '', []],
+      ['assistant', '', ['a_2']],
+    ])
+  })
+
+  it('numbers the pictures of one reply', () => {
+    const [segment] = entrySegments(
+      assistantItem('e_r', [
+        { type: 'text', text: 'Two shots:' },
+        { type: 'image', mime: 'image/jpeg', data: 'QUJD' },
+        { type: 'image', mime: 'image/png', data: 'REVG' },
+      ]),
+    )
+    expect(segment).toMatchObject({
+      pictures: [
+        { id: 'image-1', name: 'image 1', type: 'image/jpeg' },
+        { id: 'image-2', name: 'image 2', type: 'image/png' },
+      ],
     })
   })
 })

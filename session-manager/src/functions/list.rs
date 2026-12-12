@@ -28,6 +28,10 @@ pub struct ListRequest {
     /// Only sessions whose kind is one of these. Omit for every kind; an
     /// empty list matches nothing.
     pub kinds: Option<Vec<SessionKind>>,
+    /// Only sessions run by one of these harnesses (`iii`, `claude-code`…),
+    /// read as `SessionMeta.harness`, else `metadata.agent`, else `iii`.
+    /// Omit for every harness; an empty list matches nothing.
+    pub harnesses: Option<Vec<String>>,
     /// When true, only sessions without a `spawned_by` key in metadata.
     /// Omit or set false for every session, including sub-agents.
     pub roots: Option<bool>,

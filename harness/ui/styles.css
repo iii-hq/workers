@@ -950,7 +950,7 @@
 [data-iii-ui="harness"] .harness-ui-ask {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   min-width: 0;
   padding: 12px;
   border-radius: var(--radius-xl);
@@ -967,20 +967,54 @@
   padding: 0;
   border: 0;
 }
+/* A hairline between questions, so the person can see where one ends and
+   the next begins. Its own element: a fieldset's legend notches a border. */
+[data-iii-ui="harness"] .harness-ui-ask-divider {
+  width: 100%;
+  height: 0;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--color-edge);
+}
 [data-iii-ui="harness"] .harness-ui-ask-legend {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  margin: 0 0 4px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 0 0 2px;
   padding: 0;
 }
-/* A long header ends in an ellipsis; the chip's title shows the whole text. */
-[data-iii-ui="harness"] .harness-ui-ask-header {
-  max-width: 32ch;
+/* "Question 2 of 3 · Header": a label, not a control. */
+[data-iii-ui="harness"] .harness-ui-ask-eyebrow {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--color-ink-faint);
 }
-[data-iii-ui="harness"] .harness-ui-ask-header-text {
-  display: block;
+[data-iii-ui="harness"] .harness-ui-ask-count {
+  flex: none;
+}
+[data-iii-ui="harness"] .harness-ui-ask-count + .harness-ui-ask-header::before,
+[data-iii-ui="harness"] .harness-ui-ask-kind::before {
+  content: "·";
+  margin-inline-end: 6px;
+}
+/* The card's class (scope, routine) ends the label line of a lone question,
+   so one line names the question instead of a note above it. */
+[data-iii-ui="harness"] .harness-ui-ask-kind {
+  flex: none;
+}
+/* Alone on the line (a lone question of a class worth naming) it has no
+   separator to follow. */
+[data-iii-ui="harness"] .harness-ui-ask-kind[data-alone]::before {
+  content: none;
+}
+/* A long header ends in an ellipsis; its title shows the whole text. */
+[data-iii-ui="harness"] .harness-ui-ask-header {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -988,10 +1022,98 @@
 }
 [data-iii-ui="harness"] .harness-ui-ask-question {
   min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* The context after the question: smaller, and three lines until opened. */
+[data-iii-ui="harness"] .harness-ui-ask-detail-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail-text,
+[data-iii-ui="harness"] .harness-ui-ask-detail-label {
+  margin: 0;
+  white-space: pre-line;
+}
+/* An inventory ("You get: …") reads as a list, one item a line, in the
+   machine face the file names belong to. */
+[data-iii-ui="harness"] .harness-ui-ask-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail-list > li {
+  position: relative;
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail-list > li::before {
+  content: "–";
+  position: absolute;
+  left: -14px;
+  color: var(--color-ink-ghost);
+}
+/* Folded: four lines of whatever it holds, fading out, until Show more.
+   Where the engine can interpolate to `max-content` the fold opens and
+   closes over a control beat; elsewhere it snaps, as before. */
+[data-iii-ui="harness"] .harness-ui-ask-detail {
+  interpolate-size: allow-keywords;
+  max-height: max-content;
+  overflow: hidden;
+  transition: max-height var(--motion-duration-panel) var(--motion-ease-enter);
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail[data-folded] {
+  max-height: calc(4 * 1.55em);
+  mask-image: linear-gradient(to bottom, currentColor 70%, transparent);
+}
+/* A text link, not a button chip: it belongs to the paragraph above. */
+[data-iii-ui="harness"] .harness-ui-ask-more {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.55;
-  overflow-wrap: anywhere;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+[data-iii-ui="harness"] .harness-ui-ask-more {
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-iii-ui="harness"] .harness-ui-ask-more:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+/* A text link has no surface to press, so it dims under the pointer. */
+[data-iii-ui="harness"] .harness-ui-ask-more:active {
+  opacity: 0.6;
+}
+[data-iii-ui="harness"] .harness-ui-ask-more:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
 }
 [data-iii-ui="harness"] .harness-ui-ask-note {
   margin: 0;
@@ -1016,33 +1138,80 @@
 }
 /* A skipped question keeps its options on screen, locked and faded, so the
    person can still see what they passed on and take it back. */
-[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-options,
-[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-other {
+[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-options {
   opacity: 0.45;
 }
 [data-iii-ui="harness"] .harness-ui-ask-options {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
+  transition: opacity var(--motion-duration-control) var(--motion-ease-standard);
 }
-/* No block padding: the row is as tall as its checkbox (32px here, the
-   console's 48px touch target on a phone), never that plus padding. */
+/* Each option is a hairline card on the canvas: the lines do the grouping,
+   so no row needs a filled slab to read as a choice. Chosen = the edge
+   steps up to ink-ghost and the surface tone comes in underneath; hover
+   only lifts the edge. The row stays its 36px touch height on a phone. */
 [data-iii-ui="harness"] .harness-ui-ask-option {
+  /* The row's two edges, both a step of ink-ghost over the hairline token:
+     the rest edge needs about a quarter to clear the discernible line
+     (edge alone measures Lc 10 in light), the chosen edge half, so the
+     chosen row reads as chosen without a hard ring (ink-ghost alone is
+     Lc 59 in light). Measured 2026-12-07, both appearances. */
+  --harness-ui-ask-edge: color-mix(in oklab, var(--color-edge), var(--color-ink-ghost) 25%);
+  --harness-ui-ask-edge-chosen: color-mix(in oklab, var(--color-edge), var(--color-ink-ghost) 50%);
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 2px;
-  min-height: 32px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  transition: background-color var(--motion-duration-control) var(--motion-ease-standard);
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid var(--harness-ui-ask-edge);
+  border-radius: var(--radius-md);
+  transition:
+    background-color var(--motion-duration-control) var(--motion-ease-standard),
+    border-color var(--motion-duration-control) var(--motion-ease-standard);
 }
-[data-iii-ui="harness"] .harness-ui-ask-option:hover {
-  background: var(--color-surface-hover);
+/* Hover only where there is a pointer to hover with: a tap on a phone would
+   leave the lift behind. */
+@media (hover: hover) and (pointer: fine) {
+  [data-iii-ui="harness"] .harness-ui-ask-option:hover {
+    border-color: var(--harness-ui-ask-edge-chosen);
+  }
+  [data-iii-ui="harness"] .harness-ui-ask-option:hover .harness-ui-ask-choice [data-slot="checkbox"][data-unchecked] {
+    border-color: var(--color-ink-faint);
+  }
 }
-/* The chosen option: the neutral selected wash, never accent. */
+/* The chosen option: a stronger edge over the surface tone, never accent. */
 [data-iii-ui="harness"] .harness-ui-ask-option:has(input:checked) {
-  background: var(--color-surface-selected);
+  border-color: var(--harness-ui-ask-edge-chosen);
+  background: var(--color-surface);
+}
+/* Press feedback on the box itself: it dips while the pointer is down and
+   springs back on release, so the row answers the finger before the state
+   changes. The mark grows in from a visible size rather than popping. */
+[data-iii-ui="harness"] .harness-ui-ask-choice [data-slot="checkbox"] {
+  transition:
+    background-color var(--motion-duration-control) var(--motion-ease-standard),
+    border-color var(--motion-duration-control) var(--motion-ease-standard),
+    transform var(--motion-duration-control) var(--motion-ease-enter);
+}
+[data-iii-ui="harness"] .harness-ui-ask-choice:active [data-slot="checkbox"]:not([data-disabled]) {
+  transform: scale(0.88);
+  transition-duration: var(--motion-duration-fast);
+}
+/* The tick mounts on check: it grows in from half size instead of popping. */
+[data-iii-ui="harness"] .harness-ui-ask-choice [data-slot="checkbox-indicator"] {
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-standard),
+    transform var(--motion-duration-control) var(--motion-ease-enter);
+}
+@starting-style {
+  [data-iii-ui="harness"] .harness-ui-ask-choice [data-slot="checkbox-indicator"] {
+    opacity: 0;
+    transform: scale(0.5);
+  }
 }
 /* The box centres on its label's first line: a phone's 48px touch row
    centres the label, so a top-pinned box sat above the word it ticks. */
@@ -1062,37 +1231,89 @@
   color: var(--color-ink-faint);
   overflow-wrap: anywhere;
 }
-/* An unticked box keeps a visible edge on the card in both themes (the recipe's
-   control edge is a 7% white hairline in dark), a step stronger on hover. */
-[data-iii-ui="harness"] .harness-ui-ask-choice .iii-ui-checkbox__control:not(:has(input:checked)) {
-  border-color: var(--color-ink-ghost);
-  background: transparent;
+/* The agent's pick: quiet words after a middle dot, in the faint ink, so
+   the label keeps its weight and the hint reads as a note, not a badge. */
+[data-iii-ui="harness"] .harness-ui-ask-reco {
+  margin-inline-start: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-ink-faint);
+  white-space: nowrap;
 }
-[data-iii-ui="harness"] .harness-ui-ask-option:hover .harness-ui-ask-choice .iii-ui-checkbox__control:not(:has(input:checked)) {
-  border-color: var(--color-ink-faint);
+[data-iii-ui="harness"] .harness-ui-ask-reco::before {
+  content: "·";
+  margin-inline-end: 6px;
+}
+/* Other is the last option row. Ticked, its field takes the label's place
+   on the same line: box, then a bare field, nothing nested. */
+[data-iii-ui="harness"] .harness-ui-ask-option[data-other] {
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-option[data-other] .harness-ui-ask-choice {
+  width: auto;
+  flex: none;
 }
 [data-iii-ui="harness"] .harness-ui-ask-other {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px 0;
-}
-[data-iii-ui="harness"] .harness-ui-ask-other-label {
-  flex: none;
-  font-size: 13px;
-  color: var(--color-ink-faint);
-}
-/* `auto` basis: in the narrow column layout a zero basis would collapse the
-   input's height. */
-[data-iii-ui="harness"] .harness-ui-ask-other-input {
   flex: 1 1 auto;
   min-width: 0;
+  /* The field settles in from just above its place; unticking removes it
+     at once, so the exit is never slower than the enter. */
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--motion-duration-control) var(--motion-ease-enter),
+    transform var(--motion-duration-control) var(--motion-ease-enter);
 }
+@starting-style {
+  [data-iii-ui="harness"] .harness-ui-ask-other {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+/* A bare field: the row's own edge is its frame, and the row lifts that
+   edge while the field has keyboard focus, so nothing is boxed twice. */
+[data-iii-ui="harness"] .harness-ui-ask-other-input,
+[data-iii-ui="harness"] .harness-ui-ask-other-input:focus,
+[data-iii-ui="harness"] .harness-ui-ask-other-input:focus-visible {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-ink);
+}
+[data-iii-ui="harness"] .harness-ui-ask-other-input::placeholder {
+  color: var(--color-ink-ghost);
+}
+/* Unticked, the field keeps what was typed for switching back, faint so it
+   does not read as part of the answer. Typing ticks it again. */
+[data-iii-ui="harness"] .harness-ui-ask-option[data-other-off] .harness-ui-ask-other-input {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-ask-option[data-other]:has(.harness-ui-ask-other-input:focus-visible) {
+  border-color: var(--color-ink-faint);
+}
+/* The buttons answer the whole card, so they sit under their own hairline
+   rather than reading as part of the last question. */
 [data-iii-ui="harness"] .harness-ui-ask-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-edge);
 }
 /* The note keeps at least 12rem beside the buttons; with less, it takes its
    own line and the buttons stay at the end of the next one, instead of the
@@ -1172,11 +1393,8 @@
     min-height: 44px;
   }
   [data-iii-ui="harness"] .harness-ui-ask-skip,
+  [data-iii-ui="harness"] .harness-ui-ask-more,
   [data-iii-ui="harness"] .harness-ui-ask-foot button {
     min-height: 44px;
   }
-}
-/* A described option keeps room around its two lines at any width. */
-[data-iii-ui="harness"] .harness-ui-ask-option:has(.harness-ui-ask-desc) {
-  padding-block: 6px;
 }

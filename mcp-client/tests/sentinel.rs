@@ -32,6 +32,8 @@ const STDERR_KEY: &str = "stderrkey-5c19e7-do-not-print";
 const LOGIN_TAG: &str = "login-e83b06-";
 /// Before `as_mock::MARK` in every code and token of the tokens case.
 const TOKENS_TAG: &str = "tokens-3c7d52-";
+/// The `error_description` the provider sends with a denial.
+const DENIAL_DESCRIPTION: &str = "denial-6e2f90-do-not-print";
 
 /// Every line the worker's own filter lets through at `RUST_LOG=trace`, as
 /// the production writer prints it.
@@ -294,6 +296,32 @@ async fn tokens_appear_in_no_log_status_or_error() {
     assert!(
         !haystack.contains("code_verifier"),
         "leaked: a token request reached a log, a status or an error"
+    );
+}
+
+#[tokio::test]
+async fn a_denial_description_appears_in_no_log_status_or_error() {
+    let logs = Captured::install();
+    let (_mock, as_mock, host, m) = challenged().await;
+    let start = m.login_start("srv").await.unwrap();
+    let good = as_mock.authorize_redirect(&start.authorize_url);
+    let denied = with(&with(&good, "code", None), "error", Some("access_denied"));
+    let denied = with(&denied, "error_description", Some(DENIAL_DESCRIPTION));
+    let reply = handle_callback(&m, host.as_ref(), frame(&denied)).await;
+    let reply = serde_json::to_string(&reply).unwrap();
+    // The same denial pasted by hand, after a new start.
+    let start = m.login_start("srv").await.unwrap();
+    let good = as_mock.authorize_redirect(&start.authorize_url);
+    let pasted = with(&with(&good, "code", None), "error", Some("access_denied"));
+    let pasted = with(&pasted, "error_description", Some(DENIAL_DESCRIPTION));
+    let errors = vec![
+        reply,
+        m.login_complete(&pasted).await.expect_err("a denial"),
+    ];
+    let haystack = haystack(logs, &m, &host, &errors).await;
+    assert!(
+        !haystack.contains(DENIAL_DESCRIPTION) && !haystack.contains("denial-6e2f90"),
+        "leaked: a denial description reached a log, a status or an error"
     );
 }
 

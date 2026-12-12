@@ -1,3 +1,4 @@
+import { Brain } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Select } from '@/components/ui/Select'
 import { SheetOptionList } from '@/components/ui/SheetNavigation'
@@ -68,15 +69,19 @@ function useBankOptions(value: string | null, conciseLabels: boolean) {
 }
 
 export function BankPicker({ value, onChange, disabled }: BankPickerProps) {
-  const options = useBankOptions(value, false)
+  const options = useBankOptions(value, true)
 
+  // The same pill as the agent and permission pickers beside it: an icon to
+  // fold to when the composer row runs out of room.
   return (
     <Select<string>
       value={value ?? AUTO}
       onChange={(next) => onChange(next === AUTO ? null : next)}
       disabled={disabled}
       aria-label="memory bank"
-      className="min-w-[96px] max-w-[160px]"
+      leading={<Brain className="size-4" />}
+      appearance="pill"
+      className="max-w-40"
       options={options}
     />
   )

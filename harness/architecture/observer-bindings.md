@@ -58,6 +58,47 @@ the event, without the engine's `_caller_worker_id` stamp. Both calls carry the
 observer's metadata sidecar, whose `__binding` names the binding; an envelope
 also names it as its `observer_id`.
 
+### Whose calls reach a binding
+
+Every session's calls leave on the harness's one engine connection, so an
+observer of a function sessions share (`coder::read-file`, an MCP tool,
+`engine::functions::info`) would hand one session the calls of every other,
+payloads included. Each call the harness makes for a session (an agent's call,
+a deferred call, `harness::function::call`, a binding's target call) carries
+the call metadata `{"__harness_session": "<session id>"}`; agents cannot set
+call metadata. A binding's observer captures `[input, output, caller,
+metadata]`, so the envelope carries that stamp beside the engine-stamped
+`caller.worker_name`. After the binding lookup and the deletion guard, before
+conditions and the claim, the delivery hop decides; the first rule that matches
+wins:
+
+1. A payload a source's deliver hook sends (kanban, stories) delivers.
+2. A `publish` delivers: pub/sub, migrated `subscribe` bindings included,
+   crosses sessions by design.
+3. A stamped call delivers to its own session and that session's ancestors
+   (parents read from the turn records, at most 64 levels; a missing record or
+   a failed read drops it).
+4. An unstamped call whose `caller.worker_name` is this harness's
+   (`III_WORKER_NAME`, else `harness`) drops, `harness::on-timer` excepted.
+5. Any other call (another worker's, the engine's, one with no caller)
+   delivers: `state::on-changed`, kanban, shell, cron and database events.
+
+Rules 3 and 4 fail closed, rule 5 fails open; a stamp another worker forges
+only narrows delivery. A dropped call writes no `observer_fired` record.
+Attribution is by session id, so a harness under the same worker name in
+another namespace is told apart. Limits: a call another worker relays
+(`fp::batch`, `workflow::*`, an MCP bridge) is that worker's call and
+delivers, and so is the state worker's `state::on-changed` for the harness's
+own public `harness_turn` writes (the same records `state::get` reads). A
+provider (`provider::*`), to which the router relays every session's model
+call, is refused as a source; a stored binding on one is retired, with a
+notice to its owner, at boot or on its first delivery. A second harness under
+a different worker name is another worker, so its unstamped internal calls
+deliver. Any callee, and any observer that captures `metadata`, sees the
+calling session's id. An observer created before
+the stamp was captured drops its own session's calls until the boot replay
+observes it again from its record with the new capture.
+
 ## The binding record
 
 Durable in the state worker under the private `harness_binding/<binding_id>`
@@ -241,6 +282,36 @@ retried in the background for about 15 seconds; past that the session stays as i
 was, logged. The event goes before the record is written, so a failure can repeat
 the completion but never lose it.
 
+### Child reports: harness-owned wakes
+
+Each spawn from a turn arms one once wake for the parent (none when the parent
+already holds `MAX_BINDINGS_PER_SESSION` bindings: `Armed::Capacity`, and the
+spawn result says no report will come), id
+`cr_<turn>_<call>`, source `harness::child-report` with args
+`{ session_id, name, report }` (`session_id` is the child). A harness-owned
+engine observer backs it, on the private, internal event `harness::child-report`
+and filtered on `input.session_id` (the child) and `input.parent_session_id`
+(the parent). The harness emits that event, stamped for the parent, when the
+child's turn ends for good. The event only points at the ending
+(`{ session_id, parent_session_id, turn_id, ended_at }`): the deliver hop's
+report gate rebuilds the report from the child's turn record and applies the
+rules below, so a forged call cannot change what the parent reads. The report
+carries the child's final reply, or `[notification] child ended: …` for a
+failed or `max_turns` end. After the claim it ends with what is still pending:
+the parent's other unfired reports (a failures-only one named as coming
+through the parent's wake), and, with none of them left,
+any once wake of its own (timers included) that is still armed. An observer added later (at arm, at boot or after an
+engine restart) catches up from the child's record, and a store error during
+delivery is retried the same way after 1, 2 and 4 s. A cancelled
+child or a stopped parent retires it silently. If a store error blocks that
+retirement, the report stays armed, and its 6 h deadline notice reaches a parent
+that is not stopped. `report: "failures"` (the parent
+armed its own wake in the same turn; a timer, a cron tick, a workflow run's end
+and a shell job's end do not count) does not park the parent and
+speaks only on `failed` or `max_turns`. A parking report's 6 h deadline has its
+own expiry notice; a failures-only one expires silently. It is listed and disposable like any wake, and agents cannot observe its
+source.
+
 ## Restarts, the binding pass, and stored records
 
 Observers belong to the harness connection; the record is the authority. At
@@ -296,5 +367,6 @@ still recovers its wake from Compose's persisted terminal event.
 | `bindings/migrate.rs` | stored records from before 0.26 |
 | `bindings/expiry.rs` | deadline timers, retirement, wake-lost notices |
 | `bindings/compose.rs` | Compose wake recovery and the standing terminal watch |
+| `child_report.rs` | child reports: arm, gate, catch-up and their texts |
 | `conditions.rs` | the condition contract |
 | `subscriptions/fired.rs` | `observer_fired` records |

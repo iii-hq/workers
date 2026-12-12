@@ -3,6 +3,30 @@ import { activityIdPrefix } from '@/lib/sessions/stored-records'
 import type { ObserverFiredData, SystemMessage } from '@/types/chat'
 import type { ObserverActivityMessage } from '@/types/injectable-ui'
 
+/** What a worker's own wake means, for observers armed with no `action`
+ * (chats from before the worker passed one). Its `label` names the wake by id
+ * for the agent, so it never names it to a person. */
+const OBSERVED_EVENT_TEXT: Readonly<Record<string, string>> = {
+  'workflow::on-run-completed': 'Workflow finished',
+}
+
+/** An observer's name for a person: the `action` it was armed with, which
+ * says what happened in the caller's words; else the known meaning of the
+ * observed function; else its `label`; else the function id. */
+export function observerDisplayName(observer: {
+  action?: string
+  label?: string
+  functionId?: string
+}): string {
+  const functionId = observer.functionId ?? ''
+  return (
+    observer.action?.trim() ||
+    OBSERVED_EVENT_TEXT[functionId] ||
+    observer.label?.trim() ||
+    functionId
+  )
+}
+
 export interface ObserverRegistration {
   /** Normalized contract passed to source-specific renderers. */
   activity: ObserverActivityMessage

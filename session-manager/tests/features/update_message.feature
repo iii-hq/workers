@@ -77,6 +77,26 @@ Feature: session::update-message — streaming deltas and edited output
       """
     Then the response field "entry.timestamp" is 1000000
 
+  # Prevents: a finished reply carrying the time its placeholder was
+  # appended, so a reader measuring the turn stops at the step's start.
+  Scenario: a timestamp sets the message's own time and keeps the entry's
+    When I call "session::update-message" with:
+      """
+      { "session_id": "s_001", "entry_id": "e_001",
+        "content": [{ "type": "text", "text": "done" }], "timestamp": 1005000 }
+      """
+    And I call "session::update-message" with:
+      """
+      { "session_id": "s_001", "entry_id": "e_001",
+        "content": [{ "type": "text", "text": "done again" }] }
+      """
+    And I call "session::get-message" with:
+      """
+      { "session_id": "s_001", "entry_id": "e_001" }
+      """
+    Then the response field "entry.message.timestamp" is 1005000
+    And the response field "entry.timestamp" is 1000000
+
   # Prevents: lost-update races — two writers with the same baseline
   # must not both win; the loser gets updated:false and the current
   # revision, with no event emitted for the failed attempt.

@@ -118,9 +118,12 @@ describe('stateFromStatus', () => {
     expect(state.job?.phase).toBe('downloading')
   })
 
-  it('never calls a Lightpanda worker short of Chromium', () => {
+  it('never calls a Lightpanda or Obscura worker short of Chromium', () => {
     expect(
       chromiumMissing(stateFromStatus({ ...MISSING, engine: 'lightpanda' })),
+    ).toBe(false)
+    expect(
+      chromiumMissing(stateFromStatus({ ...MISSING, engine: 'obscura' })),
     ).toBe(false)
     expect(chromiumMissing(null)).toBe(false)
   })

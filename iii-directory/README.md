@@ -11,7 +11,7 @@ kit install and update. Every public function sits under a single
 | **System prompts** (`directory::system-prompts::*`) | Identity prompts listed by `list`, read by `get`, authored by `create`, edited by `update`, and removed by `delete`. The list response keeps its `prompts` field name. Stored under any `system-prompts/` path segment; `create` writes `<skills_folder>/system-prompts/<name>.md`. | What the chat's system-prompt picker offers as an identity prompt (enrich or replace) |
 | **Agent Profiles** (`directory::agents::*`) | Reusable session identities whose file body is the system prompt, with display `name`, emoji `logo`, preloaded `skills` and `functions` (bodies and contracts the harness freezes into every session's prompt), and optional `model` + `reasoning_effort` in required frontmatter. `list` rows carry the display/configuration metadata and `get` adds `system_prompt` and `unknown_skills`. Stored as direct `<agents_folder>/<id>.md` files. See [Agent profile storage](../docs/architecture/agent-profile-storage.md). | A named identity selected with `harness::send { options: { agent } }` |
 | **Search** (`directory::search_functions`) | One to six external capabilities → compact function-id candidates (installed, plus registry workers under `installable`), with a conditional pre-generate hint pointing agents at it. The response also carries `skills` (installed how-to documents) and `observers` (existing observers that already run a function on an event, schedule, or hook, minus ephemeral console listeners), ranked in the same mode as the functions; `search_mode` reports the mode that actually ranked. | "Which functions do I call for this task?" |
-| **Kits** (`directory::download-kit`, `directory::kits::*`) | Install, update and remove kits — agent profiles, skills and registry workers published together as `<author>/<kit>` — through plans a human reviews (ADE → Directory → Kits) before anything is written. `kits.lock` records what is installed. See [Kits](#kits). | "Install the kanban team kit", "what does 1.1.0 change?" |
+| **Kits** (`directory::download-kit`, `directory::kits::*`) | Install, update and remove kits — agent profiles, skills and registry workers published together as `<author>/<kit>` — through plans a human reviews (ADE → Agents & Skills → Kits) before anything is written. `kits.lock` records what is installed. See [Kits](#kits). | "Install the kanban team kit", "what does 1.1.0 change?" |
 | **Registry** (`directory::registry::*`) | HTTP proxy over `api.workers.iii.dev` with `workers::{list,info}`. Rows share the core `name` / `description` / `version` fields with the engine's `engine::workers::list` and add publication metadata (`type`, `config`, `supported_targets`, `total_downloads`, `dependencies`, optional `image`). `workers::list` is cursor-paginated with a server-authored page size. | "What's published in the public registry?" |
 
 Engine introspection (functions / observers / workers) is served by the
@@ -308,6 +308,23 @@ own example gets the chat's generic hint. Whitespace collapses to single
 spaces, blank means absent, and more than 200 characters is rejected like any
 other invalid frontmatter.
 
+An optional `options:` frontmatter list declares the profile's composer run
+settings: up to 8 `{ key, label, default_help, choices: [{ value, label, help }] }`
+entries. Each key matches `[a-z][a-z0-9_]{0,31}` and is unique. Option and
+choice labels are 1-40 characters. Each option has 1-8 choices, and their
+values are unique and match `[A-Za-z0-9_.,:/@+-]{0,64}`; an empty value is
+allowed (`value:`, `""`, `~` and `null` all mean empty). The optional
+`default_help` says what the agent does when the option is left at Default,
+and the menu shows it on the Default row. `help` and `default_help` are at
+most 200 characters. Quote values YAML could misread (`"on"`, `""`). The chat shows the
+options behind a gear beside the agent picker and stores the picks in the session's
+`profile_args` metadata, and the harness hands them to the agent as a
+`Composer args:` line. Like `composer_placeholder`, the options are
+profile-local: they are never inherited through `extends`. `get` serves them
+as `options`, omitted when there are none, and `list` does not serve them. An
+invalid block is rejected like an invalid `icon`, so the write fails and a
+hand-edited file is skipped at scan time.
+
 An optional `skills_index:` boolean turns off the skills index for sessions
 running as that profile: with `skills_index: false` the harness starts them
 without the names-only `<available_skills>` block in the prompt (this is the
@@ -393,13 +410,27 @@ A few rules:
   of the file stays byte-identical — and fan out `on-change` as an update.
   The console's profile editor picks them from the live registry with the
   same keyboard-first search + Selected/Available lists as skills.
+- **Agent profiles declare an enforced function policy.** `functions:` only
+  preloads; `functions_policy: { allow: [...], deny: [...] }` limits what a
+  session running as the profile may call. The harness clamps the session's
+  `options.functions` to it: allow is intersected, deny is added, and deny
+  wins. A missing `allow` is a deny-only policy (the send's allow-list stays).
+  Same glob syntax as `options.functions`; quote a pattern that starts with
+  `*` (`"*"`), or the YAML is invalid. The key fails closed: an unknown key
+  inside it (`alow:`), a null value, a policy with neither `allow` nor `deny`,
+  or an empty or whitespace entry makes the profile invalid (a scan skips it,
+  a write is refused). `get` serves it as `functions_policy` (omitted when
+  no profile in the chain sets it). See the harness README for how it is
+  enforced, and why an allow-list with `shell::*` or `fp::*` is not read-only.
 - **Agent profiles inherit.** `extends: <id>` names one parent profile
   (chains allowed, at most 8 hops). The resolved system prompt served by
   `get` is the parent's resolved prompt followed by a blank line and this
   file's body — a blank body contributes nothing, so a profile with no
   prompt of its own serves its parent chain unchanged; `model` and
   `reasoning_effort` fall back to the nearest ancestor that sets them when
-  omitted, while `skills` and `functions` inherit ADDITIVELY (the union of
+  omitted, and so does `functions_policy.allow`, while `functions_policy.deny`
+  adds up along the chain (a deny-only child keeps its parent's allow-list,
+  and no child drops a parent's deny); `skills` and `functions` inherit ADDITIVELY (the union of
   the chain's lists, root first, no duplicates — a child adds to what its
   parents allow / preload, it cannot remove); `name`, `description`, `logo`,
   `icon` and `color` are always the profile's own. A chain that does not resolve
@@ -452,7 +483,7 @@ iii call directory::download-kit kit=acme/kanban-team@1.3.0    # or a tag, or a 
 ```
 
 Nothing is written by that call: it builds a **plan** and answers with it.
-Review the plan in the ADE (**Directory → Kits**) or apply it from a script
+Review the plan in the ADE (**Agents & Skills → Kits**) or apply it from a script
 with `iii call directory::kits::apply plan_id=kp_…`. `apply=true` on
 `download-kit` applies at once only when the plan has no warnings, nothing
 blocking it and no file that needs a decision.
@@ -747,13 +778,13 @@ it); `ignore: false` takes it back.
 
 ### In the ADE
 
-The Directory page has a **Kits** segment next to Skills and Agent Profiles;
+The Agents & Skills page has a **Kits** section next to Agents and Skills;
 its badge counts plans waiting for review plus available updates.
 
 - **Kits** — pending reviews, an install box, and installed kits with their
   update state; "Check for updates".
 - **An installed kit** — Overview (README), Profiles and Skills (the files on
-  disk, read-only, with "Edit in Directory"), Workers (as Compose has them),
+  disk, read-only, with "Edit in Agents" or "Edit in Skills"), Workers (as Compose has them),
   Files (intact / edited / missing / kept, with "View my changes" for edited
   ones), Remove, and a registry link.
 - **Install review** — the collisions on top (never collapsible) with
@@ -816,7 +847,7 @@ other adapter.
 | Function ID | Description |
 |---|---|
 | `directory::agents::list` | Metadata-only listing of every agent profile — fs-backed plus the bundled `default` / `iii` / `iii-minimal` profiles (`builtin: true` until a local file shadows one): `{ id, name, description, logo, skill_count, model, reasoning_effort, icon, color, extends, hidden, composer_placeholder, modified_at }` per row (`hidden` and `composer_placeholder` omitted when unset; `composer_placeholder` never inherits), `skill_count`/`model`/`reasoning_effort` resolved through `extends` (`skill_count: null` = every skill; `model: null` = the send decides). A row whose chain does not resolve carries `inheritance_error`. Every row carries `source: { kind: kit \| worker \| local \| global \| builtin, kit?, worker?, version?, modified? }` — see [Precedence and collisions](#precedence-and-collisions). |
-| `directory::agents::get` | Fetch one agent profile by `{ id }`: the RESOLVED `system_prompt` (each ancestor's body root-first, then this file's body), `skills` + `unknown_skills` (preloaded ids matching no visible skill — warnings), `skills_index` (resolved through `extends`; `false` = sessions start without the skills index, omitted when unset), `model` (`null` = the send decides), provider-native `reasoning_effort`, display `icon`/`color`, `extends`, `hidden`, the profile's own `composer_placeholder` (omitted when unset), `builtin`, `modified_at`, and `inheritance_error` when the chain does not resolve (own file served meanwhile), and the same `source` as `list`. Pass `raw: true` to additionally get this profile's FULL on-disk file as `raw`. |
+| `directory::agents::get` | Fetch one agent profile by `{ id }`: the RESOLVED `system_prompt` (each ancestor's body root-first, then this file's body), `skills` + `unknown_skills` (preloaded ids matching no visible skill — warnings), `skills_index` (resolved through `extends`; `false` = sessions start without the skills index, omitted when unset), `model` (`null` = the send decides), provider-native `reasoning_effort`, display `icon`/`color`, `extends`, `hidden`, the profile's own `composer_placeholder` (omitted when unset), the profile's own `options` (composer run settings; never inherited, omitted when none), `builtin`, `modified_at`, and `inheritance_error` when the chain does not resolve (own file served meanwhile), and the same `source` as `list`. Pass `raw: true` to additionally get this profile's FULL on-disk file as `raw`. |
 | `directory::agents::update` | Overwrite one EXISTING agent profile file with new full-file content: `{ id, content }`. Same rules the scanner enforces (required frontmatter with non-empty `name`, emoji-only `logo`; the body — the system prompt — may be empty); the id stays the file stem. Updating a bundled profile creates the local file that shadows it. Atomic write; fans out `directory::agents::on-change` with `op: "update"`. |
 | `directory::agents::create` | Create a NEW agent profile at `<agents_folder>/<id>.md` from full-file content: `{ id, content }`. Refuses an `id` that already exists in the configured agent-profile root, and a target path that already exists on disk even if the scanner would skip it; creating a bundled id shadows the bundled copy. Atomic write; fans out `directory::agents::on-change` with `op: "create"`. Returns `{ id, name, description, logo, bytes, modified_at }`. |
 | `directory::agents::delete` | Permanently remove one EXISTING agent profile file by `{ id }`. Resolves against the same configured root as `list`/`get`, fans out `directory::agents::on-change` with `op: "delete"`, and returns `{ id }`. Deleting the local shadow of a bundled profile falls back to the bundled copy; a bundled profile with no local file has nothing to delete (`D414`). Sessions already using the profile are unaffected; profiles extending it stop resolving until fixed. |

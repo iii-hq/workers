@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::config::WorkerConfig;
 use crate::locks::WorkflowLocks;
 
+pub mod control;
 pub mod inject_guidance;
 pub mod inject_result_contract;
 pub mod list;
@@ -287,7 +288,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { tick::handle(&d, req).await.map_err(Error::from) }
         })
-        .description("Internal durable workflow step."),
+        .description("Internal durable workflow step.")
+        .metadata(serde_json::json!({ "internal": true })),
     );
     let d = deps.clone();
     iii.register_function(
@@ -300,9 +302,10 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             "Return a snapshot of a workflow run (status, per-node state with unstarted nodes as \
              pending, node_errors, node_results, phases, result, result_error), or null if not \
              found. `details: true` adds node_details: label, phase, model, session, timings, live \
-             usage and harness status per node (at most 100 nodes). Each call costs a turn: do not \
-             poll in a loop; observe `workflow::on-run-completed` with args `{run_id}`, or pass \
-             `notify` to workflow::start, to be pushed the outcome.",
+             usage, harness status and approval holds (waiting_approval) per node (at most 100 \
+             nodes). Each call costs a turn: do not \
+             poll in a loop; observe `workflow::on-run-completed` with args `{run_id}` (workers: \
+             pass `notify` to workflow::start) to be pushed the outcome.",
         ),
     );
     let d = deps.clone();
@@ -314,8 +317,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         })
         .description(
             "Fetch the stored JSON result of one node: `node_uid` is the node id, \
-             '{node_id}#{i}' for a fanout item, or '{node_id}#it{k}' for loop pass k ('#it0' is \
-             the first pass; the bare id of a node in a loop is its last pass; workflow::status \
+             '{node_id}#{i}' for a fanout item, '{node_id}#it{k}' for loop pass k ('#it0' is \
+             the first pass), or '{node_id}#it{k}#{i}' for copy i of a fanout in loop pass k \
+             (the bare id of a node in a loop is its last pass; workflow::status \
              lists the done passes under `node_results`). Returns {result: null} when that node \
              is not done.",
         ),
@@ -331,12 +335,50 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
     );
     let d = deps.clone();
     iii.register_function(
+        control::PAUSE_ID,
+        RegisterFunction::new_async(move |req: control::PauseRequest| {
+            let d = d.clone();
+            async move { control::set_paused(&d, control::PAUSE_ID, req.run_id, true).await }
+        })
+        .description(
+            "Pause a workflow run: no new node starts until workflow::resume; running nodes \
+             finish and settle. Returns {run_id, paused}.",
+        ),
+    );
+    let d = deps.clone();
+    iii.register_function(
+        control::RESUME_ID,
+        RegisterFunction::new_async(move |req: control::PauseRequest| {
+            let d = d.clone();
+            async move { control::set_paused(&d, control::RESUME_ID, req.run_id, false).await }
+        })
+        .description("Resume a paused workflow run: its ready nodes start again."),
+    );
+    let d = deps.clone();
+    iii.register_function(
+        control::SKIP_ID,
+        RegisterFunction::new_async(move |req: control::SkipRequest| {
+            let d = d.clone();
+            async move { control::skip(&d, req).await }
+        })
+        .description(
+            "Skip one node of a running workflow run: stops its session and settles it as \
+             skipped whatever its on_error, so its readers get null. Skipping a fanout copy \
+             also skips that item's copies in the fanouts that follow its fanout. `node` is a \
+             node id, a fanout copy '<id>#<i>' (a bare fanout id skips every unfinished \
+             copy), a loop pass '<id>#it<k>' (a bare id is the last pass) or a copy in a \
+             pass '<id>#it<k>#<i>'. Returns {run_id, skipped}.",
+        ),
+    );
+    let d = deps.clone();
+    iii.register_function(
         sweep::SWEEP_ID,
         RegisterFunction::new_async(move |req: sweep::SweepEvent| {
             let d = d.clone();
             async move { sweep::handle(&d, req).await.map_err(Error::from) }
         })
-        .description(sweep::SWEEP_DESC),
+        .description(sweep::SWEEP_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
     let d = deps.clone();
     iii.register_function(
@@ -348,7 +390,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
                 async move { wake::handle(&d, req).await.map_err(Error::from) }
             },
         )
-        .description(wake::WAKE_DESC),
+        .description(wake::WAKE_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
 
     iii.register_function(
@@ -360,7 +403,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             "Internal pre_call hook on workflow::start, workflow::list and workflow-result::submit: \
              stamps the caller's session and folder into the arguments. Always continues; not \
              called directly.",
-        ),
+        )
+        .metadata(serde_json::json!({ "internal": true })),
     );
 
     let d = deps.clone();
@@ -380,7 +424,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { validate_result::handle(&d, event).await }
         })
-        .description(validate_result::VALIDATE_RESULT_DESC),
+        .description(validate_result::VALIDATE_RESULT_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
 
     let d = deps.clone();
@@ -390,7 +435,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { inject_result_contract::handle(&d, event).await }
         })
-        .description(inject_result_contract::RESULT_CONTRACT_DESC),
+        .description(inject_result_contract::RESULT_CONTRACT_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
 
     crate::events::register_run_completed(iii, deps);
@@ -400,7 +446,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         RegisterFunction::new_async(move |event: inject_guidance::PreGenerateEvent| async move {
             inject_guidance::handle(event).await
         })
-        .description(inject_guidance::GUIDANCE_HOOK_DESC),
+        .description(inject_guidance::GUIDANCE_HOOK_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
 }
 

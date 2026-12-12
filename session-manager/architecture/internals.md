@@ -25,7 +25,7 @@ in-process.
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 26 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 29 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
 | [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (11 raw store functions + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
@@ -63,7 +63,9 @@ State per session (logical model, independent of backend):
   (idle/working/done/error), optional `status_reason`, `kind`
   (user/automation/e2e — who the session is for, set at creation, copied by
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
-  back as `user`), optional app `metadata` (the tenancy hook), optional
+  back as `user`), optional `harness` (the worker name of the loop that runs
+  it, set at creation, changed only by `session::set-harness`, copied by
+  `fork`; absent reads as `metadata.agent`, else `iii`), optional app `metadata` (the tenancy hook), optional
   `forked_from`, optional `draft` (unsent composer input, written only by the
   event-silent `session::set-draft`), `created_at`, `updated_at`,
   `message_count`.
@@ -185,11 +187,17 @@ Record per line, discriminated by `type`:
   `delete_meta` (the service calls all three when deleting a session) rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed.
-- **Lazy write-through cache.** `Mutex<HashMap<session_id, LoadedSession>>`;
-  a session's file is replayed on first access, then kept in sync by writes.
-  Coherent because of the single-writer + per-session-lock model. A restart
-  is just an empty cache — replay rebuilds identical state (pinned by
-  `persistence.feature`'s restart scenarios and fs unit tests).
+- **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
+  replayed on first access (read one line at a time, never whole), then kept
+  in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
+  last record of each entry plus the current meta, so a large draft counts;
+  superseded revisions and metas do not) the least recently
+  used sessions are evicted and replayed again on next touch; the session in
+  use always stays. A replay publishes only if the session's eviction count
+  did not change while it read, so state evicted with newer writes cannot
+  come back. Coherent because of the single-writer + per-session-lock model.
+  A restart is just an empty cache — replay rebuilds identical state (pinned
+  by `persistence.feature`'s restart scenarios and fs unit tests).
 - **Filename encoding.** `[A-Za-z0-9._-]` pass through; every other byte
   becomes `%XX`. Session ids are caller-supplied via `session::ensure`, so
   this both keeps filenames portable and blocks path traversal
@@ -199,8 +207,10 @@ Record per line, discriminated by `type`:
 - **Crash tolerance.** A truncated trailing line (crash mid-append) and any
   malformed line are warn-and-skipped on replay; one corrupt row never takes
   down the session or `list_metas`.
-- `list_metas` = read dir, load every session, collect metas (O(total data)
-  on first call; cached afterwards).
+- `list_metas` = read dir; a cached session answers from the cache, any
+  other from its file's last meta-bearing record, read backwards from the
+  end. It neither replays nor caches sessions, so listing is cheap and does
+  not fill the cache.
 - **Attachment index.** `attachment_owners` (lookup by attachment id alone,
   for `session::read-attachment` and the `@attachment` mention) answers from
   `attachment id -> sessions`, built by one walk of
@@ -419,7 +429,8 @@ is one specific composition of those; the BDD world is another.
 - **`tests/bdd.rs`** (cucumber, `harness = false`, scenarios serialized).
   Tags: `@pure` needs nothing; `@engine` soft-skips without a reachable
   engine (connect-or-skip `OnceCell` in `tests/common/engine.rs`,
-  `III_ENGINE_WS_URL` override, default iii's `ws://127.0.0.1:49134`), and
+  only on the engine `III_ENGINE_WS_URL` names, set explicitly: there is
+  no default URL), and
   also on an engine that already runs session-manager (a worker named
   `session-manager` or any `session::*` function registered) or whose
   workers or functions cannot be listed (or list unreadable rows): the
@@ -472,7 +483,7 @@ Verification commands (CI parity):
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-features          # @engine soft-skips without iii
+cargo test --all-features          # @engine skips without III_ENGINE_WS_URL
 III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
                                    # a bare engine, no session-manager
 ./target/debug/session-manager --manifest | jq .

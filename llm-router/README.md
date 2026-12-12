@@ -40,7 +40,7 @@ const res = await iii.call({
   },
   timeoutMs: 1_520_000, // outer timeout ≥ the router's 1500s stream budget
 });
-// res: { ok, provider, model, stop_reason, usage }
+// res: { ok, provider, model, stop_reason, usage, retried_usage? }
 ```
 
 The streaming contract: every stream ends with exactly one terminal frame
@@ -54,7 +54,10 @@ to keep the router's configured retry behavior, or pass `0` when the caller
 must authorize and budget each attempt itself. A caller can only reduce the
 configured limit: the effective ceiling is the smaller of the two, fixed
 for the turn. This bounds router dispatches; it does not change a provider's
-own retry policy or make missing usage a billable cost of zero. If a caller
+own retry policy or make missing usage a billable cost of zero. `usage` is the
+final attempt's alone; when the router retried an attempt that reported usage,
+the response also carries `retried_usage`, the sum over those attempts, so a
+caller that budgets adds the two. If a caller
 may need to abort, it must send its own unique `request_id` with the original
 request: an omitted id is generated internally and is not returned in the
 response. Caller timeouts still require explicit `router::abort` with that
@@ -196,8 +199,7 @@ request handlers never poll `configuration::get`.
   "providers": {
     "anthropic": {
       "api_key": "secret://ANTHROPIC_API_KEY",
-      "api_url": "https://api.anthropic.com/v1/messages",
-      "max_tokens": 8192
+      "api_url": "https://api.anthropic.com/v1/messages"
     }
   },
   "routing_heuristics": [{ "pattern": "^gpt-", "provider": "openai" }],
@@ -216,6 +218,10 @@ request handlers never poll `configuration::get`.
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
+
+A provider slice's `max_tokens` caps every request's output for that
+provider; it has no default, and left empty each request gets the model's
+maximum (or `output_token_max` when that is set).
 
 Pasting a key into a provider's slice is the whole onboarding flow: the
 router diffs the changed slice, debounces ~2 s, and kicks that provider's
@@ -435,9 +441,10 @@ It is resolved at read time against the provider's current catalog slice:
 2. ids with no ranked variant come last: the first id in the declared
    `default_models` the slice holds, else the slice model sharing the
    longest id prefix with the first preference, as long as they share the
-   family (the id up to its first `-`: `claude`, `gpt`, `codex/gpt`). On a
-   tie the highest version wins (`gpt-4.1` over `gpt-4o`), then the plain
-   id over a dated snapshot or a `-mini` variant;
+   family (the id up to the first `-` past its `vendor/` prefix: `claude`,
+   `gpt`, `codex/gpt`, `claude-code/claude`). On a tie the highest version
+   wins (`gpt-4.1` over `gpt-4o`), then the plain id over a dated snapshot
+   or a `-mini` variant;
 3. otherwise absent, and the caller keeps its previous behaviour.
 
 A provider that declares no `default_models` (local model servers, speech
@@ -469,6 +476,36 @@ Sonnet 5.5 `between_tools`). `false` means the model always reasons or the
 provider has no switch; absent means the provider does not know. Consoles
 offer, hide or disable the Off choice accordingly. A provider that cannot
 switch reasoning off sends its lowest effort instead and reports a warning.
+
+### Pricing tiers
+
+A model's `pricing` is its card in USD per million tokens (`input`,
+`output`, `cache_read`, `cache_write`). A provider that bills a long prompt
+on another card publishes it as `tiers`, lowest threshold first:
+`[{"above_prompt_tokens": 100000, "input": 0.5, "output": 2.5, "cache_read": 0.05,
+"cache_write": 0.625}]` means a request whose prompt (input plus cache tokens)
+passes 100k is billed on that card; a rate a tier leaves out is the base
+card's. The router fills a missing `cost_usd` from the base card only, so a
+provider that bills tiers reports its own `cost_usd` (Anthropic does).
+
+### Speed (fast mode)
+
+A model's descriptor may list `speeds`: faster inference routes beyond the
+standard one, e.g. `[{"speed": "fast", "description": "...", "pricing": {...}}]`
+(`pricing` is the per-MTok card billed at that speed, when known). A caller
+asks for one with a neutral `speed` in the provider's options slice,
+`provider_options: {"<provider>": {"speed": "fast"}}` — the same channel as
+`reasoning_effort` — and the provider maps it onto its own wire field
+(Anthropic and Claude Code `speed: "fast"`; OpenAI, Codex, Gemini, xAI and
+OpenRouter `service_tier: "priority"`).
+Absent, blank or `standard` sends the request unchanged. A provider sends a
+tier only for a model whose descriptor lists it; otherwise it runs at
+standard speed and reports a warning. A fast request the upstream refuses
+(fast mode not enabled, its own rate limit) is retried once at standard
+speed with a warning, and a provider that reports the tier it served (and
+downgrades priority to standard under load) warns on a downgrade and bills
+the standard rate (`llm_router::chat::speed`). Models without `speeds`
+run at standard speed only; consoles hide the choice for them.
 
 ### Speech providers
 

@@ -2,7 +2,7 @@
 
 [package]
 name = "github"
-version = "0.6.0"
+version = "0.6.2"
 edition = "2024"
 publish = false
 
@@ -49,6 +49,8 @@ clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 
 [dev-dependencies]
+# `start_paused` for the token cache's timing tests.
+tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 iii-http = { path = "../http" }
 futures = "0.3"

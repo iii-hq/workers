@@ -1,9 +1,9 @@
 //! `rbac-proxy::status` — health/identity probe for `engine::workers::info` smoke
 //! tests and dashboards. Read-only operational metadata; sync invocation.
 //!
-//! The `engine_url` is passed through [`crate::redact_url`] before it leaves
-//! the worker, so a credentialed `wss://user:secret@host` upstream never leaks
-//! to an agent-callable probe.
+//! The `engine_url` leaves the worker as [`crate::url_shape`] (scheme and port
+//! only), so a credential in the upstream's userinfo, host, path or query never
+//! leaks to an agent-callable probe.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use crate::config::WorkerConfig;
 use crate::rbac::AuthMode;
 
 pub const STATUS_ID: &str = "rbac-proxy::status";
-pub const STATUS_DESC: &str = "Check proxy health: bound host/port, the (credential-redacted) upstream engine URL, which authentication admits worker and telemetry connections (auth function, loopback grant, or none; channel sockets are checked by the engine), which endpoints are exposed, and the live downstream connection count.";
+pub const STATUS_DESC: &str = "Check proxy health: bound host/port, the upstream engine scheme and port, which authentication admits worker and telemetry connections (auth function, loopback grant, or none; channel sockets are checked by the engine), which endpoints are exposed, and the live downstream connection count.";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct StatusInput {}
@@ -23,7 +23,7 @@ pub struct StatusOutput {
     pub host: String,
     /// Bound public RBAC port.
     pub port: u16,
-    /// Upstream engine URL, with any `user:pass@` credentials redacted.
+    /// Upstream engine scheme and port, e.g. `ws, port 49134`: the URL itself can carry a credential, so nothing else is reported.
     pub engine_url: String,
     /// Whether an `auth_function_id` is configured.
     pub rbac_enabled: bool,
@@ -49,7 +49,7 @@ pub fn status_output(cfg: &WorkerConfig, host: String, port: u16, active: u32) -
     StatusOutput {
         host,
         port,
-        engine_url: crate::redact_url(&cfg.engine_url),
+        engine_url: crate::url_shape(&cfg.engine_url),
         rbac_enabled: cfg.rbac_enabled(),
         auth: cfg.rbac.auth_mode(),
         expose_endpoints: cfg
@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn status_keeps_its_existing_fields() {
         let mut cfg = WorkerConfig {
-            engine_url: "ws://user:secret@engine:49134".into(),
+            engine_url: "ws://user:secret@tok3n.engine.example:49134/p?k=v".into(),
             ..WorkerConfig::default()
         };
         cfg.rbac.loopback_auth = Some(LoopbackAuth {
@@ -137,7 +137,7 @@ mod tests {
         let s = status_of(&cfg);
         assert_eq!(s["host"], "127.0.0.1");
         assert_eq!(s["port"], 49200);
-        assert!(!s["engine_url"].as_str().unwrap().contains("secret"), "{s}");
+        assert_eq!(s["engine_url"], "ws, port 49134");
         assert_eq!(s["expose_endpoints"], json!(["/"]));
         assert_eq!(s["active_connections"], 3);
         assert_eq!(s["version"], env!("CARGO_PKG_VERSION"));

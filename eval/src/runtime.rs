@@ -3028,6 +3028,8 @@ fn investigation_request(
         model: Some(record.model.model.clone()),
         provider: Some(record.model.provider.clone()),
         idempotency_key: Some(record.evaluation_id.clone()),
+        // The analyst's conversation runs on iii, the harness's default.
+        harness: None,
         session: Some(SessionInit {
             title: Some(format!("Harness monitor: {}", record.session_id)),
             metadata: Some(metadata.clone()),

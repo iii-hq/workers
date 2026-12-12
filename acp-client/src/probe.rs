@@ -1,0 +1,296 @@
+//! The probe: start the agent once in an empty folder, learn what it
+//! advertises, and stop it. It leaves one empty session in the agent's
+//! history, which is why it is not on a timer for an agent that is ready:
+//! the recheck probes again only an agent whose last probe did not end
+//! ready (a `failed` built-in only after its file changed), so a probe that
+//! ends ready leaves at most one empty session.
+
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::{Instant, timeout, timeout_at};
+
+use crate::cache::{AgentCache, ProbeStatus};
+use crate::config::AgentEntry;
+use crate::elicitation;
+use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::rpc::Inbound;
+
+pub(crate) const MAX_DETAIL_CHARS: usize = 200;
+/// The name prefix of the empty temporary folders the probe and a list
+/// without `cwd` start the agent in; the list skips the sessions there.
+pub const TEMP_PREFIX: &str = "iii-acp-client-";
+
+pub struct ProbeTimings {
+    pub initialize: Duration,
+    pub session_new: Duration,
+    /// How long to wait for the `usage_update` that tells the context window
+    /// and the `available_commands_update` that lists the slash commands.
+    pub usage_wait: Duration,
+    pub close: Duration,
+    pub stop_grace: Duration,
+    /// How long to wait for the answer to `auth/status`.
+    pub auth_status: Duration,
+    /// The whole of an `acp-<agent>::harness::sessions` call, from the
+    /// agent's start to its last page.
+    pub list: Duration,
+    /// The whole of the process adopt starts for a session's earlier
+    /// messages: start, `initialize` and `session/load`.
+    pub history: Duration,
+    /// The whole of adopt's writes of those messages, from its check that
+    /// the chat is empty to its last notice.
+    pub history_write: Duration,
+}
+
+impl Default for ProbeTimings {
+    fn default() -> Self {
+        ProbeTimings {
+            initialize: Duration::from_secs(30),
+            session_new: Duration::from_secs(30),
+            usage_wait: Duration::from_secs(2),
+            close: Duration::from_secs(5),
+            stop_grace: process::STOP_GRACE,
+            auth_status: Duration::from_secs(10),
+            list: crate::sessions::LIST_BUDGET,
+            history: crate::history::LOAD_BUDGET,
+            history_write: crate::history::WRITE_BUDGET,
+        }
+    }
+}
+
+pub fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+            "auth": {"terminal": true},
+            "elicitation": {"form": {}},
+            // ACP's sub-agents: an agent that knows it shows its own
+            // sub-agents as child sessions; one that does not ignores it.
+            "subagents": {},
+        },
+        "clientInfo": {"name": "iii-acp-client", "version": env!("CARGO_PKG_VERSION")},
+    })
+}
+
+pub(crate) enum Failure {
+    SignIn,
+    Other(String),
+}
+
+/// `engine_url` is set as the agent's `III_URL` with `iii_env`, and
+/// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
+pub async fn probe(
+    entry: &AgentEntry,
+    engine_url: Option<&str>,
+    iii_env: &[(&str, &str)],
+    agent_path: Option<&str>,
+    timings: &ProbeTimings,
+) -> AgentCache {
+    let mut cache = AgentCache::new(&entry.fingerprint());
+    let (status, detail) = match temp_folder() {
+        Ok(tmp) => {
+            run(
+                entry,
+                engine_url,
+                iii_env,
+                agent_path,
+                timings,
+                tmp.path(),
+                &mut cache,
+            )
+            .await
+        }
+        Err(e) => (
+            ProbeStatus::Failed,
+            Some(format!("could not make a temporary folder: {e}")),
+        ),
+    };
+    cache.status = status;
+    cache.detail = detail.map(|d| match status {
+        ProbeStatus::Failed => d.chars().take(MAX_DETAIL_CHARS).collect(),
+        _ => d,
+    });
+    cache.probed_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    cache
+}
+
+async fn run(
+    entry: &AgentEntry,
+    engine_url: Option<&str>,
+    iii_env: &[(&str, &str)],
+    agent_path: Option<&str>,
+    timings: &ProbeTimings,
+    cwd: &Path,
+    cache: &mut AgentCache,
+) -> (ProbeStatus, Option<String>) {
+    let spec = SpawnSpec {
+        command: &entry.command,
+        args: &entry.args,
+        env: &entry.env,
+        engine_url,
+        iii_env,
+        session: None,
+        path: agent_path,
+        cwd,
+    };
+    let (mut agent, mut inbound) = match process::spawn(&spec) {
+        Ok(started) => started,
+        Err(SpawnError::NotFound(_)) => {
+            let detail = format!("`{}` was not found on the worker's PATH", entry.command);
+            return (ProbeStatus::Install, Some(detail));
+        }
+        Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
+    };
+    let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache).await;
+    let result = match outcome {
+        Ok(()) => (ProbeStatus::Ready, None),
+        Err(Failure::SignIn) => (
+            ProbeStatus::SignIn,
+            Some(cache.sign_in_detail(&entry.command, &entry.args)),
+        ),
+        Err(Failure::Other(error)) => (
+            ProbeStatus::Failed,
+            Some(with_stderr(&mut agent, error, timings.stop_grace).await),
+        ),
+    };
+    agent.stop(timings.stop_grace).await;
+    result
+}
+
+/// An empty temporary folder named with `TEMP_PREFIX`.
+pub(crate) fn temp_folder() -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new().prefix(TEMP_PREFIX).tempdir()
+}
+
+/// `error` with the agent's last stderr line after it; an agent that closed
+/// its output first gets `grace` to exit and write it.
+pub(crate) async fn with_stderr(
+    agent: &mut AgentProcess,
+    error: String,
+    grace: Duration,
+) -> String {
+    if agent.rpc.is_closed() {
+        // It most likely exited: let its last stderr lines arrive.
+        let _ = timeout(grace, agent.wait()).await;
+    }
+    let tail = agent.stderr_tail(1);
+    match tail.trim() {
+        "" => error,
+        last => format!("{error}: {last}"),
+    }
+}
+
+/// The ACP exchange; the caller owns starting and stopping the process.
+async fn talk(
+    key: &str,
+    agent: &AgentProcess,
+    inbound: &mut UnboundedReceiver<Inbound>,
+    timings: &ProbeTimings,
+    cwd: &Path,
+    cache: &mut AgentCache,
+) -> Result<(), Failure> {
+    let init = call(agent, "initialize", initialize_params(), timings.initialize).await?;
+    cache.absorb_initialize(&init);
+    if cache.caps.auth_status {
+        // Not through `call`: its `-32000` is sign-in, which this method must
+        // not answer. Only a clear signed-out answer stops the probe.
+        let asked = timeout(
+            timings.auth_status,
+            agent.rpc.request("auth/status", json!({})),
+        );
+        let reason = match asked.await {
+            Ok(Ok(answer)) if answer["state"] == "unauthenticated" => return Err(Failure::SignIn),
+            Ok(Ok(answer)) => format!("it answered state {}", answer["state"]),
+            Ok(Err(e)) => format!("it failed: {e}"),
+            Err(_) => format!("it got no answer in {}s", timings.auth_status.as_secs_f32()),
+        };
+        tracing::debug!(agent = %key, %reason, "the probe goes on after auth/status");
+    }
+    let params = json!({"cwd": cwd, "mcpServers": []});
+    let session = call(agent, "session/new", params, timings.session_new).await?;
+    cache.absorb_session(&session);
+    let Some(session_id) = session.get("sessionId").and_then(Value::as_str) else {
+        return Err(Failure::Other(
+            "session/new answered without a sessionId".into(),
+        ));
+    };
+
+    let deadline = Instant::now() + timings.usage_wait;
+    while cache.context_size.is_none() || cache.available_commands.is_none() {
+        let Ok(Some(message)) = timeout_at(deadline, inbound.recv()).await else {
+            break;
+        };
+        match message {
+            Inbound::Notification { method, params } if method == "session/update" => {
+                cache.absorb_update(&params["update"]);
+            }
+            other => refuse(agent, other),
+        }
+    }
+
+    // The cache is complete by now: a failed close does not unmake that.
+    let close = async {
+        let params = json!({"sessionId": session_id});
+        match cache.caps.close {
+            true => Some(call(agent, "session/close", params, timings.close).await),
+            false => None,
+        }
+    };
+    tokio::pin!(close);
+    // A request after the window, or during the close, is answered too.
+    let closed = loop {
+        tokio::select! {
+            closed = &mut close => break closed,
+            Some(message) = inbound.recv() => refuse(agent, message),
+        }
+    };
+    while let Ok(message) = inbound.try_recv() {
+        refuse(agent, message);
+    }
+    if let Some(Err(failure)) = closed {
+        let error = match failure {
+            Failure::SignIn => "session/close asked for sign-in".to_string(),
+            Failure::Other(error) => error,
+        };
+        tracing::warn!(agent = %key, %error, "the probe could not close its session");
+    }
+    Ok(())
+}
+
+/// A permission request or a question: nobody can answer it in the probe.
+pub(crate) fn refuse(agent: &AgentProcess, message: Inbound) {
+    if let Inbound::Request { id, method, .. } = message {
+        let _ = agent.rpc.respond(id, Ok(elicitation::unshown(&method)));
+    }
+}
+
+pub(crate) async fn call(
+    agent: &AgentProcess,
+    method: &str,
+    params: Value,
+    limit: Duration,
+) -> Result<Value, Failure> {
+    match timeout(limit, agent.rpc.request(method, params)).await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(e)) if e.is_auth_required() => Err(Failure::SignIn),
+        Ok(Err(e)) => Err(Failure::Other(format!("{method} failed: {e}"))),
+        Err(_) => Err(no_answer(
+            agent,
+            format!("{method} got no answer in {}s", limit.as_secs_f32()),
+        )),
+    }
+}
+
+/// A timeout's `error`, saying when the agent wrote output that is not ACP.
+pub(crate) fn no_answer(agent: &AgentProcess, mut error: String) -> Failure {
+    if agent.rpc.dropped_frames() > 0 {
+        error.push_str("; the agent wrote output that is not ACP");
+    }
+    Failure::Other(error)
+}

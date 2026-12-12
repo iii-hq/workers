@@ -19,6 +19,8 @@ export const GENERAL_ANCHOR = {
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
   autocompact: 'settings-general-autocompact',
+  harnesses: 'settings-general-harnesses',
+  harnessDefault: 'settings-general-harness-default',
   permissions: 'settings-general-permissions',
   defaultMode: 'settings-general-default-mode',
   allowlist: 'settings-general-allowlist',
@@ -183,6 +185,27 @@ const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** Harnesses, on an engine with `harness::harnesses::list` (chat harnesses M2). */
+const HARNESS_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'harnesses',
+    label: 'Harnesses',
+    trail: [],
+    description:
+      'Who runs a chat: iii’s own loop, or an agent worker such as Claude Code.',
+    keywords: ['harness', 'agent loop', 'claude code', 'codex', 'iii'],
+    anchor: A.harnesses,
+  },
+  {
+    key: 'harness-default',
+    label: 'Default for new chats',
+    trail: ['Harnesses'],
+    description: 'The harness a new chat starts on.',
+    keywords: ['harness', 'default'],
+    anchor: A.harnessDefault,
+  },
+]
+
 const PERMISSION_FIELDS: SettingsSearchField[] = [
   {
     key: 'permissions',
@@ -245,7 +268,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     label: 'Setup',
     trail: ['Providers'],
     description:
-      'Run the setup wizard again: connect a provider, add Judge, or take the learn-iii tour.',
+      'Run the setup wizard again: connect a provider, add a decision model, or take the learn-iii tour.',
     keywords: [
       'setup',
       'set up',
@@ -284,8 +307,9 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 ]
 
 /**
- * The General page's searchable fields; Permissions, Projects, Session
- * descriptions, Claude Code accounts and Auto-compact only when they render.
+ * The General page's searchable fields; Harnesses, Permissions, Projects,
+ * Session descriptions, Claude Code accounts and Auto-compact only when they
+ * render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
@@ -294,10 +318,12 @@ export function generalSearchFields(
     descriptions?: boolean
     claudeAccounts?: boolean
     autocompact?: boolean
+    harnesses?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
+    ...(chat.harnesses ? HARNESS_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),

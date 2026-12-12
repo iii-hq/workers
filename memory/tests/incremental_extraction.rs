@@ -1026,6 +1026,7 @@ mod productive {
             }
             let deps = Deps {
                 hook_binding: Arc::default(),
+                closed_tickets: Default::default(),
                 emitter: Arc::new(memory::events::Emitter::new(iii.clone())),
                 iii,
                 store: Arc::new(tokio::sync::RwLock::new(Arc::new(
@@ -1180,6 +1181,7 @@ mod productive {
         json!([{"text":text,"entities":["fixture"],"scope":"project","kind":"memory","confidence":"extracted"}])
     }
     /// `n` memories, never rewordings of each other: "Crate 3 ships on dock 3."
+    /// Each names two numbers no excerpt writes: 2 `unsourced_values` apiece.
     fn crate_facts(from: usize, n: usize) -> Vec<Value> {
         (from..from + n)
             .map(|i| fact(&format!("Crate {i} ships on dock {i}."))[0].clone())
@@ -1813,6 +1815,7 @@ mod productive {
                 no_array: 1,
                 returned: 11,
                 created: 11,
+                unsourced_values: 2 * 11,
                 ..one_continuation()
             })
         );
@@ -3103,6 +3106,7 @@ mod productive {
                 continuation_output_tokens: 20,
                 saturated: 1,
                 dropped: BTreeMap::from([("over_cap", 2), ("unknown_agent", 1)]),
+                unsourced_values: 2 * 16,
                 ..PassTally::default()
             }
         );
@@ -3200,6 +3204,7 @@ mod productive {
             PassTally {
                 returned: 11,
                 created: 11,
+                unsourced_values: 2 * 11,
                 ..one_continuation()
             }
         );
@@ -3259,6 +3264,7 @@ mod productive {
             returned: 8,
             created: 8,
             saturated: 1,
+            unsourced_values: 2 * 8,
             ..one_continuation()
         };
         let mut refused = crate_facts(0, 7);
@@ -3285,6 +3291,7 @@ mod productive {
                     created: 7,
                     saturated: 1,
                     dropped: BTreeMap::from([("rejected", 1)]),
+                    unsourced_values: 2 * 7,
                     ..PassTally::default()
                 },
             ),
@@ -3338,6 +3345,7 @@ mod productive {
                 rules: 1,
                 created: 9,
                 dropped: BTreeMap::from([("repeated", 4)]),
+                unsourced_values: 2 * 7,
                 ..one_continuation()
             }
         );
@@ -3370,6 +3378,7 @@ mod productive {
                 continuation_output_tokens: 20,
                 saturated: 1,
                 dropped: BTreeMap::from([("repeated", 16)]),
+                unsourced_values: 2 * 11,
                 ..PassTally::default()
             }
         );
@@ -3441,6 +3450,7 @@ mod productive {
                 created: 8,
                 superseded: 1,
                 dropped: BTreeMap::from([("conflict", 1)]),
+                unsourced_values: 2 * 7,
                 ..one_continuation()
             }
         );
@@ -3458,6 +3468,32 @@ mod productive {
             live.text,
             "Amber instruments now require silver calibration."
         );
+    }
+
+    #[tokio::test]
+    async fn a_correction_keeps_the_values_of_the_line_it_rewrites() {
+        let old = "The staging API listens on port 9443.";
+        let stack = Boundary::new(Script {
+            path: vec![
+                message("anchor", ""),
+                message("old", old),
+                message("end", "The staging API now runs in the eu cluster."),
+            ],
+            cursor: Some("anchor".into()),
+            persistent_cursor: true,
+            model_items: VecDeque::from([
+                fact(old),
+                json!([{"text":"The staging API listens on port 9443 in the eu cluster.",
+                "entities":["fixture"],"scope":"project","kind":"memory","replaces":1}]),
+            ]),
+            ..Script::default()
+        })
+        .await;
+        stack.run(&job("old")).await.unwrap();
+        let (result, tallied) = stack.run_tallied(&job("end")).await;
+        result.unwrap();
+        let tally = tallied.unwrap().tally;
+        assert_eq!((tally.superseded, tally.unsourced_values), (1, 0));
     }
 
     /// One project memory on `text`, tagged `handle`.

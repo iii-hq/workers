@@ -287,7 +287,7 @@ impl Engine for IIIEngine {
     ) -> BoxFuture<'static, CallResult> {
         let iii = self.iii.clone();
         Box::pin(async move {
-            crate::agent_dispatch::validate_call(&fn_id)?;
+            crate::agent_dispatch::validate_guest_call(&iii, &fn_id, &payload, timeout_ms).await?;
             let action = action.map(|raw| parse_call_action(&raw)).transpose()?;
             iii.call(CallRequest {
                 function_id: fn_id,
@@ -315,8 +315,9 @@ impl Engine for IIIEngine {
             })?;
             // The observer's creator chose its target; the guest chooses
             // what it receives. An operator-only target stays out of reach
-            // here as it does for a direct call.
-            crate::agent_dispatch::validate_call(observer.target())?;
+            // here as it does for a direct call, and so does any
+            // `harness::send` target, whose namespace is not disclosed.
+            crate::agent_dispatch::validate_observer_call(observer.target())?;
             let action = action.map(|raw| parse_call_action(&raw)).transpose()?;
             let mut request = CallRequest::observer(&observer, payload)
                 .timeout(Duration::from_millis(timeout_ms));

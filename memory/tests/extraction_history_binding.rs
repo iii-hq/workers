@@ -206,6 +206,7 @@ impl Stack {
         wait.await.unwrap();
         let deps = Arc::new(Deps {
             hook_binding: Arc::default(),
+            closed_tickets: Default::default(),
             emitter: Arc::new(Emitter::new(iii.clone())),
             iii: iii.clone(),
             store: Arc::new(RwLock::new(Arc::new(Store::open(root.into()).unwrap()))),
@@ -1996,4 +1997,55 @@ async fn a_crafted_extract_job_is_refused_and_a_queue_delivery_runs() {
     assert_eq!(fixture.cursor, json!({"last_entry_id":"next-end"}));
     assert!(dir.path().join("new-bank/memories.jsonl").exists());
     assert!(!dir.path().join("main/memories.jsonl").exists());
+}
+
+#[tokio::test]
+async fn a_direct_ticket_changed_call_is_refused_and_the_observers_delivery_closes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let stack = Stack::new(dir.path()).await;
+    let closed = &stack.deps.closed_tickets;
+    // A board whose done column is `done` and holds nothing yet.
+    let board = |function_id: &'static str, _: Value| {
+        std::future::ready(Ok::<_, String>(match function_id {
+            "kanban::config::info" => json!({ "done_status": "done", "canceled_status": null }),
+            _ => json!({ "tickets": [], "count": 0, "total": 0 }),
+        }))
+    };
+    assert_eq!(closed.rebuild(board).await, Ok(0));
+    let observer = stack
+        .observe(
+            Source::function("kanban::on-change"),
+            memory::hooks::TICKET_CHANGED_FN,
+        )
+        .await;
+    // kanban calls the target through the observer with the event itself.
+    let event = json!({
+        "event": "ticket.moved",
+        "ticket_id": "u-1",
+        "ticket_key": "KAN-1",
+        "ticket": { "id": "u-1", "key": "KAN-1", "status": "done" },
+        "at": "2026-11-30T00:00:00Z",
+    });
+    for activation in [None, Some(stack.handle.id())] {
+        let response = stack
+            .call(
+                memory::hooks::TICKET_CHANGED_FN,
+                event.clone(),
+                "kanban-one",
+                activation,
+            )
+            .await;
+        assert!(refused(&response), "{response}");
+    }
+    assert!(!closed.hides("KAN-1 shipped."));
+    let response = stack
+        .call(
+            memory::hooks::TICKET_CHANGED_FN,
+            event,
+            "kanban-one",
+            Some(observer.id()),
+        )
+        .await;
+    assert_eq!(response["result"]["ok"], true, "{response}");
+    assert!(closed.hides("KAN-1 shipped."));
 }

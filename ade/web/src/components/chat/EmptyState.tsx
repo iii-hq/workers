@@ -53,6 +53,8 @@ export interface EmptyStateProps {
   onUpdateHarness?: () => void
   /** `install-failed` retry CTA (repeats `action`). */
   onRetryInstall?: () => void
+  /** `installing`: what the action waits on now, when it is not its own command. */
+  installNote?: string | null
   /** `no-provider` CTA (opens the model/provider picker). */
   onConfigureProvider?: () => void
   /** `ready` project context and shared directory-picker behavior. */
@@ -135,6 +137,7 @@ export function EmptyState({
   onStartHarness,
   onUpdateHarness,
   onRetryInstall,
+  installNote,
   onConfigureProvider,
 }: EmptyStateProps) {
   const emptyPad =
@@ -182,6 +185,7 @@ export function EmptyState({
             failed={variant === 'install-failed'}
             errorMessage={errorMessage}
             onRetryInstall={onRetryInstall}
+            installNote={installNote}
           />
         ) : null}
       </div>
@@ -309,11 +313,13 @@ function InstallingBody({
   failed,
   errorMessage,
   onRetryInstall,
+  installNote,
 }: {
   action: HarnessAction
   failed: boolean
   errorMessage?: string | null
   onRetryInstall?: () => void
+  installNote?: string | null
 }) {
   const copy = ACTION_COPY[action]
   return (
@@ -324,7 +330,7 @@ function InstallingBody({
       <p className={BODY_CLASS}>
         {failed ? copy.failed.body : copy.running.body}
       </p>
-      <InstallConsole action={action} running={!failed} />
+      <InstallConsole action={action} running={!failed} note={installNote} />
       {failed ? (
         <div className="flex flex-col gap-3">
           {errorMessage ? (
@@ -350,9 +356,12 @@ function InstallingBody({
 function InstallConsole({
   action,
   running,
+  note,
 }: {
   action: HarnessAction
   running: boolean
+  /** What the action waits on now (the Compose daemon registering), if anything. */
+  note?: string | null
 }) {
   const copy = ACTION_COPY[action]
   return (
@@ -360,7 +369,7 @@ function InstallConsole({
       <div className="flex flex-col gap-0.5 text-[12.5px]">
         {running ? (
           <div className="text-ink-faint italic animate-pulse">
-            {copy.running.line}
+            {note ? `· ${note.toLowerCase()}…` : copy.running.line}
           </div>
         ) : (
           <div className="text-alert">{copy.failed.line}</div>

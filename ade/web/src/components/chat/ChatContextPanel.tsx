@@ -44,6 +44,7 @@ import {
   useMemo,
   useState,
 } from 'react'
+import { observerDisplayName } from '@/components/observer-activity/model'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
@@ -124,6 +125,7 @@ import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
+import { requestChatMessageFocus } from '@/lib/trace-links'
 import {
   type RegisteredContextSection,
   useExtContextSections,
@@ -247,6 +249,8 @@ interface LinkRow {
   title?: string
   entryId?: string
   messageId?: string
+  /** The sub-agent conversation `entryId` is in, when only it fetched the link. */
+  sessionId?: string
 }
 
 /** The phone drawer's filter chips (§1.3.6), and the sections each shows. */
@@ -397,6 +401,7 @@ export function ChatContextPanel({
             host: link.host,
             title: link.title,
             entryId: link.entry_id || undefined,
+            sessionId: link.session_id,
           }))
         : (parsed?.links ?? []).map((link) => ({
             url: link.url,
@@ -429,18 +434,40 @@ export function ChatContextPanel({
     return messageId ? { messageId } : null
   }
   const show = onShowInConversation
+  /* "Show in conversation". A row a sub-agent gathered names an entry of
+     the sub-agent's conversation (`sessionId`): that conversation opens, as
+     its row in Agents does, and lands on the entry. */
   const showEntry = (
-    target: { entryId?: string; messageId?: string } | null,
-  ): ItemMenuEntry[] =>
-    show && target && (target.entryId || target.messageId)
+    target: { entryId?: string; messageId?: string; sessionId?: string } | null,
+  ): ItemMenuEntry[] => {
+    if (!target) return []
+    const { entryId, messageId, sessionId } = target
+    if (sessionId && sessionId !== conversation.id) {
+      return entryId
+        ? [
+            {
+              label: 'Show in conversation',
+              icon: menuIcons.show,
+              onSelect: () => {
+                // Focus first, open second: a chat placed by the open reads
+                // the request on its first render (as the traces' link).
+                requestChatMessageFocus({ sessionId, entryId })
+                onOpenConversation(sessionId)
+              },
+            },
+          ]
+        : []
+    }
+    return show && (entryId || messageId)
       ? [
           {
             label: 'Show in conversation',
             icon: menuIcons.show,
-            onSelect: () => show(target),
+            onSelect: () => show({ entryId, messageId }),
           },
         ]
       : []
+  }
   const mentionedKey = mentioned.map((pr) => `${pr.repo}#${pr.number}`).join()
   const repo = summary?.repo ?? null
   const branch = summary?.branch ?? null
@@ -1400,7 +1427,7 @@ export function ChatContextPanel({
       subagentTotal > 0 ? (
         <Section
           id="subagents"
-          label="Subagents"
+          label="Agents"
           count={subagentTotal}
           extra={
             activeCount > 0 ? (
@@ -1526,8 +1553,7 @@ export function ChatContextPanel({
           }
         >
           {observerRows.shown.map((observer) => {
-            const label =
-              observer.label ?? observer.action ?? observer.functionId
+            const label = observerDisplayName(observer)
             const ended = observerListing.ended.has(observer.id)
             const removable = observerListing.live.has(observer.id)
             const events =
@@ -1636,6 +1662,7 @@ export function ChatContextPanel({
                     ...showEntry({
                       entryId: link.entryId,
                       messageId: link.messageId,
+                      sessionId: link.sessionId,
                     }),
                   ]}
                 />
@@ -1734,7 +1761,7 @@ export function ChatContextPanel({
             compact
             icon={Layers}
             title="Nothing gathered yet"
-            description="Links, files, images, subagents and pull requests from this conversation show up here."
+            description="Links, files, images, agents and pull requests from this conversation show up here."
           />
         ) : null}
         {landBlocked && workingDir ? (

@@ -89,3 +89,57 @@ Feature: session::ensure — idempotently ensure a session exists
     Then the call succeeds
     And the response field "created" is false
     And the response field "meta.kind" is "e2e"
+
+  # Prevents: a chat losing which harness runs it — the Chat marks every
+  # conversation with its harness, which only session::set-harness changes later.
+  Scenario: harness is applied when ensure creates the session and announced
+    Given an observer "b1" of "session::on-created" delivering to "obs::created"
+    When I call "session::ensure" with:
+      """
+      { "session_id": "chat-42", "harness": "iii" }
+      """
+    Then the call succeeds
+    And the response field "created" is true
+    And the response field "meta.harness" is "iii"
+    And function "obs::created" received 1 "session::on-created" delivery
+    And delivery 0 to "obs::created" has "harness" = "iii"
+
+  # Prevents: a later ensure (another client, another harness) moving a
+  # live conversation to a different loop.
+  Scenario: ensure of an existing session keeps the stored harness
+    Given I call "session::ensure" with:
+      """
+      { "session_id": "chat-42", "harness": "iii" }
+      """
+    When I call "session::ensure" with:
+      """
+      { "session_id": "chat-42", "harness": "codex" }
+      """
+    Then the call succeeds
+    And the response field "created" is false
+    And the response field "meta.harness" is "iii"
+
+  # Prevents: older callers starting to record a harness they never named;
+  # an unrecorded harness reads as metadata.agent, then iii.
+  Scenario: ensure without a harness leaves it unrecorded
+    When I call "session::ensure" with:
+      """
+      { "session_id": "chat-42" }
+      """
+    Then the call succeeds
+    And the response has no field "meta.harness"
+
+  # Prevents: display names or function ids stored as a harness id, which
+  # no catalogue entry would ever match.
+  Scenario Outline: ensure rejects a harness that is not a worker name
+    When I call "session::ensure" with:
+      """
+      { "session_id": "chat-42", "harness": <harness> }
+      """
+    Then the call fails with code "session/invalid_request"
+
+    Examples:
+      | harness       |
+      | ""            |
+      | "Claude Code" |
+      | "codex::run"  |

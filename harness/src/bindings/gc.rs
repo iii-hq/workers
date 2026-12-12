@@ -12,6 +12,9 @@
 //!   the spawn-target removal: delivery never creates an agent, so they are
 //!   retired LOUDLY — the owner gets a notification naming the migration
 //!   (observe for a wake, spawn directly) — never adapted.
+//! * **Provider sources.** A provider carries every session's model calls,
+//!   relayed by the router without a session stamp, so a binding observing
+//!   one is retired LOUDLY too; `harness::observe` refuses new ones.
 //! * **Orphan observers.** An observer aimed at the delivery hop whose
 //!   binding record is gone (an in-memory state adapter restarted, a record
 //!   deleted while the observer could not be disposed) is disposed.
@@ -63,6 +66,7 @@ pub async fn run(deps: &Deps) {
 
     let mut dropped = 0usize;
     let mut stale_spawn = 0usize;
+    let mut provider_source = 0usize;
     let mut survivors: Vec<crate::bindings::Binding> = Vec::new();
     for binding in bindings {
         let owner_gone = should_gc(owner_state(deps, &binding.owner.session_id).await);
@@ -75,9 +79,12 @@ pub async fn run(deps: &Deps) {
             }
             continue;
         }
-        if binding.target.function_id == crate::functions::SPAWN_ID {
-            retire_stale_spawn_binding(deps, &binding).await;
-            stale_spawn += 1;
+        if let Some(why) = Retirement::of(&binding) {
+            retire_binding(deps, &binding, why).await;
+            match why {
+                Retirement::SpawnTarget => stale_spawn += 1,
+                Retirement::ProviderSource => provider_source += 1,
+            }
             continue;
         }
         survivors.push(binding);
@@ -88,6 +95,7 @@ pub async fn run(deps: &Deps) {
         || migrated.retired > 0
         || dropped > 0
         || stale_spawn > 0
+        || provider_source > 0
         || orphans > 0
         || rearmed > 0
         || caught_up > 0
@@ -97,6 +105,7 @@ pub async fn run(deps: &Deps) {
             untranslated = migrated.retired,
             owner_gone = dropped,
             stale_spawn = stale_spawn,
+            provider_source = provider_source,
             orphan_observers = orphans,
             rearmed = rearmed,
             caught_up = caught_up,
@@ -324,7 +333,7 @@ async fn catch_up_state_wake(deps: &Deps, binding: &crate::bindings::Binding) ->
         "replayed": true,
     });
     let metadata = json!({ "__binding": binding.id });
-    match crate::functions::observer_deliver::handle(deps, event, Some(metadata)).await {
+    match crate::functions::observer_deliver::handle(deps, event, Some(metadata), None).await {
         Ok(result) => {
             tracing::info!(
                 binding = %binding.id,
@@ -342,27 +351,68 @@ async fn catch_up_state_wake(deps: &Deps, binding: &crate::bindings::Binding) ->
     }
 }
 
-/// Tear down a stored binding that still targets `harness::spawn` — a record
-/// from before the spawn-target removal. Loud on the owner side: a silent
-/// dispose would leave the owner believing in an armed reaction it no longer
-/// has. Called from the startup sweep (mass-retire) and from delivery resolve
-/// (the race backstop for a fire already in flight).
-pub async fn retire_stale_spawn_binding(deps: &Deps, binding: &crate::bindings::Binding) {
+/// Why a stored binding may no longer run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retirement {
+    /// It targets `harness::spawn`, from before the spawn-target removal.
+    SpawnTarget,
+    /// It observes a provider, which carries every session's model calls
+    /// ([`super::is_unobservable_source`]).
+    ProviderSource,
+}
+
+impl Retirement {
+    pub fn of(binding: &crate::bindings::Binding) -> Option<Self> {
+        if binding.target.function_id == crate::functions::SPAWN_ID {
+            return Some(Self::SpawnTarget);
+        }
+        let source = binding.source.as_ref()?;
+        super::is_unobservable_source(&source.function_id).then_some(Self::ProviderSource)
+    }
+
+    /// The owner-facing reason, after "was RETIRED: ".
+    fn notice(self) -> &'static str {
+        match self {
+            Self::SpawnTarget => {
+                "`harness::spawn` is not a binding target — delivery never creates an agent. \
+                 Observe the same function as a wake (omit `target`) and spawn workers \
+                 directly from the woken turn."
+            }
+            Self::ProviderSource => {
+                "a provider is not observable — the router relays every session's model call \
+                 to it, so it would deliver other sessions' transcripts."
+            }
+        }
+    }
+
+    /// The fired record's detail.
+    fn detail(self) -> &'static str {
+        match self {
+            Self::SpawnTarget => "harness::spawn is not a binding target; the binding was retired",
+            Self::ProviderSource => "a provider is not observable; the binding was retired",
+        }
+    }
+}
+
+/// Tear down a stored binding that may no longer run. Loud on the owner side:
+/// a silent dispose would leave the owner believing in an armed reaction it no
+/// longer has. Called from the startup sweep (mass-retire) and from delivery
+/// resolve (the race backstop for a fire already in flight).
+pub async fn retire_binding(deps: &Deps, binding: &crate::bindings::Binding, why: Retirement) {
     if binding.observer_id.is_some() {
         super::dispose_observer(deps, &binding.id).await;
     }
     if let Err(e) = deps.bindings().await.delete(&binding.id).await {
-        tracing::warn!(binding = %binding.id, error = %e, "stale spawn-binding delete failed");
+        tracing::warn!(binding = %binding.id, error = %e, "retired binding delete failed");
     }
     let watch = binding
         .source_text()
         .map(|source| format!(" (was observing {source})"))
         .unwrap_or_default();
     let notice = format!(
-        "[notification] binding {}{watch} was RETIRED: `harness::spawn` is not a binding \
-         target — delivery never creates an agent. Observe the same function as a wake (omit \
-         `target`) and spawn workers directly from the woken turn.",
-        binding.id
+        "[notification] binding {}{watch} was RETIRED: {}",
+        binding.id,
+        why.notice()
     );
     let message = crate::types::message::AgentMessage::user_text(notice);
     if let Err(e) = crate::functions::send::inject(
@@ -374,7 +424,7 @@ pub async fn retire_stale_spawn_binding(deps: &Deps, binding: &crate::bindings::
     )
     .await
     {
-        tracing::warn!(binding = %binding.id, error = %e, "stale spawn-binding notice failed");
+        tracing::warn!(binding = %binding.id, error = %e, "retired binding notice failed");
     }
     crate::subscriptions::fired::emit(
         &deps.session().await,
@@ -384,7 +434,7 @@ pub async fn retire_stale_spawn_binding(deps: &Deps, binding: &crate::bindings::
             binding,
             crate::subscriptions::fired::FireOutcome::Invalidated,
             crate::subscriptions::fired::RetirementReason::Invalidated,
-            Some("harness::spawn is not a binding target; the binding was retired"),
+            Some(why.detail()),
             crate::subscriptions::fired::now_ms(),
         ),
     )
@@ -574,6 +624,30 @@ mod tests {
             filters["input.key"] = json!({ "$eq": key });
         }
         Some(filters)
+    }
+
+    #[test]
+    fn spawn_targets_and_provider_sources_are_retired_and_nothing_else() {
+        use super::Retirement;
+        assert_eq!(Retirement::of(&wake_binding(None)), None);
+
+        let mut spawn = wake_binding(None);
+        spawn.target = crate::bindings::BindingTarget::new(crate::functions::SPAWN_ID);
+        assert_eq!(Retirement::of(&spawn), Some(Retirement::SpawnTarget));
+
+        for id in ["provider::openai::stream", "provider::anthropic::embed"] {
+            let mut provider = wake_binding(None);
+            provider.source.as_mut().unwrap().function_id = id.into();
+            assert_eq!(
+                Retirement::of(&provider),
+                Some(Retirement::ProviderSource),
+                "{id}"
+            );
+        }
+
+        let mut router = wake_binding(None);
+        router.source.as_mut().unwrap().function_id = "router::chat".into();
+        assert_eq!(Retirement::of(&router), None);
     }
 
     /// The replay catch-up reads exactly the console-04e02cb7 shape: a

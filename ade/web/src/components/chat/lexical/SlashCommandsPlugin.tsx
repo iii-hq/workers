@@ -18,10 +18,14 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { listSkills } from '@/lib/backend/directory-prompts'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import {
+  COMPACT_COMMAND,
+  fetchHarnessCommands,
   fuzzyFilterSlash,
   mergeSlashEntries,
+  SLASH_COMMANDS,
   type SlashCommand,
   setDynamicSlashEntries,
   slashCommandLabel,
@@ -44,6 +48,10 @@ interface SlashCommandsPluginProps {
   menuOpenRef?: React.RefObject<boolean>
   /** The composer card the menu aligns to. */
   frameRef?: RefObject<HTMLElement | null>
+  /** Offer `/compact`; false when the chat's harness cannot compact (chat harnesses D10). */
+  compact?: boolean
+  /** The chat's harness: one other than iii lists its own commands instead of the skills. */
+  harness?: string
 }
 
 /* `/` after a start-of-line, whitespace or `(` — the same boundary as `@`
@@ -52,53 +60,82 @@ interface SlashCommandsPluginProps {
    `/`-separated paths); a bare second `/` ("/home/…") disarms the palette
  at once instead of shadowing a typed path. */
 const SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\w-]*))$/
+/* Another harness's agent names its commands with `:` and `.`
+ (`plugin:cmd`, `mcp:server:prompt`). */
+const AGENT_SLASH_PATTERN = /(^|\s|\()(\/[\w.:-]*)$/
 
-export function slashTriggerFn(text: string, _editor: LexicalEditor) {
-  const match = SLASH_PATTERN.exec(text)
-  if (!match) return null
-  return {
-    leadOffset: match.index + match[1].length,
-    matchingString: match[2].slice(1),
-    replaceableString: match[2],
+function triggerOf(pattern: RegExp) {
+  return (text: string, _editor: LexicalEditor) => {
+    const match = pattern.exec(text)
+    if (!match) return null
+    return {
+      leadOffset: match.index + match[1].length,
+      matchingString: match[2].slice(1),
+      replaceableString: match[2],
+    }
   }
 }
+
+export const slashTriggerFn = triggerOf(SLASH_PATTERN)
+export const agentSlashTriggerFn = triggerOf(AGENT_SLASH_PATTERN)
 
 export function SlashCommandsPlugin({
   menuOpenRef,
   frameRef,
+  compact = true,
+  harness,
 }: SlashCommandsPluginProps = {}) {
   const [query, setQuery] = useState<string | null>(null)
 
-  /* Directory-backed skills, refetched on EVERY open and published to the
- module registry that gates submit-time expansion. A failed or absent
- directory worker degrades to built-ins only. */
+  /* Directory-backed skills, or another harness's own commands, refetched
+ on EVERY open. Only the skills go to the module registry that gates
+ submit-time expansion: every composer shares it, and a harness's
+ commands are plain text that never expands. A failed or absent source
+ degrades to built-ins only. */
+  const own = harness && harness !== DEFAULT_HARNESS_ID ? harness : null
+  const ownRef = useRef(own)
+  ownRef.current = own
   const [dynamic, setDynamic] = useState<SlashCommand[] | null>(null)
-  const loadingRef = useRef(false)
+  // The list a switch of harness left behind is another agent's.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clears on a change of source only.
+  useEffect(() => setDynamic(null), [own])
+  /* The source being fetched (null: the skills), so a switch of harness
+ starts its own fetch. */
+  const loadingRef = useRef<string | null | undefined>(undefined)
   const loadDynamic = useCallback(async () => {
-    if (loadingRef.current) return
-    loadingRef.current = true
+    const from = ownRef.current
+    if (loadingRef.current === from) return
+    loadingRef.current = from
     try {
-      const client = await getIiiClient()
-      const skills = await listSkills(client).catch(() => [])
-      const entries = skills.map((s) => ({
-        command: `/skill:${s.id}`,
-        description: s.description || s.title,
-      }))
+      const entries = from
+        ? await fetchHarnessCommands(from).catch(() => [])
+        : (await listSkills(await getIiiClient()).catch(() => [])).map((s) => ({
+            command: `/skill:${s.id}`,
+            description: s.description || s.title,
+          }))
+      if (ownRef.current !== from) return
       setDynamic(entries)
-      setDynamicSlashEntries(entries)
+      if (!from) setDynamicSlashEntries(entries)
     } catch {
       /* No client: keep whatever list the last open produced. */
     } finally {
-      loadingRef.current = false
+      if (loadingRef.current === from) loadingRef.current = undefined
     }
   }, [])
 
   const options = useMemo(
     () =>
-      fuzzyFilterSlash(query ?? '', mergeSlashEntries(dynamic ?? [])).map(
-        (entry) => new SlashCommandOption(entry),
-      ),
-    [query, dynamic],
+      fuzzyFilterSlash(
+        query ?? '',
+        // Built-ins go first, so a harness's own `/compact` shows when iii's is not offered.
+        mergeSlashEntries(
+          dynamic ?? [],
+          SLASH_COMMANDS.filter(
+            (entry) => compact || entry.command !== COMPACT_COMMAND,
+          ),
+        ),
+      ).map((entry) => new SlashCommandOption(entry)),
+    [query, dynamic, compact],
   )
 
   /* The trigger fires on any `/slug`, so the typeahead counts as open on
@@ -124,7 +161,11 @@ export function SlashCommandsPlugin({
       textNodeContainingQuery: TextNode | null,
       closeMenu: () => void,
     ) => {
-      if (textNodeContainingQuery) {
+      if (textNodeContainingQuery && option.entry.text) {
+        const text = $createTextNode(`${option.entry.command} `)
+        textNodeContainingQuery.replace(text)
+        text.selectEnd()
+      } else if (textNodeContainingQuery) {
         const command = $createSlashCommandNode(option.entry.command)
         const trailing = $createTextNode(' ')
         textNodeContainingQuery.replace(command)
@@ -150,7 +191,7 @@ export function SlashCommandsPlugin({
         openRef.current = false
         if (menuOpenRef) menuOpenRef.current = false
       }}
-      triggerFn={slashTriggerFn}
+      triggerFn={own ? agentSlashTriggerFn : slashTriggerFn}
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.
       commandPriority={COMMAND_PRIORITY_NORMAL}

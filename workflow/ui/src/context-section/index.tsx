@@ -7,7 +7,7 @@
 import type { ContextSectionProps, ContextSectionSummary, Host } from '@iii-dev/console-ui'
 import { StatusDot } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Bot, Check, ChevronRight, LoaderCircle, X } from 'lucide-react'
+import { Bot, Check, ChevronRight, LoaderCircle, Pause, Play, SkipForward, X } from 'lucide-react'
 import { type CSSProperties, Fragment, useEffect, useState } from 'react'
 import {
   groupsByPhase,
@@ -32,7 +32,7 @@ import {
   type WorkflowPhaseView,
   type WorkflowRunView,
 } from '../lib/run-view'
-import { capRows, Row, ShowMore } from './row'
+import { capRows, Row, RowAction, ShowMore } from './row'
 import { useWorkflowRuns } from './use-runs'
 
 const SECTION_CAP = 3
@@ -99,6 +99,7 @@ export function WorkflowSection({
         return (
           <WorkflowRunItem
             key={run.runId}
+            iii={host.iii}
             run={run}
             open={runOpen}
             onToggle={() => setOpen(runKey, !runOpen)}
@@ -141,13 +142,41 @@ function Line({ error, text }: { error?: string; text?: string }) {
   return text ? <span className="wf-ctx-truncate">{text}</span> : null
 }
 
+/** A run's control calls (`workflow::pause`, `resume`, `skip`): the keys in flight, and the last refusal. */
+function useRunControl(iii: SectionHost['iii'], runId: string) {
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
+  const [refused, setRefused] = useState<string>()
+  const control = (key: string, functionId: string, payload: Record<string, unknown> = {}) => {
+    setBusy((keys) => new Set(keys).add(key))
+    setRefused(undefined)
+    const done = () =>
+      setBusy((keys) => {
+        const rest = new Set(keys)
+        rest.delete(key)
+        return rest
+      })
+    // The live poll shows the new state.
+    iii.call(functionId, { run_id: runId, ...payload }).then(done, (error: unknown) => {
+      done()
+      setRefused(error instanceof Error ? error.message : String(error))
+    })
+  }
+  return { busy, refused, control }
+}
+
+type RunControl = ReturnType<typeof useRunControl>
+/** The run row's key among its controls, which no node uid can be: node ids hold no `.`. */
+const RUN_CONTROL = '.run'
+
 /**
  * One run. A run of one node is that node's row and opens its session; a
  * larger run is a row that folds its nodes, in the order they ran, under a
  * header per phase when it has two or more; a phase of one node is that
- * node's row.
+ * node's row. A live run's row pauses or resumes it, and each of its waiting
+ * or running nodes skips.
  */
 function WorkflowRunItem({
+  iii,
   run,
   open,
   onToggle,
@@ -155,6 +184,7 @@ function WorkflowRunItem({
   onSetOpen,
   onOpenNode,
 }: {
+  iii: SectionHost['iii']
   run: WorkflowRunView
   open: boolean
   onToggle: () => void
@@ -164,6 +194,7 @@ function WorkflowRunItem({
   onOpenNode: (sessionId: string) => void
 }) {
   const now = Date.now()
+  const runControl = useRunControl(iii, run.runId)
   const sole = soleNode(run)
   if (sole) {
     const sessionId = sole.sessionId
@@ -197,6 +228,7 @@ function WorkflowRunItem({
             style={style}
             now={now}
             onOpenNode={onOpenNode}
+            runControl={runControl}
           />
         ))}
         <ShowMore
@@ -210,6 +242,8 @@ function WorkflowRunItem({
       </>
     )
   }
+  // A refusal is about the live run; the run's own error wins once it ends.
+  const refused = run.live ? runControl.refused : undefined
   return (
     <>
       <Row
@@ -219,9 +253,25 @@ function WorkflowRunItem({
         ariaLabel={`${run.title} (${run.status})`}
         aria-expanded={open}
         onActivate={onToggle}
-        description={<Line error={run.error} text={runFacts(run)} />}
+        description={<Line error={run.error ?? refused} text={runFacts(run)} />}
         meta={<WorkflowStatus mark={runMark(run, now)} />}
+        actions={
+          run.live ? (
+            <RowAction
+              label={`${run.paused ? 'Resume' : 'Pause'} ${run.title}`}
+              busy={runControl.busy.has(RUN_CONTROL)}
+              onClick={() => runControl.control(RUN_CONTROL, run.paused ? 'workflow::resume' : 'workflow::pause')}
+            >
+              {run.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
+            </RowAction>
+          ) : undefined
+        }
       />
+      {/* The row's text sits in its button, which a screen reader does not read: announce
+          only the refusal, so polled facts and the run's error stay quiet. */}
+      <span role="status" className="wf-sr-only">
+        {refused}
+      </span>
       {open ? (
         <>
           {!grouped
@@ -245,6 +295,7 @@ function WorkflowRunItem({
                       style={NESTED_ROW}
                       now={now}
                       onOpenNode={onOpenNode}
+                      runControl={runControl}
                     />
                   )
                 const key = `workflow-phase:${run.runId}:${phase.phase}`
@@ -307,6 +358,7 @@ function WorkflowPhaseRow({
         `${phase.phase} phase`,
         phase.failed > 0 && `${phase.failed} failed`,
         phase.cancelled > 0 && `${phase.cancelled} cancelled`,
+        phase.skipped > 0 && `${phase.skipped} skipped`,
         `${phase.done} of ${phase.total} done (${state})`,
       ]
         .filter(Boolean)
@@ -333,6 +385,7 @@ function WorkflowNodeRow({
   style,
   now,
   onOpenNode,
+  runControl,
 }: {
   run: WorkflowRunView
   node: WorkflowNodeView
@@ -342,6 +395,7 @@ function WorkflowNodeRow({
   style: CSSProperties
   now: number
   onOpenNode: (sessionId: string) => void
+  runControl: RunControl
 }) {
   const named = nodeLabel(run, node)
   const current = !!phase && phaseCurrent(run, phase)
@@ -358,6 +412,7 @@ function WorkflowNodeRow({
   const leading = phase && phaseMark(run, phase)
   const line = phase ? phaseNodeLine(run, node) : (grouped ? nodeFacts(node) : nodeLine(run, node)) || node.uid
   const action = sessionId ? `Open ${name} in a new panel (${node.state})` : `${name} (${node.state})`
+  const skippable = run.live && (node.state === 'running' || node.state === 'pending')
   return (
     <Row
       style={style}
@@ -382,6 +437,17 @@ function WorkflowNodeRow({
       description={node.error || line ? <Line error={node.error} text={line} /> : undefined}
       // The leading spinner says only "going": an idle or parked node keeps its dot.
       meta={<WorkflowStatus mark={mark} dot={!phase || (node.state === 'running' && !mark.pulse)} />}
+      actions={
+        skippable ? (
+          <RowAction
+            label={`Skip ${name}`}
+            busy={runControl.busy.has(node.uid)}
+            onClick={() => runControl.control(node.uid, 'workflow::skip', { node: node.uid })}
+          >
+            <SkipForward aria-hidden />
+          </RowAction>
+        ) : undefined
+      }
     />
   )
 }

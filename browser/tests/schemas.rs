@@ -48,6 +48,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::doctor",
             "browser::chromium::status",
             "browser::chromium::install",
+            "browser::obscura::install",
             "browser::navigate",
             "browser::snapshot",
             "browser::elements",

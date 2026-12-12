@@ -73,17 +73,22 @@ function render(selected: string) {
   return document.body
 }
 
-const reviewAction = (view: HTMLElement) =>
-  [...view.querySelectorAll('button')].filter((button) =>
-    button.textContent?.startsWith('Review update'),
-  )
+const updateActions = (view: HTMLElement) => [
+  ...view.querySelectorAll<HTMLButtonElement>(
+    'button[aria-label^="Update the "]',
+  ),
+]
 
 describe('AgentProfilePicker kit updates', () => {
-  it('offers the update on the chosen profile and notes it on the kit’s other visible profiles', () => {
+  it('offers Update on every visible profile of the kit, the chosen one too', () => {
     const view = render('lead')
 
-    expect(reviewAction(view).map((button) => button.textContent)).toEqual([
-      'Review update 1.2.0, acme/team kit',
+    // `worker` is hidden and `solo` has no kit.
+    expect(
+      updateActions(view).map((button) => button.getAttribute('aria-label')),
+    ).toEqual([
+      'Update the acme/team kit to 1.2.0',
+      'Update the acme/team kit to 1.2.0',
     ])
     const reviewer = view.querySelector(
       '[aria-label="Use reviewer agent profile"]',
@@ -92,14 +97,13 @@ describe('AgentProfilePicker kit updates', () => {
       reviewer?.getAttribute('aria-describedby') ?? '',
     )
     expect(note?.textContent).toBe('Update 1.2.0 available')
-    // `worker` is hidden and `solo` has no kit: one note, one action.
-    expect(view.textContent?.match(/Update 1\.2\.0 available/g)).toHaveLength(1)
+    expect(view.textContent).not.toContain('Review update')
   })
 
-  it('opens the kit in Directory → Kits', () => {
+  it('opens the kit in Agents & Skills → Kits', () => {
     const view = render('lead')
 
-    act(() => reviewAction(view)[0]?.click())
+    act(() => updateActions(view)[1]?.click())
 
     expect(getPanelContext('directory')?.context).toEqual({
       collection: 'kits',

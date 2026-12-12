@@ -1,0 +1,760 @@
+{
+  "check_sources": {
+    "00000000-0000-4000-8000-000000000001": {
+      "source": null,
+      "source_sha": "12ababababababababababababababababababab",
+      "workspace": true,
+      "compose": "worker-compose.yaml"
+    },
+    "00000000-0000-4000-8000-000000000002": {
+      "source": null,
+      "source_sha": "13ababababababababababababababababababab",
+      "workspace": true,
+      "compose": "api/worker-compose-prod.yaml"
+    }
+  },
+  "merges": [],
+  "worker_deploys": [
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000004"
+  ],
+  "handoffs": [
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "marker": "iii-cloud hand-off 00000000",
+      "environment_id": "00000000-0000-4000-8000-000000000006",
+      "check_id": "00000000-0000-4000-8000-000000000007",
+      "kind": "pull_request",
+      "deployment_id": null,
+      "mode": null,
+      "asked_at_ms": 1796242168898,
+      "agent": {
+        "handoff_id": "00000000-0000-4000-8000-000000000005",
+        "kind": "pull_request",
+        "session_id": "console-00000000-0000-4000-8000-000000000008",
+        "state": "waiting_for_you",
+        "started_at": "2026-12-02T20:09:28.898Z",
+        "last_activity_at": "2026-12-02T20:09:35.242Z",
+        "steps": 26,
+        "current": "Confirm the open pull request is on the checked commit",
+        "question": "Deploy abc1234 failed because the api worker will not serve /health. Should it listen on 0.0.0.0 or on the port the platform gives it?",
+        "working_on": [],
+        "note": null,
+        "waiting_for": null,
+        "question_source": "agent",
+        "problem_ids": [],
+        "draft": true
+      },
+      "checked": false,
+      "pending_text": null,
+      "workspace_path": "/home/user/workspaces/activity-report-iii-cloud",
+      "branch": "iii-cloud/ready-production",
+      "team_id": "00000000-0000-4000-8000-000000000009",
+      "env": {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "name": "production",
+        "production": true,
+        "branch": "main",
+        "manifest": "worker-compose.yaml",
+        "url": "https://report-app.example.test"
+      },
+      "candidate": false,
+      "worktree_note": null,
+      "continues": 0,
+      "continue_at_ms": null,
+      "continue_refused": false,
+      "check_failures": 0,
+      "waited_run": null,
+      "person_check": null,
+      "person_check_told": null,
+      "person_check_sent": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "marker": "iii-cloud hand-off 00000000",
+      "environment_id": "00000000-0000-4000-8000-000000000011",
+      "check_id": "00000000-0000-4000-8000-000000000002",
+      "kind": "auto",
+      "deployment_id": null,
+      "mode": "test",
+      "asked_at_ms": 1796309270438,
+      "agent": {
+        "handoff_id": "00000000-0000-4000-8000-000000000010",
+        "kind": "auto",
+        "session_id": "console-00000000-0000-4000-8000-000000000012",
+        "state": "done",
+        "started_at": "2026-12-03T14:47:50.438Z",
+        "last_activity_at": "2026-12-03T14:53:50.078Z",
+        "steps": 8,
+        "current": null,
+        "question": null,
+        "working_on": [],
+        "note": null,
+        "waiting_for": null,
+        "question_source": null,
+        "problem_ids": [],
+        "draft": false
+      },
+      "checked": true,
+      "pending_text": null,
+      "workspace_path": "/home/user/workspaces/registry-iii-cloud",
+      "branch": "iii-cloud/ready-dev",
+      "team_id": "00000000-0000-4000-8000-000000000009",
+      "env": {
+        "id": "00000000-0000-4000-8000-000000000011",
+        "name": "dev",
+        "production": false,
+        "branch": "iii-cloud/ready-production",
+        "manifest": "api/worker-compose-prod.yaml",
+        "url": "https://web-dev.example.test"
+      },
+      "candidate": false,
+      "worktree_note": null,
+      "continues": 0,
+      "continue_at_ms": null,
+      "continue_refused": false,
+      "check_failures": 0,
+      "waited_run": null,
+      "person_check": null,
+      "person_check_told": null,
+      "person_check_sent": null
+    }
+  ],
+  "worktree_started": {
+    "/home/user/workspaces/activity-report-iii-cloud\niii-cloud/ready-production": "2026-12-02T20:59:58.346Z",
+    "/home/user/workspaces/hello-cloud-iii-cloud\niii-cloud/ready-test": "2026-12-04T01:32:04.451Z"
+  },
+  "create_attempts": {},
+  "run_unrecorded": [],
+  "run_wrote": {
+    "/home/user/workspaces/hello-cloud-iii-cloud": {
+      "files": {},
+      "created": [],
+      "restored": [],
+      "moved": [
+        "data/observability/traces/traces.sqlite3",
+        "data/observability/traces/traces.sqlite3-shm"
+      ],
+      "left_dir": "/home/user/workspaces/dev/data/iii-cloud/runs/00000000-0000-4000-8000-000000000013/left"
+    },
+    "/home/user/workspaces/iii-iii-cloud-test": {
+      "files": {},
+      "created": [],
+      "restored": [],
+      "moved": [],
+      "left_dir": null
+    }
+  },
+  "env_switched": {},
+  "worktree_base": {
+    "/home/user/workspaces/activity-report-iii-cloud": [
+      "main",
+      "15ababababababababababababababababababab"
+    ],
+    "/home/user/workspaces/hello-cloud-iii-cloud": [
+      "main",
+      "12ababababababababababababababababababab"
+    ]
+  },
+  "worktree_from_head": {
+    "/home/user/workspaces/hello-cloud-iii-cloud": "12ababababababababababababababababababab",
+    "/home/user/workspaces/iii-iii-cloud-docs-ai": "08ababababababababababababababababababab"
+  },
+  "worktree_source": {},
+  "deploy_origins": {
+    "00000000-0000-4000-8000-000000000014": {
+      "team_id": "00000000-0000-4000-8000-000000000009",
+      "team_slug": "iii",
+      "cloud_project_id": "00000000-0000-4000-8000-000000000015",
+      "project_slug": "iii",
+      "project_name": "iii",
+      "repository": "acme/engine",
+      "environment_name": "production",
+      "path": "/home/user/workspaces/iii"
+    },
+    "00000000-0000-4000-8000-000000000016": {
+      "team_id": "00000000-0000-4000-8000-000000000009",
+      "team_slug": "iii",
+      "cloud_project_id": "00000000-0000-4000-8000-000000000015",
+      "project_slug": "iii",
+      "project_name": "iii",
+      "repository": "acme/engine",
+      "environment_name": "production",
+      "path": "/home/user/workspaces/iii"
+    }
+  },
+  "skipped_values": {},
+  "auto_filled": {
+    "00000000-0000-4000-8000-000000000017": {
+      "RESEND_API_KEY": "placeholder",
+      "SESSION_SECRET": "generate"
+    }
+  },
+  "skipped_problems": {},
+  "override_choices": {},
+  "worktree_source_sha": {
+    "/home/user/workspaces/hello-cloud-iii-cloud": "12ababababababababababababababababababab",
+    "/home/user/workspaces/iii-iii-cloud-docs-ai": "07ababababababababababababababababababab"
+  },
+  "connection": {
+    "status": "connected",
+    "method": "browser",
+    "cloud_url": "https://cloud.iii.dev",
+    "user": {
+      "id": "00000000-0000-4000-8000-000000000018",
+      "email": "person@example.com",
+      "name": "Person"
+    },
+    "teams": [
+      {
+        "id": "00000000-0000-4000-8000-000000000009",
+        "name": "iii",
+        "slug": "iii",
+        "role": "owner"
+      }
+    ],
+    "api_key": null,
+    "device": null,
+    "expires_at": "2027-03-01T11:24:35Z",
+    "error": null
+  },
+  "project_deleted": false,
+  "environment_deleted": false,
+  "pending_device": null,
+  "project": {
+    "path": "/home/user/workspaces/my-app",
+    "repository": "acme/my-app",
+    "checkout": {
+      "branch": "main",
+      "head": "09ababababababababababababababababababab",
+      "changed_files": [
+        "app/.cache/tmp/build",
+        "config/"
+      ],
+      "ahead": 0,
+      "not_served": null,
+      "branches": []
+    },
+    "team": {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "iii",
+      "slug": "iii"
+    },
+    "teams": [],
+    "cloud_project": {
+      "id": "00000000-0000-4000-8000-000000000019",
+      "name": "my-app",
+      "slug": "my-app",
+      "created_at": "2026-12-04T13:44:52.398789Z",
+      "last_deployment_at": null
+    },
+    "cloud_projects": [
+      {
+        "id": "00000000-0000-4000-8000-000000000019",
+        "name": "my-app",
+        "slug": "my-app",
+        "team": {
+          "id": "00000000-0000-4000-8000-000000000009",
+          "name": "iii"
+        },
+        "environments": [
+          {
+            "id": "00000000-0000-4000-8000-000000000020",
+            "name": "production",
+            "branch": "feat/cloud-production",
+            "manifest": "worker-compose-cloud.yaml",
+            "production": true,
+            "head": null
+          }
+        ],
+        "created_at": "2026-12-04T13:44:52.398789Z",
+        "last_deployment_at": null
+      }
+    ],
+    "other_cloud_projects": [
+      {
+        "id": "00000000-0000-4000-8000-000000000021",
+        "name": "hello-cloud",
+        "team": {
+          "id": "00000000-0000-4000-8000-000000000009",
+          "name": "iii"
+        },
+        "repository": "acme/hello-cloud"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000022",
+        "name": "hello-app",
+        "team": {
+          "id": "00000000-0000-4000-8000-000000000009",
+          "name": "iii"
+        },
+        "repository": "acme/hello-app"
+      }
+    ],
+    "default_branch": "main",
+    "environment": {
+      "id": "00000000-0000-4000-8000-000000000020",
+      "name": "production",
+      "production": true,
+      "branch": "feat/cloud-production",
+      "manifest": "worker-compose-cloud.yaml",
+      "url": "https://my-app.example.test"
+    },
+    "environments": [
+      {
+        "id": "00000000-0000-4000-8000-000000000020",
+        "name": "production",
+        "production": true,
+        "branch": "feat/cloud-production"
+      }
+    ],
+    "importable": null,
+    "github_access": true,
+    "workspace": {
+      "mode": "worktree",
+      "path": "/home/user/workspaces/my-app-iii-cloud",
+      "branch": "iii-cloud/ready-production",
+      "from_head": null,
+      "source": null,
+      "source_sha": null
+    }
+  },
+  "candidate": null,
+  "check": {
+    "id": "00000000-0000-4000-8000-000000000023",
+    "environment_id": "00000000-0000-4000-8000-000000000020",
+    "commit": "05ababababababababababababababababababab",
+    "base": "05ababababababababababababababababababab",
+    "checked_at": "2026-12-07T14:44:09.761Z",
+    "duration_ms": 2216,
+    "plan": {
+      "status": "clean",
+      "fingerprint": "02ababababababababababababababababababababababababababababababab",
+      "digest": "03ababababababababababababababababababababababababababababababab",
+      "blocking": 0,
+      "warnings": 2,
+      "at_least": false,
+      "confirmations": {
+        "resources": [],
+        "overrides": []
+      },
+      "web_candidates": {
+        "containers": [
+          {
+            "console": false,
+            "name": "worker-my-app",
+            "own": true,
+            "port": null
+          }
+        ],
+        "http": true,
+        "sites": [
+          {
+            "build_command": "pnpm --filter app build",
+            "directory": "app/dist"
+          }
+        ]
+      },
+      "error": null,
+      "summary": {
+        "workers": 1,
+        "groups": [
+          "app",
+          "iii"
+        ]
+      }
+    },
+    "here": {
+      "problems": 11,
+      "iii_version": "0.27.1"
+    },
+    "problems": [
+      {
+        "id": "14ababababababababababababababababababab",
+        "source": "cloud_plan",
+        "code": "QUEUE_SEMANTICS_CHANGED",
+        "cloud_code": "QUEUE_SEMANTICS_CHANGED",
+        "severity": "warn",
+        "owner": "person",
+        "title": "Queue semantics changed",
+        "detail": "See worker-compose-cloud.yaml. (at containers.queue.config_override.queue_configs.my-app-deployments.max_retries)",
+        "file": "worker-compose-cloud.yaml",
+        "line": null,
+        "excerpt": null,
+        "fix": "Note only: queue behavior differs in the cloud. Tell the person what the message says. No fix needed."
+      },
+      {
+        "id": "11ababababababababababababababababababab",
+        "source": "cloud_plan",
+        "code": "QUEUE_SEMANTICS_CHANGED",
+        "cloud_code": "QUEUE_SEMANTICS_CHANGED",
+        "severity": "warn",
+        "owner": "person",
+        "title": "Queue semantics changed",
+        "detail": "See worker-compose-cloud.yaml. (at containers.queue.config_override.queue_configs.my-app-notifications.max_retries)",
+        "file": "worker-compose-cloud.yaml",
+        "line": null,
+        "excerpt": null,
+        "fix": "Note only: queue behavior differs in the cloud. Tell the person what the message says. No fix needed."
+      }
+    ],
+    "run": null,
+    "ready": false,
+    "deployable": false,
+    "report": "## iii cloud readiness\nCloud plan for 05ababa: not ready.\nNot run here yet.\nNot covered: the cloud's build container, production's secret values, its machine size and real traffic.\n",
+    "manifest": "worker-compose-cloud.yaml",
+    "handoff_id": "00000000-0000-4000-8000-000000000024",
+    "commits": []
+  },
+  "checks": [
+    {
+      "id": "00000000-0000-4000-8000-000000000023",
+      "environment_id": "00000000-0000-4000-8000-000000000020",
+      "commit": "05ababababababababababababababababababab",
+      "base": "05ababababababababababababababababababab",
+      "checked_at": "2026-12-07T14:44:09.761Z",
+      "duration_ms": 2216,
+      "plan": {
+        "status": "clean",
+        "fingerprint": "02ababababababababababababababababababababababababababababababab",
+        "digest": "03ababababababababababababababababababababababababababababababab",
+        "blocking": 0,
+        "warnings": 2,
+        "at_least": false,
+        "confirmations": {
+          "resources": [],
+          "overrides": []
+        },
+        "web_candidates": {
+          "containers": [
+            {
+              "console": false,
+              "name": "worker-my-app",
+              "own": true,
+              "port": null
+            }
+          ],
+          "http": true,
+          "sites": [
+            {
+              "build_command": "pnpm --filter app build",
+              "directory": "app/dist"
+            }
+          ]
+        },
+        "error": null,
+        "summary": {
+          "workers": 1,
+          "groups": [
+            "app",
+            "iii"
+          ]
+        }
+      },
+      "here": {
+        "problems": 11,
+        "iii_version": "0.27.1"
+      },
+      "problems": [
+        {
+          "id": "14ababababababababababababababababababab",
+          "source": "cloud_plan",
+          "code": "QUEUE_SEMANTICS_CHANGED",
+          "cloud_code": "QUEUE_SEMANTICS_CHANGED",
+          "severity": "warn",
+          "owner": "person",
+          "title": "Queue semantics changed",
+          "detail": "See worker-compose-cloud.yaml. (at containers.queue.config_override.queue_configs.my-app-deployments.max_retries)",
+          "file": "worker-compose-cloud.yaml",
+          "line": null,
+          "excerpt": null,
+          "fix": "Note only: queue behavior differs in the cloud. Tell the person what the message says. No fix needed."
+        },
+        {
+          "id": "11ababababababababababababababababababab",
+          "source": "cloud_plan",
+          "code": "QUEUE_SEMANTICS_CHANGED",
+          "cloud_code": "QUEUE_SEMANTICS_CHANGED",
+          "severity": "warn",
+          "owner": "person",
+          "title": "Queue semantics changed",
+          "detail": "See worker-compose-cloud.yaml. (at containers.queue.config_override.queue_configs.my-app-notifications.max_retries)",
+          "file": "worker-compose-cloud.yaml",
+          "line": null,
+          "excerpt": null,
+          "fix": "Note only: queue behavior differs in the cloud. Tell the person what the message says. No fix needed."
+        }
+      ],
+      "run": null,
+      "ready": false,
+      "deployable": false,
+      "report": "## iii cloud readiness\nCloud plan for 05ababa: not ready.\nNot run here yet.\nNot covered: the cloud's build container, production's secret values, its machine size and real traffic.\n",
+      "manifest": "worker-compose-cloud.yaml",
+      "handoff_id": "00000000-0000-4000-8000-000000000024",
+      "commits": []
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000025",
+      "environment_id": "00000000-0000-4000-8000-000000000020",
+      "commit": "05ababababababababababababababababababab",
+      "base": "05ababababababababababababababababababab",
+      "checked_at": "2026-12-07T14:43:58.797Z",
+      "duration_ms": 2332,
+      "plan": {
+        "status": "clean",
+        "fingerprint": "02ababababababababababababababababababababababababababababababab",
+        "digest": "03ababababababababababababababababababababababababababababababab",
+        "blocking": 0,
+        "warnings": 2,
+        "at_least": false,
+        "confirmations": {
+          "resources": [],
+          "overrides": []
+        },
+        "web_candidates": {
+          "containers": [
+            {
+              "console": false,
+              "name": "worker-my-app",
+              "own": true,
+              "port": null
+            }
+          ],
+          "http": true,
+          "sites": [
+            {
+              "build_command": "pnpm --filter app build",
+              "directory": "app/dist"
+            }
+          ]
+        },
+        "error": null,
+        "summary": {
+          "workers": 1,
+          "groups": [
+            "app",
+            "iii"
+          ]
+        }
+      },
+      "here": {
+        "problems": 11,
+        "iii_version": "0.27.1"
+      },
+      "problems": [
+        {
+          "id": "14ababababababababababababababababababab",
+          "source": "cloud_plan",
+          "code": "QUEUE_SEMANTICS_CHANGED",
+          "cloud_code": "QUEUE_SEMANTICS_CHANGED",
+          "severity": "warn",
+          "owner": "person",
+          "title": "Queue semantics changed",
+          "detail": "See worker-compose-cloud.yaml. (at containers.queue.config_override.queue_configs.my-app-deployments.max_retries)",
+          "file": "worker-compose-cloud.yaml",
+          "line": null,
+          "excerpt": null,
+          "fix": "Note only: queue behavior differs in the cloud. Tell the person what the message says. No fix needed."
+        },
+        {
+          "id": "11ababababababababababababababababababab",
+          "source": "cloud_plan",
+          "code": "QUEUE_SEMANTICS_CHANGED",
+          "cloud_code": "QUEUE_SEMANTICS_CHANGED",
+          "severity": "warn",
+          "owner": "person",
+          "title": "Queue semantics changed",
+          "detail": "See worker-compose-cloud.yaml. (at containers.queue.config_override.queue_configs.my-app-notifications.max_retries)",
+          "file": "worker-compose-cloud.yaml",
+          "line": null,
+          "excerpt": null,
+          "fix": "Note only: queue behavior differs in the cloud. Tell the person what the message says. No fix needed."
+        }
+      ],
+      "run": null,
+      "ready": false,
+      "deployable": false,
+      "report": "## iii cloud readiness\nCloud plan for 05ababa: not ready.\nNot run here yet.\nNot covered: the cloud's build container, production's secret values, its machine size and real traffic.\n",
+      "manifest": "worker-compose-cloud.yaml",
+      "handoff_id": "00000000-0000-4000-8000-000000000024",
+      "commits": []
+    }
+  ],
+  "run_keys": {
+    "00000000-0000-4000-8000-000000000026": "04ababababababababababababababababababababababababababababababab",
+    "00000000-0000-4000-8000-000000000027": "01ababababababababababababababababababababababababababababababab"
+  },
+  "secrets": [
+    {
+      "id": "00000000-0000-4000-8000-000000000028",
+      "environment_id": "00000000-0000-4000-8000-000000000020",
+      "name": "DATABASE_URL",
+      "description": "The connection string of the database production uses.",
+      "mode": "ask",
+      "state": "waiting",
+      "cloud": null,
+      "local": null,
+      "asked_at": "2026-12-07T14:43:33.835Z",
+      "resolved_at": null,
+      "error": null,
+      "external": true,
+      "target": {
+        "workspace": "/home/user/workspaces/my-app-iii-cloud",
+        "env": {
+          "id": "00000000-0000-4000-8000-000000000020",
+          "name": "production",
+          "production": true,
+          "branch": "feat/cloud-production",
+          "manifest": "worker-compose-cloud.yaml",
+          "url": "https://my-app.example.test"
+        },
+        "team_id": "00000000-0000-4000-8000-000000000009"
+      }
+    }
+  ],
+  "variables": [
+    {
+      "name": "APP_BASE_URL",
+      "type": "variable",
+      "status": "set",
+      "required_by": [
+        "worker-my-app"
+      ]
+    },
+    {
+      "name": "DATABASE_URL",
+      "type": "secret",
+      "status": "set",
+      "required_by": [
+        "worker-my-app"
+      ]
+    }
+  ],
+  "pr": null,
+  "pr_error": null,
+  "deploys": [
+    {
+      "id": "00000000-0000-4000-8000-000000000029",
+      "number": 92,
+      "environment_id": "00000000-0000-4000-8000-000000000006",
+      "commit": {
+        "sha": "06ababababababababababababababababababab",
+        "message": "update dependencies"
+      },
+      "type": "push",
+      "status": "ready",
+      "status_detail": null,
+      "stages": [
+        {
+          "name": "validation",
+          "status": "passed",
+          "detail": null,
+          "started_at": "2026-12-08T17:48:38Z",
+          "finished_at": "2026-12-08T17:48:39Z"
+        },
+        {
+          "name": "build",
+          "status": "passed",
+          "detail": null,
+          "started_at": "2026-12-08T17:48:39Z",
+          "finished_at": "2026-12-08T17:54:46Z"
+        }
+      ],
+      "release_row": null,
+      "outcome": "ready",
+      "error": null,
+      "log_tail": [
+        "{\"timestamp\":\"2026-12-08T17:58:32.883728Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"Worker registered\",\"worker_id\":\"00000000-0000-4000-8000-000000000030\",\"ip_address\":\"Some(\\\"10.0.42.64\\\")\"},\"target\":\"iii::worker_connections\"}",
+        "{\"timestamp\":\"2026-12-08T17:58:32.903644Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"[REGISTERED] Function pdf::classify in namespace default\"},\"target\":\"iii::function\"}"
+      ],
+      "failure": null,
+      "pr": null,
+      "approved_by_worker": false,
+      "checked_ready": false,
+      "created_at": "2026-12-08T17:48:38Z",
+      "finished_at": "2026-12-08T17:58:46Z",
+      "replaced_by": null,
+      "console_url": "https://cloud.iii.dev/iii/my-app/production/deployments/92",
+      "from_console": false,
+      "check_id": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000031",
+      "number": 91,
+      "environment_id": "00000000-0000-4000-8000-000000000006",
+      "commit": {
+        "sha": "10ababababababababababababababababababab",
+        "message": "change the worker compose file"
+      },
+      "type": "push",
+      "status": "ready",
+      "status_detail": null,
+      "stages": [
+        {
+          "name": "validation",
+          "status": "passed",
+          "detail": null,
+          "started_at": "2026-12-08T17:26:14Z",
+          "finished_at": "2026-12-08T17:26:17Z"
+        },
+        {
+          "name": "build",
+          "status": "passed",
+          "detail": null,
+          "started_at": "2026-12-08T17:26:17Z",
+          "finished_at": "2026-12-08T17:34:30Z"
+        }
+      ],
+      "release_row": null,
+      "outcome": "ready",
+      "error": null,
+      "log_tail": [
+        "2026-12-08T17:38:18.419132Z  INFO iii_agent::auth: cloud::auth: accepted via=Bearer [redacted]",
+        "{\"timestamp\":\"2026-12-08T17:38:18.419248Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"Worker registered\",\"worker_id\":\"00000000-0000-4000-8000-000000000032\",\"ip_address\":\"Some(\\\"10.0.42.70\\\")\"},\"target\":\"iii::worker_connections\"}"
+      ],
+      "failure": null,
+      "pr": null,
+      "approved_by_worker": false,
+      "checked_ready": false,
+      "created_at": "2026-12-08T17:26:14Z",
+      "finished_at": "2026-12-08T17:38:32Z",
+      "replaced_by": null,
+      "console_url": "https://cloud.iii.dev/iii/my-app/production/deployments/91",
+      "from_console": false,
+      "check_id": null
+    }
+  ],
+  "refreshed_at": "2026-12-07T14:42:24.691Z",
+  "iii_version": "0.27.1",
+  "cloud_engine": "0.27.1",
+  "recent_projects": [
+    {
+      "path": "/home/user/workspaces/my-app",
+      "repository": "acme/my-app",
+      "cloud_project_id": "00000000-0000-4000-8000-000000000019",
+      "cloud_project_name": "my-app",
+      "team_id": "00000000-0000-4000-8000-000000000009",
+      "team_name": "iii",
+      "environment_id": "00000000-0000-4000-8000-000000000020",
+      "environment_name": "production",
+      "mode": "worktree",
+      "used_at": "2026-12-07T14:42:29.945Z"
+    },
+    {
+      "path": "/home/user/workspaces/iii",
+      "repository": "acme/engine",
+      "cloud_project_id": "00000000-0000-4000-8000-000000000015",
+      "cloud_project_name": "iii",
+      "team_id": "00000000-0000-4000-8000-000000000009",
+      "team_name": "iii",
+      "environment_id": "00000000-0000-4000-8000-000000000033",
+      "environment_name": "docs-ai",
+      "mode": "worktree",
+      "used_at": "2026-12-04T19:16:18.776Z"
+    }
+  ],
+  "dismissed_alerts": [
+    "failed:00000000-0000-4000-8000-000000000034",
+    "needs_action:00000000-0000-4000-8000-000000000035"
+  ]
+}

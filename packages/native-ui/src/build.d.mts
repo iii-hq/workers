@@ -8,7 +8,24 @@ export interface ReadyInfo {
   catalog: number
   features: string[]
   pages: { name: string; modal: boolean; fullScreen: boolean }[]
+  /** Catalogue 4: the widget declarations (absent when the app has none). */
+  widgets?: WidgetDeclaration[]
 }
+
+/** A widget as `ready.widgets`, `native.widgets.json` and the descriptor carry it. */
+export interface WidgetDeclaration {
+  id: string
+  title: string
+  icon: string
+  blurb: string
+  sizes: ('S' | 'M' | 'L' | 'XL')[]
+  size: 'S' | 'M' | 'L' | 'XL'
+  catalog: number
+  params: Record<string, unknown>[]
+}
+
+/** `native.js` → `native.widgets.json`. */
+export declare function widgetsFileOf(outfile: string): string
 
 export interface BuildResult {
   /** Absolute path of the bundle written. */
@@ -21,6 +38,10 @@ export interface BuildResult {
   warnings: string[]
   /** The `ready` the bundle sent in the smoke run (null with `smoke: false`). */
   ready: ReadyInfo | null
+  /** The widget declarations (empty without widgets or without the smoke run). */
+  widgets: WidgetDeclaration[]
+  /** Where they were written (`widgetsFileOf(outfile)`), or null when the app has none. */
+  widgetsFile: string | null
 }
 
 export interface BuildOptions {

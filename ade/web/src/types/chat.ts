@@ -25,7 +25,32 @@ export interface ModelOption {
    */
   supportsThinkingOff?: boolean
   reasoningEfforts?: ReasoningEffortOption[]
+  /**
+   * Faster inference routes the provider offers for this model beyond
+   * standard (`fast`). Absent or empty: the model runs at standard speed only
+   * and the picker shows no Speed choice.
+   */
+  speeds?: SpeedOption[]
 }
+
+/** One speed tier a model advertises (`router::models::list` `speeds`). */
+export interface SpeedOption {
+  speed: string
+  /** What the tier trades, in the provider's words. */
+  description?: string
+}
+
+/**
+ * Inference speed. `standard` is the provider's default route; any other
+ * value is a tier the model advertises in `ModelOption.speeds` (today only
+ * `fast`). The value travels as `provider_options.<provider>.speed`, and the
+ * provider maps it onto its own wire field.
+ */
+export type SpeedLevel = string
+
+export const SPEED_STANDARD: SpeedLevel = 'standard'
+export const SPEED_FAST: SpeedLevel = 'fast'
+export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
@@ -153,6 +178,14 @@ export interface UserMessage extends BaseMessage {
 export interface AssistantMessage extends BaseMessage {
   role: 'assistant'
   content: string
+  /**
+   * The pictures that follow this segment's prose in the reply (an `image`
+   * block of the assistant message: an ACP agent's picture). Each is drawn
+   * under the prose, in order; one with an `attachmentId` and no `dataUrl`
+   * was read without its bytes and is fetched when it scrolls into view.
+   * A reply that opens with a picture has a segment with empty `content`.
+   */
+  pictures?: Attachment[]
   /**
    * The agent worker that produced the turn (`claude-code`, `pi`), when it
    * says so. A model id alone does not identify an agent: two agents can run
@@ -351,6 +384,7 @@ export interface SystemMessage extends BaseMessage {
     | 'working-dir'
     | 'skills'
     | 'model-note'
+    | 'harness-switch'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
   /** Diagnostic context kept behind a collapsed disclosure. */
@@ -379,6 +413,8 @@ export interface SystemMessage extends BaseMessage {
   compaction?: CompactionFacts
   /** Present on `kind: 'observer-fired'`. */
   observer?: ObserverFiredData
+  /** Present on kind: 'harness-switch'. */
+  harnessSwitch?: { from: string; to: string }
 }
 
 export interface SystemNoticeTechnicalDetails {
@@ -517,6 +553,7 @@ export interface ConversationMetadataEdits {
   titleManual?: boolean
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
+  speed?: SpeedLevel
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -619,6 +656,12 @@ export interface Conversation {
    */
   thinkingLevel?: ThinkingLevel
   /**
+   * Per-session inference speed, persisted as session metadata `speed`
+   * (absent = standard). Drafts seed it from the most recently chosen speed,
+   * like `thinkingLevel`. Sent only to models that advertise the tier.
+   */
+  speed?: SpeedLevel
+  /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),
    * shown as a full-path banner, and re-scopable mid-conversation.
@@ -642,6 +685,18 @@ export interface Conversation {
   systemPrompt?: SystemPromptState
   /** Selected Directory agent profile, frozen for session identity/rendering. */
   agentProfile?: AgentProfileSnapshot
+  /**
+   * The harness that runs this conversation (chat harnesses D5, D6): picked
+   * on a draft, changed after that only by `harness::switch`; the session's
+   * `harness`, else its `metadata.agent`. Absent = the engine's default
+   * harness (`iii`); read it through `conversationHarnessId`.
+   */
+  harness?: string
+  /**
+   * The session names no harness of its own; `harness` came from
+   * `metadata.agent`. Such a chat cannot be switched.
+   */
+  legacyHarness?: true
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**

@@ -40,6 +40,16 @@
           "null"
         ]
       },
+      "harnesses": {
+        "description": "Only sessions run by one of these harnesses (`iii`, `claude-code`…), read as `SessionMeta.harness`, else `metadata.agent`, else `iii`. Omit for every harness; an empty list matches nothing.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "kinds": {
         "description": "Only sessions whose kind is one of these. Omit for every kind; an empty list matches nothing.",
         "items": {
@@ -187,6 +197,13 @@
           },
           "forked_from": {
             "description": "Source session id when created by `session::fork`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "description": "The harness that runs the session: the agent loop, its tools and its sign-in. `iii` is the harness worker's own loop; an agent worker that runs sessions names itself (`claude-code`). Set at creation and changed only by `session::set-harness` (harness::switch, between turns); `session::fork` copies the current value. Absent on records written before this field existed and on sessions created without one: such a session runs in the harness its `metadata.agent` names, else in `iii` (what `session::list` `harnesses` matches on).",
             "type": [
               "string",
               "null"

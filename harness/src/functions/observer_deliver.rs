@@ -11,12 +11,16 @@
 //! single key, `__binding`: the binding id, which is also the observer id an
 //! envelope carries. Everything else — owner, target, conditions, lifecycle,
 //! frozen capability — is read from the durable record, so nothing an agent
-//! can write into metadata is ever trusted or even read.
+//! can write into metadata is ever trusted or even read. An envelope also
+//! carries the observed call's own metadata, where every call the harness
+//! makes for a session names it (`__harness_session`, which agents cannot
+//! set): the caller check ([`admits`]) keeps one session's calls from another
+//! session's observers.
 //!
 //! Order is load-bearing:
 //!
 //! ```text
-//! resolve → stale-target check → declared conditions → claim → project → dispatch → record
+//! resolve → caller check → stale-target check → declared conditions → claim → project → dispatch → record
 //! ```
 //!
 //! The claim (the persisted fire count) lands BEFORE dispatch: a redelivered
@@ -34,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::Binding;
+use crate::clients::engine::{SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
@@ -109,11 +114,14 @@ impl JsonSchema for DeliverInput {
 /// observer id too, the same id; it names the binding only when the call has
 /// no sidecar. The value is an envelope when it decodes as one that names
 /// this binding's observer, and its event is then the envelope's
-/// [`observed_event`]; any other value is a payload sent through the
-/// observer, and is the event as the source sent it: the top-level
-/// `_caller_worker_id` the engine stamps on every call through an observer
-/// (the host's connection id) is removed.
-pub fn delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Value) {
+/// [`observed_event`], and its [`Origin`] is who made the call; any other
+/// value is a payload sent through the observer, and is the event as the
+/// source sent it: the top-level `_caller_worker_id` the engine stamps on
+/// every call through an observer (the host's connection id) is removed.
+pub fn delivered(
+    input: Value,
+    metadata: Option<&Value>,
+) -> (Option<String>, Value, Option<Origin>) {
     let sidecar = metadata
         .and_then(|metadata| metadata.get("__binding"))
         .and_then(Value::as_str);
@@ -123,15 +131,115 @@ pub fn delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Val
     match envelope {
         Some(envelope) => {
             let binding = sidecar.map_or_else(|| envelope.observer_id.clone(), str::to_string);
-            (Some(binding), observed_event(&envelope))
+            let origin = Origin {
+                function_id: envelope.function_id.clone(),
+                worker_name: envelope
+                    .caller
+                    .as_ref()
+                    .and_then(|caller| caller.worker_name.clone()),
+                session: envelope
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get(SESSION_STAMP))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            };
+            (Some(binding), observed_event(&envelope), Some(origin))
         }
         None => {
             let mut event = input;
             if let Some(object) = event.as_object_mut() {
                 object.remove(CALLER_STAMP);
             }
-            (sidecar.map(str::to_string), event)
+            (sidecar.map(str::to_string), event, None)
         }
+    }
+}
+
+/// Who made an observed call: what [`admits`] decides delivery on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// The observed function.
+    pub function_id: String,
+    /// The calling worker's name, as the engine stamped it.
+    pub worker_name: Option<String>,
+    /// The harness session the call was made for, from its call metadata.
+    pub session: Option<String>,
+}
+
+/// pub/sub's function: a topic crosses sessions by design.
+const PUBLISH_FN: &str = "publish";
+
+/// How many parents [`admits`] walks up from a calling session.
+const MAX_LINEAGE: usize = 64;
+
+/// Whether an observed call of `origin` may reach a binding `owner` holds.
+/// Every session's calls leave on this harness's one connection, so the call
+/// may be another session's, and its payload is that session's data. First
+/// match wins:
+///
+/// 1. `publish` delivers: a topic crosses sessions by design.
+/// 2. A call stamped for a session delivers to that session and its
+///    ancestors (`parent_of` walks up; an unreadable or missing record stops).
+/// 3. An unstamped call this harness made (`own_worker_name`) never delivers,
+///    the timer's excepted.
+/// 4. Any other call (another worker's, the engine's, none's) delivers.
+///
+/// A payload sent through the observer (a source's deliver hook) has no
+/// origin and is not checked. Rules 2 and 3 fail closed.
+async fn admits<F, Fut>(
+    origin: &Origin,
+    owner: &str,
+    own_worker_name: &str,
+    parent_of: F,
+) -> Result<(), DeliverResult>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<Option<String>, String>>,
+{
+    let refused = || {
+        DeliverResult::stopped(
+            "caller",
+            "the observed call was made for another session, which this binding's owner does not \
+             observe",
+        )
+    };
+    if origin.function_id == PUBLISH_FN {
+        return Ok(());
+    }
+    if let Some(session) = &origin.session {
+        let mut current = session.clone();
+        for _ in 0..=MAX_LINEAGE {
+            if current == owner {
+                return Ok(());
+            }
+            current = match parent_of(current).await {
+                Ok(Some(parent)) => parent,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(%error, "observed call's session lineage unreadable; dropping");
+                    break;
+                }
+            };
+        }
+        return Err(refused());
+    }
+    if origin.worker_name.as_deref() == Some(own_worker_name)
+        && origin.function_id != crate::timer::ON_TIMER_FN
+    {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+/// The parent session of `session_id`, from its turn record; an error when
+/// the record is missing or unreadable.
+async fn parent_session(deps: &Deps, session_id: String) -> Result<Option<String>, String> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    match crate::state::get_turn_unhydrated(&deps.iii, &session_id, timeout_ms).await {
+        Ok(Some(record)) => Ok(record.parent.map(|parent| parent.session_id)),
+        Ok(None) => Err(format!("no turn record for session {session_id}")),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -145,13 +253,23 @@ pub async fn deliver(
     input: DeliverInput,
     metadata: Option<Value>,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
-    let (binding, event) = delivered(input.0, metadata.as_ref());
-    handle(
+    let (binding, event, origin) = delivered(input.0, metadata.as_ref());
+    let result = handle(
         deps,
         event,
-        binding.map(|binding| json!({ "__binding": binding })),
+        binding
+            .as_ref()
+            .map(|binding| json!({ "__binding": binding })),
+        origin.as_ref(),
     )
-    .await
+    .await;
+    // The engine does not retry a failed activation: a report that hit the store retries itself.
+    if let Some(binding) = binding.filter(|id| crate::child_report::is_report_id(id))
+        && !matches!(&result, Ok(r) if r.gate.as_deref() != Some("store"))
+    {
+        tokio::spawn(crate::child_report::retry(deps.clone(), binding));
+    }
+    result
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -174,7 +292,7 @@ impl DeliverResult {
             note: None,
         }
     }
-    fn stopped(gate: impl Into<String>, note: impl Into<String>) -> Self {
+    pub(crate) fn stopped(gate: impl Into<String>, note: impl Into<String>) -> Self {
         Self {
             delivered: false,
             gate: Some(gate.into()),
@@ -185,11 +303,13 @@ impl DeliverResult {
 
 /// An observed call reached a binding. Never errors: an erroring observer
 /// target only fills the engine's activation failures, so every failure
-/// becomes a recorded non-delivery.
+/// becomes a recorded non-delivery. `origin` is who made the call ([`admits`]);
+/// `None` for an event sent as itself.
 pub async fn handle(
     deps: &Deps,
     event: Value,
     metadata: Option<Value>,
+    origin: Option<&Origin>,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
     let Some(meta) = metadata.and_then(|m| serde_json::from_value::<DeliverMetadata>(m).ok())
     else {
@@ -232,22 +352,47 @@ pub async fn handle(
         ));
     }
 
-    // A record that predates the spawn-target removal must never dispatch:
-    // retire it on both sides and tell the owner what to observe instead.
-    // The startup sweep mass-retires these; this is the race backstop for a
+    // Before conditions and the claim: another session's call leaves no trace.
+    if let Some(origin) = origin
+        && let Err(stopped) = admits(
+            origin,
+            &binding.owner.session_id,
+            &crate::engine_worker_name(),
+            |session| parent_session(deps, session),
+        )
+        .await
+    {
+        return Ok(stopped);
+    }
+
+    // A record that may no longer run (a spawn target, a provider source) must
+    // never dispatch: retire it on both sides and tell the owner why. The
+    // startup sweep mass-retires these; this is the race backstop for a
     // delivery already in flight.
-    if binding.target.function_id == crate::functions::SPAWN_ID {
-        crate::bindings::gc::retire_stale_spawn_binding(deps, &binding).await;
-        return Ok(DeliverResult::stopped(
-            "stale-spawn-target",
-            "spawn bindings were removed; the binding was retired and its owner notified",
-        ));
+    if let Some(why) = crate::bindings::gc::Retirement::of(&binding) {
+        crate::bindings::gc::retire_binding(deps, &binding, why).await;
+        return Ok(match why {
+            crate::bindings::gc::Retirement::SpawnTarget => DeliverResult::stopped(
+                "stale-spawn-target",
+                "spawn bindings were removed; the binding was retired and its owner notified",
+            ),
+            crate::bindings::gc::Retirement::ProviderSource => DeliverResult::stopped(
+                "provider-source",
+                "a provider is not observable; the binding was retired and its owner notified",
+            ),
+        });
     }
 
     let now = AgentMessage::now_ms();
     if binding.is_exhausted(now) {
         return Ok(stop_spent(deps, &binding, "binding already spent").await);
     }
+
+    // A child report's event only points at an ending: the gate rebuilds the report.
+    let event = match crate::child_report::gate(deps, &binding, event).await {
+        Ok(event) => event,
+        Err(stopped) => return Ok(stopped),
+    };
 
     let event = match conditions::evaluate(deps, &binding, event).await {
         Ok(event) => event,
@@ -314,6 +459,13 @@ pub async fn handle(
                 format!("claim failed: {e}"),
             ));
         }
+    };
+    // Counted after the claim: two reports ending at once must not see each other as pending.
+    let event = match event {
+        Value::String(text) if crate::child_report::mode(&claimed).is_some() => {
+            Value::String(text + &crate::child_report::tail(deps, &claimed).await)
+        }
+        event => event,
     };
     let fires_after = claimed.fires;
     let retiring = binding.retires_after_fire(fires_after);
@@ -435,16 +587,27 @@ async fn wake_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<()
         .to_string();
     let message = AgentMessage::user_text(notification_text(binding, event));
     let entry_id = fire_entry_id(&binding.id, binding.fires);
+    let child_report = crate::child_report::read_origin_report(deps, binding).await;
     crate::functions::send::inject(
         deps,
         &session_id,
         message,
         Some(&entry_id),
-        Some(&json!({ "notification": true, "binding": binding.id })),
+        Some(&wake_origin(binding, child_report)),
     )
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+/// A wake message's origin: a notification of `binding`, with the ended
+/// sub-agent's `child_report` when it is a child report (chat-ux W3.6).
+pub(crate) fn wake_origin(binding: &Binding, child_report: Option<Value>) -> Value {
+    let mut origin = json!({ "notification": true, "binding": binding.id });
+    if let Some(report) = child_report {
+        origin["child_report"] = report;
+    }
+    origin
 }
 
 /// The frozen-capability gate for a call dispatch, factored pure for testing:
@@ -552,12 +715,15 @@ async fn call_target(
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
     let outcome = deps
         .iii
-        .call(CallRequest {
-            function_id: target.to_string(),
-            payload: payload.clone(),
-            action: None,
-            timeout_ms: Some(timeout_ms),
-        })
+        .call(
+            CallRequest {
+                function_id: target.to_string(),
+                payload: payload.clone(),
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            }
+            .metadata(session_stamp(&binding.owner.session_id)),
+        )
         .await
         .map(|_| ());
     // Classify the structured SDK error before it becomes text: a timeout or
@@ -576,20 +742,71 @@ async fn call_target(
 /// Ceiling on the rendered event inside a wake (the label prefix is extra).
 /// Fits 100 UUID primary keys — the native `database::on-row-changed` cap —
 /// whole; only wider rows or larger composite keys shrink.
-const WAKE_TEXT_MAX: usize = 8_000;
+pub(crate) const WAKE_TEXT_MAX: usize = 8_000;
 
 /// What the woken owner reads. Bounded by [`WAKE_TEXT_MAX`]; the shape rules
 /// (array shedding vs. plain cut) are [`render_bounded`]'s.
 fn notification_text(binding: &Binding, event: &Value) -> String {
-    let summary = match event {
-        Value::Null => "event fired".to_string(),
-        Value::String(s) => truncate_chars(s, WAKE_TEXT_MAX),
-        other => render_bounded(other, WAKE_TEXT_MAX),
+    if crate::child_report::mode(binding).is_some()
+        && let Value::String(text) = event
+    {
+        return text.clone(); // pre-capped by child_report::text
+    }
+    let (summary, shortened) = match event {
+        Value::Null => ("event fired".to_string(), false),
+        Value::String(s) => (
+            truncate_chars(s, WAKE_TEXT_MAX),
+            s.chars().nth(WAKE_TEXT_MAX).is_some(),
+        ),
+        other => {
+            let out = render_bounded(other, WAKE_TEXT_MAX);
+            // Only the plain char cut needs the hint: shed arrays stay valid
+            // JSON (the ADE parses it) and carry their own omitted markers.
+            let shortened =
+                out.len() < other.to_string().len() && serde_json::from_str::<Value>(&out).is_err();
+            (out, shortened)
+        }
     };
-    match binding_label(binding) {
+    let text = match binding_label(binding) {
         Some(label) => format!("[notification] {label}: {summary}"),
         None => format!("[notification] {summary}"),
+    };
+    if shortened {
+        format!("{text}\n{}", shortened_hint(binding, event))
+    } else {
+        text
     }
+}
+
+/// Appended to a wake whose event did not fit: agents answered from the
+/// preview instead of reading the rest, so say plainly where the rest lives.
+/// The cut may drop `scope`, so the exact read comes from the event or the
+/// binding's filters, not from the preview.
+fn shortened_hint(binding: &Binding, event: &Value) -> String {
+    let is_state = binding
+        .source
+        .as_ref()
+        .is_some_and(|s| s.function_id == crate::bindings::STATE_ON_CHANGED_FN);
+    let (ev_scope, ev_key) = fired::event_state_watch(event);
+    let (b_scope, b_key) = binding.state_watch();
+    let read = match (is_state, ev_scope.or(b_scope), ev_key.or(b_key)) {
+        (true, Some(scope), Some(key)) => {
+            format!(
+                "with `state::get` {}",
+                json!({ "scope": scope, "key": key })
+            )
+        }
+        _ => match binding.source_text() {
+            Some(source) => {
+                format!("from its source ({source}) with the matching read function")
+            }
+            None => "from its source with the matching read function".to_string(),
+        },
+    };
+    format!(
+        "[shortened: this notification shows only part of the event. Before answering anything \
+         about the value, read it in full {read}.]"
+    )
 }
 
 /// `event` as JSON in at most `budget` chars (plus the `…(truncated)` tail on
@@ -649,7 +866,7 @@ fn render_bounded(event: &Value, budget: usize) -> String {
 }
 
 /// `s` cut after `max` chars with an explicit tail; unchanged when it fits.
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         None => s.to_string(),
         Some((cut, _)) => format!("{} …(truncated)", &s[..cut]),
@@ -968,6 +1185,18 @@ mod tests {
     }
 
     #[test]
+    fn a_child_report_text_is_delivered_verbatim() {
+        let b = crate::child_report::tests::report_binding(
+            "cr_1",
+            "s_p",
+            "s_c",
+            crate::child_report::Mode::All,
+        );
+        let event = "[notification] child Reader finished: x";
+        assert_eq!(notification_text(&b, &json!(event)), event);
+    }
+
+    #[test]
     fn notification_text_truncates_a_huge_event() {
         use crate::bindings::{BindingTarget, Lifecycle, OwnerScope};
         let b = Binding {
@@ -990,11 +1219,44 @@ mod tests {
         let big = json!({ "blob": "x".repeat(20_000) });
         let text = notification_text(&b, &big);
         assert!(text.starts_with("[notification] "));
-        assert!(text.contains("…(truncated)"));
+        let (head, hint) = text.split_once('\n').expect("shortened hint line");
+        assert!(head.ends_with("…(truncated)"));
         assert_eq!(
-            text.chars().count(),
+            head.chars().count(),
             "[notification] ".len() + WAKE_TEXT_MAX + " …(truncated)".chars().count()
         );
+        assert_eq!(hint, shortened_hint(&b, &big));
+    }
+
+    /// Prevents: a woken agent answering from a cut preview. Every shortened
+    /// wake names its source and says to read the full value; a wake that
+    /// fits carries no hint.
+    #[test]
+    fn notification_text_tells_how_to_read_a_shortened_event() {
+        let b = wake_binding("state::on-changed");
+        // Keys print sorted, so the char cut drops `scope`: the hint names it.
+        let long = json!({ "key": "facts", "new_value": "y".repeat(20_000), "scope": "run" });
+        let text = notification_text(&b, &long);
+        let hint = text.lines().last().unwrap();
+        assert!(hint.contains("only part of the event"), "{hint}");
+        assert!(
+            hint.contains(r#"`state::get` {"key":"facts","scope":"run"}"#),
+            "{hint}"
+        );
+
+        let other = wake_binding("cron::tick");
+        let text = notification_text(&other, &Value::String("z".repeat(WAKE_TEXT_MAX + 1)));
+        assert!(
+            text.ends_with(&shortened_hint(&other, &Value::Null)),
+            "{text}"
+        );
+        assert!(text.contains("(`cron::tick`)"), "{text}");
+        assert!(!text.contains("state::get"), "{text}");
+
+        assert!(!notification_text(&b, &json!({ "new_value": "short" })).contains("[shortened"));
+        // Shed arrays stay one parseable JSON line: no hint.
+        let rows = notification_text(&wake_binding("database::on-row-changed"), &row_event(400));
+        assert!(!rows.contains("[shortened"), "{rows}");
     }
 
     fn row_event(rows: usize) -> Value {
@@ -1094,7 +1356,10 @@ mod tests {
             "[notification] event fired"
         );
         let text = notification_text(&b, &json!("y".repeat(20_000)));
-        assert!(text.ends_with("…(truncated)"), "{text}");
+        assert!(
+            text.lines().next().unwrap().ends_with("…(truncated)"),
+            "{text}"
+        );
     }
 
     /// Pins the documented fallback: only an OBJECT's top-level arrays shrink
@@ -1552,7 +1817,7 @@ mod tests {
     #[test]
     fn an_envelope_delivers_its_output_to_the_sidecar_binding() {
         let output = json!({ "scope": "run", "key": "go", "new_value": 1 });
-        let (binding, event) = delivered(
+        let (binding, event, _) = delivered(
             envelope_of("sub_1", output.clone()),
             Some(&json!({ "__binding": "sub_1" })),
         );
@@ -1564,7 +1829,7 @@ mod tests {
     /// carries (a binding's observer id is its binding id).
     #[test]
     fn an_envelope_without_a_sidecar_names_its_binding_by_observer_id() {
-        let (binding, event) = delivered(envelope_of("sub_2", json!({ "n": 2 })), None);
+        let (binding, event, _) = delivered(envelope_of("sub_2", json!({ "n": 2 })), None);
         assert_eq!(binding.as_deref(), Some("sub_2"));
         assert_eq!(event, json!({ "n": 2 }));
     }
@@ -1581,14 +1846,15 @@ mod tests {
             json!([1, 2, 3]),
             Value::Null,
         ] {
-            let (binding, event) = delivered(payload.clone(), Some(&sidecar));
+            let (binding, event, origin) = delivered(payload.clone(), Some(&sidecar));
             assert_eq!(binding.as_deref(), Some("sub_3"));
+            assert_eq!(origin, None, "a payload has no caller to check");
             assert_eq!(event, payload);
         }
         // Without a sidecar a payload names no binding.
         assert_eq!(delivered(json!({ "k": 1 }), None).0, None);
         // The engine's caller stamp on the call is not part of the event.
-        let (_, event) = delivered(
+        let (_, event, _) = delivered(
             json!({ "ticket_id": "T-1", "_caller_worker_id": "conn-1" }),
             Some(&sidecar),
         );
@@ -1601,9 +1867,157 @@ mod tests {
     #[test]
     fn an_envelope_of_another_observer_is_a_payload() {
         let forwarded = envelope_of("someone_else", json!({ "n": 4 }));
-        let (binding, event) = delivered(forwarded.clone(), Some(&json!({ "__binding": "sub_4" })));
+        let (binding, event, _) =
+            delivered(forwarded.clone(), Some(&json!({ "__binding": "sub_4" })));
         assert_eq!(binding.as_deref(), Some("sub_4"));
         assert_eq!(event, forwarded);
+    }
+
+    /// An envelope's origin is the observed function, the caller's
+    /// engine-stamped worker name and the session its call metadata names.
+    #[test]
+    fn an_envelope_names_its_origin() {
+        let mut envelope = envelope_of("sub_6", json!({ "n": 6 }));
+        envelope["function_id"] = json!("coder::read-file");
+        envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": "harness" });
+        envelope["metadata"] = json!({ SESSION_STAMP: "s_a" });
+        let (_, _, origin) = delivered(envelope.clone(), Some(&json!({ "__binding": "sub_6" })));
+        assert_eq!(
+            origin,
+            Some(Origin {
+                function_id: "coder::read-file".into(),
+                worker_name: Some("harness".into()),
+                session: Some("s_a".into()),
+            })
+        );
+        envelope.as_object_mut().unwrap().remove("caller");
+        envelope.as_object_mut().unwrap().remove("metadata");
+        let (_, _, origin) = delivered(envelope, None);
+        assert_eq!(
+            origin,
+            Some(Origin {
+                function_id: "coder::read-file".into(),
+                worker_name: None,
+                session: None,
+            })
+        );
+    }
+
+    /// Session lineage for [`admits`]: `s_root` → `s_child` → `s_grand`, a
+    /// sibling `s_sib` under `s_root`, and a stranger `s_other` with no
+    /// parent. Any other session has no record; `s_broken`'s read fails.
+    async fn parent_of(session: String) -> Result<Option<String>, String> {
+        match session.as_str() {
+            "s_root" | "s_other" => Ok(None),
+            "s_child" | "s_sib" => Ok(Some("s_root".into())),
+            "s_grand" => Ok(Some("s_child".into())),
+            "s_broken" => Err("state::get timed out".into()),
+            other => Err(format!("no turn record for session {other}")),
+        }
+    }
+
+    fn origin(function_id: &str, worker_name: Option<&str>, session: Option<&str>) -> Origin {
+        Origin {
+            function_id: function_id.into(),
+            worker_name: worker_name.map(str::to_string),
+            session: session.map(str::to_string),
+        }
+    }
+
+    /// Whether a call of `origin` reaches a binding `owner` holds, in a
+    /// harness named `harness`.
+    fn admitted(origin: &Origin, owner: &str) -> bool {
+        let admitted =
+            futures_util::FutureExt::now_or_never(admits(origin, owner, "harness", parent_of))
+                .expect("the lineage stub never waits");
+        if let Err(stopped) = &admitted {
+            assert!(!stopped.delivered);
+            assert_eq!(stopped.gate.as_deref(), Some("caller"));
+        }
+        admitted.is_ok()
+    }
+
+    /// A call stamped for a session reaches that session's observers and its
+    /// ancestors', never a sibling's, a stranger's or a descendant's.
+    #[test]
+    fn a_stamped_call_reaches_its_session_and_its_ancestors_only() {
+        let call = |session| origin("coder::read-file", Some("harness"), Some(session));
+        assert!(admitted(&call("s_root"), "s_root"), "own call");
+        assert!(admitted(&call("s_child"), "s_root"), "child's call");
+        assert!(admitted(&call("s_grand"), "s_root"), "grandchild's call");
+        assert!(admitted(&call("s_grand"), "s_child"), "child's child");
+        assert!(!admitted(&call("s_sib"), "s_child"), "sibling's call");
+        assert!(!admitted(&call("s_other"), "s_root"), "stranger's call");
+        assert!(!admitted(&call("s_root"), "s_child"), "parent's call");
+    }
+
+    /// A session no record names (one of a same-name harness in another
+    /// namespace, or a forged stamp) and an unreadable lineage both drop.
+    #[test]
+    fn an_unknown_or_unreadable_lineage_drops() {
+        let call = |session| origin("coder::read-file", Some("harness"), Some(session));
+        assert!(!admitted(&call("s_elsewhere"), "s_root"));
+        assert!(!admitted(&call("s_broken"), "s_root"));
+        // Another worker's stamp is read the same way: it only narrows.
+        assert!(!admitted(
+            &origin("kanban::move", Some("kanban"), Some("s_elsewhere")),
+            "s_root"
+        ));
+    }
+
+    /// pub/sub crosses sessions: a topic published for one session reaches
+    /// another's subscriber.
+    #[test]
+    fn a_publish_crosses_sessions() {
+        assert!(admitted(
+            &origin("publish", Some("harness"), Some("s_other")),
+            "s_root"
+        ));
+        assert!(admitted(
+            &origin("publish", Some("harness"), None),
+            "s_root"
+        ));
+    }
+
+    /// An unstamped call this harness made may be any session's: it never
+    /// delivers, the timer's excepted. Another worker's call, the engine's
+    /// and one with no caller deliver.
+    #[test]
+    fn an_unstamped_call_delivers_unless_this_harness_made_it() {
+        assert!(!admitted(
+            &origin("coder::read-file", Some("harness"), None),
+            "s_root"
+        ));
+        assert!(admitted(
+            &origin(crate::timer::ON_TIMER_FN, Some("harness"), None),
+            "s_root"
+        ));
+        assert!(admitted(
+            &origin("state::on-changed", Some("state"), None),
+            "s_root"
+        ));
+        assert!(admitted(&origin("cron::on-tick", None, None), "s_root"));
+        // A harness under another name is another worker.
+        assert!(admitted(
+            &origin("coder::read-file", Some("harness-2"), None),
+            "s_root"
+        ));
+    }
+
+    /// The report event must be stamped for the parent: unstamped, it could be any
+    /// session's, so it never delivers; stamped, it reaches that parent only.
+    #[test]
+    fn an_unstamped_child_report_from_the_harness_is_refused() {
+        let report = crate::child_report::SOURCE_ID;
+        assert!(!admitted(&origin(report, Some("harness"), None), "s_root"));
+        assert!(admitted(
+            &origin(report, Some("harness"), Some("s_root")),
+            "s_root"
+        ));
+        assert!(!admitted(
+            &origin(report, Some("harness"), Some("s_root")),
+            "s_child"
+        ));
     }
 
     /// The input format documents both shapes.

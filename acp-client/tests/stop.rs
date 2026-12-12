@@ -1,0 +1,331 @@
+#![cfg(feature = "test-fixtures")]
+//! Stopping a turn: `acp-<key>::harness::cancel` before and during the
+//! prompt, an agent that ignores the cancel, a turn the harness already
+//! ended, and a new turn that supersedes a running one.
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use acp_client::runtime::{RunTimings, SESSION_SCOPE};
+use serde_json::{Value, json};
+use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run};
+
+fn msg(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn logged(s: &Started, method: &str) -> Vec<Value> {
+    s.log()
+        .into_iter()
+        .filter(|f| f["method"] == method)
+        .map(|f| f["params"].clone())
+        .collect()
+}
+
+async fn cancel(s: &Started, session: &str, turn: &str) -> Value {
+    let payload = json!({"session_id": session, "turn_id": turn, "_caller_worker_id": "w"});
+    let answer = s.host.invoke("acp-fake::harness::cancel", payload);
+    answer.await.unwrap()
+}
+
+async fn prompted(s: &Started) {
+    eventually("the turn prompts", || async {
+        s.methods().contains(&"session/prompt".to_string())
+    })
+    .await;
+}
+
+fn entry(s: &Started, id: &str) -> Option<Value> {
+    let entries = s.host.transcript("s1");
+    entries.into_iter().find(|e| e["id"] == id)
+}
+
+/// Waits until the first assistant entry of `turn` shows "partial".
+async fn streamed_partial(s: &Started, turn: &str) {
+    let id = format!("e_{turn}_1_assistant");
+    eventually("the partial text is written", || async {
+        entry(s, &id).is_some_and(|e| e["message"]["content"][0]["text"] == "partial")
+    })
+    .await;
+}
+
+async fn live_sessions(s: &Started) -> usize {
+    s.manager.list().await.agents[0].live_sessions
+}
+
+#[tokio::test]
+async fn cancel_sends_session_cancel_and_the_turn_ends_cancelled() {
+    let script = json!({"prompts": [{"updates": [msg("partial")], "then": "stall"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    streamed_partial(&s, "t1").await;
+
+    assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "cancelled");
+    assert!(completed.get("reason").is_none(), "{completed}");
+    assert_eq!(
+        logged(&s, "session/cancel"),
+        [json!({"sessionId": "fake-1"})]
+    );
+    let assistant = entry(&s, "e_t1_1_assistant").unwrap();
+    assert_eq!(assistant["message"]["stop_reason"], "aborted");
+    let notice = entry(&s, "e_t1_stopped").expect("the stop notice");
+    assert_eq!(notice["custom"]["custom_type"], "notice");
+    assert_eq!(
+        notice["custom"]["data"],
+        json!({"reason": "stopped", "message": "stopped by user."})
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_ignores_cancel_is_killed_after_the_grace() {
+    let script = json!({"ignore_cancel": true, "prompts": [{"then": "stall"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+
+    let asked = Instant::now();
+    assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        asked.elapsed()
+    );
+    eventually("the killed process is gone", || async {
+        live_sessions(&s).await == 0
+    })
+    .await;
+
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": [msg("ok")]}]}));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(logged(&s, "session/resume")[0]["sessionId"], "fake-1");
+}
+
+#[tokio::test]
+async fn cancel_before_the_prompt_never_prompts() {
+    let script = json!({"answers": {"initialize": {"hang": true}}});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the turn starts the agent", || async {
+        s.methods().contains(&"initialize".to_string())
+    })
+    .await;
+
+    assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(
+        !s.methods().contains(&"session/prompt".to_string()),
+        "{:?}",
+        s.methods()
+    );
+}
+
+#[tokio::test]
+async fn cancel_while_the_turn_closes_what_the_agent_said_between_turns_never_prompts() {
+    let script = json!({"prompts": [
+        {"updates": [msg("first")], "later_delay_ms": 200, "later": [msg("between")]},
+        {"updates": [msg("second")]},
+    ]});
+    // What the agent says between turns stays open until the next turn.
+    let run = RunTimings {
+        quiet: Duration::from_secs(30),
+        ..fast_run()
+    };
+    let s = boot(script, json!({}), run).await;
+    let blocked = Arc::new(AtomicBool::new(true));
+    let block = blocked.clone();
+    s.host.answer_with("session::update-message", move |p| {
+        let closing = p.get("stop_reason").is_some()
+            && p["entry_id"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("t1_after");
+        match closing && block.load(Ordering::SeqCst) {
+            true => Err("refused".into()),
+            false => Ok(json!({})),
+        }
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the agent says something between turns", || async {
+        let calls = s.host.calls().into_iter();
+        calls.filter(|(f, _)| f == "session::append").any(|(_, p)| {
+            p["entry_id"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("t1_after")
+        })
+    })
+    .await;
+
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    eventually("the turn closes it before its prompt", || async {
+        let calls = s.host.calls().into_iter();
+        calls
+            .filter(|(f, _)| f == "session::update-message")
+            .any(|(_, p)| {
+                p.get("stop_reason").is_some()
+                    && p["entry_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("t1_after")
+            })
+    })
+    .await;
+    assert_eq!(cancel(&s, "s1", "t2").await, json!({"cancelling": true}));
+    blocked.store(false, Ordering::SeqCst);
+    assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
+    // Never prompted, the process is kept for the next turn.
+    assert_eq!(live_sessions(&s).await, 1);
+}
+
+#[tokio::test]
+async fn cancel_for_an_unknown_or_ended_turn_is_false() {
+    let script = json!({"prompts": [{"updates": [msg("ok")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(cancel(&s, "s9", "t9").await, json!({"cancelling": false}));
+
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(cancel(&s, "s1", "t2").await, json!({"cancelling": false}));
+    eventually("the ended turn cannot be cancelled", || async {
+        cancel(&s, "s1", "t1").await == json!({"cancelling": false})
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_stale_progress_report_cancels_and_writes_nothing_more() {
+    let usage = json!({"sessionUpdate": "usage_update", "used": 10, "size": 1000});
+    let script = json!({"prompts": [{"updates": [usage, msg("late")], "then": "stall"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.answer_with("harness::turn::report", |report| {
+        Ok(if report["kind"] == "progress" {
+            json!({"ok": false, "stale": true})
+        } else {
+            json!({})
+        })
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    eventually("session/cancel", || async {
+        logged(&s, "session/cancel") == [json!({"sessionId": "fake-1"})]
+    })
+    .await;
+    eventually("the turn is cleared from the row", || async {
+        let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
+        row["acp_session_id"] == "fake-1" && row.get("turn_id").is_none()
+    })
+    .await;
+    // The slot is freed after the row: once cancel answers false the task is over.
+    eventually("the turn is over", || async {
+        cancel(&s, "s1", "t1").await == json!({"cancelling": false})
+    })
+    .await;
+
+    let kinds: Vec<Value> = s
+        .host
+        .reports("s1")
+        .iter()
+        .map(|r| r["kind"].clone())
+        .collect();
+    assert_eq!(kinds, ["progress"]);
+    let calls = s.host.calls();
+    let stale = calls
+        .iter()
+        .position(|(id, _)| id == "harness::turn::report")
+        .unwrap();
+    let after: Vec<&String> = calls[stale..]
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| id.starts_with("session::"))
+        .collect();
+    assert!(after.is_empty(), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_new_turn_supersedes_a_running_one() {
+    let script = json!({"prompts": [
+        {"updates": [msg("partial")], "then": "stall"},
+        {"updates": [msg("ok")]},
+    ]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    streamed_partial(&s, "t1").await;
+    let mark = s.host.calls().len();
+
+    assert_eq!(
+        s.turn("s1", "t2", json!({})).await.unwrap(),
+        json!({"accepted": true})
+    );
+    assert_eq!(
+        s.turn("s1", "t2", json!({})).await.unwrap(),
+        json!({"accepted": true})
+    );
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+
+    let reports = s.host.reports("s1");
+    assert!(reports.iter().all(|r| r["turn_id"] != "t1"), "{reports:?}");
+    let t1_writes: Vec<(String, Value)> = s.host.calls()[mark..]
+        .iter()
+        .filter(|(id, p)| id.starts_with("session::") && p["origin"]["turn_id"] == "t1")
+        .cloned()
+        .collect();
+    assert!(t1_writes.is_empty(), "{t1_writes:?}");
+    assert!(entry(&s, "e_t1_stopped").is_none());
+    assert_eq!(logged(&s, "session/prompt").len(), 2);
+    assert_eq!(logged(&s, "session/cancel").len(), 1);
+    let ok = entry(&s, "e_t2_1_assistant").unwrap();
+    assert_eq!(
+        ok["message"]["content"],
+        json!([{"type": "text", "text": "ok"}])
+    );
+}
+
+#[tokio::test]
+async fn a_permission_request_after_cancel_is_answered_cancelled_without_a_card() {
+    ask_after_cancel(json!({})).await;
+}
+
+#[tokio::test]
+async fn with_auto_allow_on_a_request_after_cancel_is_answered_cancelled() {
+    ask_after_cancel(json!({"auto_allow": true})).await;
+}
+
+/// `top` is merged into the configuration entry.
+async fn ask_after_cancel(top: Value) {
+    let ask = json!({
+        "toolCall": {"toolCallId": "c1", "title": "Run ls"},
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ],
+    });
+    let script = json!({"prompts": [{"then": "stall", "permission_after_cancel": ask}]});
+    let s = boot_with(script, json!({}), top, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+
+    assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    let answer = s.log().into_iter().find(|f| f["id"] == "perm-1");
+    assert_eq!(
+        answer.expect("the agent got an answer to perm-1")["result"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    let opened = s
+        .host
+        .calls()
+        .into_iter()
+        .any(|(id, _)| id == "harness::ask::open");
+    assert!(!opened, "a card was opened after the cancel");
+}

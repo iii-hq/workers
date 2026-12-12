@@ -5,11 +5,13 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AskInSideChatContext } from '@/lib/chat-aside'
+import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
 import type { AssistantMessage, UserMessage } from '@/types/chat'
 import type { MessageBlockProps } from '@/types/injectable-ui'
 import { Message, shouldAnimateStreamingBlockBurst } from './Message'
+import { ReplyHarnessContext } from './reply-harness'
 
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -360,5 +362,56 @@ describe('CompactionMarker', () => {
     expect(html).toContain('1,200 tokens')
     expect(html).not.toContain('data-compaction-marker')
     expect(html).not.toContain('data-compaction-trigger')
+  })
+})
+
+describe('HarnessSwitchDivider', () => {
+  it('reads the switch with catalogue names, and the id of one the catalogue lacks', () => {
+    const html = renderToStaticMarkup(
+      <ReplyHarnessContext.Provider
+        value={{
+          id: 'claude-code',
+          name: 'Claude Code',
+          modelOptions: [],
+          catalog: {
+            default: 'iii',
+            harnesses: [
+              {
+                id: 'claude-code',
+                name: 'Claude Code',
+                description: '',
+                worker: 'acp-client',
+                state: 'ready',
+                capabilities: ALL_HARNESS_CAPABILITIES,
+              },
+            ],
+          },
+        }}
+      >
+        <Message
+          message={{
+            id: 'e_sw_1',
+            role: 'system',
+            kind: 'harness-switch',
+            content: 'Switched from codex to claude-code',
+            harnessSwitch: { from: 'codex', to: 'claude-code' },
+            createdAt: 0,
+          }}
+        />
+      </ReplyHarnessContext.Provider>,
+    )
+    expect(html).toContain('data-harness-switch=""')
+    expect(html).toContain('role="separator"')
+    expect(html).toContain('Switched from codex to Claude Code')
+  })
+})
+
+describe('replyProvider', () => {
+  it('names the provider that served a reply, for its logo', async () => {
+    const { replyProvider } = await import('./Message')
+    expect(replyProvider('openrouter/aion-labs/aion-3.5')).toBe('openrouter')
+    expect(replyProvider('claude-code/claude-sonnet-5')).toBe('claude-code')
+    expect(replyProvider('gpt-5')).toBeNull()
+    expect(replyProvider(undefined)).toBeNull()
   })
 })

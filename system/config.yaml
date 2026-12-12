@@ -1,0 +1,6 @@
+# The system worker's settings (passed by the engine as --config).
+observed_interval_ms: 1000              # one sample a second while system::on-sample is observed
+idle_interval_ms: 10000                 # one every 10 seconds otherwise
+net: { include: [], exclude: [] }       # globs over interface names; empty include = the physical ones
+disks: { include: [], exclude: [] }     # globs over block devices; empty include = whole physical disks
+volumes: { exclude: [] }                # globs over mount points to leave out

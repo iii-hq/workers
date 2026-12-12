@@ -1,0 +1,99 @@
+/* Alerts (canvas Alert1, Phone-Alert): what iii cloud says over any console screen. The layer lets clicks through, so
+   the stack opts back in. Every rule starts with [data-iii-ui='iii-cloud']. Desktop: 380 wide, top right under the
+   header. A phone (data-phone): one white band across the top, 44px targets. */
+[data-iii-ui='iii-cloud'].iii-cloud-alerts {
+  position: fixed;
+  top: 100px;
+  right: 20px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 380px;
+  max-width: calc(100vw - 24px);
+  pointer-events: auto;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-head {
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 2px 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel-raised);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alert {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 12px 12px 12px 14px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  font-size: 13px;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alert > :first-child {
+  margin-top: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alert-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alert-title {
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alert-meta {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alert-detail {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 6px;
+}
+/* A phone: the band is white across the top edge, and each target is 44px. */
+[data-iii-ui='iii-cloud'].iii-cloud-alerts[data-phone] {
+  top: var(--overlay-inset-top, 0px);
+  max-height: calc(100dvh - var(--overlay-inset-top, 0px));
+  overflow-y: auto;
+  right: 0;
+  left: 0;
+  width: auto;
+  max-width: none;
+  gap: 0;
+}
+[data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alert {
+  padding: 14px 8px 12px 16px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alert-title {
+  font-size: 14px;
+}
+[data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alert-detail {
+  margin-top: 2px;
+}
+[data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alert-actions {
+  margin-top: 10px;
+}
+[data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alert-actions > button,
+[data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alert > button {
+  min-width: 44px;
+  min-height: 44px;
+}

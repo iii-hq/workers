@@ -15,6 +15,23 @@ import {
 
 const count = z.number().nullish()
 
+/** A node's `harness::metrics` totals, or the run's total over every attempt. */
+const usageSchema = z
+  .object({
+    complete: z.boolean().nullish(),
+    input_tokens: count,
+    output_tokens: count,
+    cache_read_tokens: count,
+    cache_write_tokens: count,
+    reasoning_tokens: count,
+    cost_usd: count,
+    sessions: count,
+    turns: count,
+    unreported_generations: count,
+  })
+  .passthrough()
+  .nullish()
+
 const nodeDetailSchema = z
   .object({
     state: nodeStateSchema,
@@ -31,20 +48,7 @@ const nodeDetailSchema = z
     expects_wake: z.boolean().nullish(),
     /** The longest `depends_on` path from a source: orders waiting nodes. */
     depth: count,
-    usage: z
-      .object({
-        complete: z.boolean().nullish(),
-        input_tokens: count,
-        output_tokens: count,
-        cache_read_tokens: count,
-        cache_write_tokens: count,
-        cost_usd: count,
-        sessions: count,
-        turns: count,
-        unreported_generations: count,
-      })
-      .passthrough()
-      .nullish(),
+    usage: usageSchema,
   })
   .passthrough()
 
@@ -55,6 +59,7 @@ const phaseCountsSchema = z
     failed: count,
     cancelled: count,
     running: count,
+    skipped: count,
   })
   .passthrough()
 
@@ -62,10 +67,11 @@ export const runDetailsSchema = statusResponseSchema.extend({
   created_at: count,
   updated_at: count,
   phases: z.record(z.string(), phaseCountsSchema).nullish(),
+  /** Summed by the worker over every node and attempt. */
+  usage: usageSchema,
   node_details: z.record(z.string(), nodeDetailSchema).nullish(),
 })
 export type RunDetails = z.infer<typeof runDetailsSchema>
-type NodeDetail = z.infer<typeof nodeDetailSchema>
 
 /** A snapshot the panel can show: `null` for an unknown (collected) run. */
 export function parseRunDetails(value: unknown): (RunDetails & { status: RunStatus }) | null {
@@ -115,25 +121,16 @@ export function parseRunList(value: unknown): WorkflowRunRef[] | null {
 
 /* ---------------- one run, the way a person follows it ---------------- */
 
-/** `v#it2` → loop pass 2 of `v`; `map#3` → fanout item 3 of `map`. */
-export function splitNodeUid(uid: string): {
-  base: string
-  suffix?: string
-  index: number
-} {
-  const match = /^(.+)#(it)?(\d+)$/.exec(uid)
-  if (!match) return { base: uid, index: 0 }
-  return {
-    base: match[1],
-    suffix: `#${match[2] ?? ''}${match[3]}`,
-    index: Number(match[3]),
-  }
+/** `v#it2` → loop pass 2 of `v`; `map#3` → fanout item 3 of `map`; `find#it2#3` → item 3 of `find` in loop pass 2. */
+export function splitNodeUid(uid: string): { base: string; suffix?: string } {
+  const match = /^([^#]+)((?:#it\d+)?(?:#\d+)?)$/.exec(uid)
+  return match?.[2] ? { base: match[1], suffix: match[2] } : { base: uid }
 }
 
 export interface WorkflowNodeView {
   uid: string
   label: string
-  /** `#it2` for a loop pass, `#3` for a fanout item. */
+  /** `#it2` for a loop pass, `#3` for a fanout item, `#it2#3` for an item in a pass. */
   suffix?: string
   /** Empty for a node without a phase. */
   phase: string
@@ -164,6 +161,7 @@ export interface WorkflowPhaseView {
   failed: number
   cancelled: number
   running: number
+  skipped: number
   /** Empty for a phase whose nodes the status left out. */
   nodes: WorkflowNodeView[]
 }
@@ -173,11 +171,15 @@ export interface WorkflowRunView {
   title: string
   status: RunStatus
   live: boolean
+  /** Held by `workflow::pause`: its running nodes finish, no new one starts. */
+  paused: boolean
   createdAt?: number
   updatedAt?: number
   counts: DagCounts
   tokens: number | null
   costUsd: number | null
+  /** The run's total misses an attempt or counts one only in part: tokens and cost are lower bounds. */
+  atLeast: boolean
   error?: string
   /** Phases with no listed node first, then in order of first appearance; empty until a read with details. */
   phases: WorkflowPhaseView[]
@@ -191,7 +193,7 @@ const sum = (values: (number | null)[]): number | null => {
   return known.length ? known.reduce((a, b) => a + b, 0) : null
 }
 
-function usageTokens(usage: NodeDetail['usage']): number | null {
+function usageTokens(usage: z.infer<typeof usageSchema>): number | null {
   if (!usage) return null
   // Nothing generated in a session that was read: a measured zero. A session
   // the metrics could not find (`sessions: 0`) is an unknown count.
@@ -228,7 +230,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
   const details = Object.entries(status.node_details ?? {})
   const nodes = details
     .map(([uid, detail]) => {
-      const { base, suffix, index } = splitNodeUid(uid)
+      const { base, suffix } = splitNodeUid(uid)
       const view: WorkflowNodeView = {
         uid,
         label: detail.label ?? base,
@@ -252,7 +254,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
         atLeast: detail.state !== 'running' && (detail.usage?.unreported_generations ?? 0) > 0,
         error: status.node_errors?.[uid],
       }
-      return { view, base, index, depth: detail.depth ?? 0 }
+      return { view, base, depth: detail.depth ?? 0 }
     })
     // Started nodes in start order; waiting ones behind them, sources first.
     .sort(
@@ -260,7 +262,8 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
         (a.view.startedAt ?? Number.POSITIVE_INFINITY) - (b.view.startedAt ?? Number.POSITIVE_INFINITY) ||
         a.depth - b.depth ||
         a.base.localeCompare(b.base, undefined, { numeric: true }) ||
-        a.index - b.index,
+        // Pass, then item, by number: `#1`, `#it1#0`, `#it1#10`.
+        (a.view.suffix ?? '').localeCompare(b.view.suffix ?? '', undefined, { numeric: true }),
     )
     .map((node) => node.view)
 
@@ -271,6 +274,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
     failed: 0,
     cancelled: 0,
     running: 0,
+    skipped: 0,
     nodes: [],
   })
   const phases: WorkflowPhaseView[] = []
@@ -304,6 +308,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
     group.running = counted.running ?? 0
     group.failed = counted.failed
     group.cancelled = counted.cancelled ?? 0
+    group.skipped = counted.skipped ?? 0
   }
 
   const nodeCount = Object.keys(status.nodes).length
@@ -312,11 +317,13 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
     title: ref.title ?? labelTitle(nodes) ?? `Run ${ref.runId.slice(0, 10)}`,
     status: status.status,
     live: isLiveRun(status.status),
+    paused: status.paused === true,
     createdAt: status.created_at ?? undefined,
     updatedAt: status.updated_at ?? undefined,
     counts: tallyNodes(status.nodes),
-    tokens: sum(nodes.map((node) => node.tokens)),
-    costUsd: sum(nodes.map((node) => node.costUsd)),
+    tokens: usageTokens(status.usage),
+    costUsd: status.usage?.cost_usd ?? null,
+    atLeast: status.usage?.complete === false,
     error: status.result_error ?? undefined,
     phases,
     nodeCount,
@@ -349,6 +356,7 @@ export function nodeMark(node: WorkflowNodeView, now: number): WorkflowMark {
   }
   if (node.state === 'failed') return { tone: 'alert', text: 'failed' }
   if (node.state === 'cancelled') return { tone: 'warn', text: 'cancelled' }
+  if (node.state === 'skipped') return { tone: 'ghost', text: 'skipped' }
   if (node.state === 'pending') return { tone: 'ghost', text: 'pending' }
   if (node.parked) return { tone: 'ink', text: 'parked' }
   if (!node.awaitingFunctions && node.lastGenerateAt !== undefined && now - node.lastGenerateAt >= IDLE_AFTER_MS)
@@ -365,6 +373,7 @@ export function nodeMark(node: WorkflowNodeView, now: number): WorkflowMark {
 
 /** The dot and word at a run row's end. */
 export function runMark(run: WorkflowRunView, now: number): WorkflowMark {
+  if (run.live && run.paused) return { tone: 'warn', text: 'paused' }
   if (run.live) return { tone: 'accent', pulse: true, text: 'running' }
   if (run.status === 'failed') return { tone: 'alert', text: 'failed' }
   if (run.status === 'cancelled') return { tone: 'warn', text: 'cancelled' }
@@ -395,11 +404,15 @@ export function nodeFacts(node: WorkflowNodeView): string {
 export const groupsByPhase = (run: WorkflowRunView): boolean => run.phases.filter((phase) => phase.phase).length > 1
 
 /** The phase a live run is at: started, not all settled. Its name is in ink. */
-export const phaseCurrent = (run: WorkflowRunView, phase: WorkflowPhaseView) =>
-  run.live &&
-  phase.done + phase.failed + phase.cancelled < phase.total &&
-  // A node a retry put back to pending keeps its session: its phase stays current.
-  (phase.done + phase.failed + phase.cancelled + phase.running > 0 || phase.nodes.some((node) => node.reserved))
+export const phaseCurrent = (run: WorkflowRunView, phase: WorkflowPhaseView) => {
+  const settled = phase.done + phase.failed + phase.cancelled + phase.skipped
+  return (
+    run.live &&
+    settled < phase.total &&
+    // A node a retry put back to pending keeps its session: its phase stays current.
+    (settled + phase.running > 0 || phase.nodes.some((node) => node.reserved))
+  )
+}
 
 /** A phase opens by itself while current, or to show why a node of it failed. */
 export const phaseOpens = (run: WorkflowRunView, phase: WorkflowPhaseView) =>
@@ -410,7 +423,7 @@ export function phaseState(phase: WorkflowPhaseView) {
   if (phase.running > 0) return 'running'
   if (phase.failed > 0) return 'failed'
   if (phase.cancelled > 0) return 'cancelled'
-  return phase.done === phase.total ? 'done' : 'pending'
+  return phase.done + phase.skipped === phase.total ? 'done' : 'pending'
 }
 
 /** The mark a phase leads with: its state, and the going one while a live run waits at it between attempts. */
@@ -422,11 +435,12 @@ export const phaseMark = (run: WorkflowRunView, phase: WorkflowPhaseView) => {
     : state
 }
 
-/** `1 failed · 1 cancelled · 1/3` at a phase header's end. */
+/** `1 failed · 1 cancelled · 1 skipped · 1/4` at a phase header's end. */
 export function phaseFacts(phase: WorkflowPhaseView): string {
   return facts([
     phase.failed > 0 && `${phase.failed} failed`,
     phase.cancelled > 0 && `${phase.cancelled} cancelled`,
+    phase.skipped > 0 && `${phase.skipped} skipped`,
     `${phase.done}/${phase.total}`,
   ])
 }
@@ -497,18 +511,8 @@ export function nodeLine(run: WorkflowRunView, node: WorkflowNodeView): string {
 export function runFacts(run: WorkflowRunView): string {
   const { counts } = run
   const failed = counts.failed + counts.cancelled
-  // Totals cover only the described nodes (at most 100) whose usage is
-  // known: a started node without a token count had its live read fail or
-  // reported none, and one with a generation that reported no usage is
-  // itself a lower bound.
-  const atLeast =
-    run.unlisted > 0 ||
-    run.phases.some((phase) =>
-      phase.nodes.some((node) => node.atLeast || (node.startedAt !== undefined && node.tokens === null)),
-    )
-      ? '≥'
-      : ''
-  const settled = counts.done === counts.total && failed === 0
+  const atLeast = run.atLeast ? '≥' : ''
+  const settled = counts.done + counts.skipped === counts.total && failed === 0
   const named = run.phases.map((phase) => phase.phase).filter(Boolean)
   const shape = !settled
     ? `${counts.done}/${counts.total} done`
@@ -521,6 +525,7 @@ export function runFacts(run: WorkflowRunView): string {
     shape,
     counts.running > 0 && `${counts.running} running`,
     failed > 0 && `${failed} failed`,
+    counts.skipped > 0 && `${counts.skipped} skipped`,
     run.tokens !== null && `${atLeast}${formatTokenCount(run.tokens)} tokens`,
     run.costUsd !== null && run.costUsd > 0 && `${atLeast}${formatUsd(run.costUsd)}`,
     !run.live &&

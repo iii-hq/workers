@@ -178,13 +178,14 @@ recognises the marker and offers the install.
 
 ### Engines
 
-Interactive sessions run on one of two engines, both driven over the Chrome
+Interactive sessions run on one of three engines, all driven over the Chrome
 DevTools Protocol, so the `browser::*` functions are the same code path:
 
 | `engine` | What it needs | What you get |
 |---|---|---|
 | `chromium` (default) | Chrome, Chromium, or Edge installed | Everything: live view, real screenshots, pick mode, styles, downloads, `headless: false` |
 | `lightpanda` | The [Lightpanda](https://lightpanda.io) binary (`lightpanda` on PATH, or `executable`) | DOM + JavaScript without rendering: navigate, snapshot, act, evaluate/execute, console and network capture, cookies, history, dom::read |
+| `obscura` | The [Obscura](https://github.com/h4ckf0r0day/obscura) binary (`obscura` on PATH, `executable`, or installed by the worker) | Lightpanda's DOM surface plus its own renderer: real screenshots and the live view (screencast) |
 
 Lightpanda is a headless browser written in Zig (V8 for JavaScript, its own
 DOM, libcurl for HTTP) that drops the rendering engine on purpose: a single
@@ -212,6 +213,38 @@ brew install lightpanda-io/browser/lightpanda
 
 Then set `engine: lightpanda` in the browser configuration (Settings →
 browser → Launch).
+
+Obscura is a headless browser written in Rust (V8 for JavaScript, its own
+DOM, CSS layout and paint). Like Lightpanda it is one binary the worker
+spawns as `obscura serve` on a loopback port, with the same lifecycle; its
+cookies persist in `data_dir/obscura/cookies.json` (its `--storage-dir`).
+Unlike Lightpanda it lays out and paints, so `browser::screenshot` returns a
+real jpeg or png and the live viewport streams a screencast. The worker
+starts it with `--allow-private-network` (Obscura blocks loopback and
+private addresses by default) so a dev server on localhost loads; the
+worker's own scheme allowlist and origin policies still gate every
+navigation. Stealth mode is never turned on.
+
+What differs from Chromium: rendering is an independent engine, so long-tail
+CSS, some web APIs, media playback and font rasterization can differ (CJK
+text needs fonts it can find); phone emulation only resizes the viewport (no
+touch or mobile user agent); `file://` pages are refused; `headful: true`
+and `browser::sessions::attach` are Chromium only.
+
+Set `engine: obscura` in the browser configuration and you are done: when
+no `executable` is configured and no `obscura` is on PATH, the first tab's
+launch downloads the pinned release (Obscura 0.2.8, about 70 MB, for
+linux x86-64/arm64, macOS x86-64/arm64 and Windows x86-64) into
+`${XDG_CACHE_HOME:-~/.cache}/iii/browser/obscura/<version>/`, refuses it
+unless its sha256 matches the digest pinned in the worker, and runs it.
+That first launch waits for the download. To fetch it ahead of time:
+
+```bash
+iii call browser::obscura::install --timeout-ms 300000   # { status, path, version }
+```
+
+An `obscura` on PATH or a configured `executable` always wins over the
+downloaded copy.
 
 ## Quickstart
 
@@ -536,8 +569,8 @@ Restart after changing a startup-snapshotted value.
 
 ```yaml
 browser:
-  engine: chromium          # chromium | lightpanda (see Engines above)
-  executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` on PATH
+  engine: chromium          # chromium | lightpanda | obscura (see Engines above)
+  executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, tabs.json; startup setting
   headless: true            # false shows a real window locally
   max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it

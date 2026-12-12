@@ -1,0 +1,163 @@
+//! The seam between the worker and the engine: function registration and
+//! calls. Tests swap in a fake. Copied, without the secrets and events, from
+//! `mcp-client/src/host.rs`.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
+use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
+use serde_json::{Value, json};
+
+pub type CallFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+pub type Handler = Arc<dyn Fn(Value) -> CallFuture + Send + Sync>;
+
+const STATE_TIMEOUT_MS: u64 = 10_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionDef {
+    pub id: String,
+    pub description: String,
+    pub request_format: Value,
+    pub response_format: Value,
+    pub metadata: Value,
+}
+
+/// A live registration. Dropping it does nothing; only `unregister` frees
+/// the id.
+pub trait Registration: Send + Sync {
+    fn unregister(&self);
+}
+
+#[async_trait::async_trait]
+pub trait Host: Send + Sync + 'static {
+    /// Panics when `def.id` is already registered, as the SDK does:
+    /// unregister the old one first.
+    fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration>;
+    async fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, String>;
+
+    /// Calls the worker's own event function `function_id`, which observers
+    /// watch, without waiting for it. The engine skips it while nothing
+    /// observes it; a failure is only logged.
+    async fn emit(&self, function_id: &str, payload: Value) {
+        if let Err(error) = self.call(function_id, payload, EMIT_TIMEOUT_MS).await {
+            tracing::debug!(%function_id, %error, "an event call failed");
+        }
+    }
+
+    /// Waits, up to `wait`, until the worker's event function `function_id`
+    /// has an observer: right after it is registered, the engine has not
+    /// told the worker yet.
+    async fn wait_observed(&self, _function_id: &str, _wait: Duration) {}
+}
+
+const EMIT_TIMEOUT_MS: u64 = 5_000;
+
+/// The `Host` of a running worker.
+pub struct EngineHost {
+    iii: Arc<IIIClient>,
+}
+
+struct EngineRegistration(FunctionRef);
+
+impl Registration for EngineRegistration {
+    fn unregister(&self) {
+        self.0.unregister();
+    }
+}
+
+impl EngineHost {
+    pub fn new(iii: Arc<IIIClient>) -> Arc<EngineHost> {
+        Arc::new(EngineHost { iii })
+    }
+}
+
+#[async_trait::async_trait]
+impl Host for EngineHost {
+    fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration> {
+        let function = RegisterFunction::new_async(move |input: Value| {
+            let call = handler(input);
+            async move { call.await.map_err(Error::Handler) }
+        })
+        .description(def.description.clone())
+        .request_format(def.request_format.clone())
+        .response_format(def.response_format.clone())
+        .metadata(def.metadata.clone());
+        Box::new(EngineRegistration(
+            self.iii.register_function(def.id.clone(), function),
+        ))
+    }
+
+    async fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        self.iii
+            .call(CallRequest {
+                function_id: function_id.into(),
+                payload,
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            })
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn wait_observed(&self, function_id: &str, wait: Duration) {
+        let deadline = tokio::time::Instant::now() + wait;
+        while !self.iii.is_observed(function_id) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn emit(&self, function_id: &str, payload: Value) {
+        if !self.iii.is_observed(function_id) {
+            return;
+        }
+        let request = CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: Some(CallAction::Void),
+            timeout_ms: None,
+        };
+        if let Err(error) = self.iii.call(request).await {
+            tracing::debug!(%function_id, %error, "an event call failed");
+        }
+    }
+}
+
+/// `state::get` answers the bare value, or null when the key is absent.
+pub async fn state_get(host: &dyn Host, scope: &str, key: &str) -> Result<Option<Value>, String> {
+    let payload = json!({"scope": scope, "key": key});
+    let value = host.call("state::get", payload, STATE_TIMEOUT_MS).await?;
+    Ok(Some(value).filter(|v| !v.is_null()))
+}
+
+/// `state::list` answers the values of the whole scope, without their keys.
+pub async fn state_list(host: &dyn Host, scope: &str) -> Result<Vec<Value>, String> {
+    let payload = json!({"scope": scope});
+    let value = host.call("state::list", payload, STATE_TIMEOUT_MS).await?;
+    serde_json::from_value(value).map_err(|e| format!("state::list answered a non-array: {e}"))
+}
+
+pub async fn state_set(
+    host: &dyn Host,
+    scope: &str,
+    key: &str,
+    value: Value,
+) -> Result<(), String> {
+    let payload = json!({"scope": scope, "key": key, "value": value});
+    host.call("state::set", payload, STATE_TIMEOUT_MS)
+        .await
+        .map(drop)
+}

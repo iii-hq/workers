@@ -43,12 +43,18 @@ pub fn register(iii: &Arc<IIIClient>) -> iii_native_ui::NativeUiHandle {
 | Hot-reload env var | `III_<NS>_NATIVE_UI_WATCH` | `.watch_env(…)` |
 | Watch dir when the env var is `1`/`true` | `native-ui/dist` | `.watch_default_dir(…)` |
 | Lowest catalogue version the bundle needs | 1 | `.catalog(n)` |
+| Home widgets (catalogue 4) | none | `.widgets(include_str!(…"/native-ui/dist/native.widgets.json"))` |
 
 What `register` does:
 
 - computes the sha256 and size of the bundle and registers the function
   with `metadata = { internal: true, native_ui: { v: 1, app: {title, icon,
-  blurb}, bundle: {path, hash, size}, catalog, dev: false } }`;
+  blurb}, bundle: {path, hash, size}, catalog, widgets?, dev: false } }`;
+  `widgets` is the list `buildNativeUi` wrote next to the bundle, present
+  only when the app declares any, so the app lists them before it runs
+  the bundle (`.widgets(json)` panics on a list that is not widget
+  declarations, a `from` parameter outside `<ns>::`, or a parameter whose
+  `sizes` are not some of the widget's sizes, in S M L XL order);
 - the handler answers `{path}` with `{content, hash, size}` (it ignores the
   engine's `_caller_worker_id`) and any other path with the error code
   `UNKNOWN_NATIVE_UI_ASSET`;
@@ -60,7 +66,9 @@ What `register` does:
   unregisters the function and registers it again with `dev: true` and the
   new hash (the SDK refuses a second registration of a live id, so the old
   one goes first). The app's dev poll (`engine::functions::info` every
-  1.5 s) reloads on the new hash.
+  1.5 s) reloads on the new hash. The watcher also reads
+  `native.widgets.json` next to the bundle, so a changed declaration goes
+  out with the new bundle.
 
 The builder panics on what the app would refuse: a namespace outside
 `^[a-z0-9][a-z0-9_-]{0,63}$`, a title outside 1–40 characters or a blurb

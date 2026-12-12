@@ -217,6 +217,12 @@ pub enum AgentMessage {
         /// the harness's own turns have no agent worker to name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
+        /// The reply is still streaming: `stop_reason` is a placeholder until
+        /// the final write sets the real one and clears this flag. A
+        /// streaming message whose turn is no longer running was abandoned
+        /// mid-stream (the writer failed or crashed before its final write).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        streaming: bool,
         model: String,
         provider: String,
         /// Milliseconds since epoch.
@@ -316,6 +322,42 @@ impl AgentMessage {
         }
     }
 
+    /// Set the message's own time; the entry's append time is separate.
+    pub fn set_timestamp(&mut self, new_timestamp: i64) {
+        match self {
+            AgentMessage::User { timestamp, .. }
+            | AgentMessage::Assistant { timestamp, .. }
+            | AgentMessage::FunctionResult { timestamp, .. }
+            | AgentMessage::Custom { timestamp, .. } => *timestamp = new_timestamp,
+        }
+    }
+
+    /// Record an assistant message's terminal stop reason, ending its
+    /// stream. Returns false for roles that have no stop reason.
+    pub fn set_stop_reason(&mut self, reason: StopReason) -> bool {
+        let AgentMessage::Assistant {
+            stop_reason,
+            streaming,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        *stop_reason = reason;
+        *streaming = false;
+        true
+    }
+
+    /// Mark an assistant message as streaming again (a regeneration over a
+    /// finished reply). Returns false for roles that never stream.
+    pub fn mark_streaming(&mut self) -> bool {
+        let AgentMessage::Assistant { streaming, .. } = self else {
+            return false;
+        };
+        *streaming = true;
+        true
+    }
+
     /// Set terminal usage on an assistant message. Returns false for roles
     /// that cannot carry model usage.
     pub fn set_usage(&mut self, new_usage: Usage) -> bool {
@@ -323,6 +365,30 @@ impl AgentMessage {
             return false;
         };
         *usage = Some(new_usage);
+        true
+    }
+
+    /// Record who served an assistant message: the provider and model the
+    /// router resolved, which a placeholder appended before generation may
+    /// not know (a turn that names only a model leaves `provider` empty).
+    /// Empty values keep the old one. Returns false for other roles.
+    pub fn set_served_by(
+        &mut self,
+        new_provider: Option<String>,
+        new_model: Option<String>,
+    ) -> bool {
+        let AgentMessage::Assistant {
+            provider, model, ..
+        } = self
+        else {
+            return false;
+        };
+        if let Some(p) = new_provider.filter(|p| !p.is_empty()) {
+            *provider = p;
+        }
+        if let Some(m) = new_model.filter(|m| !m.is_empty()) {
+            *model = m;
+        }
         true
     }
 }
@@ -483,6 +549,32 @@ pub enum SessionKind {
     E2e,
 }
 
+/// The harness a session runs in when nothing names another: the harness
+/// worker's own loop.
+pub const DEFAULT_HARNESS: &str = "iii";
+
+/// Longest harness id accepted (a worker name).
+pub const MAX_HARNESS_ID_LEN: usize = 64;
+
+/// Checks a harness id given to `session::create`, `session::ensure` and
+/// `session::set-harness`: a worker-style name, lowercase ASCII letters, digits
+/// and `-`, starting with a letter, at most [`MAX_HARNESS_ID_LEN`] characters.
+pub fn validate_harness_id(id: &str) -> Result<(), String> {
+    let well_formed = !id.is_empty()
+        && id.len() <= MAX_HARNESS_ID_LEN
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if well_formed {
+        Ok(())
+    } else {
+        Err(format!(
+            "harness must be a worker name (lowercase letters, digits and '-', starting with a letter, at most {MAX_HARNESS_ID_LEN} characters), got {id:?}"
+        ))
+    }
+}
+
 /// A session's metadata record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionMeta {
@@ -498,6 +590,16 @@ pub struct SessionMeta {
     /// before this field existed read back as `user`.
     #[serde(default)]
     pub kind: SessionKind,
+    /// The harness that runs the session: the agent loop, its tools and its
+    /// sign-in. `iii` is the harness worker's own loop; an agent worker that
+    /// runs sessions names itself (`claude-code`). Set at creation and changed
+    /// only by `session::set-harness` (harness::switch, between turns);
+    /// `session::fork` copies the current value. Absent on records written
+    /// before this field existed and on sessions created without one: such a
+    /// session runs in the harness its `metadata.agent` names, else in `iii`
+    /// (what `session::list` `harnesses` matches on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// App-defined; the tenancy hook (e.g. `{ "owner": "u_1" }`) that
     /// `session::list` filters on and every session event carries as
     /// `session_metadata`.
@@ -524,6 +626,24 @@ pub struct SessionMeta {
     /// Number of `kind: "message"` entries (custom entries are
     /// bookkeeping and not counted).
     pub message_count: u64,
+}
+
+impl SessionMeta {
+    /// The harness that runs this session: [`SessionMeta::harness`] when it
+    /// was recorded; else `metadata.agent`, which agent workers wrote on the
+    /// sessions they made before the field existed (`claude-code`, `pi`,
+    /// `devin`); else [`DEFAULT_HARNESS`].
+    pub fn harness_id(&self) -> &str {
+        if let Some(harness) = self.harness.as_deref().filter(|h| !h.is_empty()) {
+            return harness;
+        }
+        self.metadata
+            .as_ref()
+            .and_then(|m| m.get("agent"))
+            .and_then(Value::as_str)
+            .filter(|agent| !agent.is_empty())
+            .unwrap_or(DEFAULT_HARNESS)
+    }
 }
 
 #[cfg(test)]
@@ -674,6 +794,33 @@ mod tests {
     }
 
     #[test]
+    fn stop_reason_ends_a_streaming_assistant_message() {
+        let mut assistant: AgentMessage = serde_json::from_value(json!({
+            "role": "assistant",
+            "content": [],
+            "stop_reason": "end",
+            "streaming": true,
+            "model": "m1",
+            "provider": "p1",
+            "timestamp": 2
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&assistant).unwrap()["streaming"], true);
+        assert!(assistant.set_stop_reason(StopReason::Length));
+        let value = serde_json::to_value(assistant).unwrap();
+        assert_eq!(value["stop_reason"], "length");
+        assert!(value.get("streaming").is_none());
+
+        let mut user: AgentMessage = serde_json::from_value(json!({
+            "role": "user",
+            "content": [],
+            "timestamp": 1
+        }))
+        .unwrap();
+        assert!(!user.set_stop_reason(StopReason::End));
+    }
+
+    #[test]
     fn session_entry_kind_discrimination() {
         let entry: SessionEntry = serde_json::from_value(json!({
             "kind": "custom", "id": "e1", "parent_id": null, "timestamp": 5,
@@ -704,6 +851,7 @@ mod tests {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: SessionKind::User,
+            harness: None,
             metadata: None,
             forked_from: None,
             draft: None,
@@ -756,5 +904,87 @@ mod tests {
         .unwrap();
         assert_eq!(meta.kind, SessionKind::User);
         assert_eq!(serde_json::to_value(&meta).unwrap()["kind"], "user");
+        // ...and without `harness`: unrecorded, read as the default.
+        assert_eq!(meta.harness, None);
+        assert_eq!(meta.harness_id(), DEFAULT_HARNESS);
+        assert!(
+            serde_json::to_value(&meta)
+                .unwrap()
+                .get("harness")
+                .is_none()
+        );
+    }
+
+    fn meta_with(harness: Option<&str>, metadata: Option<Value>) -> SessionMeta {
+        let mut value = json!({
+            "session_id": "s1",
+            "title": "t",
+            "description": "d",
+            "status": "idle",
+            "created_at": 1,
+            "updated_at": 1,
+            "message_count": 0
+        });
+        if let Some(harness) = harness {
+            value["harness"] = json!(harness);
+        }
+        if let Some(metadata) = metadata {
+            value["metadata"] = metadata;
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn harness_id_reads_the_field_then_metadata_agent_then_iii() {
+        // The recorded field wins over the older `metadata.agent` convention.
+        let recorded = meta_with(Some("codex"), Some(json!({ "agent": "claude-code" })));
+        assert_eq!(recorded.harness_id(), "codex");
+        assert_eq!(serde_json::to_value(&recorded).unwrap()["harness"], "codex");
+        // Sessions agent workers made before the field: their `metadata.agent`.
+        let legacy_child = meta_with(
+            None,
+            Some(json!({ "agent": "claude-code", "parent_session_id": "p" })),
+        );
+        assert_eq!(legacy_child.harness_id(), "claude-code");
+        // Nothing names one: the harness worker's own loop.
+        assert_eq!(
+            meta_with(None, Some(json!({ "owner": "u_1" }))).harness_id(),
+            "iii"
+        );
+        assert_eq!(meta_with(None, None).harness_id(), "iii");
+        // Empty or non-string values name nothing.
+        assert_eq!(
+            meta_with(Some(""), Some(json!({ "agent": "pi" }))).harness_id(),
+            "pi"
+        );
+        assert_eq!(
+            meta_with(None, Some(json!({ "agent": "" }))).harness_id(),
+            "iii"
+        );
+        assert_eq!(
+            meta_with(None, Some(json!({ "agent": 7 }))).harness_id(),
+            "iii"
+        );
+    }
+
+    #[test]
+    fn harness_ids_are_worker_names() {
+        for ok in ["iii", "claude-code", "codex", "pi", "opencode", "a", "x2-y"] {
+            assert!(validate_harness_id(ok).is_ok(), "{ok}");
+        }
+        let long = "a".repeat(MAX_HARNESS_ID_LEN + 1);
+        for bad in [
+            "",
+            "Claude Code",
+            "claude_code",
+            "-codex",
+            "2x",
+            "codex::run",
+            "ÿ",
+            long.as_str(),
+        ] {
+            assert!(validate_harness_id(bad).is_err(), "{bad}");
+        }
+        assert!(validate_harness_id(&"a".repeat(MAX_HARNESS_ID_LEN)).is_ok());
     }
 }

@@ -675,3 +675,46 @@ async fn an_older_reader_still_reads_overflow() {
         OlderCompactOutput::Overflow
     ));
 }
+
+// ---------------------------------------------------------------------------
+// The summary's share of the system prompt (chat-ux W1.1)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn breakdown_reports_summary_tokens() {
+    let fixture = Fixture::new();
+    let plain = fixture.assemble(prose(1), json!({})).await.unwrap();
+    assert_eq!(plain["breakdown"]["summary_tokens"], 0, "{plain}");
+
+    // A session with a summary: the anchored one the caller passes back.
+    let summary = format!("## Goal\n- {}", "keep the retry decisions ".repeat(40));
+    let anchored = fixture
+        .assemble(prose(1), json!({ "previous_summary": summary }))
+        .await
+        .unwrap();
+    let prompt = anchored["breakdown"]["system_prompt_tokens"]
+        .as_u64()
+        .unwrap();
+    let share = anchored["breakdown"]["summary_tokens"].as_u64().unwrap();
+    assert!(share > 200, "the summary's share is its size: {anchored}");
+    // The prompt still counts the summary; without it, the plain prompt is left.
+    assert_eq!(
+        prompt - share,
+        plain["breakdown"]["system_prompt_tokens"].as_u64().unwrap()
+    );
+
+    // A summary this call produced counts the same way.
+    let compacted = fixture
+        .assemble(prose(8), json!({ "compaction_budget": BUDGET }))
+        .await
+        .unwrap();
+    assert_eq!(compacted["applied"]["compacted"], true);
+    assert!(compacted["breakdown"]["summary_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(
+        compacted["breakdown"]["system_prompt_tokens"]
+            .as_u64()
+            .unwrap()
+            - compacted["breakdown"]["summary_tokens"].as_u64().unwrap(),
+        plain["breakdown"]["system_prompt_tokens"].as_u64().unwrap()
+    );
+}

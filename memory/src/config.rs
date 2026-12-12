@@ -46,6 +46,30 @@ pub struct WorkerConfig {
     #[serde(default = "default_true")]
     pub inject_memories: bool,
 
+    /// Recall memories for sessions of kind `automation` too (workflow nodes,
+    /// kanban dispatches, sentinel investigations and the like, and their
+    /// sub-agents).
+    /// Off, their turns get the rules and the pinned memories only, and each
+    /// opening step is annotated `memory_recall: skipped` with
+    /// `memory_recall_skip_reason: automation`.
+    #[serde(default)]
+    pub recall_in_automation: bool,
+
+    /// Also ask the user's own captured session to save, with `memory::save`,
+    /// a verified finding that a later session needs and that its messages
+    /// do not state (extraction reads messages, not tool output). Off, the
+    /// header does not ask for agent notes; a save stays allowed either way.
+    #[serde(default)]
+    pub agent_notes_in_captured: bool,
+
+    /// Days after which an expired work-item line (no turn is told it any
+    /// more, see `Memory::expired`) is retired: tombstoned as `memory::delete`
+    /// does, out of recall and list, still on disk and readable with
+    /// `include_superseded`. Never one tagged `transient` or holding a change
+    /// word (see `crate::retire`). `0` keeps them forever.
+    #[serde(default = "default_retire_expired_after_days")]
+    pub retire_expired_after_days: u64,
+
     /// Memories injected per turn on rank alone. A list question goes past
     /// it only for "what do you remember about me?" (every user fact) or for
     /// siblings: lines on the same two or more question words, each leading
@@ -168,6 +192,9 @@ fn default_bank() -> String {
 }
 fn default_true() -> bool {
     true
+}
+fn default_retire_expired_after_days() -> u64 {
+    30
 }
 fn default_recall_limit() -> usize {
     6
@@ -304,6 +331,7 @@ mod tests {
         assert_eq!(cfg, WorkerConfig::default());
         assert_eq!(cfg.default_bank, "main");
         assert!(cfg.extraction_enabled);
+        assert!(!cfg.agent_notes_in_captured);
     }
 
     #[test]

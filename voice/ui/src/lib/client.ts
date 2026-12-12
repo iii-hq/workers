@@ -7,6 +7,7 @@
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import type {
+  CustomModelEntry,
   DictationListResponse,
   DictationPushRequest,
   DictationPushResponse,
@@ -21,6 +22,7 @@ import type {
   ModelsRemoveRequest,
   ModelsRemoveResponse,
   RouterModelsListResponse,
+  SetupLanguageResponse,
   SpeakRequest,
   SpeakResponse,
   SpeakStopRequest,
@@ -66,8 +68,18 @@ export function modelsList(iii: ExtensionIii): Promise<ModelsListResponse> {
   return iii.call<ModelsListResponse>('voice::models::list', {})
 }
 
+export function inspectCustomModel(iii: ExtensionIii, path: string): Promise<CustomModelEntry> {
+  return iii.call<CustomModelEntry>('voice::models::inspect_custom', { path })
+}
+
 export function modelsDownload(iii: ExtensionIii, req: ModelsDownloadRequest = {}): Promise<ModelsDownloadResponse> {
   return iii.call<ModelsDownloadResponse>('voice::models::download', req, { timeoutMs: DOWNLOAD_TIMEOUT_MS })
+}
+
+export function detectSetupLanguage(iii: ExtensionIii, pcm16Base64: string): Promise<SetupLanguageResponse> {
+  return iii.call<SetupLanguageResponse>('voice::setup::detect_language', { pcm16_base64: pcm16Base64 }, {
+    timeoutMs: DOWNLOAD_TIMEOUT_MS,
+  })
 }
 
 export function modelsRemove(iii: ExtensionIii, req: ModelsRemoveRequest): Promise<ModelsRemoveResponse> {

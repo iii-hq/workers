@@ -1,6 +1,7 @@
 package databasestore
 
 import (
+	"crypto/sha256"
 	"database/sql/driver"
 	"encoding/hex"
 	"errors"
@@ -84,7 +85,29 @@ func tokens(query string) ([]token, error) {
 }
 func letter(ch byte) bool { return ch == '_' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' }
 func digit(ch byte) bool  { return ch >= '0' && ch <= '9' }
-func rewrite(query, prefix string, args []driver.NamedValue) (string, []any, error) {
+
+// PhysicalName preserves existing SQLite names. Long server identifiers use
+// a digest of the scoped name rather than truncating away logical suffixes.
+func (d Dialect) PhysicalName(prefix, logical string) string {
+	name := prefix + logical
+	limit := 63
+	if d == MySQL {
+		limit = 64
+		if strings.HasPrefix(logical, "whatsmeow_") {
+			// InnoDB appends suffixes such as _ibfk_1 and _chk_1.
+			limit = 56
+		}
+	}
+	if d == SQLite || len(name) <= limit {
+		return name
+	}
+	// Prefix is a fixed-width scope hash. Hash the complete physical name to
+	// preserve all components within the server's limit.
+	sum := sha256.Sum256([]byte(name))
+	return "wa_h_" + hex.EncodeToString(sum[:24])
+}
+
+func rewrite(query, prefix string, dialect Dialect, args []driver.NamedValue) (string, []any, error) {
 	ts, err := tokens(query)
 	if err != nil {
 		return "", nil, err
@@ -107,62 +130,98 @@ func rewrite(query, prefix string, args []driver.NamedValue) (string, []any, err
 		}
 	}
 	// dbutil introspects table names as bound values rather than identifiers.
-	if strings.Contains(strings.ToLower(query), "pragma_table_info(") || strings.Contains(strings.ToLower(query), "tbl_name=") || strings.Contains(strings.ToLower(query), "tbl_name =") {
+	lower := strings.ToLower(query)
+	pragmaInfo := dialect == SQLite && strings.Contains(lower, "pragma_table_info(")
+	sqliteCatalog := dialect == SQLite && strings.Contains(lower, "sqlite_master")
+	if pragmaInfo || (sqliteCatalog && (strings.Contains(lower, "tbl_name=") || strings.Contains(lower, "tbl_name ="))) {
 		if len(params) > 0 {
 			if name, ok := params[0].(string); ok && owned(name) {
 				params[0] = prefix + name
 			}
 		}
 	}
+	// The pinned SQLStore passes its logical version table to these catalog
+	// probes as a value. Limit the probe to the schema receiving its writes.
+	if dialect == Postgres && len(params) > 0 && params[0] == "whatsmeow_version" {
+		for _, probe := range []string{
+			"SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name=$1)",
+			"SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name=$1 AND column_name=$2)",
+		} {
+			if query == probe {
+				params[0] = dialect.PhysicalName(prefix, "whatsmeow_version")
+				ts, err = tokens(strings.Replace(probe, "WHERE ", "WHERE table_schema=current_schema() AND ", 1))
+				if err != nil {
+					return "", nil, err
+				}
+				break
+			}
+		}
+	}
 	var b strings.Builder
-	ordinal := 0
+	positional := make([]any, 0, len(args))
+	next := 1
 	for _, t := range ts {
 		switch t.kind {
 		case 'i':
 			if owned(t.text) {
-				b.WriteString(prefix)
+				b.WriteString(dialect.PhysicalName(prefix, t.text))
+			} else {
+				b.WriteString(t.text)
 			}
-			b.WriteString(t.text)
 		case '"', '`', '[':
 			name := t.text[1 : len(t.text)-1]
 			if owned(name) {
 				b.WriteByte(t.text[0])
-				b.WriteString(prefix)
-				b.WriteString(t.text[1:])
+				b.WriteString(dialect.PhysicalName(prefix, name))
+				b.WriteByte(t.text[len(t.text)-1])
 			} else {
 				b.WriteString(t.text)
 			}
 		case '\'':
 			name := t.text[1 : len(t.text)-1]
-			// Schema introspection uses SQL literals in Inbox and dbutil.
-			if owned(name) && (strings.Contains(strings.ToLower(query), "pragma_table_info(") || strings.Contains(strings.ToLower(query), "sqlite_master")) {
+			// SQLite schema introspection uses quoted names as text.
+			if owned(name) && (pragmaInfo || sqliteCatalog) {
 				b.WriteByte('\'')
-				b.WriteString(prefix)
-				b.WriteString(t.text[1:])
+				b.WriteString(dialect.PhysicalName(prefix, name))
+				b.WriteByte('\'')
 			} else {
 				b.WriteString(t.text)
 			}
 		case 'p':
+			ordinal := next
 			if len(t.text) > 1 {
 				ordinal, err = strconv.Atoi(t.text[1:])
 				if err != nil {
 					return "", nil, errors.New("invalid SQL placeholder")
 				}
-			} else {
-				ordinal++
+			} else if t.text != "?" {
+				return "", nil, errors.New("invalid SQL placeholder")
 			}
 			if ordinal < 1 || ordinal > len(params) {
 				return "", nil, errors.New("missing SQL parameter")
 			}
+			next = max(next, ordinal+1)
 			placeholder := "?" + strconv.Itoa(ordinal)
-			if binary[ordinal-1] {
-				b.WriteString("unhex(" + placeholder + ")")
-			} else {
+			if dialect != SQLite {
+				positional = append(positional, params[ordinal-1])
+				placeholder = "?"
+				if dialect == Postgres {
+					placeholder = "$" + strconv.Itoa(len(positional))
+				}
+			}
+			if !binary[ordinal-1] {
 				b.WriteString(placeholder)
+			} else if dialect == Postgres {
+				b.WriteString("decode(" + placeholder + ", 'hex')")
+			} else {
+				b.WriteString("unhex(" + placeholder + ")")
 			}
 		default:
 			b.WriteString(t.text)
 		}
+	}
+	if dialect != SQLite {
+		params = positional
 	}
 	return b.String(), params, nil
 }

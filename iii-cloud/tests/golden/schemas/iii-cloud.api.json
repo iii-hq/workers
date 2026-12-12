@@ -1,0 +1,74 @@
+{
+  "description": "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.",
+  "function_id": "iii-cloud::api",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "HttpMethod": {
+        "enum": [
+          "GET",
+          "POST",
+          "PUT",
+          "PATCH",
+          "DELETE"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`iii-cloud::api` input.",
+    "properties": {
+      "body": {
+        "default": null
+      },
+      "idempotency_key": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "if_match": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "method": {
+        "$ref": "#/definitions/HttpMethod"
+      },
+      "path": {
+        "description": "Relative to `/api/v1`; starts with `/`, no `..`, `//` or scheme.",
+        "type": "string"
+      },
+      "query": {
+        "default": null
+      }
+    },
+    "required": [
+      "method",
+      "path"
+    ],
+    "title": "ApiRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`iii-cloud::api` output: the cloud's answer, passed through.",
+    "properties": {
+      "body": true,
+      "status": {
+        "format": "uint16",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "body",
+      "status"
+    ],
+    "title": "ApiResponse",
+    "type": "object"
+  }
+}

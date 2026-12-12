@@ -38,7 +38,8 @@ prefix: the words that conflict with the note. A notice line is context, never a
 contradicts and keep the rest as written. Use only numbers that appear in the message text of \
 the lines, never one from a date bracket.";
 
-const MAX_OUTPUT_TOKENS: u32 = 1_024;
+/// Public so the live golden (`tests/judge_golden.rs`) truncates like the tier.
+pub const MAX_OUTPUT_TOKENS: u32 = 1_024;
 /// A correction changes only what the transcript contradicts; extraction
 /// writes notes of at most 200 chars.
 const MAX_GROWTH_CHARS: usize = 200;
@@ -51,7 +52,7 @@ const CUT: &str = " … ";
 /// also match memory reporting that session-manager is the missing worker.
 const OLD_MEMORY: &str = "memory::transcript: remote error (function_not_found)";
 /// The code memory refuses a call from inside an agent turn with.
-const FORBIDDEN: &str = "forbidden: ";
+pub(crate) const FORBIDDEN: &str = "forbidden: ";
 
 pub struct VerifyOptions {
     pub model: String,

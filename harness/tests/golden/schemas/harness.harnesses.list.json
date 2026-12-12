@@ -1,0 +1,154 @@
+{
+  "function_id": "harness::harnesses::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HarnessesListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "HarnessCapabilities": {
+        "description": "What a harness supports: the composer controls, and whether a chat can leave or enter it. A capability it does not name is one it does not support, so a new one never shows on an older harness.",
+        "properties": {
+          "attachments": {
+            "default": false,
+            "description": "Images and files attached to a message.",
+            "type": "boolean"
+          },
+          "compact": {
+            "default": false,
+            "description": "The `/compact` command.",
+            "type": "boolean"
+          },
+          "effort": {
+            "default": false,
+            "description": "The effort (thinking) control.",
+            "type": "boolean"
+          },
+          "model": {
+            "default": false,
+            "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",
+            "type": "boolean"
+          },
+          "profiles": {
+            "default": false,
+            "description": "Agent profiles and kits (iii-directory).",
+            "type": "boolean"
+          },
+          "stop": {
+            "default": false,
+            "description": "Stopping a running turn.",
+            "type": "boolean"
+          },
+          "switch_from": {
+            "default": false,
+            "description": "A chat can move from this harness to another between turns (`harness::switch`).",
+            "type": "boolean"
+          },
+          "switch_to": {
+            "default": false,
+            "description": "A chat that runs in another harness can move to this one between turns (`harness::switch`).",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "HarnessEntry": {
+        "description": "One harness in the catalogue.",
+        "properties": {
+          "capabilities": {
+            "$ref": "#/definitions/HarnessCapabilities"
+          },
+          "description": {
+            "description": "One line under the name.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "What to do about the state (\"Run `codex login` on this computer\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "What a session records as its `harness` (a worker name; `iii` for this worker's own loop).",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name on screen (\"iii\", \"Claude Code\").",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/HarnessState"
+          },
+          "worker": {
+            "description": "The worker that runs it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capabilities",
+          "description",
+          "id",
+          "name",
+          "state",
+          "worker"
+        ],
+        "type": "object"
+      },
+      "HarnessState": {
+        "description": "Whether a harness can start a conversation now.",
+        "oneOf": [
+          {
+            "description": "Installed and signed in: it can run a conversation.",
+            "enum": [
+              "ready"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Installed; the person must sign in first (`detail` says how).",
+            "enum": [
+              "sign_in"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker is present but the agent it drives is not installed.",
+            "enum": [
+              "install"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Described but not available yet. A state this harness does not know reads as `soon`.",
+            "enum": [
+              "soon"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "default": {
+        "description": "The harness a new conversation runs in unless the person picks another: `iii`.",
+        "type": "string"
+      },
+      "harnesses": {
+        "description": "`iii` first, then the described harnesses: `ready` ones, then `sign_in`, `install` and `soon`, each by name.",
+        "items": {
+          "$ref": "#/definitions/HarnessEntry"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "default",
+      "harnesses"
+    ],
+    "title": "HarnessesListResponse",
+    "type": "object"
+  }
+}

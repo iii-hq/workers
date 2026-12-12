@@ -1341,6 +1341,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
         &fake.deps,
         RetryRequest {
             session_id: S.into(),
+            report_to_parent: None,
         },
     )
     .await
@@ -1370,6 +1371,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
         &fake.deps,
         RetryRequest {
             session_id: S.into(),
+            report_to_parent: None,
         },
     )
     .await
@@ -1395,6 +1397,7 @@ async fn retry_runs_on_the_options_a_plain_send_would_take() {
         &fake.deps,
         RetryRequest {
             session_id: S.into(),
+            report_to_parent: None,
         },
     )
     .await
@@ -1439,6 +1442,7 @@ async fn a_sub_agents_retry_resolves_from_its_parents_current_turn() {
         &fake.deps,
         RetryRequest {
             session_id: "s_child".into(),
+            report_to_parent: None,
         },
     )
     .await
@@ -1466,6 +1470,7 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
         &fake.deps,
         RetryRequest {
             session_id: S.into(),
+            report_to_parent: None,
         },
     )
     .await
@@ -1474,7 +1479,17 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
     assert_eq!(appended.len(), 1);
     assert_eq!(
         appended[0]["entry_id"],
-        crate::ids::transient_resume_nudge_entry_id(&retried.turn_id, 1)
+        crate::ids::transient_resume_nudge_entry_id(&retried.turn_id, 0)
+    );
+    // The retried turn's first own resume writes a nudge of its own.
+    let mut record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, entry) = crate::turn_loop::spend_transient_resume(&mut record);
+    assert_ne!(
+        crate::ids::transient_resume_nudge_entry_id(&retried.turn_id, entry),
+        appended[0]["entry_id"]
     );
     let text = appended[0]["message"]["content"][0]["text"]
         .as_str()
@@ -1489,6 +1504,7 @@ async fn retry_refuses_a_turn_that_did_not_fail() {
         &fake.deps,
         RetryRequest {
             session_id: S.into(),
+            report_to_parent: None,
         },
     )
     .await
@@ -1504,6 +1520,7 @@ async fn retry_refuses_a_turn_that_did_not_fail() {
         &fake.deps,
         RetryRequest {
             session_id: S.into(),
+            report_to_parent: None,
         },
     )
     .await
@@ -1701,4 +1718,171 @@ async fn an_unreadable_ledger_day_is_moved_aside_not_counted_over() {
             ..Tokens::default()
         }
     );
+}
+
+// ── chat-ux W3.6: a retried sub-agent wakes its parent again ──
+
+const PARENT: &str = "s_parent";
+
+/// A sub-agent's failed turn, spawned by `PARENT`'s turn `t_p1`, whose
+/// report already fired (no unfired report on it is left).
+async fn failed_child(fake: &Fake) -> TurnRecord {
+    let mut child = failed_turn(false);
+    child.depth = 1;
+    child.parent = Some(ParentLink {
+        session_id: PARENT.into(),
+        turn_id: "t_p1".into(),
+        function_call_id: "c_spawn".into(),
+    });
+    fake.session(PARENT, json!({}));
+    fake.data.lock().unwrap().sessions.get_mut(S).unwrap()["metadata"] =
+        json!({ "subagent_display": { "name": "Lint review" }, "parent_session_id": PARENT });
+    let mut parent = claude_turn();
+    parent.session_id = PARENT.into();
+    parent.turn_id = "t_p2".into();
+    parent.status = TurnStatus::Completed;
+    crate::state::put_turn(&fake.deps.iii, &parent, TIMEOUT)
+        .await
+        .unwrap();
+    crate::state::put_turn(&fake.deps.iii, &child, TIMEOUT)
+        .await
+        .unwrap();
+    child
+}
+
+async fn reports_of(fake: &Fake, owner: &str) -> Vec<crate::bindings::Binding> {
+    fake.deps
+        .bindings()
+        .await
+        .list_for_owner(owner)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|b| crate::child_report::mode(b).is_some())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_rearms_child_report() {
+    let fake = Fake::with_accounts(json!({})).await;
+    let child = failed_child(&fake).await;
+    assert!(
+        reports_of(&fake, PARENT).await.is_empty(),
+        "the first report fired"
+    );
+    let retried = retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    let reports = reports_of(&fake, PARENT).await;
+    assert_eq!(reports.len(), 1, "a new once report on the parent");
+    let report = &reports[0];
+    assert_eq!(report.id, "cr_t_p2_retry_t_failed");
+    assert!(report.lifecycle.once);
+    assert_eq!(report.fires, 0);
+    let args = report.source.as_ref().unwrap().args.as_ref().unwrap();
+    assert_eq!(args["session_id"], S);
+    assert_eq!(args["name"], "Lint review");
+    assert_eq!(report.target.payload, Some(json!({ "session_id": PARENT })));
+    // The retried turn keeps its parent: its end is the report's event.
+    let record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.turn_id, retried.turn_id);
+    assert_eq!(record.parent, child.parent);
+    // An unfired report still stands: no second one.
+    assert!(
+        crate::child_report::rearm_for_retry(&fake.deps, &child)
+            .await
+            .is_none()
+    );
+    assert_eq!(reports_of(&fake, PARENT).await.len(), 1);
+    let schema = serde_json::to_value(schemars::schema_for!(RetryRequest)).unwrap();
+    assert!(
+        schema["properties"]["report_to_parent"].is_object(),
+        "the probe"
+    );
+}
+
+// Prevents: a direct spawn's parent that heard the failure and never hears the retried end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_rearms_a_direct_childs_report() {
+    let fake = Fake::with_accounts(json!({})).await;
+    fake.session(PARENT, json!({}));
+    let mut child = failed_turn(false);
+    child.display_parent_session_id = Some(PARENT.into());
+    crate::state::put_turn(&fake.deps.iii, &child, TIMEOUT)
+        .await
+        .unwrap();
+    retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    let reports = reports_of(&fake, PARENT).await;
+    assert_eq!(reports.len(), 1, "a new once report on the named parent");
+    let args = reports[0].source.as_ref().unwrap().args.as_ref().unwrap();
+    assert_eq!(args["session_id"], S);
+    assert_eq!(args["report"], "all");
+    assert_eq!(
+        reports[0].target.payload,
+        Some(json!({ "session_id": PARENT }))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_without_parent_is_unchanged() {
+    let fake = Fake::with_accounts(json!({})).await;
+    fake.session(PARENT, json!({}));
+    crate::state::put_turn(&fake.deps.iii, &failed_turn(false), TIMEOUT)
+        .await
+        .unwrap();
+    retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(reports_of(&fake, S).await.is_empty());
+    assert!(reports_of(&fake, PARENT).await.is_empty());
+    // A parent that is gone gets nothing either.
+    let fake = Fake::with_accounts(json!({})).await;
+    let child = failed_child(&fake).await;
+    crate::state::delete_turn(&fake.deps.iii, PARENT, TIMEOUT)
+        .await
+        .unwrap();
+    assert!(
+        crate::child_report::rearm_for_retry(&fake.deps, &child)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn report_to_parent_false_skips() {
+    let fake = Fake::with_accounts(json!({})).await;
+    failed_child(&fake).await;
+    retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: Some(false),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(reports_of(&fake, PARENT).await.is_empty());
 }

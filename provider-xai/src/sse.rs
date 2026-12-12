@@ -4,6 +4,7 @@
 use crate::errors::classify;
 use crate::wire::names::decode_tool_name;
 use crate::{PROVIDER_ID, now_ms};
+use llm_router::chat::speed::FastRequest;
 use llm_router::provider_scaffold::sse_transport::{StreamEndView, arguments_incomplete};
 use llm_router::types::content::ContentBlock;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
@@ -42,9 +43,26 @@ pub struct PartialState {
     error_message: Option<String>,
     warnings: Vec<String>,
     terminated: bool,
+    /// Set when the request asked for priority processing.
+    fast: Option<FastRequest>,
 }
 
 impl PartialState {
+    /// Track the served tier of a fast request (the chunk's `service_tier`).
+    pub fn with_fast(mut self, fast: Option<FastRequest>) -> Self {
+        self.fast = fast;
+        self
+    }
+
+    fn note_service_tier(&mut self, tier: Option<&Value>) {
+        let (Some(fast), Some(tier)) = (self.fast.as_mut(), tier.and_then(Value::as_str)) else {
+            return;
+        };
+        if let Some(warning) = fast.note_tier(tier) {
+            self.warnings.push(warning);
+        }
+    }
+
     pub fn new(warnings: Vec<String>) -> Self {
         PartialState {
             text: String::new(),
@@ -58,6 +76,7 @@ impl PartialState {
             error_message: None,
             warnings,
             terminated: false,
+            fast: None,
         }
     }
 
@@ -260,8 +279,12 @@ pub fn handle_chunk(
         return events;
     }
 
+    state.note_service_tier(chunk.get("service_tier"));
     if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
         merge_usage(usage, &mut state.usage);
+        if let Some(fast) = &state.fast {
+            fast.price(&mut state.usage);
+        }
         state.usage_seen = true;
         // spec: usage SHOULD be emitted as soon as it is known
         events.push(AssistantMessageEvent::Usage {
@@ -368,6 +391,38 @@ pub fn handle_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_priority_chunk_prices_on_the_fast_card_and_a_default_one_warns() {
+        use llm_router::types::model::Pricing;
+        let card = Pricing {
+            input: Some(4.0),
+            output: Some(12.0),
+            cache_read: None,
+            cache_write: None,
+            tiers: None,
+        };
+        let chunk = |tier: &str| {
+            serde_json::json!({
+                "service_tier": tier, "choices": [],
+                "usage": { "prompt_tokens": 1_000_000, "completion_tokens": 0 },
+            })
+        };
+        let mut state =
+            PartialState::new(vec![]).with_fast(Some(FastRequest::new(Some(card.clone()))));
+        let events = handle_chunk(&chunk("priority"), &mut state, "grok-4.5");
+        let usage = events.iter().find_map(|e| match e {
+            AssistantMessageEvent::Usage { usage } => Some(usage.clone()),
+            _ => None,
+        });
+        assert!((usage.unwrap().cost_usd.unwrap() - 4.0).abs() < 1e-9);
+        assert!(state.warnings.is_empty());
+
+        let mut state = PartialState::new(vec![]).with_fast(Some(FastRequest::new(Some(card))));
+        handle_chunk(&chunk("default"), &mut state, "grok-4.5");
+        assert_eq!(state.warnings.len(), 1);
+        assert_eq!(state.usage.cost_usd, None);
+    }
     use serde_json::json;
 
     fn run(chunks: &[Value]) -> (PartialState, Vec<AssistantMessageEvent>) {

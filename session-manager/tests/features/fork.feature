@@ -284,3 +284,18 @@ Feature: session::fork — copy history up to an entry into a new session
       { "session_id": "s_404", "entry_id": "e_001" }
       """
     Then the call fails with code "session/not_found"
+
+  # Prevents: a fork of a conversation continuing in another loop than the
+  # transcript it copies.
+  Scenario: a fork inherits the source session's harness
+    Given a session created with:
+      """
+      { "title": "chat", "harness": "iii" }
+      """
+    And a user message "one" appended to "s_002"
+    When I call "session::fork" with:
+      """
+      { "session_id": "s_002", "entry_id": "e_004" }
+      """
+    Then the call succeeds
+    And the response field "meta.harness" is "iii"

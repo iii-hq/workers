@@ -10,8 +10,10 @@ import {
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
+  createContext,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -41,17 +43,23 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import {
+  ALL_HARNESS_CAPABILITIES,
+  type HarnessCapabilities,
+} from '@/lib/harnesses'
+import {
   bindingMatchesEvent,
   formatBinding,
   shortcutPlatform,
 } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
+import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
   ModelId,
   ModelOption,
+  SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
 import type {
@@ -77,6 +85,7 @@ import { $fillComposerMarkdown } from './lexical/composer-markdown'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import { nextHistoryTarget } from './queue-history'
+import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -149,20 +158,66 @@ function ComposerActionsSlot({
 /**
  * Injected composer controls (`host.chat.registerComposerControl`) rendered
  * for one session and split by where they sit: `project` ones go to the
- * working-directory strip, the rest (and a placement this console does not
- * know) beside the model picker.
+ * working-directory strip, `agent` ones beside the agent picker (in the
+ * Options list when the chat has none), the rest (and a placement this
+ * console does not know) beside the model picker.
  */
 export function composerControlNodes(
   controls: readonly ComposerControlRegistration[],
   props: ComposerControlProps,
-): { footer: ReactNode[]; project: ReactNode[] } {
-  const nodes = { footer: [] as ReactNode[], project: [] as ReactNode[] }
-  for (const { id, placement, render: Control } of controls) {
-    nodes[placement === 'project' ? 'project' : 'footer'].push(
-      <Control key={id} {...props} />,
-    )
+  hasAgentPicker = true,
+): { footer: ReactNode[]; project: ReactNode[]; agent: ReactNode[] } {
+  const nodes = {
+    footer: [] as ReactNode[],
+    project: [] as ReactNode[],
+    agent: [] as ReactNode[],
+  }
+  for (const { id, placement, label, render: Control } of controls) {
+    if (placement === 'project') {
+      nodes.project.push(<Control key={id} {...props} />)
+    } else if (placement === 'agent' && hasAgentPicker) {
+      nodes.agent.push(<Control key={id} {...props} />)
+    } else {
+      nodes.footer.push(
+        <ComposerPickerRow key={id} label={label}>
+          <Control {...props} />
+        </ComposerPickerRow>,
+      )
+    }
   }
   return nodes
+}
+
+/**
+ * Where the pickers after the model are rendered: on their own (the phone
+ * sheet) they are bare pills; in the Options popover's list each sits
+ * beside its name.
+ */
+export const ComposerPickerListContext = createContext(false)
+
+function ComposerPickerRow({
+  label,
+  children,
+}: {
+  label?: string
+  children: ReactNode
+}) {
+  const listed = useContext(ComposerPickerListContext)
+  if (!listed) return <>{children}</>
+  if (!label) {
+    // A control that renders null leaves its display:contents wrapper empty: no row.
+    return (
+      <span className="col-span-2 flex min-h-9 min-w-0 items-center has-[>[data-iii-ui]:empty]:hidden">
+        {children}
+      </span>
+    )
+  }
+  return (
+    <>
+      <span className="text-sm text-ink-faint">{label}</span>
+      <span className="flex min-h-9 min-w-0 items-center">{children}</span>
+    </>
+  )
 }
 
 export interface ComposerSubmitPayload {
@@ -234,6 +289,10 @@ interface ComposerProps {
    */
   showPermissionMode?: boolean
   thinkingLevel: ThinkingLevel
+  /** This chat's inference speed; shown for models that advertise a tier. */
+  speed?: SpeedLevel
+  /** Absent hides the Speed switch. */
+  onSpeedChange?: (next: SpeedLevel) => void
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   workingDir?: string | null
@@ -369,6 +428,25 @@ interface ComposerProps {
    */
   composerActions?: ReactNode
   agentPicker?: ReactNode
+  /**
+   * The Harness chip (chat harnesses M2), first in the bar: who runs this
+   * conversation. Absent on an engine without the harness catalogue.
+   */
+  harnessPicker?: ReactNode
+  /**
+   * The controls the conversation's harness takes (D10): without `model`
+   * there is no model picker, without `effort` no effort slider, without
+   * `attachments` no attach button. Absent = every control.
+   */
+  harnessControls?: HarnessCapabilities
+  /** The conversation's harness: one other than iii lists its own `/` commands. */
+  harness?: string
+  /**
+   * The model picker's groups when the list is not the chat context's (a
+   * conversation on another harness, D15): that harness's providers, with
+   * no provider setup (which configures iii's model layer).
+   */
+  modelProviders?: ProviderListEntry[]
   /** Starter prompts fill this composer without sending. */
   showSuggestions?: boolean
   /**
@@ -446,6 +524,8 @@ export function Composer({
   permissionModeLoading,
   showPermissionMode = true,
   thinkingLevel,
+  speed,
+  onSpeedChange,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -485,6 +565,10 @@ export function Composer({
   syncedAttachments,
   composerActions,
   agentPicker,
+  harnessPicker,
+  harnessControls = ALL_HARNESS_CAPABILITIES,
+  harness,
+  modelProviders,
   showSuggestions = false,
   composerControls,
   projectControls,
@@ -947,8 +1031,9 @@ export function Composer({
   // ⌘⇧/ steps the effort to the next level the model offers, wrapping; the
   // menu's footer names the chord and does the same on click.
   const selectedOption = modelOptions.find((option) => option.id === model)
+  const takesEffort = harnessControls.model && harnessControls.effort
   const cycleEffort = useCallback(() => {
-    if (optionsDisabled || modelLocked || lockedModel) return
+    if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(
       (option) => !option.disabled,
     )
@@ -957,6 +1042,7 @@ export function Composer({
     const next = levels[(at + 1) % levels.length]
     if (next) onThinkingLevelChange(next.effort)
   }, [
+    takesEffort,
     optionsDisabled,
     modelLocked,
     lockedModel,
@@ -969,16 +1055,40 @@ export function Composer({
   // any picker inside the card alike.
   const cycleEffortRef = useRef(cycleEffort)
   cycleEffortRef.current = cycleEffort
+  // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
+  // True when it did: only then does the chord claim the key.
+  const toggleFast = (): boolean => {
+    if (optionsDisabled || modelLocked || lockedModel || !onSpeedChange)
+      return false
+    const next = toggledSpeed(selectedOption, speed)
+    if (!next) return false
+    onSpeedChange(next)
+    return true
+  }
+  const toggleFastRef = useRef(toggleFast)
+  toggleFastRef.current = toggleFast
+  // Both chords reach the whole chat pane, not just the editor: pressed with
+  // the transcript focused (a click in the message area focuses the pane) they
+  // still apply. In a split each pane answers only for itself; a composer
+  // outside a workspace pane (an aside) keeps to its own card. The model menu
+  // renders outside the pane and answers ⌘⇧E itself (ModelPicker).
   useEffect(() => {
     const node = shell.current
     if (!node) return
+    const scope = node.closest<HTMLElement>('[data-workspace-pane-id]') ?? node
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.target instanceof Node) || !scope.contains(event.target))
+        return
+      if (bindingMatchesEvent(TOGGLE_FAST_BINDING, event)) {
+        if (toggleFastRef.current()) event.preventDefault()
+        return
+      }
       if (!bindingMatchesEvent(CYCLE_EFFORT_BINDING, event)) return
       event.preventDefault()
       cycleEffortRef.current()
     }
-    node.addEventListener('keydown', onKeyDown)
-    return () => node.removeEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
 
   const reduceMotion = useReducedMotion()
@@ -1069,6 +1179,8 @@ export function Composer({
         }
         disabled={inputDisabled}
         autoFocus={autoFocus}
+        slashCompact={harnessControls.compact}
+        slashHarness={harness}
         externalInput={externalInput}
         composerId={composerId}
         initialContent={resolvedInitialContent}
@@ -1200,10 +1312,11 @@ export function Composer({
                 >
                   <Plus className="size-5 shrink-0" aria-hidden />
                 </button>
+                {harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
                 </ComposerActionsSlot>
-                {lockedModel ? (
+                {!harnessControls.model ? null : lockedModel ? (
                   // The narrowest panes shed it like the picker (the
                   // `composer-mobile-model` rule).
                   <span className="composer-mobile-model flex min-w-0 shrink">
@@ -1221,9 +1334,14 @@ export function Composer({
                     thinkingLevel={thinkingLevel}
                     onChange={onModelChange}
                     onThinkingLevelChange={onThinkingLevelChange}
+                    speed={speed}
+                    onSpeedChange={onSpeedChange}
                     disabled={optionsDisabled || modelLocked}
                     loading={catalogLoading}
                     showRefresh={false}
+                    showReasoningEffort={harnessControls.effort}
+                    providers={modelProviders}
+                    showProviderConfiguration={modelProviders === undefined}
                     triggerAppearance="subtle"
                     className="composer-mobile-model min-w-0 shrink"
                   />
@@ -1260,12 +1378,14 @@ export function Composer({
  the model (with its provider), a worker's controls, then the
  agent, memory and permission pickers; what you do with it on the right — injected
  actions, attach, and send, where the eye lands after typing. */}
-          {/* One row at every pane width: in a narrow pane (a side panel, a
- split) the pickers shrink — the model name truncates, the agent
- drops to its icon — and the send button stays in view. */}
+          {/* One row at every pane width: the model, then one Options pill
+ for everything else the message goes out with (a worker's control
+ such as the judge, the agent, the memory bank, the permission
+ mode), each on its own named row in the popover. */}
           <div className="composer-desktop-toolbar hidden min-w-0 items-center gap-1 px-2 pb-2 sm:flex">
             <div className="flex min-w-0 flex-1 items-center gap-1">
-              {lockedModel ? (
+              {harnessPicker}
+              {!harnessControls.model ? null : lockedModel ? (
                 <LockedModelLabel
                   label={lockedModel.label}
                   hint={lockedModel.hint}
@@ -1279,33 +1399,63 @@ export function Composer({
                   thinkingLevel={thinkingLevel}
                   onChange={onModelChange}
                   onThinkingLevelChange={onThinkingLevelChange}
+                  speed={speed}
+                  onSpeedChange={onSpeedChange}
                   disabled={optionsDisabled || modelLocked}
                   loading={catalogLoading}
                   showRefresh={false}
+                  showReasoningEffort={harnessControls.effort}
+                  providers={modelProviders}
+                  showProviderConfiguration={modelProviders === undefined}
                   triggerAppearance="subtle"
                   className="min-w-0 max-w-[24rem]"
                 />
               )}
-              {/* A worker's per-session controls (the judge) sit between the
- model and the agent: what the message goes out with, in the
- order it is decided. */}
-              {composerControls}
-              <ComposerActionsSlot layout="wide">
-                {agentPicker}
-              </ComposerActionsSlot>
+              {/* What the message goes out with, in the order it is
+ decided: a worker's controls (the judge), the agent, memory and
+ permissions. Each folds to its icon as the row narrows, least
+ important first (see `.composer-fold`); none hides behind a menu. */}
+              {composerControls ? (
+                <span
+                  className="composer-fold flex min-w-0 shrink-0 items-center gap-1"
+                  data-fold="controls"
+                >
+                  {composerControls}
+                </span>
+              ) : null}
+              {agentPicker ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="agent"
+                >
+                  <ComposerActionsSlot layout="wide">
+                    {agentPicker}
+                  </ComposerActionsSlot>
+                </span>
+              ) : null}
               {showMemoryBank && onMemoryBankChange ? (
-                <BankPicker
-                  value={memoryBank ?? null}
-                  onChange={onMemoryBankChange}
-                  disabled={optionsDisabled}
-                />
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="memory"
+                >
+                  <BankPicker
+                    value={memoryBank ?? null}
+                    onChange={onMemoryBankChange}
+                    disabled={optionsDisabled}
+                  />
+                </span>
               ) : null}
               {showPermissionMode ? (
-                <PermissionModePicker
-                  value={permissionMode}
-                  onChange={onPermissionModeChange}
-                  disabled={optionsDisabled || !!permissionModeLoading}
-                />
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="permissions"
+                >
+                  <PermissionModePicker
+                    value={permissionMode}
+                    onChange={onPermissionModeChange}
+                    disabled={optionsDisabled || !!permissionModeLoading}
+                  />
+                </span>
               ) : null}
             </div>
 
@@ -1313,11 +1463,13 @@ export function Composer({
               <ComposerActionsSlot layout="wide">
                 {composerActions}
               </ComposerActionsSlot>
-              <AttachmentButton
-                onAttach={handleAttach}
-                disabled={inputDisabled}
-                className={toolbarIconButtonClass}
-              />
+              {harnessControls.attachments ? (
+                <AttachmentButton
+                  onAttach={handleAttach}
+                  disabled={inputDisabled}
+                  className={toolbarIconButtonClass}
+                />
+              ) : null}
               {/* ONE action button. Mid-stream the slot shows Stop, but the moment
  the composer holds queueable content (text or attachments) it
  flips to send — the editor advertises "queue a message…", and the
@@ -1377,6 +1529,8 @@ export function Composer({
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={showPermissionMode}
         thinkingLevel={thinkingLevel}
+        speed={speed}
+        onSpeedChange={onSpeedChange}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}
@@ -1386,7 +1540,9 @@ export function Composer({
         defaultWorkingDir={defaultWorkingDir}
         worktreePicker={worktreePicker}
         disabled={optionsDisabled}
-        modelDisabled={modelLocked || lockedModel !== undefined}
+        modelDisabled={
+          modelLocked || lockedModel !== undefined || !harnessControls.model
+        }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}
         onWorkingDirChange={onWorkingDirChange}
@@ -1395,7 +1551,7 @@ export function Composer({
         attachDisabled={inputDisabled}
         controls={composerControls}
         onAttachFiles={
-          mobileLayout
+          mobileLayout && harnessControls.attachments
             ? () => {
                 // Inside the tap, so the browser lets the picker open.
                 attachInputRef.current?.click()

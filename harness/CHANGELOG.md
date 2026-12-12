@@ -1,5 +1,167 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
+  resolves) no longer stores its replies with an empty `provider`. The final write records
+  the provider that served the reply, so `harness::metrics` `by_model` and the
+  `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
+  `session::update-message` `provider` field; an older session-manager ignores it and the
+  provider stays empty as before.
+- A reply cut at the model's output limit before it made a call or wrote any text (only
+  reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
+  with an `output-limit` `model_notice` that asks the model to continue with less
+  deliberation, at most 2 times in a row (`length_cuts` on the turn record); the third
+  such reply ends the turn as before. A provider error retried between them does not
+  reset the count; any other reply does. The cut reply stays in the transcript but is not
+  sent to the model again. Under a JSON output contract it keeps its validation retry. A
+  reply cut after it wrote text still ends the turn on that text. After a reply kept beside
+  `harness::set-description`, a next step cut this way also goes on instead of ending on
+  the kept reply, which is still the result if the turn then ends with no text.
+
+## 1.15.0
+
+### Added
+
+- Context snapshots report `categories.summary`, the compaction summary, outside
+  `system_prompt` (context-manager 1.4.0's `summary_tokens`; an older context-manager
+  reports 0).
+- `harness::compact {force}` and `harness::send` `options.force` compact a conversation
+  even when it still fits, keeping only the last exchange verbatim. `force` is ignored on
+  a send that is not a `/compact` message.
+- A side chat starts with its conversation's context snapshot, marked `inherited
+  {tokens, session_id, entry_id}`, and its own cost at 0. Each next snapshot of the side
+  chat keeps `inherited` until a compaction replaces the copied history.
+- Chat settings hold `default_model {model, thinking_level}`, the model new conversations
+  start with on this engine, for every device. `harness::chat-settings::get` and
+  `on-changed` always carry the key (`null` when unset); `set` replaces it whole, `null`
+  clears it, and a `model` that is not `"<provider>::<id>"` (up to 200 characters) or an
+  empty or over-32-character `thinking_level` is refused with `bad_setting`.
+- A configuration entry of its own, `harness-chat` (`default-harness-chat`), holds
+  `default_model` and `folder_preload`, so rolling back to an older harness keeps
+  booting: the `harness` entry of 1.14 and earlier refuses unknown keys. At boot the
+  harness moves either key a pre-release build left in the `harness` entry there.
+- `harness::metrics::usage {from_ms, to_ms}` answers tokens and cost per provider and
+  model, per conversation (subagents included), for side chats, and per project. It reads
+  a daily ledger the harness keeps from this version on, in the state scope
+  `harness_usage_daily` (`<yyyy-mm-dd>/<root session id>`); a window that starts before
+  its first day is not `complete`. A window over 366 days is refused
+  (`invalid_request`); rows older than 400 days are dropped; a row lists at most 50
+  sub-agent sessions and counts the rest; titles come from one `session::list` page
+  (null for the others).
+- `harness::context-items` lists `files`: what the conversation and its subagents read,
+  created, edited, deleted or moved, with line counts when known. Rows carry `path`,
+  `rel_path`, `actions`, `by`, `own`, `entry_id`, `last_at_ms`, `read_at_ms`, `count`,
+  `added`, `removed`, `from`, `stale` and `changed_by`; 200 at most, and
+  `truncated.files` counts the rest. The model's file paths are normalized (`.`, `..`,
+  double slashes) before they are keyed; a path outside the folder has no `rel_path`.
+- The harness notices when a file the agent read changed since: a `file-changed` notice
+  in the conversation, a line for the model, and `files[].stale`. It keeps a read ledger
+  per session, in a state scope of its own (`harness_read_ledger.<session_id>`, key
+  `ledger`: a session's 200 most recently read paths, deleted with the session; the 500
+  sessions that read most recently keep theirs), and the last writer of each path
+  (`harness_file_writers`, its 5,000 newest entries), and checks at each turn's first
+  step and before a `coder::update-file` to a file it read. Ledgers a pre-release build
+  kept in one scope (`harness_read_ledger`) move to their own at the start.
+- `harness::context-items` keeps its work per call to what changed: an unchanged
+  session's index is shared, not copied, and each session's files are summarized once
+  per change; the in-memory indexes are bounded by their size as well as their number
+  (256 sessions). Line counts are read only for the rows it sends, and a row with a
+  change the ide no longer has asks for no more. The subagent tree is listed a level at
+  a time, 8 lists at once. The shell's turn log and the read ledger a call read serve
+  the next calls until the conversation or a subagent changes, once they had all been
+  idle for 10 s (else for 3 s).
+- `harness::context-items` links include the pages the agent fetched
+  (`source: "fetched"`, `title`, `session_id`).
+- A conversation in a folder starts with the coder, shell and web::fetch contracts
+  preloaded (`folder_preload`), as many as fit in 10 % of its model's input window,
+  counted at three characters a token (the list's last ones are left out first); none
+  for a model with an input window under 32,000 tokens or one the router does not
+  list. An id several providers serve is sized by the smallest of their windows.
+- After a conversation's first turn the harness writes its title once
+  (`title_by: "harness"`), unless the person or the agent named it; a client's
+  provisional title (`title_by: "client"`) may be replaced. Chat settings say
+  `titles: "harness"`. An answer without a title is asked once more, and logged with
+  its stop reason and length only, never its text. A title call counts in the daily
+  usage only when it reports usage, and a failed one counts as failed. Conversations
+  with an `external_source` (imported, or from a channel) and automation sessions are
+  not titled.
+- Once, when a later turn of a root conversation ends with every sub-agent finished, the
+  harness writes the description it wrote after the first turn again, from the first
+  message and that turn's reply, unless the person or the agent changed it since
+  (`harness_description_at_ms` marks the harness's own).
+- An explicit request for sub-agents is treated as an instruction; `harness::send`
+  `options.parallel` asks the agent to split the request into sub-agents.
+- Retrying a sub-agent's failed turn wakes its parent again when it ends
+  (`harness::retry` `report_to_parent`, default true).
+- A child report's wake carries `origin.child_report`: `child_session_id`, `name`,
+  `status` (`done` or `failed`), `duration_ms`, and `error`, `reply_first_line` and
+  `stop_reason` when known.
+
+### Changed
+
+- `/compact` keeps the person's command as a `command` entry (with the time it was
+  sent), written only when a compaction starts; the start notice has its own id. One sent while another compaction
+  runs answers `busy` under the command's id, and a retry whose row is already there is
+  answered as a duplicate. Compaction notices carry `context_before` (and
+  `context_after`), and the start notice the `instructions`. A `/compact` that worked
+  reads "Compacted · 33k → 15k tokens".
+- `harness::metrics` no longer counts the history a side chat copied: a forked session
+  reports it apart as `forked`. The anonymous usage report stops taking that history as a
+  fork's baseline; a row an older version wrote drops it once.
+- `harness::harnesses::models` passes llm-router 1.7.0's pricing `tiers` through.
+- The default prompt asks for folder-relative `path:line` file references.
+- `harness::set-description` may replace a client's provisional title
+  (`title_by: "client"`).
+- A seeded `<preloaded_functions>` block (the folder preload, a child's contracts) is a
+  prompt-cache section of its own between the stable prefix and the session context, so
+  later conversations on the same profile and policy read it from the cache. Sessions
+  that started with the block in their session context keep it there.
+
+### Fixed
+
+- Per-session lock entries are dropped once unused, so they no longer pile up for the
+  life of the process.
+
+## 1.14.0
+
+### Added
+
+- **Harnesses** (tech-specs/2026-12-chat-harnesses). `harness::harnesses::list {}`
+  (internal) answers the harnesses a Chat conversation can run in, `{ default: "iii",
+  harnesses: [{ id, name, description, worker, state, detail?, capabilities }] }`: `iii`,
+  this worker's own loop, first, then every harness an agent worker describes with
+  `<namespace>::harness::describe` (3 s each; a malformed, reserved or repeated
+  description is left out). `state` is `ready`, `sign_in`, `install` or `soon`;
+  `capabilities` are the composer controls (`model`, `effort`, `profiles`,
+  `attachments`, `compact`, `stop`, each a boolean).
+- `harness::harnesses::models { harness? }` (internal) answers the models a conversation
+  in a harness can pick, `{ harness, providers, models }` in the shape of llm-router's
+  catalogue: for `iii`, `router::provider::list` and `router::models::list` passed
+  through; for another harness, its `<namespace>::harness::models`. The Chat's model
+  picker reads it instead of the router. `harness::harnesses::on-models-changed
+  { harness, provider? }` announces a change (for `iii`, llm-router's model and
+  provider change events, which the harness now observes).
+- `harness::send` takes `harness`. Only `iii` runs here: another id is refused with
+  `unsupported_harness`, and `iii` for a session another harness runs with
+  `harness_mismatch` (both `harness/rejected`). Without it, a send runs as before.
+- Every session this worker creates (sends, sub-agents, side chats) records
+  `harness: "iii"` through `session::create` / `session::ensure` (session-manager 1.4.0;
+  an older one ignores it).
+
+### Fixed
+
+- A session `harness::send` starts for another client (a workflow node, a kit, the
+  CLI) now records the folder its first turn runs in and its model in the session's
+  metadata (`fs_scope.root`, and `model` as `provider::model`), as a console chat and a
+  spawned child do. The Chat read "Choose folder" and "Choose model" on such a chat,
+  since both lived on the turn record only; keys the session already names are kept,
+  and a side chat names no model of its own. A child `harness::spawn` creates records
+  its model the same way (its folder already was): the Chat read "Choose model" on a
+  child through its whole first turn, until a reply named one.
+
 ## 1.13.0
 
 ### Added

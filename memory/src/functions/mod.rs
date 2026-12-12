@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::deps::Deps;
 use crate::error::MemoryError;
+use crate::extract::past;
 
 pub const BANK_CREATE_ID: &str = "memory::bank::create";
 pub const BANK_CREATE_DESC: &str = "Create a named memory bank: an isolated scope of rules and memories, e.g. one per \
@@ -34,7 +35,8 @@ pub const BANK_CREATE_DESC: &str = "Create a named memory bank: an isolated scop
      what is kept. Idempotent; sessions select it via metadata `memory_bank`.";
 
 pub const BANK_LIST_ID: &str = "memory::bank::list";
-pub const BANK_LIST_DESC: &str = "List every memory bank with memory/rule/pin counts.";
+pub const BANK_LIST_DESC: &str = "List every memory bank with memory/vector/rule/pin counts, its largest \
+     entity and how many entities pass 5 and 4 x recall_limit live memories.";
 
 pub const BANK_DELETE_ID: &str = "memory::bank::delete";
 pub const BANK_DELETE_DESC: &str =
@@ -49,7 +51,9 @@ pub const SAVE_DESC: &str = "Save one memory explicitly. Content-fingerprinted: 
      `user` entity and the `demoted-rule` tag are refused there, and so is a save from an \
      automation or test session. From a turn a repeat adds no corroboration: it restates the \
      turn's own note and leaves any other memory as it is. Needed where the `# Memory` header asks for it (a \
-     sub-agent, extraction off): save what a later session would need.";
+     sub-agent, extraction off): save what a later session would need. With \
+     `agent_notes_in_captured` on, the user's own captured session is asked too, for a verified \
+     finding its messages do not state.";
 
 pub const GET_ID: &str = "memory::get";
 pub const GET_DESC: &str = "Fetch one memory by id, including superseded/tombstoned records.";
@@ -94,9 +98,23 @@ pub const PREVIEW_DESC: &str = "Preview the memory injection for a hypothetical 
 pub const RECALL_ID: &str = "memory::recall";
 pub const RECALL_DESC: &str = "Search a bank's memories relevant to a query (BM25 + entities + corroboration + \
      recency; no LLM). The same scorer the pre-generate hook uses; the hook injects only \
-     the hits with evidence, one line per fact and the newer of a stated change, and \
-     memory::preview shows exactly what it injects. mode lexical/semantic returns one raw \
+     the hits with evidence, one line per fact and the newer of a stated change, never an \
+     unpinned work-item or transient line stated over 7 days ago, and memory::preview shows \
+     exactly what it injects. mode lexical/semantic returns one raw \
      arm (plain BM25, or cosine).";
+
+pub const CONVERSATIONS_ID: &str = "memory::conversations";
+pub const CONVERSATIONS_DESC: &str = "Search a bank's past conversations for what was said (session-manager's word search; \
+     no LLM): the user's and the agent's messages of the top-level user sessions whose turns \
+     ran in that bank, never the calling session, a sub-agent, an automation or test session, \
+     or tool output. Every query word must match (as a word's start or a typo away) \
+     somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 \
+     characters cut around the query's longest word. Lines are quotes, not memories: verify \
+     them, and memory::save what should be kept. From a turn: only the turn's own bank, and \
+     never from an automation or test session. A bank created again under a deleted bank's \
+     name finds only messages written after its latest deletion. retrieval \
+     session-search-unavailable (no lines, NOT \"no match\") means session-manager did not \
+     answer or cannot filter by bank.";
 
 pub const RULE_LIST_ID: &str = "memory::rule::list";
 pub const RULE_LIST_DESC: &str = "List a bank's rules (markdown, injected whole into the system prompt on every turn). \
@@ -111,7 +129,8 @@ pub const RULE_SET_DESC: &str = "Create or replace one rule (atomic write; empty
 pub const DOCTOR_ID: &str = "memory::doctor";
 pub const DOCTOR_DESC: &str = "Self-test memory end to end: data-dir writability, a scratch-bank write/read/delete \
      roundtrip, sibling reachability (router, session-manager, state), whether embeddings \
-     answer, whether recent extraction passes failed, which model extraction calls and why, \
+     answer, each bank's vector coverage and the embed error stalling its backfill, whether \
+     recent extraction passes failed, which model extraction calls and why, \
      how many extraction jobs wait in the dead-letter queue, and what extraction spent (model \
      calls, tokens, the router's cost) and wrote since boot. Reports degraded states explicitly, not \
      a bare process-up health.";
@@ -234,6 +253,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        CONVERSATIONS_ID,
+        CONVERSATIONS_DESC,
+        false,
+        |d, r| async move { past::conversations(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
         RULE_LIST_ID,
         RULE_LIST_DESC,
         false,
@@ -307,6 +334,7 @@ pub async fn call_json(
         TAGS_ID => json_call(input, |r| items::tags(deps, r)).await,
         PREVIEW_ID => json_call(input, |r| preview::preview(deps, r)).await,
         RECALL_ID => json_call(input, |r| recall::recall(deps, r)).await,
+        CONVERSATIONS_ID => json_call(input, |r| past::conversations(deps, r)).await,
         RULE_LIST_ID => json_call(input, |r| rules::list(deps, r)).await,
         RULE_SET_ID => json_call(input, |r| rules::set(deps, r)).await,
         DOCTOR_ID => json_call(input, |r| ops::doctor(deps, r)).await,
@@ -384,6 +412,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<items::TagsRequest, items::TagsResponse>(TAGS_ID, TAGS_DESC),
         spec::<preview::PreviewRequest, preview::PreviewResponse>(PREVIEW_ID, PREVIEW_DESC),
         spec::<recall::RecallRequest, recall::RecallResponse>(RECALL_ID, RECALL_DESC),
+        spec::<past::ConversationsRequest, past::ConversationsResponse>(
+            CONVERSATIONS_ID,
+            CONVERSATIONS_DESC,
+        ),
         spec::<rules::RuleListRequest, rules::RuleListResponse>(RULE_LIST_ID, RULE_LIST_DESC),
         spec::<rules::RuleSetRequest, rules::RuleSetResponse>(RULE_SET_ID, RULE_SET_DESC),
         spec::<ops::DoctorRequest, ops::DoctorResponse>(DOCTOR_ID, DOCTOR_DESC),

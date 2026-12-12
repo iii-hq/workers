@@ -149,6 +149,11 @@ export async function ensureSession(input: {
   metadata?: Record<string, unknown>
   /** Applied on creation only; the store defaults it to `user`. */
   kind?: SessionKind
+  /**
+   * The harness that runs the session, applied on creation only (chat
+   * harnesses D14). Sent only to an engine with the harness catalogue.
+   */
+  harness?: string
 }): Promise<{ meta: SessionMeta; created: boolean }> {
   const client = await getIiiClient()
   return client.call('session::ensure', input)

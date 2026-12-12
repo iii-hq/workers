@@ -1,5 +1,4 @@
 import {
-  Bot,
   Check,
   Copy,
   CornerDownLeft,
@@ -37,6 +36,7 @@ import {
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
+import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
@@ -57,15 +57,19 @@ import type {
 } from '@/types/chat'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
+import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import { MemoryChip } from './MemoryChip'
+import { ReplyPictures } from './MessagePicture'
 import { ModelMark } from './ModelMark'
+import { ReplyHarnessContext, replyRunsLabel } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
 import { useSmoothText } from './use-smooth-text'
 import './streaming-message.css'
 import './conversation-design.css'
 import { Eyebrow, eyebrowClassName } from '@/components/ui/Eyebrow'
+import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -99,6 +103,9 @@ interface MessageProps {
   copyText?: string | (() => string)
   /** Render function-call cards already expanded (showcase surfaces). */
   defaultOpenCalls?: boolean
+  /** A question card still waiting on the person: its row says so instead
+   *  of showing the call as done. */
+  waitingOnPerson?: boolean
   /** Hydrate an unloaded function-call card when it opens; other roles
  ignore it. May resolve to whether the read succeeded. */
   onLoadDetails?: () => Promise<boolean> | undefined
@@ -160,6 +167,7 @@ function MessageBody({
   workingDir,
   copyText,
   defaultOpenCalls,
+  waitingOnPerson,
   onLoadDetails,
   registration,
   observerNotification,
@@ -192,6 +200,7 @@ function MessageBody({
       return (
         <AssistantMessage
           message={message}
+          sessionId={sessionId}
           copyText={copyText}
           agentName={agentName}
           showHeader={showHeader}
@@ -246,21 +255,31 @@ function MessageBody({
           )
       }
       return (
-        <FunctionCallCard
-          message={message}
-          defaultOpen={defaultOpenCalls}
-          onLoadDetails={onLoadDetails}
-          onApprove={onApprove}
-          onDeny={onDeny}
-          onAlwaysAllow={onAlwaysAllowHandler}
-          onResolveFilesystemAccess={onResolveFilesystemAccessHandler}
-          onManageFilesystemAccess={onManageFilesystemAccess}
-          workingDir={workingDir}
-        />
+        <>
+          <FunctionCallCard
+            message={message}
+            defaultOpen={defaultOpenCalls}
+            waitingOnPerson={waitingOnPerson}
+            onLoadDetails={onLoadDetails}
+            onApprove={onApprove}
+            onDeny={onDeny}
+            onAlwaysAllow={onAlwaysAllowHandler}
+            onResolveFilesystemAccess={onResolveFilesystemAccessHandler}
+            onManageFilesystemAccess={onManageFilesystemAccess}
+            workingDir={workingDir}
+          />
+          {/* A call that left a shell or a monitor running (acp-agents §3.4, §4). */}
+          <BackgroundCallAttachment functionCallId={functionCallId} />
+        </>
       )
     }
     case 'system':
-      return message.kind === 'compaction' ? (
+      return message.kind === 'harness-switch' && message.harnessSwitch ? (
+        <HarnessSwitchDivider
+          from={message.harnessSwitch.from}
+          to={message.harnessSwitch.to}
+        />
+      ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
         <ObserverActivityCard
@@ -330,6 +349,27 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
         ) : null}
       </details>
     </article>
+  )
+}
+
+/** Where a conversation moved to another harness, named from the catalogue
+ * (a harness it lacks reads as its id). */
+function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
+  const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
+  const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
+  return (
+    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a static, non-focusable separator that carries its label text, which an <hr> cannot hold
+    <div
+      // biome-ignore lint/a11y/useAriaPropsForRole: aria-valuenow is required of a focusable separator only
+      role="separator"
+      aria-label={label}
+      data-harness-switch=""
+      className="my-2 flex items-center gap-3"
+    >
+      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+      <span className="text-xs text-ink-faint">{label}</span>
+      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+    </div>
   )
 }
 
@@ -440,7 +480,7 @@ function SpawnTaskMessage({
   const title = appearance?.name.trim() || context?.title?.trim() || 'Sub-agent'
   const AgentIcon = appearance?.icon
     ? SUBAGENT_ICON_COMPONENTS[appearance.icon]
-    : Bot
+    : SUBAGENT_ICON_COMPONENTS.agent
 
   return (
     <article
@@ -632,6 +672,7 @@ function UserMessage({
 
 function AssistantMessage({
   message,
+  sessionId,
   copyText,
   agentName,
   showHeader = true,
@@ -640,6 +681,7 @@ function AssistantMessage({
   changedFiles,
 }: {
   message: AssistantMessageType
+  sessionId?: string
   copyText?: string | (() => string)
   agentName?: string
   showHeader?: boolean
@@ -648,6 +690,7 @@ function AssistantMessage({
   changedFiles?: ChangedFile[]
 }) {
   const generating = !!message.streaming
+  const pictures = message.pictures ?? []
   // The prose surface mounts only once text arrives, which for a worker
   // that sends its reply in one piece is the whole reply. Decide here, when
   // the turn's row first appears, whether this list watched it being
@@ -695,6 +738,10 @@ function AssistantMessage({
                 <ModelMark
                   modelId={message.model ?? null}
                   modelLabel={message.model ?? null}
+                  providerId={replyProvider(message.model)}
+                  providerIconSvg={bundledProviderMark(
+                    replyProvider(message.model),
+                  )}
                   providerLabel={message.model ?? 'model'}
                   className="size-4"
                 />
@@ -725,20 +772,25 @@ function AssistantMessage({
           ) : null}
         </header>
       ) : null}
-      <div className="chat-prose min-w-0 pr-1">
-        {message.content ? (
-          <StreamingMarkdown
-            content={message.content}
-            streaming={generating}
-            revealOnMount={watched}
-            onRevealingChange={setRevealing}
-          />
-        ) : (
-          <div className="font-sans text-body text-ink-faint thinking-shimmer">
-            thinking…
-          </div>
-        )}
-      </div>
+      {message.content || !pictures.length ? (
+        <div className="chat-prose min-w-0 pr-1">
+          {message.content ? (
+            <StreamingMarkdown
+              content={message.content}
+              streaming={generating}
+              revealOnMount={watched}
+              onRevealingChange={setRevealing}
+            />
+          ) : (
+            <div className="font-sans text-body text-ink-faint thinking-shimmer">
+              thinking…
+            </div>
+          )}
+        </div>
+      ) : null}
+      {pictures.length ? (
+        <ReplyPictures pictures={pictures} sessionId={sessionId} />
+      ) : null}
       {!message.streaming && !(revealing && message.content) ? (
         <ReplyFooter
           message={message}
@@ -910,6 +962,7 @@ function ReplyFooter({
 }) {
   const sideChat = useContext(AskInSideChatContext)
   const sideReplies = useContext(SideChatRepliesContext)
+  const replyHarness = useContext(ReplyHarnessContext)
   const fork = sideChat?.fork
   const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
   const openFile = useOpenMessageFile()
@@ -924,6 +977,18 @@ function ReplyFooter({
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
       <span className="chat-reply-meta" data-reply-meta="">
+        {replyHarness ? (
+          <>
+            <Hint label="The harness and model of this reply" side="top">
+              <span data-reply-runs="">
+                {replyRunsLabel(replyHarness, message)}
+              </span>
+            </Hint>
+            <span className="chat-reply-meta__dot" aria-hidden>
+              ·
+            </span>
+          </>
+        ) : null}
         {turnDurationMs !== null ? (
           <>
             <Hint label="Time from your message to this reply" side="top">
@@ -1177,4 +1242,14 @@ function StreamingMarkdown({
       </Markdown>
     </div>
   )
+}
+
+/**
+ * The provider that served a reply, from its model id's first segment
+ * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
+ * provider's logo rather than a letter tile. `null` for a bare model id.
+ */
+export function replyProvider(model: string | null | undefined): string | null {
+  const slash = model?.indexOf('/') ?? -1
+  return model && slash > 0 ? model.slice(0, slash) : null
 }

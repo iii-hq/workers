@@ -2,10 +2,10 @@ import { Badge, Button, Input, RawValueInput, SettingsField, SettingsList, Setti
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { ChevronDown } from 'lucide-react'
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { CredentialControl } from './credential'
 import { credentialSecretName } from './secrets'
-import { CLOUD_DEFAULTS, configNumber, DEFAULTS, isObject, isOpaqueCloudField, isOpaqueField, withCloudField, withCloudValue, withConfigField, withDatabaseField, type CloudConfigKey, type ConfigKey, type ConfigStatus } from './model'
+import { checkDatabase, CLOUD_DEFAULTS, configNumber, DEFAULTS, driverLabel, isObject, isOpaqueCloudField, isOpaqueField, parseDatabaseConnections, withCloudField, withCloudValue, withConfigField, withDatabaseField, type CloudConfigKey, type ConfigKey, type ConfigStatus, type DatabaseConnections } from './model'
 
 const FIELDS: { key: ConfigKey; label: string; description: string; min?: number; max?: number }[] = [
   { key: 'data_dir', label: 'Data directory', description: 'Private local session metadata and legacy backups. Keys and messages use the database worker. Changing this path does not move existing data.' },
@@ -54,6 +54,40 @@ function OpaqueField({ value, label, onChange, onReplace, control, secret = fals
     ? <RawValueInput {...control} label={label} kind={value.includes('${') ? 'environment' : 'custom'} value={value}
       type={secret ? 'password' : 'text'} autoComplete={secret ? 'new-password' : 'off'} inputClassName="wa-ui-mono" replacementLabel="default value" onChange={onChange} onUseLiteral={onReplace} />
     : <div className="wa-ui-stack"><span className="wa-ui-note">Custom value preserved.</span><Button {...control} variant="ghost" onClick={onReplace}>Use default value</Button></div>
+}
+
+function DatabaseConnectionsList({ host, database }: { host: Host; database: JsonValue | undefined }) {
+  const [list, setList] = useState<DatabaseConnections | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [reading, setReading] = useState(true)
+  useEffect(() => {
+    let active = true
+    setFailed(false); setReading(true)
+    Promise.resolve().then(() => host.iii.call('whatsapp::database-connections')).then((raw) => {
+      if (!active) return
+      const parsed = parseDatabaseConnections(raw)
+      setList(parsed); setFailed(parsed === null); setReading(false)
+    }, () => { if (active) { setList(null); setFailed(true); setReading(false) } })
+    return () => { active = false }
+  }, [host, attempt])
+  const heading = <h4 className="wa-ui-config-connections-heading">Connections in the database worker</h4>
+  if (failed) return <div className="wa-ui-config-connections">{heading}<StatusPanel variant="warn" role="status" headline="Database connections unavailable" detail="The list could not be read from the database worker." action={<Button variant="ghost" onClick={() => setAttempt((count) => count + 1)}>Try again</Button>} /></div>
+  if (!list) return <div className="wa-ui-config-connections">{heading}<p className="wa-ui-note" role="status">Reading connections from the database worker…</p></div>
+  const check = checkDatabase(database, list)
+  return <div className="wa-ui-config-connections">
+    {check.warning && <StatusPanel variant="warn" role="status" headline={check.warning.headline} detail={check.warning.detail} />}
+    <div className="wa-ui-composer-heading">{heading}<Button variant="ghost" disabled={reading} onClick={() => setAttempt((count) => count + 1)}>Refresh</Button></div>
+    {check.otherNamespace && <p className="wa-ui-note" role="status">Showing connections from the active namespace. Restart the worker to check the new namespace.</p>}
+    {list.connections.length === 0
+      ? <p className="wa-ui-note">The database worker has no connections.</p>
+      : <ul className="wa-ui-config-connections-list">{list.connections.map((connection) => <li key={connection.name} data-connection={connection.name}>
+        <span className="wa-ui-mono">{connection.name}</span>
+        <span className="wa-ui-note">{driverLabel(connection.driver)}</span>
+        {connection.name === check.selected && <Badge variant="accent">Selected</Badge>}
+        {!connection.usable && <Badge variant="warn">Cannot be used</Badge>}
+      </li>)}</ul>}
+  </div>
 }
 
 export function WhatsAppConfigForm({ host, id, value, onChange, schema, errors, focusField }: ConfigFormProps & { host: Host }) {
@@ -160,7 +194,7 @@ export function WhatsAppConfigForm({ host, id, value, onChange, schema, errors, 
         <section className="wa-ui-config-phone"><h3 className="wa-ui-title">Linked phone</h3><p className="wa-ui-connection-copy">Create a session in Linked phone, then open Connection to pair with a QR code or phone number. No Meta credentials are needed.</p></section>
       <details ref={advanced} className="wa-ui-config-advanced"><summary><span>Advanced settings</span><ChevronDown size={16} aria-hidden="true" /></summary><p className="wa-ui-note">Cloud API request version, plus storage, account limits, and timeouts shared by both connection methods.</p><div className="wa-ui-config-grid">
         {showCloud && (cloud === undefined || isObject(cloud)) && (!cloudProperties || 'api_version' in cloudProperties) && <SettingsSection title="Cloud API"><SettingsList>{CLOUD_FIELDS.slice(6).map(cloudField)}</SettingsList></SettingsSection>}
-        {showDatabase && <SettingsSection title="Database worker" description="Phone credentials and message archives use the database worker. Database changes require a restart."><SettingsList>
+        {showDatabase && <SettingsSection title="Database worker" description="Phone credentials and message archives are stored in a database worker connection: SQLite, PostgreSQL or MySQL. Database changes require a restart."><SettingsList>
           {database !== undefined && !isObject(database)
             ? <SettingsField field="database" label="Database worker" error={errors?.get('/database')} controlSize="full" renderControl={(control) => <OpaqueField control={control} value={database} label="Database worker" onChange={(next) => onChange({ ...value, database: next })} onReplace={() => onChange({ ...value, database: {} })} />} />
             : (['name', 'namespace'] as const).map((key) => {
@@ -169,12 +203,12 @@ export function WhatsAppConfigForm({ host, id, value, onChange, schema, errors, 
               const fallback = key === 'name' ? 'whatsapp' : ''
               const opaque = current !== undefined && (typeof current !== 'string' || current.includes('${'))
               return <SettingsField key={key} field={`database.${key}`} label={label} meta={<Badge>Restart required</Badge>}
-                description={key === 'name' ? 'Named pool configured in the database worker. Default: whatsapp.' : 'Leave empty to use this worker namespace.'}
+                description={key === 'name' ? 'Connection configured in the database worker. SQLite needs a dedicated pool with max 1; PostgreSQL and MySQL have no pool requirement. Default: whatsapp.' : 'Leave empty to use this worker namespace.'}
                 error={errors?.get(`/database/${key}`)} controlSize="full" renderControl={(control) => opaque
                   ? <OpaqueField control={control} value={current!} label={label} onChange={(next) => onChange(withDatabaseField(value, key, next))} onReplace={() => onChange(withDatabaseField(value, key, undefined))} />
                   : <Input {...control} className="wa-ui-mono" value={typeof current === 'string' ? current : ''} placeholder={fallback} onChange={(next) => onChange(withDatabaseField(value, key, next || undefined))} />} />
             })}
-        </SettingsList></SettingsSection>}
+        </SettingsList>{(database === undefined || isObject(database)) && <DatabaseConnectionsList host={host} database={database} />}</SettingsSection>}
         <SettingsSection className="wa-ui-config-storage" title="Storage & history"><SettingsList>{FIELDS.slice(0, 3).map(field)}</SettingsList></SettingsSection>
         <SettingsSection className="wa-ui-config-capacity" title="Capacity"><SettingsList>{FIELDS.slice(3, 5).map(field)}</SettingsList></SettingsSection>
         <SettingsSection className="wa-ui-config-timeouts" title="Time limits"><SettingsList>{FIELDS.slice(5).map(field)}</SettingsList></SettingsSection>

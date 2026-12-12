@@ -175,6 +175,10 @@
           "stop_reason": {
             "$ref": "#/definitions/StopReason"
           },
+          "streaming": {
+            "description": "The reply is still streaming into the transcript: `stop_reason` is a placeholder until the final write records the real one and the session store clears this flag. A streaming reply whose turn is no longer running (`harness::status`) was abandoned mid-stream.",
+            "type": "boolean"
+          },
           "timestamp": {
             "format": "int64",
             "type": "integer"
@@ -434,7 +438,7 @@
             "$ref": "#/definitions/SnapshotCategoriesV1"
           },
           "compacted": {
-            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `system_prompt`.",
+            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `categories.summary`, or in `system_prompt` without it.",
             "type": "boolean"
           },
           "effective_max_output_tokens": {
@@ -454,6 +458,17 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "inherited": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/InheritedV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A side chat's context came from its conversation: the conversation's snapshot at the fork, carried into each next snapshot of the side chat until a compaction replaces the copied history (chat-ux W1.5)."
           },
           "model": {
             "type": "string"
@@ -685,6 +700,31 @@
         ],
         "type": "string"
       },
+      "InheritedV1": {
+        "description": "Where a side chat's context came from (chat-ux W1.5).",
+        "properties": {
+          "entry_id": {
+            "description": "The conversation's entry the side chat was forked at.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The conversation.",
+            "type": "string"
+          },
+          "tokens": {
+            "description": "The conversation's context total when the side chat opened.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_id",
+          "session_id",
+          "tokens"
+        ],
+        "type": "object"
+      },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
         "properties": {
@@ -787,6 +827,17 @@
           },
           "session_id": {
             "type": "string"
+          },
+          "turn_opts": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TurnOpts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the send named for the turn this message starts, on a session another harness runs; absent on iii's rows, which run on the session's turn options."
           }
         },
         "required": [
@@ -911,8 +962,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "summary": {
+            "description": "The compaction summary section of the system prompt, apart from `system_prompt` (0 without a summary). Absent when the context-manager predates `breakdown.summary_tokens` (1.4.0): the summary then counts in `system_prompt`, as before.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "system_prompt": {
-            "description": "Final assembled system prompt excluding tokens attributed to `skills`: identity, per-step aids, and any compaction summary section.",
+            "description": "Final assembled system prompt excluding tokens attributed to `skills` and `summary`: identity, per-step aids, and the compaction summary section only when the context-manager does not report it apart.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
@@ -1032,6 +1092,7 @@
             "description": "Why a `failed` turn failed: `code`, and `retryable` when the failure is temporary, so a later send into this session may succeed. Present in the lean report too, only on a failed turn; its `details` (a usage limit's window, reset and account) are verbose only."
           },
           "max_transient_resumes": {
+            "description": "The resumes allowed per run of consecutive retryable failures: a successful generation starts a fresh run. Verbose only.",
             "format": "uint32",
             "minimum": 0.0,
             "type": [
@@ -1113,6 +1174,7 @@
             ]
           },
           "transient_resumes": {
+            "description": "Transient resumes the turn spent in all. Verbose only.",
             "format": "uint32",
             "minimum": 0.0,
             "type": [
@@ -1159,6 +1221,27 @@
         ],
         "type": "string"
       },
+      "ThinkingLevel": {
+        "oneOf": [
+          {
+            "enum": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).",
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",
         "properties": {
@@ -1178,7 +1261,7 @@
             "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
           },
           "retryable": {
-            "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` recovery generations, or a turn the harness could not schedule.",
+            "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
             "type": "boolean"
           }
         },
@@ -1216,6 +1299,41 @@
             "type": [
               "string",
               "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TurnOpts": {
+        "description": "What a send named for its turn, passed to the owning worker as is. A queued message keeps its own, so it runs with what its send named.",
+        "properties": {
+          "cwd": {
+            "description": "The session's working folder (`options.metadata.fs_scope.root`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ThinkingLevel"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },

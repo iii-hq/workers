@@ -5,7 +5,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/Tooltip'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
+import { QUOTA_POLL_MS } from '@/lib/backend/provider-quota'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  type ModelLibraryRequest,
+  onModelLibraryRequest,
+} from '@/lib/model-library/open'
 import {
   rawUsage,
   usageFixture,
@@ -14,9 +19,13 @@ import {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
-// The store is seeded; nothing here reads an engine.
+// The Claude store is seeded; the engine only answers the provider quota
+// reads (an empty catalogue unless a test says otherwise).
+const call = vi.hoisted(() =>
+  vi.fn(async (_fn: string, _payload?: unknown): Promise<unknown> => ({})),
+)
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: vi.fn(async () => ({})) }),
+  getIiiClient: async () => ({ call }),
 }))
 
 import { UsageFooter } from './UsageFooter'
@@ -82,6 +91,8 @@ afterEach(() => {
   host = null
   setChatCapabilitiesForTests(null)
   seedClaudeAccountsForTests({ usage: null })
+  call.mockReset()
+  call.mockImplementation(async () => ({}))
 })
 
 it('is one button: the mark and a ring per account, no text', () => {
@@ -165,4 +176,218 @@ it('shows nothing without accounts', () => {
   seed({ accounts: [] })
   render()
   expect(document.querySelector('[data-usage-footer]')).toBeNull()
+})
+
+/* ── provider quota (provider-antigravity's `agy usage`) ─────────────── */
+
+/** A fake engine with provider-antigravity: its catalogue rows and its status. */
+function antigravity() {
+  call.mockImplementation(async (fn: string) => {
+    if (fn === 'engine::functions::list') {
+      return {
+        functions: [
+          { function_id: 'provider::antigravity::status' },
+          { function_id: 'provider::claude-code::status' },
+        ],
+      }
+    }
+    if (fn === 'provider::antigravity::status') {
+      return {
+        host: 'box',
+        quota: {
+          read_at_ms: NOW,
+          bin: 'agy',
+          error: null,
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  window: 'five_hour',
+                  remaining_fraction: 1,
+                  resets_at_ms: null,
+                },
+                {
+                  window: 'week',
+                  remaining_fraction: 0.99,
+                  resets_at_ms: null,
+                },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              buckets: [
+                {
+                  window: 'five_hour',
+                  remaining_fraction: 0.4,
+                  resets_at_ms: null,
+                },
+                { window: 'week', remaining_fraction: 0.7, resets_at_ms: null },
+              ],
+            },
+          ],
+        },
+      }
+    }
+    throw new Error(`unexpected ${fn}`)
+  })
+}
+
+/** Let the quota read (catalogue, then status) land. */
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+const quotaRow = () =>
+  document.querySelector<HTMLButtonElement>(
+    '[data-provider-quota="antigravity"]',
+  )
+
+it('adds a row of Antigravity rings under Claude Code', async () => {
+  antigravity()
+  seed()
+  render()
+  await settle()
+  expect(call).not.toHaveBeenCalledWith(
+    'provider::claude-code::status',
+    expect.anything(),
+    expect.anything(),
+  )
+  const footer = document.querySelector('[data-usage-footer]')
+  const buttons = [...(footer?.querySelectorAll('button') ?? [])]
+  expect(buttons.indexOf(button() as HTMLButtonElement)).toBeLessThan(
+    buttons.indexOf(quotaRow() as HTMLButtonElement),
+  )
+  const row = quotaRow()
+  // No router entry here: the bundled mark stands in, so the row has no text.
+  expect(row?.querySelector('[data-provider-icon="mark"]')).not.toBeNull()
+  expect(row?.textContent).toBe('')
+  expect(row?.getAttribute('aria-label')).toBe(
+    'Antigravity usage: Gemini Models: 5 hours 100% left · this week 99% left; ' +
+      'Claude and GPT models: 5 hours 40% left · this week 70% left. ' +
+      'Opens Antigravity settings.',
+  )
+  // Each group's ring is its fuller window, in blue then orange.
+  const gemini = row?.querySelector('[data-quota-group="Gemini Models"] svg')
+  expect(gemini?.getAttribute('data-usage-ring')).toBe('1')
+  expect(
+    gemini?.querySelectorAll('circle')[1]?.getAttribute('class'),
+  ).toContain('stroke-account-blue')
+  const other = row?.querySelector(
+    '[data-quota-group="Claude and GPT models"] svg',
+  )
+  expect(other?.getAttribute('data-usage-ring')).toBe('60')
+  expect(other?.querySelectorAll('circle')[1]?.getAttribute('class')).toContain(
+    'stroke-account-orange',
+  )
+})
+
+it("a ring's tooltip says the group's two windows", async () => {
+  antigravity()
+  seed()
+  render()
+  await settle()
+  const trigger = quotaRow()?.querySelector<HTMLElement>(
+    '[data-quota-group="Gemini Models"]',
+  )
+  await act(async () => {
+    trigger?.dispatchEvent(new MouseEvent('mouseenter'))
+    trigger?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  })
+  expect(document.body.textContent).toContain(
+    'Gemini Models: 5 hours 100% left · this week 99% left',
+  )
+})
+
+it('shows the provider row without Claude accounts', async () => {
+  antigravity()
+  seed({ accounts: [] })
+  render()
+  await settle()
+  expect(document.querySelector('[data-usage-footer]')).not.toBeNull()
+  expect(button()).toBeNull()
+  expect(quotaRow()).not.toBeNull()
+})
+
+it("opens the provider's settings", async () => {
+  antigravity()
+  seed({ accounts: [] })
+  render()
+  await settle()
+  const requests: ModelLibraryRequest[] = []
+  const off = onModelLibraryRequest((r) => requests.push(r))
+  act(() => quotaRow()?.click())
+  off()
+  expect(requests).toEqual([{ view: 'provider', providerId: 'antigravity' }])
+})
+
+it('shows no row for a quota that failed to read', async () => {
+  call.mockImplementation(async (fn: string) =>
+    fn === 'engine::functions::list'
+      ? { functions: [{ function_id: 'provider::antigravity::status' }] }
+      : {
+          quota: { read_at_ms: NOW, bin: 'agy', error: 'offline', groups: [] },
+        },
+  )
+  seed({ accounts: [] })
+  render()
+  await settle()
+  expect(document.querySelector('[data-usage-footer]')).toBeNull()
+})
+
+it('reads every minute and on return while visible, one read at a time, until unmount', async () => {
+  vi.useFakeTimers()
+  let visibility: DocumentVisibilityState = 'visible'
+  const hidden = vi
+    .spyOn(document, 'visibilityState', 'get')
+    .mockImplementation(() => visibility)
+  const reads = () =>
+    call.mock.calls.filter(([fn]) => fn === 'engine::functions::list').length
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  try {
+    antigravity()
+    seed({ accounts: [] })
+    render()
+    await tick(0)
+    expect(reads()).toBe(1)
+    await tick(QUOTA_POLL_MS)
+    expect(reads()).toBe(2)
+
+    visibility = 'hidden'
+    await tick(QUOTA_POLL_MS)
+    expect(reads()).toBe(2)
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick(0)
+    expect(reads()).toBe(3)
+
+    // A stalled catalogue: the next minute does not start a second read.
+    let answer: (value: unknown) => void = () => {}
+    call.mockImplementation(
+      (fn: string) =>
+        new Promise((resolve) => {
+          if (fn === 'engine::functions::list') answer = resolve
+        }),
+    )
+    await tick(QUOTA_POLL_MS)
+    expect(reads()).toBe(4)
+    await tick(QUOTA_POLL_MS)
+    expect(reads()).toBe(4)
+    answer({ functions: [] })
+    await tick(QUOTA_POLL_MS)
+    expect(reads()).toBe(5)
+
+    act(() => root?.unmount())
+    root = null
+    await tick(QUOTA_POLL_MS * 2)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick(0)
+    expect(reads()).toBe(5)
+  } finally {
+    hidden.mockRestore()
+    vi.useRealTimers()
+  }
 })

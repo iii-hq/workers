@@ -9,16 +9,18 @@ regardless of the cloud underneath.
 
 `storage::multipartCapabilities` takes only `{ "bucket": "<configured name>" }`
 and returns `{ "provider": "s3", "contract": "sha256-composite-v2-list-optional" }`
-for the S3/R2 backend, or `contract: null` for unsupported backends. Unknown or
+for an `s3` bucket, `{ "provider": "r2", "contract": "sha256-payload-etag-v1" }`
+for an `r2` bucket, or `contract: null` for unsupported backends. Unknown or
 unavailable buckets fail normally. Before returning a supported contract, this
 metadata-only operation sends `HeadBucket` using the live configured backend:
 404, denied credentials and a disconnected provider fail the call. It requires
 bucket-scoped `s3:ListBucket` permission for HEAD, not account-wide ListBuckets.
 It neither lists object contents nor creates uploads/objects, and returns no
 credentials.
-The contract identifies checksum-bound signing, optional listing checksums,
-mandatory checksums on every Complete part and SHA256/COMPOSITE HEAD support.
-It is independent of the package version and does not certify a provider's
+The `s3` contract identifies checksum-bound signing, optional listing checksums,
+mandatory checksums on every Complete part and SHA256/COMPOSITE HEAD support;
+[the `r2` contract](#r2-sha256-payload-etag-v1) is described below.
+A contract is independent of the package version and does not certify a provider's
 multipart implementation or write/checksum permissions. Consumers must still
 validate the actual provider's complete multipart contract before rollout.
 
@@ -38,6 +40,31 @@ completion parts still require their authorized SHA-256 checksums. Callers must
 compare listed identity, size and ETag (and checksum when present) against the
 closed manifest, then require the exact checksum-enabled SHA256 COMPOSITE HEAD
 before publishing, including recovery after a lost completion response.
+
+### R2: `sha256-payload-etag-v1`
+
+R2 answers `501 NotImplemented` to `x-amz-checksum-sha256` on UploadPart and
+keeps no SHA-256 of a part or of the object. An `r2` bucket takes the same
+requests as an `s3` bucket; these answers differ:
+
+- `storage::presignUploadPart` returns the part's SHA-256 as a signed
+  `x-amz-content-sha256` header, in hex, instead of `x-amz-checksum-sha256`.
+  R2 compares it with the bytes it receives: other bytes get
+  `400 XAmzContentSHA256Mismatch`, and a request without the header gets `403`.
+  Send every returned header unchanged.
+- `storage::listMultipartParts` never returns `checksum_sha256`.
+- `storage::completeMultipartUpload` returns only `etag`. Every part still
+  needs a well-formed `checksum_sha256`, which R2 has nothing to compare with.
+- `storage::headObject` with `checksum_mode` returns no `checksum_sha256` and
+  no `checksum_type`.
+
+The evidence for the object is its ETag. A part's ETag is the MD5 of the part,
+in hex; the object's ETag is the MD5 of those digests in part order, in hex,
+then `-` and the number of parts. Compare the listed size and ETag of each part
+against the closed manifest, then require that ETag from Complete and from HEAD
+before publishing. Completion fails with `PreconditionFailed` when the key
+already holds an object. For browser uploads the bucket's CORS policy must allow
+the `x-amz-content-sha256` request header and expose `ETag`.
 
 Worker release versions are selected and published by Release Control from a
 verified source SHA and build manifest; see [deployment operations](../docs/sops/release.md).
@@ -109,13 +136,14 @@ await iii.call({
   },
 })                                  // idempotent: returns { deleted: false } if absent
 
-const { content_type, etag, size, last_modified } = await iii.call({
+const { content_type, etag, size, last_modified, uri } = await iii.call({
   function_id: 'storage::headObject',
   payload: {
     bucket: 'uploads',
     key: 'u/1/profile.jpg',
   },
 })                                  // fetches metadata only — no body download
+// uri: 'iii://storage/uploads/u/1/profile.jpg', what to show the person
 ```
 
 For a multipart upload to a native local bucket, use `presignPost`:
@@ -607,6 +635,24 @@ when a file happens to fit below that cap—prefer direct transfer endpoints:
   `storage::presignUrl` with `method: "PUT"`;
 - download: `storage::presignUrl` with `method: "GET"`.
 
+### `iii://storage/<bucket>/<key>` — the object reference
+
+`listObjects` (each object), `putObject`, `headObject` and `getObject` answer
+`uri: "iii://storage/<bucket>/<key>"`, the engine-wide reference to an object:
+the iii apps and the ADE open it in their own viewer, and it carries no token
+and never expires. Show the person the `uri`; presign only for a browser or a
+program outside iii.
+
+`<bucket>` is the bucket's name in this worker's configuration (the one every
+call takes). The bucket and each `/`-separated segment of the key are
+percent-encoded as UTF-8 except `A-Z a-z 0-9 - . _ ~`, keeping the `/` between
+segments, and the reference's final `.` is written `%2E` so it survives the end
+of a sentence (a `.` ending an inner segment stays): `q4/raw data.csv` in
+`acme-reports` is `iii://storage/acme-reports/q4/raw%20data.csv`, `notes.` is
+`…/notes%2E`. An object whose key has an empty, `.` or `..` segment (a final
+`/` aside) or a control character has no `uri`: no reference can name it, and
+the apps refuse to open one.
+
 ### `storage::getObject` — ranged reads
 
 `offset` (default 0) and `length` (default: to the end) read a byte range of
@@ -805,3 +851,19 @@ A successful SDK test does not establish browser CORS, exposed ETag, signed
 Content-Length enforcement, lifecycle cleanup, or provider/version compatibility:
 verify those separately against the actual product before enabling uploads.
 Never record credentials or signed URLs in test evidence.
+
+### R2 multipart contract (opt-in)
+
+This check is also for an **isolated test bucket**. Set `R2_ACCOUNT_ID`,
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_TEST_BUCKET`, then run:
+
+```sh
+cargo test --manifest-path storage/Cargo.toml --test schemas e2e::r2::r2_multipart_contract -- --ignored --exact
+```
+
+The test drives the worker's own controls on one `qa/multipart/<id>/` key. A
+signed part URL must refuse other bytes and a request without its signed
+header; the part and object ETags must be the MD5 values of the R2 contract; a
+swapped ETag and a completion onto the taken key must fail; abort must be
+repeatable. It removes its uploads and its object, and it does not establish
+browser CORS or lifecycle cleanup.

@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::{
     dag::last_uid,
     error::WorkflowError,
-    ids::{iter_uid, split_iteration},
+    ids::{iter_uid, node_uid, split_uid},
     state,
     types::{NodeState, WorkflowRunRecord},
 };
@@ -20,9 +20,10 @@ use super::Deps;
 pub struct NodeResultRequest {
     /// The `run_id` returned by `workflow::start`.
     pub run_id: String,
-    /// The node id, `"{node_id}#{i}"` for a fanout item, or `"{node_id}#it{k}"` for
-    /// loop pass k (`#it0` is the first pass); the bare id of a loop node or body
-    /// node returns its last pass. `uid` is accepted as an alias.
+    /// The node id, `"{node_id}#{i}"` for a fanout item, `"{node_id}#it{k}"` for
+    /// loop pass k (`#it0` is the first pass), or `"{node_id}#it{k}#{i}"` for copy i of
+    /// a fanout in loop pass k; the bare id of a loop node or body node returns its
+    /// last pass. `uid` is accepted as an alias.
     #[serde(alias = "uid")]
     pub node_uid: String,
 }
@@ -53,15 +54,16 @@ pub async fn handle(
     Ok(NodeResultResponse { result })
 }
 
-/// The uid whose result `node_uid` names, when that checkpoint is done: an explicit
-/// `<id>#it<k>` is pass k, any other uid its last pass. A submitted value sits in
-/// the slot before the node settles, so only a Done node's result is its result.
-fn readable_uid(record: &WorkflowRunRecord, node_uid: &str) -> Option<String> {
-    let (id, k) = split_iteration(node_uid);
-    let uid = if id == node_uid {
+/// The uid whose result `uid` names, when that checkpoint is done: an explicit
+/// `<id>#it<k>` is pass k and a copy number names that copy (`#it0` written or not),
+/// a bare id its last pass. A submitted value sits in the slot before the node
+/// settles, so only a Done node's result is its result.
+fn readable_uid(record: &WorkflowRunRecord, uid: &str) -> Option<String> {
+    let (id, k, copy) = split_uid(uid);
+    let uid = if id == uid {
         last_uid(record, id)
     } else {
-        iter_uid(id, k)
+        node_uid(&iter_uid(id, k), copy)
     };
     (record.nodes.get(&uid)?.state == NodeState::Done).then_some(uid)
 }
@@ -109,7 +111,8 @@ mod tests {
             "nodes": {
                 "v": {"state": "done"}, "v#it1": {"state": "pending"},
                 "plain": {"state": "done"}, "read#0": {"state": "done"},
-                "running": {"state": "running"},
+                "running": {"state": "running"}, "find#1": {"state": "done"},
+                "find#it1#0": {"state": "done"},
             },
         }))
         .expect("record");
@@ -125,6 +128,10 @@ mod tests {
         assert_eq!(read("read#0").as_deref(), Some("read#0"));
         assert_eq!(read("running"), None);
         assert_eq!(read("missing"), None);
+        // A copy in a pass, and the first pass's copy written with `#it0`.
+        assert_eq!(read("find#it1#0").as_deref(), Some("find#it1#0"));
+        assert_eq!(read("find#it0#1").as_deref(), Some("find#1"));
+        assert_eq!(read("find#it1#1"), None);
 
         let mut record = record;
         record.nodes.get_mut("v#it1").expect("v#it1").state = NodeState::Done;

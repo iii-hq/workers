@@ -2,7 +2,7 @@
 
 [package]
 name = "memory-consolidate"
-version = "0.2.10"
+version = "0.2.18"
 edition = "2024"
 publish = false
 
@@ -27,6 +27,10 @@ clap = { version = "4", features = ["derive", "env"] }
 # Must stay on the same schemars major as iii-sdk so the derived
 # `JsonSchema` impls satisfy `RegisterFunction::new_async`.
 schemars = "0.8"
+# The ticket-key regex of memory's `names_work_item`, verbatim (Unicode `\b`
+# and `\d` included); regex-automata, regex-syntax, aho-corasick and memchr
+# are already in the tree via tracing-subscriber.
+regex = "1"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

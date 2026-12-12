@@ -1,0 +1,30 @@
+34 44 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw,size=18815788k,nr_inodes=819200,mode=755,inode64
+44 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+41 44 0:7 / /dev rw,nosuid shared:2 - devtmpfs devtmpfs rw,size=41163556k,nr_inodes=10290889,mode=755,inode64
+43 41 0:27 / /dev/shm rw,nosuid,nodev shared:3 - tmpfs tmpfs rw,inode64,usrquota
+45 41 0:28 / /dev/pts rw,nosuid,noexec,relatime shared:4 - devpts devpts rw,gid=5,mode=600,ptmxmode=000
+46 44 0:26 / /sys rw,nosuid,nodev,noexec,relatime shared:5 - sysfs sysfs rw
+47 46 0:8 / /sys/kernel/security rw,nosuid,nodev,noexec,relatime shared:6 - securityfs securityfs rw
+48 46 0:30 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:7 - cgroup2 cgroup2 rw,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting
+49 46 0:31 / /sys/fs/pstore rw,nosuid,nodev,noexec,relatime shared:8 - pstore none rw
+50 46 0:32 / /sys/firmware/efi/efivars rw,nosuid,nodev,noexec,relatime shared:9 - efivarfs efivarfs rw
+51 46 0:33 / /sys/fs/bpf rw,nosuid,nodev,noexec,relatime shared:10 - bpf bpf rw,mode=700
+52 46 0:21 / /sys/kernel/config rw,nosuid,nodev,noexec,relatime shared:11 - configfs configfs rw
+53 44 0:25 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+28 53 0:34 / /proc/sys/fs/binfmt_misc rw,relatime shared:14 - autofs systemd-1 rw,fd=40,pgrp=1,timeout=0,minproto=5,maxproto=5,direct,pipe_ino=438
+31 46 0:14 / /sys/kernel/tracing rw,nosuid,nodev,noexec,relatime shared:16 - tracefs tracefs rw
+32 46 0:9 / /sys/kernel/debug rw,nosuid,nodev,noexec,relatime shared:17 - debugfs debugfs rw
+35 41 0:23 / /dev/mqueue rw,nosuid,nodev,noexec,relatime shared:18 - mqueue mqueue rw
+36 41 0:36 / /dev/hugepages rw,nosuid,nodev,relatime shared:19 - hugetlbfs hugetlbfs rw,pagesize=2M
+37 46 0:37 / /sys/fs/fuse/connections rw,nosuid,nodev,noexec,relatime shared:20 - fusectl fusectl rw
+54 44 7:0 / /snap/bare/5 ro,nodev,relatime shared:123 - squashfs /dev/loop0 ro,errors=continue,threads=single
+58 44 7:1 / /snap/core24/2124 ro,nodev,relatime shared:127 - squashfs /dev/loop1 ro,errors=continue,threads=single
+249 44 259:1 / /boot/efi rw,relatime shared:215 - vfat /dev/nvme0n1p1 rw,fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro
+253 28 0:48 / /proc/sys/fs/binfmt_misc rw,nosuid,nodev,noexec,relatime shared:219 - binfmt_misc binfmt_misc rw
+290 287 0:65 / /run/user/1000/doc rw,nosuid,nodev,relatime shared:956 - fuse.portal portal rw,user_id=1000,group_id=1000
+3696 750 0:5 mnt:[4026533128] /run/snapd/ns/snapd-desktop-integration.mnt rw - nsfs nsfs rw
+3697 750 0:5 mnt:[4026533127] /run/snapd/ns/prompting-client.mnt rw - nsfs nsfs rw
+6363 287 0:80 / /run/user/1000/gvfs rw,nosuid,nodev,relatime shared:987 - fuse.gvfsd-fuse gvfsd-fuse rw,user_id=1000,group_id=1000
+5033 34 8:1 / /run/media/user/Ubuntu\04026.04.1\040LTS\040amd64 ro,nosuid,nodev,relatime shared:1180 - iso9660 /dev/sda1 ro,nojoliet,check=s,map=n,blocksize=2048,uid=1000,gid=1000,dmode=500,fmode=400,iocharset=utf8
+5363 44 0:92 / /var/lib/docker/rootfs/overlayfs/ac004203eaceab4cfa49507afaa07e84b34510a4cd0e65a6299deba2e8b428e7 rw,relatime shared:775 - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A:/var/lib/docker/overlay2/l/B
+6605 44 0:112 / /var/lib/docker/rootfs/overlayfs/2d3ff186a586c67faceb09dee2d60afa5ac555277487ae381747a20cb5e88c21 rw,relatime shared:811 - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A:/var/lib/docker/overlay2/l/B

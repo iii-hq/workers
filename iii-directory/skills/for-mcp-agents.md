@@ -4,7 +4,7 @@ description: >-
   Rules for agents that reach the iii engine through the mcp-server worker
   (Claude Code, Codex and other MCP clients), where their usual habits differ
   from how iii works: settings, waiting for changes, credentials, addresses,
-  starting processes and function ids. Preloaded by the default-mcp profile.
+  starting processes and function ids. Read by agents outside the iii harness (the iii Claude plugin preloads it).
 type: how-to
 ---
 

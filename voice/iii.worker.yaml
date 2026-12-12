@@ -7,7 +7,7 @@ manifest: Cargo.toml
 license: Apache-2.0
 bin: voice
 tags: [voice, speech, dictation, transcription, stt, tts, audio]
-description: Speak to the console — bundled streaming speech-to-text for live dictation, optional host whisper.cpp for final-pass and file transcription, read-aloud, and remote speech providers, with a mic chip and a voice page.
+description: Speak to the console — bundled streaming speech-to-text for live dictation, embedded whisper.cpp for final-pass and file transcription, read-aloud, and remote speech providers, with a mic chip and a voice page.
 
 runtime:
   kind: rust
@@ -19,11 +19,9 @@ scripts:
 dependencies:
   configuration: "latest"
 
-# The speech engine links a prebuilt onnxruntime that its upstream publishes
-# only for these four triples (glibc Linux and macOS). musl and armv7 have no
-# static archive to link, so the release matrix stays on the supported set —
-# the code-runner precedent.
+# Only targets with a pinned static no-TTS speech engine archive.
 targets:
   - x86_64-apple-darwin
   - aarch64-apple-darwin
   - x86_64-unknown-linux-gnu
+  - x86_64-pc-windows-msvc

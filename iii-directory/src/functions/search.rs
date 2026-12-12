@@ -1800,7 +1800,8 @@ fn rank_locally(
 /// The observers a search may surface, as the ranking carrier (`name` =
 /// observer id, `description` = `function observer runs target with args
 /// <arg keys> filtered by <filter keys>`) plus the response row. Ephemeral
-/// console observers are skipped.
+/// console observers and observers on sources agents may not observe are
+/// skipped.
 async fn observer_docs_listed(deps: &Deps) -> Vec<(ToolSchema, ObserverCandidate)> {
     let Some(iii) = deps.iii.as_ref() else {
         return Vec::new();
@@ -1824,7 +1825,8 @@ async fn observer_docs_listed(deps: &Deps) -> Vec<(ToolSchema, ObserverCandidate
 }
 
 /// `observers[]` rows as side-lane documents plus response rows; malformed
-/// rows and ephemeral console observers are skipped. The document names the
+/// rows, ephemeral console observers and observers on sources agents may not
+/// observe are skipped. The document names the
 /// arg and filter KEYS only: values (webhook URLs, headers, tokens, session
 /// ids) stay in the local response row and never reach the remote ranker.
 fn observer_docs(listed: &Value) -> Vec<(ToolSchema, ObserverCandidate)> {
@@ -1869,13 +1871,25 @@ fn observer_docs(listed: &Value) -> Vec<(ToolSchema, ObserverCandidate)> {
         .collect()
 }
 
-/// One `observers[]` row as a candidate; `None` for malformed rows and for
-/// ephemeral console observers.
+/// One `observers[]` row as a candidate; `None` for malformed rows, for
+/// ephemeral console observers, for sources agents may not observe, and for
+/// session-private wakes (harness or MCP session) that no other agent can reuse.
 fn observer_candidate(row: &Value) -> Option<ObserverCandidate> {
     let id = row.get("id")?.as_str()?.to_string();
     let function_id = row.get("function_id")?.as_str()?.to_string();
     let target = row.get("target")?.get("function_id")?.as_str()?.to_string();
-    if function_id.starts_with(EPHEMERAL_OBSERVED_FUNCTION_PREFIX)
+    // Mirrors the harness rule: no harness::* source but the timer and post-turn hook.
+    let agent_forbidden = function_id.starts_with("harness::")
+        && !matches!(
+            function_id.as_str(),
+            "harness::on-timer" | "harness::hook::on-post-turn"
+        );
+    if agent_forbidden
+        || matches!(
+            target.as_str(),
+            "harness::observer::deliver" | "mcp-server::observed"
+        )
+        || function_id.starts_with(EPHEMERAL_OBSERVED_FUNCTION_PREFIX)
         || target.starts_with(EPHEMERAL_OBSERVER_TARGET_PREFIX)
     {
         return None;
@@ -2755,6 +2769,26 @@ mod tests {
             assert!(observer_candidate(&row).is_none(), "{function_id} {target}");
         }
         assert!(observer_candidate(&json!({ "id": "o" })).is_none());
+        let observer_on = |function_id: &str| {
+            json!({
+                "id": "o", "function_id": function_id, "target": { "function_id": "workflow::wake" }
+            })
+        };
+        assert!(observer_candidate(&observer_on("harness::on-turn-completed")).is_none());
+        assert!(observer_candidate(&observer_on("harness::notify_agent")).is_none());
+        assert!(observer_candidate(&observer_on("harness::on-timer")).is_some());
+        assert!(observer_candidate(&observer_on("harness::hook::on-post-turn")).is_some());
+        let session_wake = json!({
+            "id": "o", "function_id": "state::on-changed",
+            "filters": { "input.scope": { "$eq": "story-s9e13a" } },
+            "target": { "function_id": "harness::observer::deliver" }
+        });
+        assert!(observer_candidate(&session_wake).is_none());
+        let mcp_session_wake = json!({
+            "id": "o", "function_id": "state::on-changed",
+            "target": { "function_id": "mcp-server::observed" }
+        });
+        assert!(observer_candidate(&mcp_session_wake).is_none());
         let docs = observer_docs(&json!({ "observers": [
             cron,
             { "id": "o", "function_id": "ade::ui::asset",

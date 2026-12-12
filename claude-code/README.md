@@ -298,7 +298,7 @@ session is live.
 
 By default every turn's system prompt carries the iii runtime context: the same engine-grounded rules as the harness identity prompts, retargeted to the `iii` CLI the agent reaches through its shell. The agent discovers capabilities from the live engine instead of memory — `iii call engine::functions::list` to find function ids, `iii call <fn> --help` as the contract before every first call, the registry flow (`directory::registry::workers::list/info`, `compose::add`) when nothing registered fits — plus the calling rules and error-handling discipline that go with them. The matching `Bash(iii *)` allow rule is added automatically so those calls run headless. Local file edits stay on Claude Code's native tools; backend actions go through registered functions.
 
-When the engine runs [`mcp-server`](../mcp-server/README.md), a turn gets the `default-mcp` profile and the `iii` MCP tools instead, and this CLI text is left out: it says to act only through the `iii` CLI, which contradicts default-mcp's `iii_call`.
+When the engine runs [`mcp-server`](../mcp-server/README.md), a turn gets the `default` profile and the `iii` MCP tools instead, and this CLI text is left out: the profile's engine guide already covers both ways in (the `iii` MCP tools and the CLI).
 
 ```bash
 # the agent answers this by querying the live engine itself
@@ -338,7 +338,7 @@ The approval step is whatever sits between the two calls — a human reading the
 A **claude** page appears in the console nav; opening it starts a session. The
 first run installs the CLI and the skills, so it takes a minute. Answer the
 login prompt in the terminal, then ask Claude to build something on the engine
-— the iii plugin (default-mcp and the iii skills) teaches it how to register
+— the iii plugin (the default profile and the iii skills) teaches it how to register
 functions and observers. Every prompt and tool call it runs is published on
 `claude::on-agent-event`, exactly like a `claude::run` turn.
 
@@ -395,7 +395,7 @@ When `terminal.setup_workspace` is on, that preparation:
   host, which the plugin's activity hooks report through to
   `claude::terminal::activity`) and `III_URL`. A moved http worker therefore
   reaches the next session without a worker restart.
-- **writes default-mcp** to `<workspace_dir>/default-mcp.md` (the worker's own
+- **writes the default profile** to `<workspace_dir>/iii-profile.md` (the worker's own
   folder on the terminal host) and checks it is there before appending it with
   `--append-system-prompt-file`; a session never starts with a path to a
   missing file. An `--append-system-prompt` in `terminal.args` wins.
@@ -409,7 +409,7 @@ only when the plugin is there.
 The `/iii:<profile>` commands and the `iii` agent come from the plugin
 itself: its SessionStart hook generates them (`sync`, in the background, so a
 profile added to the engine appears from the next session on) and adds the
-default-mcp profile to the session.
+default profile to the session.
 
 ## Billing: which plan a session spends
 
@@ -520,9 +520,9 @@ external_sessions: false       # claude::agents::list shows every session on the
 terminal:                      # the console terminal page — a DIFFERENT host: the ide worker's
   executable: ""               # path to `claude` there; empty = resolve on PATH there
   args: []                     # extra argv for every terminal session
-  workspace_dir: ""            # the worker's own files (default-mcp.md); empty = `claude-code` under the ide worker's root. NOT where sessions run
+  workspace_dir: ""            # the worker's own files (iii-profile.md); empty = `claude-code` under the ide worker's root. NOT where sessions run
   auto_install: true           # install Claude Code from https://claude.ai/install.sh when missing
-  setup_workspace: true        # install the iii plugin in each session folder when missing; append default-mcp
+  setup_workspace: true        # install the iii plugin in each session folder when missing; append the default profile
 ```
 
 Settings live in the `configuration` worker under the **Claude Code** entry —

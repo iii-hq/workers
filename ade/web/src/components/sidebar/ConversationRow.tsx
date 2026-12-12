@@ -2,19 +2,20 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   ArrowDown,
   ArrowUp,
-  Bot,
   ChevronRight,
   Ellipsis,
   FolderInput,
+  type LucideProps,
   Pencil,
   Pin,
   PinOff,
   Trash2,
 } from 'lucide-react'
-import type { CSSProperties, DragEvent } from 'react'
+import type { ComponentType, CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/ActiveSubagentChips'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
+import { HarnessMark } from '@/components/chat/HarnessMark'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
@@ -35,8 +36,15 @@ import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { type ChatProject, NO_PROJECT, tildePath } from '@/lib/backend/projects'
 import { isAwaitingAnswer } from '@/lib/chat-activity'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import {
+  DEFAULT_HARNESS_ID,
+  type HarnessEntry,
+  harnessEntry,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type {
@@ -149,7 +157,7 @@ export function rowSecondLine(
 
 interface RowGlyph {
   /** The mark; absent, the row has no leading slot and the title sits flush. */
-  Icon?: typeof Bot
+  Icon?: ComponentType<LucideProps>
   /** Glyph tone; `neutral`/absent keeps the ghost ink. */
   color?: SubagentColor
   /** Native tooltip naming the session's origin or profile. */
@@ -184,7 +192,7 @@ function resolveGlyph(conversation: Conversation, depth: number): RowGlyph {
       return { title: profile.name }
     }
     return {
-      Icon: chosen || Bot,
+      Icon: chosen || SUBAGENT_ICON_COMPONENTS.agent,
       color: profile.color,
       title: profile.name,
     }
@@ -195,12 +203,35 @@ function resolveGlyph(conversation: Conversation, depth: number): RowGlyph {
   if (depth > 0 && conversation.spawnedBy === 'agent') {
     return {
       Icon:
-        (appearance?.icon && SUBAGENT_ICON_COMPONENTS[appearance.icon]) || Bot,
+        (appearance?.icon && SUBAGENT_ICON_COMPONENTS[appearance.icon]) ||
+        SUBAGENT_ICON_COMPONENTS.agent,
       color: appearance?.color,
       title: appearance?.name ?? 'spawned by an agent',
     }
   }
   return {}
+}
+
+/**
+ * The harness's mark in the glyph's place (chat harnesses D7), on an engine
+ * with the catalogue: a conversation another harness runs always shows its
+ * harness; an iii one shows iii where it has no mark of its own (a plain
+ * chat), and keeps its profile's or sub-agent's glyph, which only iii has
+ * (profiles and kits hold only on iii, D2).
+ */
+function useHarnessMark(
+  conversation: Conversation,
+  depth: number,
+  hasGlyph: boolean,
+): HarnessEntry | null {
+  const caps = useKnownChatCapabilities()
+  const catalog = useHarnessCatalog(caps.harnesses)
+  if (!caps.harnesses) return null
+  const id =
+    conversation.harness ??
+    (conversation.draft ? catalog.default : DEFAULT_HARNESS_ID)
+  if (id === DEFAULT_HARNESS_ID && (hasGlyph || depth > 0)) return null
+  return harnessEntry(catalog, id)
 }
 
 /** Conversation tree row: title, quiet metadata, and a row menu on hover. */
@@ -234,6 +265,7 @@ export function ConversationRow({
   const rowRef = useRef<HTMLDivElement>(null)
 
   const glyph = resolveGlyph(conversation, depth)
+  const harnessMark = useHarnessMark(conversation, depth, !!glyph.Icon)
   // An inactive sub-agent (done for now; an observation or the main agent
   // can start it again): a hollow mark and a quieter title, so the live ones
   // above it read first. A main chat at rest is not "done".
@@ -269,6 +301,9 @@ export function ConversationRow({
       tabIndex={0}
       aria-current={active ? 'page' : undefined}
       aria-label={`open ${conversation.title}`}
+      // The title is a heading the model writes after the first ask, so
+      // tests (the published quickstart) find a chat by its session id.
+      data-conversation-id={conversation.id}
       className={uiClasses.treeItem}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
       // A second line stands the row taller (conversation-tree.css).
@@ -298,7 +333,15 @@ export function ConversationRow({
         }
       }}
     >
-      {glyph.Icon ? (
+      {harnessMark ? (
+        <span
+          className={uiClasses.treeItemIcon}
+          title={`${harnessMark.name} runs this chat`}
+          data-harness-mark={harnessMark.id}
+        >
+          <HarnessMark harnessId={harnessMark.id} name={harnessMark.name} />
+        </span>
+      ) : glyph.Icon ? (
         <span
           className={uiClasses.treeItemIcon}
           data-color={glyph.color}

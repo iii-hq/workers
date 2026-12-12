@@ -14,13 +14,18 @@
 //!   are remembered in state, so a candidate is not judged again once its
 //!   line is in the rule.
 //!
+//! A candidate the judge leaves out and a group it does not confirm are
+//! remembered too (`judged:{bank}`), each with the texts it saw, so neither
+//! goes back to the judge until one of those texts changes. An answer the
+//! tier could not apply (see the README) is asked again.
+//!
 //! Fail-soft: no router, a malformed reply, or `llm_assist_enabled: false`
 //! means this tier simply does not run — the deterministic pass already
-//! completed. The tier never deletes: merges supersede (pointer kept) and
-//! promotions only append, each write guarded by the rule as read right
-//! before it (`expected`).
+//! completed, and a malformed reply records nothing. The tier never deletes:
+//! merges supersede (pointer kept) and promotions only append, each write
+//! guarded by the rule as read right before it (`expected`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -77,13 +82,14 @@ pub struct Promotion {
 /// promotion judgment. Pinned records are eligible: promotion copies a
 /// line into the learned rule and never modifies the memory itself. A note
 /// an agent saved (pinned or not) and a line the rule's cap moved back
-/// (`demoted-rule`) never are. Ids in `promoted` (the ledger) are dropped
-/// before the cap, so they never hold the top slots.
-// shortcut: the ledger holds promoted and covered ids only, a candidate the judge rejects is judged again each pass; record judged ids once a reply can be told from a malformed one.
+/// (`demoted-rule`) never are. Ids in `promoted` (the ledger) and ids the
+/// judge `rejected` with the same normalized text are dropped before the
+/// cap, so they never hold the top slots.
 pub fn promotion_candidates<'a>(
     rows: &'a [MemoryRow],
     threshold: u32,
     promoted: &BTreeSet<String>,
+    rejected: &BTreeMap<String, String>,
 ) -> Vec<&'a MemoryRow> {
     if threshold == 0 {
         return Vec::new();
@@ -93,6 +99,7 @@ pub fn promotion_candidates<'a>(
         .filter(|r| {
             r.corroboration >= threshold
                 && !promoted.contains(&r.id)
+                && rejected.get(&r.id) != Some(&crate::consolidate::normalize(&r.text))
                 && !r.is_agent_note()
                 && !r.is_demoted_rule()
         })
@@ -141,17 +148,23 @@ pub fn judge_prompt(
     Some(prompt.to_string())
 }
 
-/// Tolerant reply parse: fences and prose stripped the same way the memory
-/// worker's extraction parser does; a reply with neither field is empty.
-pub fn parse_reply(raw: &str) -> JudgeReply {
-    let trimmed = raw.trim();
-    let start = trimmed.find('{');
-    let end = trimmed.rfind('}');
-    let json_str = match (start, end) {
-        (Some(s), Some(e)) if e > s => &trimmed[s..=e],
-        _ => return JudgeReply::default(),
-    };
-    serde_json::from_str(json_str).unwrap_or_default()
+/// Reply parse: fences and prose around the object are stripped; `{}` or an
+/// object with empty fields is an empty reply, and no object, a misshapen
+/// one, or one with none of the fields (`{"error": ..}`) is an error, so a
+/// malformed reply is never read as "declined everything".
+pub fn parse_reply(raw: &str) -> Result<JudgeReply, String> {
+    let reply: serde_json::Map<String, Value> =
+        serde_json::from_str(crate::semantic::json_object(raw)?)
+            .map_err(|e| format!("unparseable judge reply: {e}"))?;
+    if !reply.is_empty()
+        && !["merge_groups", "promotions", "covered"]
+            .iter()
+            .any(|k| reply.contains_key(*k))
+    {
+        return Err("unparseable judge reply: none of merge_groups, promotions, covered".into());
+    }
+    serde_json::from_value(Value::Object(reply))
+        .map_err(|e| format!("unparseable judge reply: {e}"))
 }
 
 /// Append accepted rule lines to the learned rule, fingerprint-deduped
@@ -332,14 +345,14 @@ fn automatic_model(
     Err(format!("no usable model: {skips}; set llm_model"))
 }
 
-/// One judge call for one bank, with the router's `usage` for the call.
-/// Fail-soft: any error returns the reason for the report; the
-/// deterministic pass already ran.
+/// One judge call for one bank: the parsed reply (or why it did not parse)
+/// and the router's `usage` for the call. Fail-soft: any error returns the
+/// reason for the report; the deterministic pass already ran.
 pub async fn judge(
     iii: &IIIClient,
     configured_model: &str,
     prompt: String,
-) -> Result<(JudgeReply, Value), String> {
+) -> Result<(Result<JudgeReply, String>, Value), String> {
     let reply = complete(iii, configured_model, JUDGE_SYSTEM, prompt, 1_024).await?;
     Ok((parse_reply(&reply_text(&reply)), reply["usage"].clone()))
 }
@@ -390,7 +403,9 @@ fn provider_error(reply: Value, model: &str) -> Result<Value, String> {
     ))
 }
 
-/// The assistant text of a `router::complete` reply.
+/// The assistant text of a `router::complete` reply. A reasoning model's
+/// `thinking` blocks also carry `text`; kept, a brace in them would start the
+/// JSON every judge parses.
 pub(crate) fn reply_text(reply: &Value) -> String {
     reply
         .pointer("/message/content")
@@ -398,7 +413,8 @@ pub(crate) fn reply_text(reply: &Value) -> String {
         .map(|parts| {
             parts
                 .iter()
-                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .filter(|p| p["type"] == "text")
+                .filter_map(|p| p["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -478,6 +494,24 @@ mod tests {
     }
 
     #[test]
+    fn a_reasoning_block_never_reaches_the_judge_parsers() {
+        // A deepseek reply: the draft in `thinking` holds braces of its own.
+        let reply = json!({"message": {"stop_reason": "stop", "content": [
+            {"type": "thinking", "text": "Output {\"actions\": [...]} with n1 and {n2}."},
+            {"type": "text", "text": "{\"actions\": [], \"merge_groups\": [1]}"},
+        ]}});
+        assert_eq!(
+            reply_text(&reply),
+            "{\"actions\": [], \"merge_groups\": [1]}"
+        );
+        let crate::semantic::Outcome::Reply(text) = crate::semantic::classify(&Ok(reply)) else {
+            panic!("a stop reply is a reply");
+        };
+        assert_eq!(crate::semantic::parse_actions(&text).unwrap().len(), 0);
+        assert_eq!(parse_reply(&text).unwrap().merge_groups, vec![1]);
+    }
+
+    #[test]
     fn the_automatic_model_is_logged_only_when_it_changes() {
         let (mut memo, now) = (None, Instant::now());
         assert!(remember(&mut memo, "a::x", now), "the first pick");
@@ -521,21 +555,32 @@ mod tests {
             .map(|i| row(&format!("fp{i:02}"), &format!("text {i}"), i as u32))
             .collect();
         rows.reverse();
-        let none = BTreeSet::new();
-        let out = promotion_candidates(&rows, 4, &none);
+        let (none, unjudged) = (BTreeSet::new(), BTreeMap::new());
+        let out = promotion_candidates(&rows, 4, &none, &unjudged);
         assert_eq!(out.len(), 20, "capped");
         assert_eq!(out[0].corroboration, 29, "most corroborated first");
         assert!(out.iter().all(|r| r.corroboration >= 4));
         assert!(
-            promotion_candidates(&rows, 0, &none).is_empty(),
+            promotion_candidates(&rows, 0, &none, &unjudged).is_empty(),
             "threshold 0 disables"
         );
         // 26 rows meet the threshold; ledger ids leave before the cap.
         let ledger: BTreeSet<String> = (8..30).map(|i| format!("fp{i:02}")).collect();
-        let out = promotion_candidates(&rows, 4, &ledger);
+        let out = promotion_candidates(&rows, 4, &ledger, &unjudged);
         assert_eq!(
             out.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             ["fp07", "fp06", "fp05", "fp04"]
+        );
+        // Rejected ids leave before the cap too, but only with the text the
+        // judge saw: an edited memory is offered again.
+        let rejected: BTreeMap<String, String> = (6..30)
+            .map(|i| (format!("fp{i:02}"), format!("text {i}")))
+            .chain([("fp05".to_string(), "text before an edit".to_string())])
+            .collect();
+        let out = promotion_candidates(&rows, 4, &none, &rejected);
+        assert_eq!(
+            out.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["fp05", "fp04"]
         );
     }
 
@@ -570,27 +615,45 @@ mod tests {
 
     #[test]
     fn reply_parse_reads_covered_ids() {
-        let r = parse_reply("{\"covered\": [\"fp1\"]}");
+        let r = parse_reply("{\"covered\": [\"fp1\"]}").unwrap();
         assert_eq!(r.covered, serde_json::json!(["fp1"]));
         assert!(r.promotions.is_empty());
-        assert!(parse_reply("{}").covered.is_null());
+        assert!(parse_reply("{}").unwrap().covered.is_null());
         // A bad `covered` must not throw away the rest of the reply.
         for bad in ["null", "[{\"id\": \"fp1\"}]", "\"fp1\""] {
             let r = parse_reply(&format!(
                 "{{\"merge_groups\": [0], \"promotions\": [{{\"id\": \"a\", \"rule\": \"Be brief.\"}}], \"covered\": {bad}}}"
-            ));
+            ))
+            .unwrap();
             assert_eq!(r.merge_groups, [0], "{bad}");
             assert_eq!(r.promotions.len(), 1, "{bad}");
         }
     }
 
     #[test]
-    fn reply_parse_tolerates_fences_and_garbage() {
-        let r = parse_reply("Sure!\n```json\n{\"merge_groups\": [0], \"promotions\": []}\n```");
+    fn reply_parse_tolerates_fences_and_tells_garbage_from_empty() {
+        let r = parse_reply("Sure!\n```json\n{\"merge_groups\": [0], \"promotions\": []}\n```")
+            .unwrap();
         assert_eq!(r.merge_groups, vec![0]);
-        assert!(parse_reply("no json here").merge_groups.is_empty());
-        assert!(parse_reply("{}").promotions.is_empty());
-        let r = parse_reply("{\"promotions\": [{\"id\": \"fp1\", \"rule\": \"Always X.\"}]}");
+        assert!(parse_reply("{}").unwrap().promotions.is_empty(), "empty");
+        let r = parse_reply("{\"merge_groups\": [], \"notes\": \"none\"}").unwrap();
+        assert!(
+            r.merge_groups.is_empty(),
+            "an extra key beside a field is fine"
+        );
+        for garbage in [
+            "no json here",
+            "{\"merge_groups\": [0], \"promotions\": [{\"id\": \"fp1\"",
+            "{\"merge_groups\": \"none\"}",
+            "{\"promotions\": [{\"id\": \"fp1\"}]}",
+            // An object with none of the fields is not an empty answer.
+            "{\"error\": \"rate limited\"}",
+            "{\"answer\": {\"merge_groups\": [0]}}",
+        ] {
+            assert!(parse_reply(garbage).is_err(), "{garbage}");
+        }
+        let r =
+            parse_reply("{\"promotions\": [{\"id\": \"fp1\", \"rule\": \"Always X.\"}]}").unwrap();
         assert_eq!(r.promotions.len(), 1);
         assert_eq!(r.promotions[0].id, "fp1");
     }

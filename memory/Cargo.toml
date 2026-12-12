@@ -2,7 +2,7 @@
 
 [package]
 name = "memory"
-version = "0.3.20"
+version = "0.3.30"
 edition = "2024"
 publish = false
 
@@ -36,6 +36,8 @@ clap = { version = "4", features = ["derive", "env"] }
 # Local-time dates for extraction excerpts and injected memories.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"
+# Bounded concurrent session reads (`memory::conversations`); iii-sdk already builds it.
+futures-util = "0.3"
 # Must stay on the same schemars major as iii-sdk so the derived
 # `JsonSchema` impls satisfy `RegisterFunction::new` / `new_async`.
 schemars = "0.8"
@@ -43,7 +45,6 @@ schemars = "0.8"
 [dev-dependencies]
 tempfile = "3"
 # In-process SDK transport for hook tests; never a live engine.
-futures-util = "0.3"
 tokio-tungstenite = "0.28"
 
 # Release binary size: strip drops the symbol table too (panic backtraces

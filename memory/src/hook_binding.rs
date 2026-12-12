@@ -213,6 +213,30 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         .description(hooks::SESSION_DELETED_DESC)
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
+
+    // kanban delivers the event itself, through this worker's observer: no
+    // envelope. A direct call could hide any ticket's lines.
+    let d = deps.clone();
+    iii.register_function(
+        hooks::TICKET_CHANGED_FN,
+        RegisterFunction::new_async(move |input: hooks::TicketChangedInput| {
+            let observed = iii_sdk::current_invocation()
+                .is_some_and(|ctx| d.hook_binding.matches(&ctx, &d.iii));
+            let d = d.clone();
+            // Typed for the worker interface; `resolved` reads the same fields.
+            let event = serde_json::to_value(&input).unwrap_or_default();
+            async move {
+                if !observed {
+                    return Err(not_delivered(hooks::TICKET_CHANGED_FN));
+                }
+                let kanban = |id, payload| crate::resolved::kanban_call(&d.iii, id, payload);
+                d.closed_tickets.changed(&event, kanban).await;
+                Ok(hooks::AckResponse { ok: true })
+            }
+        })
+        .description(hooks::TICKET_CHANGED_DESC)
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
 }
 
 /// Capture task-local identity synchronously in the registered closure,

@@ -26,6 +26,7 @@
 //! Events remain best-effort, not guaranteed exactly-once delivery.
 
 mod history;
+pub mod past;
 pub mod source;
 
 use std::borrow::Cow;
@@ -78,7 +79,9 @@ expressions (today, tomorrow, next Friday, in two weeks) as the absolute date, r
 against the date of the line that contains them, and write the event's own date in the \
 text. Never add \"as of <date>\" or \"currently\" stamps to stable facts: each memory \
 already carries its own date.\n\
-- text: one self-contained sentence, max 200 characters, in the language of the source. \
+- text: one self-contained sentence, max 200 characters, in the language of the source, with \
+numbers, versions, ports, paths, commands, flags and identifiers copied exactly as the excerpt \
+writes them (an absolute date for a relative one is the only change). \
 Write facts about the person you are talking with as \"The user …\", never by their name or \
 in the first person; when they state their name, write \"The user's name is <name>.\" Other \
 people keep their names.\n\
@@ -95,14 +98,17 @@ names, and never put a listed handle on a memory that is not about that thing.\n
 - confidence: \"extracted\" when stated directly, \"inferred\" when derived.\n\
 - kind \"rule\" ONLY for standing instructions about how the assistant should behave going \
 forward — style directives, formatting conventions, workflow corrections (\"never use \
-em-dashes\", \"always write tests first\"). Write a rule as a direct instruction to the \
-assistant (\"Never use emoji.\"), not as a fact about the user, in the user's own words: add \
-no reason or detail they did not give. Facts about the user, \
-projects, or the world are kind \"memory\". When unsure, use \"memory\".\n\
+em-dashes\", \"always write tests first\"), and what never to remember or keep (\"don't keep \
+my travels\"), not a one-off (\"don't save that\"). Write a rule as a direct \
+instruction to the assistant (\"Never use emoji.\"), not as a fact about the user, in the \
+user's own words and in the language of their line, never translated: add no reason or \
+detail they did not give. Facts about the user, projects, or the world are kind \
+\"memory\". When unsure, use \"memory\".\n\
 - scope \"user\" for what holds for the user wherever they work: who they are, their life, \
-health, habits, tastes and plans, and how they want every reply written (language, tone, \
-length, formatting). scope \"project\" for the work at hand: its code, tools, commands, \
-conventions, decisions and people, and what the user does or wants only there (\"The user \
+health, habits, tastes and plans, how they want every reply written (language, tone, \
+length, formatting), and what they never want kept. scope \"project\" for the work at \
+hand: its code, tools, commands, conventions, decisions and people, and what the user does \
+or wants only there (\"The user \
 uses pnpm here.\", \"Never bump versions by hand in this repository.\"). A correction takes \
 the scope of what it now says: an exception that holds only here is \"project\". When \
 unsure, use \"project\".\n\
@@ -126,12 +132,12 @@ conventions stay \"project\". A one-off task for an agent is nothing to keep.";
 /// what they say not to keep is their exception to all of them. Only that
 /// direction wins: a hand rule (agents can write one) never lifts a ban
 /// above, such as on secrets the redactor does not know.
-// shortcut: only the model honours a do-not-keep rule; no term filter backs
-// it, since a rule names a category ("health") and a fact an instance (a
-// diagnosis); add a check on returned items if live runs show leaks.
-// shortcut: a do-not-keep rule said in chat lands in `learned`, listed only
-// as "never return one of them again", and binds nothing here; list learned
-// lines among the instructions if live runs show one ignored.
+// shortcut: only the model honours a do-not-keep rule, a hand rule here or a
+// learned line listed in the input; no term filter backs it, since a rule
+// names a category ("health") and a fact an instance (a diagnosis). Each
+// leaked in 0 of 200 runs on deepseek-flash and 0 of 80 on Sonnet 5 (eval
+// categories `dnk bank`, `dnk learned`, one rule per bank); add a check on
+// returned items if a live run shows a leak.
 const EXTRACT_INSTRUCTIONS: &str = "\n- The input first gives the user's own instructions \
 for this bank: their rules, then what it is for, if they said. One that says not to keep \
 something overrides every keep rule above: never return what it says not to keep, not even \
@@ -660,7 +666,7 @@ const CALENDAR: &[&str] = &[
 ];
 
 /// Words that state a change: the vocabulary memory-consolidate's judge is
-/// given, inflected; English only.
+/// given, inflected; English ([`pt_change`] reads the Portuguese).
 const CHANGE_MARKERS: &[&str] = &[
     "now",
     "longer",
@@ -672,6 +678,114 @@ const CHANGE_MARKERS: &[&str] = &[
     "replaced",
     "migrated",
 ];
+
+/// Portuguese for [`CHANGE_MARKERS`] and nothing more, listed inflected
+/// (there is no Portuguese stemmer). None is an English word.
+// shortcut: four persons of the past tense of seven verbs, so "atualizou",
+// "renomeou", "adiou", "passamos para", "muda para", "voltou para", "já não"
+// (European Portuguese), "nunca mais", "foi mergeado", "em vez de" (0 of 5
+// real lines with it stated a change) and other tenses mark nothing; add a
+// word when a Portuguese update goes unrecognized.
+#[rustfmt::skip]
+const CHANGE_MARKERS_PT: &[&str] = &[
+    "agora",
+    "migrou", "migramos", "migraram", "migrei",
+    "mudou", "mudamos", "mudaram", "mudei",
+    "moveu", "movemos", "moveram", "movi",
+    "trocou", "trocamos", "trocaram", "troquei",
+    "substituiu", "substituímos", "substituíram", "substituí",
+    "remarcou", "remarcamos", "remarcaram", "remarquei",
+    "reagendou", "reagendamos", "reagendaram", "reagendei",
+];
+
+/// Their participles, a change only after "foi"/"foram" ("foi movido para
+/// Done"): alone they are adjectives ("uma sessão migrada do SQLite mantém…").
+#[rustfmt::skip]
+const CHANGED_PT: &[&str] = &[
+    "migrado", "migrada", "mudado", "mudada", "movido", "movida", "trocado", "trocada",
+    "substituído", "substituída", "remarcado", "remarcada", "reagendado", "reagendada",
+];
+
+/// "passou a usar", "deixou de ser", "parou de usar": a change only with the
+/// preposition and an infinitive in -ar, -er or -ir ("o teste passou", "passou
+/// a noite", "passou a maior parte", "deixou de lado" are none).
+const STARTED_PT: &[&str] = &[
+    "passou", "passamos", "passaram", "passei", "passa", "passam",
+];
+const STOPPED_PT: &[&str] = &[
+    "deixou", "deixamos", "deixaram", "deixei", "deixa", "deixam", "parou", "paramos", "pararam",
+    "parei",
+];
+
+/// The Portuguese negation a change line turns on ("não usa mais").
+const NEGATIONS_PT: &[&str] = &["não", "nao"];
+
+/// Portuguese for the English stopwords, read only by [`supersedes_pt`].
+// shortcut: recall, `same_fact`, `near_duplicate` and `lead` still read
+// Portuguese with the English list ("no" is a negation there, "não" is not);
+// give them this list when a Portuguese rewording eval exists (without one,
+// a word change there broke recall's hard asserts).
+#[rustfmt::skip]
+const FUNCTION_WORDS_PT: &[&str] = &[
+    "o", "os", "um", "uma", "uns", "umas", "de", "da", "dos", "das", "em", "no", "na", "nos",
+    "nas", "num", "numa", "ao", "aos", "à", "às", "para", "pra", "por", "pelo", "pela", "pelos",
+    "pelas", "com", "e", "ou", "mas", "que", "se", "como", "quando", "onde", "porque", "é",
+    "são", "ser", "sendo", "foi", "foram", "era", "está", "estão", "estar", "tem", "têm", "ele",
+    "ela", "eles", "elas", "eu", "nós", "você", "seu", "sua", "seus", "suas", "meu", "minha",
+    "nosso", "nossa", "esse", "essa", "este", "esta", "isso", "isto", "nesse", "nessa", "neste",
+    "nesta", "quem", "qual", "todo", "toda", "todos", "todas", "também", "ainda", "só", "mais",
+    "mesmo", "mesma", "outro", "outra", "muito", "então",
+];
+
+/// Whether `tokens` hold a Portuguese change word or phrase.
+// shortcut: tokens carry no punctuation, so "não" and "mais" of two sentences
+// read as "não … mais"; a pronoun before the infinitive ("passou a se
+// chamar") hides the phrase, and an English noun in -er reads as one ("passa
+// a header"); "trocou mensagens" (exchanged) marks, and so does an English
+// line with "agora" and a token Portuguese also writes ("agora.com",
+// "e-mail", "café"); read sentences if a case shows any.
+fn pt_change(text: &str, tokens: &[String]) -> bool {
+    let at = |i: usize| tokens.get(i).map(String::as_str);
+    let before = |i: usize| i.checked_sub(1).and_then(at);
+    let infinitive = |i: usize| {
+        at(i).is_some_and(|t| t.ends_with("ar") || t.ends_with("er") || t.ends_with("ir"))
+    };
+    let number = |i: usize| {
+        at(i).is_some_and(|t| {
+            t.starts_with(|c: char| c.is_ascii_digit()) || matches!(t, "um" | "uma")
+        })
+    };
+    tokens.iter().enumerate().any(|(i, t)| match t.as_str() {
+        // "até agora", "por agora", "agora vou…", "agora que", "agora mesmo"
+        // state no change, a capitalized "Agora" mid-sentence is a name (the
+        // Agora SDK), and a line with no accent and no Portuguese function
+        // word is English ("agora-web"): an English line never reads as one.
+        "agora" => {
+            !matches!(before(i), Some("até" | "ate" | "por"))
+                && !matches!(at(i + 1), Some("vou" | "vamos" | "que" | "mesmo"))
+                && !names(text).contains("agora")
+                && tokens.iter().any(|t| {
+                    !t.is_ascii()
+                        || (FUNCTION_WORDS_PT.contains(&t.as_str())
+                            && !crate::store::STOPWORDS.contains(&t.as_str()))
+                })
+        }
+        // "não usa mais", "não se usa mais", never a comparison ("não é mais
+        // rápido que", "não tem mais de 200") or a quantity ("não precisa de mais").
+        "não" | "nao" => (1..=3).any(|d| {
+            let j = i + d;
+            at(j) == Some("mais")
+                && (d < 3 || at(i + 1) == Some("se"))
+                && at(j + 1) != Some("que")
+                && at(j + 2) != Some("que")
+                && !(matches!(at(j + 1), Some("de" | "do" | "da")) && number(j + 2))
+        }),
+        t if STARTED_PT.contains(&t) => at(i + 1) == Some("a") && infinitive(i + 2),
+        t if STOPPED_PT.contains(&t) => at(i + 1) == Some("de") && infinitive(i + 2),
+        t if CHANGED_PT.contains(&stem(t).as_ref()) => matches!(before(i), Some("foi" | "foram")),
+        t => CHANGE_MARKERS_PT.contains(&t),
+    })
+}
 
 /// Words a text capitalizes past a sentence's first word: names.
 fn names(text: &str) -> BTreeSet<String> {
@@ -759,9 +873,13 @@ pub(crate) fn same_fact(a: &str, b: &str) -> bool {
 // tags do not differ; parse the change phrase if the eval or a case shows
 // either.
 pub(crate) fn supersedes(old: &str, new: &str) -> bool {
+    if !states_a_change(new) {
+        return false;
+    }
     let tokens = crate::index::tokenize(new);
-    if !tokens.iter().any(|t| CHANGE_MARKERS.contains(&t.as_str())) {
-        return false; // raw tokens: "now" is a stopword
+    // Portuguese has its own reading; an English line never takes it.
+    if pt_change(new, &tokens) {
+        return supersedes_pt(old, new, &tokens);
     }
     let n = &names(old) | &names(new);
     let (vo, vn) = (values(old, &n), values(new, &n));
@@ -806,6 +924,119 @@ pub(crate) fn supersedes(old: &str, new: &str) -> bool {
         && (0..old_tokens.len()).any(whole)
         && lead(old).is_some_and(|w| content_words(new).iter().any(|c| stem(c) == w));
     shared >= 1 && (shared * 2 >= old_words.len() || from_old)
+}
+
+/// [`supersedes`] for a `new` holding a Portuguese change word (`tokens`, its
+/// tokens). The same rule read in Portuguese: function words and the
+/// `usuária` subject aside, "não" for "no" (which is "em o" here), the value
+/// left between "de"/"do"/"da" and "para"/"pra". Stricter where real
+/// Portuguese banks showed wrong pairs: a line naming a ticket or a pull
+/// request falls only to a line naming it, and half of `old`'s words is
+/// enough only beside a value both hold (two thirds otherwise).
+// shortcut: words a bank repeats in every line ("No repositório claude-code,
+// …") count as shared, and only ticket keys and pull requests are subjects, so
+// a sibling that differs in one word falls as in English ("O serviço de
+// cobrança usa Postgres 14" under "O serviço de relatórios agora usa Postgres
+// 16", "toma café preto" under "não toma mais café com leite"), and so does a
+// commit line; weigh words by how rare they are in the bank, or read the
+// subject, if the eval shows wrong pairs.
+// shortcut: values are names, numbers and "não", so a change between two
+// lower-case values with no "não … mais" ("treina às terças" to "agora treina
+// às quintas", "usa vim" to "agora usa neovim", missed in English too) is not
+// read, and neither is a value left named before its verb ("o Ricardo
+// Teixeira deixou de ser seu gestor", golden q-upd-manager, which the English
+// rule misses too); add Portuguese weekdays as values, or read the subject of
+// "deixou de", if a case needs either.
+fn supersedes_pt(old: &str, new: &str, tokens: &[String]) -> bool {
+    // A line on a ticket or a pull request falls only to a line naming it.
+    let items = |t: &str| [crate::types::ticket_keys(t), crate::types::pull_requests(t)].concat();
+    let named = items(new);
+    if !items(old).iter().all(|k| named.contains(k)) {
+        return false;
+    }
+    let n = &names(old) | &names(new);
+    let old_raw = crate::index::tokenize(old);
+    let values_pt = |text: &str, tokens: &[String]| {
+        let mut v = values(text, &n);
+        v.remove("no");
+        // "nao" is "não" without its accent: one value.
+        v.extend(
+            tokens
+                .iter()
+                .filter(|t| NEGATIONS_PT.contains(&t.as_str()))
+                .map(|_| "não".to_string()),
+        );
+        v
+    };
+    let (vo, vn) = (values_pt(old, &old_raw), values_pt(new, tokens));
+    if vo == vn {
+        return false;
+    }
+    let words_pt = |tokens: &[String], values: &BTreeSet<String>| -> BTreeSet<String> {
+        tokens
+            .iter()
+            .filter(|t| is_content(t) && !FUNCTION_WORDS_PT.contains(&t.as_str()))
+            .map(|t| stem(t).into_owned())
+            .filter(|w| {
+                !values.contains(w) && !matches!(w.as_str(), "user" | "usuário" | "usuária")
+            })
+            .collect()
+    };
+    let marks: BTreeSet<String> = [CHANGE_MARKERS_PT, CHANGED_PT, STARTED_PT, STOPPED_PT]
+        .iter()
+        .flat_map(|list| list.iter())
+        .map(|w| stem(w).into_owned())
+        .collect();
+    let old_words: BTreeSet<String> = words_pt(&old_raw, &vo)
+        .difference(&marks)
+        .cloned()
+        .collect();
+    let said = words_pt(tokens, &vn);
+    let shared = old_words.intersection(&said).count();
+    let old_tokens: Vec<String> = old_raw.iter().map(|t| stem(t).into_owned()).collect();
+    let value_at = |i: Option<usize>| {
+        i.and_then(|i| old_tokens.get(i))
+            .is_some_and(|t| vo.contains(t))
+    };
+    // The value `new` left, as in English, after any "de" (which is also "of":
+    // "o CI do trabalho do Jenkins para o GitHub Actions"). Portuguese puts
+    // whose it is after the noun ("o editor da irmã da usuária é o VS Code"),
+    // so every word of `old` before that value must be in `new`.
+    let from_old = (0..tokens.len())
+        .filter(|i| matches!(tokens[*i].as_str(), "de" | "do" | "da" | "dos" | "das"))
+        .any(|i| {
+            let after = &tokens[i + 1..];
+            let left: Vec<String> = after
+                .iter()
+                .map(|t| stem(t).into_owned())
+                .take_while(|t| vn.contains(t))
+                .collect();
+            !left.is_empty()
+                && matches!(
+                    after.get(left.len()).map(String::as_str),
+                    Some("para" | "pra")
+                )
+                && (0..old_tokens.len()).any(|k| {
+                    old_tokens[k..].starts_with(&left)
+                        && !value_at(k.checked_sub(1))
+                        && !value_at(Some(k + left.len()))
+                        && words_pt(&old_raw[..k], &vo).is_subset(&said)
+                })
+        });
+    let anchored = vo
+        .intersection(&vn)
+        .any(|v| !NEGATIONS_PT.contains(&v.as_str()));
+    shared >= 1
+        && (from_old
+            || shared * 3 >= old_words.len() * 2
+            || (anchored && shared * 2 >= old_words.len()))
+}
+
+/// Whether `text` holds a change word, without which it [`supersedes`] nothing.
+pub(crate) fn states_a_change(text: &str) -> bool {
+    // Raw tokens: "now" is a stopword.
+    let tokens = crate::index::tokenize(text);
+    tokens.iter().any(|t| CHANGE_MARKERS.contains(&t.as_str())) || pt_change(text, &tokens)
 }
 
 /// The first live memory among `candidates` that `text` restates.
@@ -919,16 +1150,20 @@ fn same_word(a: &str, b: &str) -> bool {
 }
 
 /// A rule the user's own lines back: at least half of its content words
-/// (one at least), negations aside, appear in them in some form
-/// ([`same_word`]). The extraction model reads assistant lines too, and an
-/// instruction the assistant restated from a tool result or a web page must
-/// not become a standing rule.
+/// (one at least), negations and the `user` handle aside, appear in them in
+/// some form ([`same_word`]). The extraction model reads assistant lines
+/// too, and an instruction the assistant restated from a tool result or a
+/// web page must not become a standing rule.
 // ponytail: lexical — a terse "no, stop that" or "do that for every branch"
 // backs no rule at all, a short form ("repo", "repository") is two words,
 // and a document pasted into the typed prompt backs its own rules; a review
 // step for learned rules would catch all three.
 fn stated_by_user(rule: &str, user_words: &BTreeSet<String>) -> bool {
-    backed(content_words(rule), user_words)
+    // The prompt has the model write "the user", which the user, who writes
+    // "me", never says.
+    let mut words = content_words(rule);
+    words.remove(crate::scope::LAYER_ENTITY);
+    backed(words, user_words)
 }
 
 /// [`stated_by_user`] over a text's content words.
@@ -1105,6 +1340,11 @@ pub struct PassTally {
     /// counted in `rules` only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dropped: BTreeMap<&'static str, u64>,
+    /// Digit-bearing tokens (a port, a version, a count) of the memories past
+    /// the length and injection checks that neither the excerpt nor the
+    /// memory a correction replaces writes: values the model may have
+    /// changed. Counted, never dropped; `total` sums it since boot only.
+    pub unsourced_values: u64,
 }
 
 impl PassTally {
@@ -1145,7 +1385,84 @@ impl PassTally {
         for (why, n) in &other.dropped {
             *self.dropped.entry(why).or_default() += n;
         }
+        self.unsourced_values += other.unsourced_values;
     }
+}
+
+/// The digit-bearing tokens of `text` that no `sources` text holds: a value
+/// copied exactly counts 0, a changed one 1. Tokens are runs of letters,
+/// digits and `_`; a `.` or `,` between digits stays in ("22.04", "1.5"),
+/// and a `.`, `,` or `_` before a last group of three digits is a thousands
+/// separator, dropped on both sides ("1.000", "1,000", "1_000" read "1000").
+/// An ISO date (YYYY-MM-DD) is skipped on both sides: the model writes one
+/// for a relative date, and every excerpt line's prefix holds its own.
+// shortcut: a decimal with three places ("1.234") reads as a thousand,
+// "1,5" stays apart from "1.5", a source's two-item list ("22,80") holds
+// only itself, and a date written other than YYYY-MM-DD counts its numbers;
+// compare parsed values if those show up in the count.
+fn unsourced_values(text: &str, sources: &[&str]) -> usize {
+    // A source's "22,80,443" also holds each of its parts, so a list rewritten
+    // as "22, 80 and 443" is still copied exactly; one comma may be a decimal
+    // ("1,5"), whose parts are no values of their own.
+    let held: HashSet<String> = sources
+        .iter()
+        .flat_map(|s| value_tokens(s))
+        .flat_map(|t| {
+            let parts: Vec<String> = if t.matches(',').count() > 1 {
+                t.split(',').map(str::to_string).collect()
+            } else {
+                Vec::new()
+            };
+            std::iter::once(t).chain(parts)
+        })
+        .collect();
+    // An item's "22,80" is sourced by a whole match or by every one of its parts.
+    let sourced =
+        |t: &str| held.contains(t) || (t.contains(',') && t.split(',').all(|p| held.contains(p)));
+    value_tokens(text)
+        .into_iter()
+        .filter(|t| t.bytes().any(|b| b.is_ascii_digit()) && !sourced(t))
+        .count()
+}
+
+/// The tokens [`unsourced_values`] compares, every one, digits or not.
+fn value_tokens(text: &str) -> Vec<String> {
+    let c: Vec<char> = text.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    // 1-3 digits, then groups of exactly 3: "1,234,567", never "22,80,443".
+    let thousands = |i: usize| {
+        let n = (0..i).rev().take_while(|&k| digit(k)).count();
+        let after_group = i - n >= 2 && matches!(c[i - n - 1], '.' | ',' | '_') && digit(i - n - 2);
+        (1..=3).contains(&n)
+            && (!after_group || n == 3)
+            && (1..=3).all(|k| digit(i + k))
+            && !digit(i + 4)
+    };
+    let iso_date = |i: usize| {
+        (0..10).all(|k| match k {
+            4 | 7 => c.get(i + k) == Some(&'-'),
+            _ => digit(i + k),
+        }) && !digit(i + 10)
+    };
+    let (mut tokens, mut token, mut i) = (Vec::new(), String::new(), 0);
+    while i < c.len() {
+        if token.is_empty() && iso_date(i) {
+            i += 10;
+            continue;
+        }
+        match c[i] {
+            '.' | ',' | '_' if thousands(i) => {}
+            '.' | ',' if i > 0 && digit(i - 1) && digit(i + 1) => token.push(c[i]),
+            ch if ch.is_alphanumeric() || ch == '_' => token.push(ch),
+            _ if !token.is_empty() => tokens.push(std::mem::take(&mut token)),
+            _ => {}
+        }
+        i += 1;
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    tokens
 }
 
 /// How passes have gone since boot, for `memory::doctor`: a pass that
@@ -2442,6 +2759,10 @@ async fn execute_run(
         }
         let now = now_ms();
         let target = correction_target(&known, item.replaces).cloned();
+        // Before any receipt skip, so a retried run counts each item once:
+        // a correction keeps the values of the line it rewrites.
+        let replaced = target.as_ref().map_or("", |t| t.text.as_str());
+        drops.unsourced_values += unsourced_values(text, &[&transcript, replaced]) as u64;
         let item_user = item.is_user();
         let (agent, up, retires) = lands(
             &item,
@@ -4466,6 +4787,27 @@ mod tests {
     }
 
     #[test]
+    fn the_user_handle_is_no_word_the_user_must_have_said() {
+        let line = |role: &str, text: &str| -> Entry { ("e".into(), role.into(), text.into(), 1) };
+        let words = user_words(&[
+            line("user", "Please never save health stuff about me."),
+            line("assistant", "Noted."),
+        ]);
+        // The prompt's "the user" for the user's "me": save and health are
+        // two of the other four.
+        assert!(stated_by_user(
+            "Never save health-related information about the user.",
+            &words
+        ));
+        // Nor is the handle one of the user's words: save is one of the
+        // other three.
+        assert!(!stated_by_user(
+            "Never save the user's calendar passwords.",
+            &words
+        ));
+    }
+
+    #[test]
     fn one_word_in_two_forms_shares_a_stem() {
         for (a, b) in [
             ("versions", "version"),
@@ -5129,6 +5471,9 @@ mod tests {
             "already remembered",
             "\"replaces\"",
             "direct instruction to the assistant",
+            "in the user's own words and in the language of their line, never translated",
+            "and what never to remember or keep",
+            "and what they never want kept",
             "\"scope\"",
             "When unsure, use \"project\"",
         ] {
@@ -5879,6 +6224,322 @@ mod tests {
     }
 
     #[test]
+    fn supersedes_reads_a_portuguese_change() {
+        let tz = "A usuária agora trabalha no fuso horário de Portugal (UTC+0, UTC+1 no verão) e quer reuniões marcadas nesse fuso, não mais no de Brasília.";
+        let editor = "A usuária trocou o editor de código do VS Code para o Neovim, configurado com lazy.nvim.";
+        let dentist =
+            "A usuária remarcou a consulta no dentista de 15/10/2026 para 20/10/2026 às 9:30.";
+        let billing = "A equipe migrou o serviço de cobrança do Postgres 14 para o 16.";
+        let changes = [
+            // golden upd-tz, upd-ci, upd-run.
+            (
+                "A usuária trabalha no fuso horário de Brasília (UTC-3) e prefere reuniões marcadas nesse fuso.",
+                tz,
+            ),
+            (
+                "A usuária usa Jenkins como CI no trabalho e mantém os pipelines num Jenkinsfile.",
+                "A usuária migrou o CI do trabalho do Jenkins para o GitHub Actions e não usa mais o Jenkins.",
+            ),
+            (
+                "A usuária treina com o clube de corrida toda terça-feira de manhã, antes do trabalho.",
+                "A usuária agora treina com o clube de corrida às quintas-feiras à noite, e não mais às terças de manhã.",
+            ),
+            ("A daily é às 9.", "A daily não é mais às 9, agora é às 10."),
+            ("A daily é às 9.", "A daily não é mais às 9."),
+            (
+                "O backup noturno roda às 02:00.",
+                "O backup noturno agora roda às 04:00.",
+            ),
+            (
+                "O backup noturno roda às 02:00.",
+                "O backup noturno passou a rodar às 04:00.",
+            ),
+            (
+                "A usuária mora em Lisboa.",
+                "A usuária agora mora no Porto.",
+            ),
+            (
+                "A usuária quer chá verde.",
+                "A usuária não quer mais chá verde.",
+            ),
+            (
+                "A usuária quer chá verde.",
+                "A usuária nao quer mais chá verde.",
+            ),
+            (
+                "A usuária gosta de café.",
+                "A usuária não gosta mais de café.",
+            ),
+            // The value left, as golden upd-editor in English.
+            (
+                "O editor de código da usuária é o VS Code, com a extensão de atalhos do Vim ativada.",
+                editor,
+            ),
+            (
+                "A usuária tem consulta no dentista às 9:30 em 15/10/2026.",
+                dentist,
+            ),
+            ("O serviço de cobrança usa o Postgres 14.", billing),
+            (
+                "O editor de código da usuária é o VS Code, com a extensão de atalhos do Vim ativada.",
+                "A usuária trocou o editor de código do VS Code pra Neovim, configurado com lazy.nvim.",
+            ),
+            (
+                "A daily da equipe é às 9, com o time de produto e o de design.",
+                "A equipe mudou a daily das 9 para as 10.",
+            ),
+            // The old line's change word is not a word of its fact.
+            (
+                "A usuária passou a usar o Buildkite no CI do trabalho.",
+                "A usuária agora usa o GitHub Actions no CI do trabalho.",
+            ),
+            // The same ticket, moved on.
+            (
+                "O KAN-183 do ledger-sync está em revisão desde o commit 1a2b3c4.",
+                "O KAN-183 do ledger-sync não está mais em revisão: foi movido para Done.",
+            ),
+        ];
+        for (old, new) in changes {
+            assert!(supersedes(old, new), "{old} -> {new}");
+        }
+        let not = [
+            // The backup pair without a marker, with it only in the older
+            // text, with equal values.
+            (
+                "O backup noturno roda às 02:00.",
+                "O backup noturno roda às 04:00.",
+            ),
+            (
+                "O backup noturno agora roda às 02:00.",
+                "O backup noturno roda às 04:00.",
+            ),
+            (
+                "O backup noturno roda às 02:00.",
+                "O backup noturno agora roda às 02:00 em ponto.",
+            ),
+            ("A daily é às 9 no escritório.", "A daily agora é às 9."),
+            ("A usuária não bebe café.", "A usuária nao bebe mais café."),
+            (
+                "O CI roda o lint antes dos testes.",
+                "O CI agora roda no GitHub Actions.",
+            ),
+            // No word shared, or only words, never the fact.
+            ("O Jenkins é o CI.", "A usuária agora mora no Porto."),
+            (
+                "A usuária mora em Lisboa.",
+                "A usuária agora trabalha em Portugal no fuso de Lisboa.",
+            ),
+            (
+                "O usuário mora em Lisboa.",
+                "O usuário agora trabalha em Portugal no fuso de Lisboa.",
+            ),
+            (
+                "A usuária mora em Lisboa com o gato Miso.",
+                "A usuária agora treina com o clube de corrida em Sintra.",
+            ),
+            (
+                "A irmã da usuária, Júlia, mora em Belo Horizonte.",
+                "A usuária agora faz videochamada com a Júlia todo domingo.",
+            ),
+            (
+                "A usuária tem alergia a amendoim.",
+                "A usuária não toma mais dipirona por causa da alergia.",
+            ),
+            // Another subject on the value left.
+            (
+                "O editor de código da irmã da usuária é o VS Code, com a extensão de atalhos do Vim ativada.",
+                editor,
+            ),
+            ("O serviço de razão usa o Postgres 14.", billing),
+            (
+                "A usuária tem renovação de passaporte às 14:00 em 27/10/2026.",
+                dentist,
+            ),
+            // The value left is a piece of a longer value: a month.
+            (
+                "O freeze de release da equipe é de 2026-10-01 a 2026-10-15 e cobre pagamentos, faturas e reembolsos.",
+                "A equipe mudou o freeze de release de 10 para 11.",
+            ),
+            // "da Onyx" names the current source, not a value left.
+            (
+                "A assinatura de café da usuária vem da Onyx a cada duas semanas.",
+                "A usuária agora recebe o café da Onyx em vez da Blue Bottle.",
+            ),
+            // Another ticket, or only the repeated prefix shared.
+            (
+                "No repositório ledger-sync, o ticket KAN-167 foi fechado como validado.",
+                "No repositório ledger-sync, o KAN-183 foi movido para Done, com o deploy validado.",
+            ),
+            (
+                "No repositório ledger-sync, o ticket KAN-167 foi fechado como validado.",
+                "No repositório ledger-sync, o bundle implantado agora vem do commit 47b00a3.",
+            ),
+            (
+                "No repositório ledger-sync, a página de testes roda na porta 3115.",
+                "No repositório ledger-sync, o worker foi reiniciado e agora roda no commit dd8d4f1.",
+            ),
+            // Another pull request.
+            ("O PR #2009 está aberto.", "O PR #2010 agora está aberto."),
+            (
+                "O PR #2009 da usuária foi mergeado em main.",
+                "O WhatsApp agora roda a partir da branch main da usuária.",
+            ),
+            // English, with the product Agora or an identifier: no Portuguese reading.
+            (
+                "The user uses Zoom for video calls.",
+                "The user uses Agora for video calls.",
+            ),
+            (
+                "The user runs agora-web on port 3000.",
+                "The user runs agora-web on port 4000.",
+            ),
+            (
+                "The api agora uses Postgres 14 for billing.",
+                "The api agora uses Postgres 16 for billing.",
+            ),
+        ];
+        for (old, new) in not {
+            assert!(!supersedes(old, new), "{old} -/-> {new}");
+        }
+    }
+
+    #[test]
+    fn portuguese_change_words_need_their_phrase() {
+        let not = [
+            "Agora vou rodar os testes.",
+            "Agora vamos publicar a versão.",
+            "Até agora 3 testes falharam.",
+            "Ate agora o teste falhou 3 vezes.",
+            "Por agora usamos o Jenkins.",
+            "O teste de greet() passou.",
+            "Os sete casos de MySQL passaram quando executados um de cada vez.",
+            "A usuária passou a noite depurando o deploy.",
+            "A usuária deixou de lado o refactor do parser.",
+            "O deploy leva mais de 5 minutos.",
+            "O arquivo não tem mais de 200 linhas.",
+            "A usuária quer respostas mais curtas.",
+            "A usuária não quer emojis nas respostas do assistente.",
+            "Uma sessão WhatsApp migrada do SQLite mantém device.db e inbox.db.",
+            "No KAN-177, um transcript substituído reinicia o observador.",
+            "A usuária prefere que o assistente admita quando não sabe algo em vez de chutar uma resposta.",
+            // "passa a" without an infinitive.
+            "A usuária passa a maior parte do tempo no terminal.",
+            "O teste passou a maior parte das vezes.",
+            "A tarefa passou a Taylor.",
+            // "não … mais" too far apart, a comparison or a quantity.
+            "A usuária não quer respostas mais longas.",
+            "O CI não precisa de mais memória.",
+            "O build não é mais rápido que o antigo.",
+            "O arquivo não tem mais que 200 linhas.",
+            "O arquivo não tem mais do que 200 linhas.",
+            "O teste não passou mais de uma vez.",
+            "Agora que o CI está estável, o time publica toda sexta.",
+            "A usuária está no escritório agora mesmo.",
+            // The product Agora.
+            "We use the Agora SDK.",
+            "The company Agora ships a video SDK.",
+            "The user uses Agora for video calls.",
+            // English identifiers.
+            "The user's repo is called agora.",
+            "We deploy agora-web to staging.",
+        ];
+        for text in not {
+            assert!(!states_a_change(text), "no change: {text}");
+        }
+        let changes = [
+            "A equipe passou a usar o Buildkite.",
+            "O time deixou de usar o Jenkins.",
+            "O KAN-183 foi movido para Done.",
+            "A daily não é mais às 9.",
+            "Passamos a usar o Buildkite no CI.",
+            "A usuária nao usa mais o Jenkins.",
+            "A consulta foi remarcada para 20/10/2026.",
+            "O deploy não leva mais 5 minutos.",
+            "Os cards foram movidos para Done.",
+            "A usuária não gosta mais de café.",
+            "A usuária não precisa mais do Jenkins.",
+            "A usuária parou de usar o Jenkins.",
+            "O Jenkins não se usa mais no time.",
+            "Agora o CI roda no Buildkite.",
+            "A daily mudou. Agora é às 10.",
+        ];
+        for text in changes {
+            assert!(states_a_change(text), "change: {text}");
+        }
+        // An English line never reads as Portuguese.
+        for word in [
+            CHANGE_MARKERS_PT,
+            CHANGED_PT,
+            STARTED_PT,
+            STOPPED_PT,
+            NEGATIONS_PT,
+        ]
+        .concat()
+        {
+            assert!(
+                !crate::store::STOPWORDS.contains(&word)
+                    && !CHANGE_MARKERS.contains(&word)
+                    && !NEGATIONS.contains(&word),
+                "{word} is English"
+            );
+        }
+    }
+
+    #[test]
+    fn known_limit_portuguese_changes_the_rule_does_not_read() {
+        let missed = [
+            // golden upd-manager: the value left is named before its verb.
+            (
+                "O gestor direto da usuária é o Ricardo Teixeira, com quem ela faz 1:1 toda semana.",
+                "A usuária agora reporta para uma nova gestora, Camila Rocha; o Ricardo Teixeira deixou de ser seu gestor.",
+            ),
+            // Lower-case values, missed in English too.
+            (
+                "A usuária treina às terças.",
+                "A usuária agora treina às quintas.",
+            ),
+            ("A usuária usa vim.", "A usuária agora usa neovim."),
+            ("The user uses vim.", "The user now uses neovim."),
+            // Too few words shared, in either language.
+            (
+                "O CI roda no GitHub Actions.",
+                "Passamos a usar o Buildkite no CI.",
+            ),
+            ("CI runs on GitHub Actions.", "We moved CI to Buildkite."),
+            // The ticket guard: the update does not name KAN-158.
+            (
+                "O KAN-158 mudou o backup noturno para 04:00.",
+                "O backup noturno agora começa às 05:00.",
+            ),
+        ];
+        for (old, new) in missed {
+            assert!(!supersedes(old, new), "{old} -/-> {new}");
+        }
+        // Siblings that differ in one word fall, as in English.
+        let siblings = [
+            (
+                "O serviço de cobrança usa Postgres 14.",
+                "O serviço de relatórios agora usa Postgres 16.",
+            ),
+            (
+                "A usuária toma café preto.",
+                "A usuária não toma mais café com leite.",
+            ),
+        ];
+        for (old, new) in siblings {
+            assert!(supersedes(old, new), "{old} -> {new}");
+        }
+        // Marked, but no change.
+        for text in [
+            "Nenhuma lacuna é implementada agora.",
+            "O middleware passa a header X-Request-Id para o upstream.",
+            "A usuária trocou mensagens com a Júlia.",
+        ] {
+            assert!(states_a_change(text), "change: {text}");
+        }
+    }
+
+    #[test]
     fn a_near_twin_is_the_first_live_rewording() {
         let mut retired = known("The ledger-sync project uses pnpm as its package manager.");
         retired.invalid_at = Some(5);
@@ -6072,6 +6733,7 @@ mod tests {
         (tally.saturated, tally.continuations) = (1, 2);
         tally.continuation_input_tokens = 30;
         tally.continuation_output_tokens = 4;
+        tally.unsourced_values = 3;
         total.add(&tally);
         total.add(&tally);
         assert_eq!(total.calls, 7);
@@ -6088,6 +6750,57 @@ mod tests {
         assert_eq!(total.cost_usd, Some(0.004));
         assert_eq!((total.created, total.superseded), (2, 2));
         assert_eq!(total.dropped.get("known"), Some(&8));
+        assert_eq!(total.unsourced_values, 6);
+    }
+
+    #[test]
+    fn unsourced_values_count_the_values_the_source_never_wrote() {
+        let excerpt = "user [2026-10-14 Wednesday]: The API listens on port 48213, \
+                       dev ports are 8080-8090, set FOO_BAR=1 and pin biome 2.5.4.";
+        let n = |text: &str| unsourced_values(text, &[excerpt, ""]);
+        assert_eq!(n("The API listens on port 48213."), 0, "copied exactly");
+        assert_eq!(n("The API listens on port 48231."), 1, "a changed port");
+        assert_eq!(n("Dev ports are 8080-8099."), 1, "a changed range end");
+        assert_eq!(n("Set FOO_BAR=2."), 1, "a changed env value");
+        assert_eq!(n("Pin biome 2.5.4, not 2.5."), 1, "a made-up version");
+        // A correction keeps the values of the line it rewrites.
+        let old = "The staging API listens on port 9443.";
+        let moved = "user [2026-10-14 Wednesday]: staging moved to the eu cluster";
+        let fixed = "The staging API listens on port 9443 in the eu cluster.";
+        assert_eq!(unsourced_values(fixed, &[moved, old]), 0);
+        assert_eq!(unsourced_values(fixed, &[moved, ""]), 1);
+        // The absolute date the model resolved for "next Friday".
+        let trip = "user [2026-10-14 Wednesday]: I fly to Lisbon next Friday.";
+        assert_eq!(
+            unsourced_values("The user flies to Lisbon on 2026-10-23.", &[trip]),
+            0
+        );
+        // Thousands separators read alike; a decimal keeps its point.
+        let pt = "user [2026-10-14 quarta-feira]: o limite é 1.000 requisições por minuto";
+        assert_eq!(
+            unsourced_values("O limite é 1000 requisições por minuto.", &[pt]),
+            0
+        );
+        assert_eq!(unsourced_values("The limit is 1,000 or 1_000.", &[pt]), 0);
+        assert_eq!(
+            unsourced_values("The runner is ubuntu-22.4.", &["ubuntu-22.04"]),
+            1
+        );
+        // A list is no thousand; a grouped million still is.
+        let ports = "user [2026-10-14 Wednesday]: open ports 22,80,443 and cap 1,234,567";
+        assert_eq!(
+            unsourced_values("Open ports 22, 80 and 443; cap 1234567.", &[ports]),
+            0
+        );
+        assert_eq!(unsourced_values("Open port 8443.", &[ports]), 1);
+        // A decimal comma's digits are not values of their own.
+        let limit = "user [2026-10-14 quarta-feira]: o limite é 1,5 unidades";
+        assert_eq!(unsourced_values("O limite é 1,5 unidades.", &[limit]), 0);
+        assert_eq!(unsourced_values("O limite é 5 unidades.", &[limit]), 1);
+        // An item's list is sourced by its parts.
+        let two = "user [2026-10-14 Wednesday]: open ports 22 and 80";
+        assert_eq!(unsourced_values("Open ports 22,80.", &[two]), 0);
+        assert_eq!(unsourced_values("Open ports 22,81.", &[two]), 1);
     }
 
     #[test]

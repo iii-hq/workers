@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.2
+
+- **Requires the workers that carry run settings.** The approvals and finish settings need harness 1.11.4 and iii-directory 1.3.14. An older harness sends no `Composer args:` line and an older iii-directory shows no gear, so the settings did nothing and nothing said why. The kit now requires both releases, as iii/workflow 0.1.24 does.
+
+## 0.10.1
+
+- **Run settings in the composer.** The Deepwork profile declares two settings the composer shows: approvals (`approve=on` or `off`) and finish (`finish=pr`). Each one's Default row says what the run does without a pick. The orchestrator reads the harness's `Composer args:` line once, at Step A, on top of the defaults, and an arg you type wins; any other pair is dropped. The run ticket's `Args:` line records them, and a resume or a pick made mid-run changes nothing in a run already going.
+
 ## 0.10.0
 
 - **Every decision uses the durable harness inbox.** Deepwork no longer has an `ask=board` protocol or its own board-comment wake. Design, plan, finish and consequential questions use `harness::ask` with the run or blocked card, the cards waiting on it, a class and reason, a recommended option, and a three-day blocking expiry. Questions remain open while the run moves on; obsolete ones are withdrawn. Their mirrored board comments and the derived `needs you` mark now come from the harness and kanban contracts.

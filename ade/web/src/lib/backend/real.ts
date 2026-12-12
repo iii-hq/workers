@@ -12,13 +12,14 @@
  * (harness::on-turn-completed).
  */
 
+import { errorCode } from '@iii-dev/console-ui/format'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript } from '@/lib/sessions/api'
-import { type ModelId, THINKING_LOWEST } from '@/types/chat'
+import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
   acceptPendingApprovalRevision,
@@ -39,16 +40,15 @@ import {
   isTurnActive,
   sendTurn,
   stopTurn,
-  type TurnRest,
   toSkillOptions,
   toSystemPromptOptions,
-  turnRest,
 } from './harness-send'
 import {
   disposeSessionObserver,
   listSessionObservers,
   type SessionObserverInfo,
 } from './observers'
+import { parseProjectError } from './projects'
 import {
   isTerminalSource,
   type TurnSourceEvent,
@@ -67,6 +67,7 @@ import type {
   ChatStreamOptions,
   CompactResult,
   ContextUsageReport,
+  HarnessSwitchResult,
   QueuedMessagePreview,
   StreamEvent,
 } from './types'
@@ -132,19 +133,38 @@ export function toThinkingLevel(
  * Exact model-native effort, routed only to the selected provider. `default`
  * sends `{}`: the harness keeps a session's prior effort when a send names
  * none, so choosing Default must reset explicitly.
+ *
+ * `speed` rides in the same slice (`{ speed: 'fast' }`) and is the
+ * provider's to map onto its own priority route. It is passed only for a
+ * model that advertises speed tiers, and then the slice is always explicit
+ * (`{}` at Standard with no effort) so the harness never carries a previous
+ * turn's Fast forward.
  */
 export function toProviderOptions(
   provider: string,
   effort: ChatStreamOptions['thinkingLevel'],
+  speed?: ChatStreamOptions['speed'],
 ): Record<string, unknown> | undefined {
+  const native =
+    effort &&
+    effort !== 'default' &&
+    // `off` is a harness level, not a provider-native effort string: each
+    // provider maps it to its own switch (or warns), so nothing rides here.
+    effort !== 'off' &&
+    // The harness resolves `lowest` itself (see toReasoningPreset).
+    effort !== THINKING_LOWEST
+      ? effort
+      : undefined
+  if (speed !== undefined) {
+    const slice: Record<string, unknown> = {
+      ...(native ? { reasoning_effort: native } : {}),
+      ...(speed !== SPEED_STANDARD ? { speed } : {}),
+    }
+    return Object.keys(slice).length > 0 ? { [provider]: slice } : {}
+  }
   if (!effort) return undefined
   if (effort === 'default') return {}
-  // `off` is a harness level, not a provider-native effort string: each
-  // provider maps it to its own switch (or warns), so nothing rides here.
-  if (effort === 'off') return undefined
-  // The harness resolves `lowest` itself (see toReasoningPreset).
-  if (effort === THINKING_LOWEST) return undefined
-  return { [provider]: { reasoning_effort: effort } }
+  return native ? { [provider]: { reasoning_effort: native } } : undefined
 }
 
 /** `lowest` asks the harness to choose the model's lowest effort. */
@@ -222,7 +242,11 @@ async function buildSendRequest(
     return buildLockedSendRequest(prompt, sessionId, messageId, opts)
   const { provider, model: modelId } = resolveRunParams(model)
   const thinkingLevel = toThinkingLevel(opts?.thinkingLevel)
-  const providerOptions = toProviderOptions(provider, opts?.thinkingLevel)
+  const providerOptions = toProviderOptions(
+    provider,
+    opts?.thinkingLevel,
+    opts?.speed,
+  )
   const reasoning = toReasoningPreset(opts?.thinkingLevel)
 
   let functionPolicy = FALLBACK_FUNCTION_POLICY
@@ -250,6 +274,7 @@ async function buildSendRequest(
     model: modelId,
     provider,
     idempotency_key: messageId,
+    ...(opts?.harness ? { harness: opts.harness } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       functions: functionPolicy,
@@ -454,6 +479,7 @@ async function* realStream(
   signal?.addEventListener('abort', onAbort, { once: true })
 
   let kickoffError: Error | null = null
+  let kickoffCode: string | undefined
   try {
     // Reconnect recovery: rebuild any pending-approval cards a prior turn left
     // held (e.g. resending after a reload). Best-effort; skipped without the gate.
@@ -488,6 +514,7 @@ async function* realStream(
       .then((response) => push({ kind: 'send-resolved', response }))
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
+        kickoffCode = errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
@@ -502,6 +529,7 @@ async function* realStream(
           kind: 'stop-reason',
           reason: 'error',
           message: `harness::send failed — ${err.message}`,
+          ...(kickoffCode ? { code: kickoffCode } : {}),
         }
         yield { kind: 'assistant-end' }
         return
@@ -570,11 +598,6 @@ async function realContextUsage(
     return null
   const autocompact = parseSnapshotAutocompact(context.autocompact)
   return { total, usable, free, ...(autocompact ? { autocompact } : {}) }
-}
-
-async function realTurnRest(sessionId: string): Promise<TurnRest | null> {
-  const client = await getIiiClient()
-  return turnRest(await getTurnStatus(client, sessionId))
 }
 
 /** `harness::unqueue` — pull a still-parked message back out of the queue.
@@ -758,6 +781,42 @@ async function realAskStates(
     }
   }
   return states
+}
+
+async function realDismissAsk(
+  sessionId: string,
+  questionId: string,
+): Promise<'dismissed' | 'no-entry'> {
+  const client = await getIiiClient()
+  const entries = await readAskEntries(client, sessionId)
+  const waiting = entries.get(questionId)
+  if (waiting === undefined) return 'no-entry'
+  // Settled meanwhile (another tab answered): nothing left to dismiss.
+  if (!waiting) return 'dismissed'
+  // Never `harness::ask::answer`: that delivers a dismissal message to the
+  // agent. An older harness without `ask::dismiss` rejects, which the
+  // notice reports, rather than messaging the agent.
+  await client.call('harness::ask::dismiss', {
+    session_id: sessionId,
+    question_id: questionId,
+    by: { channel: 'chat' },
+  })
+  return 'dismissed'
+}
+
+async function realSettleAsk(
+  sessionId: string,
+  questionId: string,
+  outcome: 'answered' | 'dismissed',
+  turnId?: string,
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call('harness::ask::settle', {
+    session_id: sessionId,
+    question_id: questionId,
+    outcome,
+    ...(turnId ? { turn_id: turnId } : {}),
+  })
 }
 
 /** Ask events for a session, with the same reconnect reseed as
@@ -972,12 +1031,44 @@ async function realCompactSession(
   }
 }
 
+async function realSwitchHarness(
+  sessionId: string,
+  harness: string,
+): Promise<HarnessSwitchResult> {
+  try {
+    const client = await getIiiClient()
+    const outcome = await client.call<{ from?: string; to?: string } | null>(
+      'harness::switch',
+      { session_id: sessionId, harness },
+      // The switch waits for the session lock and gives release 15 s, past
+      // the SDK's default 30 s invocation timeout.
+      { timeoutMs: 60_000 },
+    )
+    return {
+      status: 'switched',
+      from: outcome?.from ?? '',
+      to: outcome?.to ?? harness,
+    }
+  } catch (err) {
+    const parsed = parseProjectError(err)
+    return {
+      status: 'refused',
+      code: parsed?.code ?? null,
+      message: parsed?.message ?? errText(err),
+    }
+  }
+}
+
 /**
  * `/compact` typed in the chat: sent through `harness::send` like any message,
  * which runs it as a server-side compaction instead of a turn. It resolves once
  * the harness accepted it; progress and outcome arrive as session events every
- * client sees — the start notice takes this message's `e_idem_` entry id, so
- * the optimistic `/compact` row turns into it.
+ * client sees. The harness keeps the command as a `command` row under this
+ * message's `e_idem_` entry id, which the optimistic `/compact` row becomes
+ * (the same row, live or re-read); the start notice and the outcome have ids
+ * of their own. A `/compact` sent while another compaction runs writes no row:
+ * its `busy` notice takes that id instead. A harness before 1.15 gave the id
+ * to the start notice.
  */
 async function realSendCompactCommand(
   sessionId: string,
@@ -1002,7 +1093,6 @@ export const realBackend: ChatBackend = {
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
   contextUsage: realContextUsage,
-  turnRest: realTurnRest,
   removeQueued: realRemoveQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
@@ -1011,11 +1101,14 @@ export const realBackend: ChatBackend = {
   onObserversChanged: realOnObserversChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
+  dismissAsk: realDismissAsk,
+  settleAsk: realSettleAsk,
   disposeObserver: realDisposeObserver,
   watchApprovals: realWatchApprovals,
   resolveApproval: realResolveApproval,
   abortRun: realAbortRun,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  switchHarness: realSwitchHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }

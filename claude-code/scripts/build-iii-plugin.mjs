@@ -15,7 +15,7 @@
  *
  *   1. Copies the modules the worker shares with the plugin's CLI from the
  *      repo's `src/` into `src/iii-plugin/shared/` (the tool names the
- *      headless turn allows, the default-mcp text, the mcp_url rules).
+ *      headless turn allows, the default profile text, the mcp_url rules).
  *   2. Records where they came from in `src/iii-plugin/source.generated.ts`
  *      (`PLUGIN_SOURCE`: the repo and the commit, or `local:<path>`).
  *

@@ -1,3 +1,5 @@
+import { errText } from '@/lib/errors'
+import type { HarnessCatalog, HarnessEntry } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 
 export const conversationSources = {
@@ -16,6 +18,8 @@ export type ExternalConversation = {
   message_count?: number
   /** Tool calls with a recorded result. Older workers leave it out. */
   command_count?: number
+  /** The folder a continued chat runs in. Claude Code: where the session was started. Codex: the folder of the thread's latest settings. */
+  launch_cwd?: string
 }
 export type Discovery = {
   source: ConversationSource
@@ -219,7 +223,9 @@ export function fallbackTitle(
 }
 
 /** The title to show for a history, whatever the worker that listed it sent. */
-export function conversationTitle(conversation: ExternalConversation): string {
+export function conversationTitle(
+  conversation: Pick<ExternalConversation, 'title' | 'cwd' | 'created_at'>,
+): string {
   return (
     titleFromPrompt(conversation.title) ??
     fallbackTitle(conversation.cwd, conversation.created_at)
@@ -283,15 +289,37 @@ export async function previewConversation(
     { source, id },
   )
 }
+// shortcut: the built-in agents' ids only; an entry under another key is not offered. Read it from the catalogue when a harness can say which histories it continues.
+const SOURCE_HARNESS: Partial<Record<ConversationSource, string>> = {
+  'claude-code': 'acp-claude',
+  codex: 'acp-codex',
+}
+
+/** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */
+export function continueHarness(
+  source: ConversationSource,
+  catalog: HarnessCatalog,
+  adoptHarnesses: readonly string[],
+): HarnessEntry | null {
+  const id = SOURCE_HARNESS[source]
+  if (!id || !adoptHarnesses.includes(id)) return null
+  return (
+    catalog.harnesses.find(
+      (harness) => harness.id === id && harness.state === 'ready',
+    ) ?? null
+  )
+}
+
 export async function importConversation(
   source: ConversationSource,
   id: string,
-) {
+  continueIn?: string,
+): Promise<ImportResult> {
   try {
     // The client's own call timeout applies: an import runs batch after batch server-side.
     return await (await getIiiClient()).call<ImportResult>(
       'ade::conversations::import',
-      { source, id },
+      continueIn ? { source, id, continue_in: continueIn } : { source, id },
     )
   } catch (error) {
     // A call that times out only stops waiting: the import can still finish, and importing
@@ -306,4 +334,129 @@ export async function importConversation(
     }
     throw error
   }
+}
+
+export type AgentSession = {
+  agent_session_id: string
+  cwd: string
+  title: string | null
+  /** The agent's `updatedAt`, unchanged. */
+  updated_at: string | null
+}
+export type AgentSessions =
+  | { status: 'ok'; sessions: AgentSession[]; truncated: boolean }
+  | { status: 'unsupported' | 'sign_in' | 'failed'; message: string }
+
+/**
+ * The agents that list their own sessions, ready or waiting for a sign-in
+ * (picking one shows the sign-in sentence). Claude Code and Codex keep their
+ * file sources.
+ */
+export function listedHarnesses(
+  catalog: HarnessCatalog,
+  sessionHarnesses: readonly string[],
+): HarnessEntry[] {
+  const fileSources = Object.values(SOURCE_HARNESS)
+  return catalog.harnesses.filter(
+    (harness) =>
+      (harness.state === 'ready' || harness.state === 'sign_in') &&
+      sessionHarnesses.includes(harness.id) &&
+      !fileSources.includes(harness.id),
+  )
+}
+
+/**
+ * An agent's own sessions, read by starting the agent for a moment. A call
+ * that fails answers `failed` with its sentence, so the dialog has one way to
+ * show any failure.
+ */
+export async function listAgentSessions(
+  harness: string,
+  cwd?: string,
+): Promise<AgentSessions> {
+  try {
+    const answer = await (await getIiiClient()).call<{
+      status?: unknown
+      sessions?: unknown
+      message?: unknown
+    } | null>(`${harness}::harness::sessions`, cwd ? { cwd } : {})
+    const known =
+      answer?.status === 'ok'
+        ? Array.isArray(answer.sessions)
+        : (answer?.status === 'unsupported' ||
+            answer?.status === 'sign_in' ||
+            answer?.status === 'failed') &&
+          typeof answer.message === 'string'
+    if (known) return answer as AgentSessions
+    return {
+      status: 'failed',
+      message: 'The agent answered with a session list the ADE cannot read.',
+    }
+  } catch (error) {
+    return { status: 'failed', message: errText(error) }
+  }
+}
+
+/** Attach a listed session to a new chat on its agent, under the title it is shown by. */
+export async function attachSession(
+  harness: string,
+  session: AgentSession,
+  title: string,
+): Promise<{ session_id: string; messages?: number }> {
+  return (await getIiiClient()).call<{ session_id: string; messages?: number }>(
+    'ade::conversations::attach',
+    {
+      harness,
+      agent_session_id: session.agent_session_id,
+      cwd: session.cwd,
+      title,
+      // A title the dialog made up gives way to the first message shown.
+      own_title: titleFromPrompt(session.title ?? '') !== null,
+    },
+  )
+}
+
+/** A listed session as a dialog row; a missing or unreadable date stays `NaN` (no date shown). */
+export function sessionConversation(
+  session: AgentSession,
+): Omit<ExternalConversation, 'source'> {
+  const t = Date.parse(session.updated_at ?? '')
+  return {
+    id: session.agent_session_id,
+    title: session.title ?? '',
+    cwd: session.cwd,
+    created_at: t,
+    updated_at: t,
+  }
+}
+
+const HOME = /^\/(?:Users|home)\/[^/]+(?=\/|$)/
+
+/** `~/.codex` for a directory under the host user's home; anything else as is. */
+export function homePath(path: string): string {
+  return path.replace(HOME, '~')
+}
+
+/** The home folder a listed row's folder is under (the `~` its row shows), or null when none is. */
+export function sessionsHome(sessions: readonly AgentSession[]): string | null {
+  for (const session of sessions) {
+    const home = HOME.exec(session.cwd)?.[0]
+    if (home) return home
+  }
+  return null
+}
+
+/** The sessions whose title or folder (also as its row shows it, `~/…`) contains the query, ignoring case. */
+export function searchSessions(
+  sessions: AgentSession[],
+  query: string,
+): AgentSession[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return sessions
+  return sessions.filter(
+    (session) =>
+      (session.title ?? '').toLowerCase().includes(needle) ||
+      session.cwd.toLowerCase().includes(needle) ||
+      homePath(session.cwd).toLowerCase().includes(needle),
+  )
 }

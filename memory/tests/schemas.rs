@@ -24,6 +24,7 @@ fn catalog_has_all_public_functions() {
             "memory::tags",
             "memory::preview",
             "memory::recall",
+            "memory::conversations",
             "memory::rule::list",
             "memory::rule::set",
             "memory::doctor",

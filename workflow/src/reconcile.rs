@@ -257,12 +257,17 @@ fn node_timeout_ms(def: &WorkflowDef, cfg: &WorkerConfig, uid: &str) -> u64 {
 }
 
 /// At least `MIN_CONTINUE_MS` of the node's window, `timeout_ms` from its
-/// attempt's send, is left at `at`. Pure.
+/// attempt's send plus its time in approval holds, is left at `at`. Pure.
 fn continue_fits(cp: &NodeCheckpoint, timeout_ms: u64, at: i64) -> bool {
+    // A hold the sweep has not seen end yet counts up to `at`, as the sweep's timeout pauses it.
+    let open = cp
+        .held_since
+        .map_or(0, |since| at.saturating_sub(since).max(0) as u64);
+    let window = timeout_ms.saturating_add(cp.held_ms).saturating_add(open);
     let deadline = cp
         .pending_at
         .unwrap_or(at)
-        .saturating_add(i64::try_from(timeout_ms).unwrap_or(i64::MAX));
+        .saturating_add(i64::try_from(window).unwrap_or(i64::MAX));
     deadline.saturating_sub(at) >= MIN_CONTINUE_MS
 }
 
@@ -517,6 +522,12 @@ pub(crate) fn status_outcome(resp: &Value, abort: bool, submitted: bool) -> Node
     // (`settle_outcomes`): in a wake gap the parking turn reads finished.
     // An attempt that submitted has delivered: its wake is a leftover, so the
     // turn's own status settles it, and reconcile then stops its session.
+    // A turn stopped by the run's budget ledger ends the node, even with a wake
+    // armed: no later turn of the session could generate.
+    if resp["status"] == "failed" && resp["failure"]["code"] == crate::budget::EXCEEDED_CODE {
+        let error = resp["result_error"].as_str().unwrap_or("failed");
+        return NodeOutcome::Failed(format!("{}{error}", crate::budget::EXCEEDED_PREFIX));
+    }
     if resp.is_null() || (!submitted && wake_armed(resp)) {
         return NodeOutcome::StillRunning;
     }
@@ -735,7 +746,7 @@ pub async fn reconcile_run(
     if !leftover.is_empty() {
         // Written first: the stopped session ends cancelled, which would cancel a
         // node still stored as Running if this pass's write were lost.
-        crate::functions::tick::stamp_finished(&mut record.nodes, now);
+        crate::functions::tick::settle_ended(deps, record, now).await;
         record.updated_at = record.updated_at.max(now);
         state::put_run(&deps.iii, record).await?;
         for sid in &leftover {
@@ -1422,6 +1433,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_turn_stopped_by_the_run_budget_fails_the_node() {
+        let err = "generation requires up to 24000 tokens, but only 12656 remain in the shared \
+                   200000-token budget";
+        let reply = |armed: bool| {
+            json!({"status": "failed", "result_error": err, "expects_wake": armed,
+                   "failure": {"code": "harness.budget_exceeded", "retryable": false}})
+        };
+        // Also with a wake armed: no later turn of the session could generate.
+        for armed in [false, true] {
+            assert_eq!(
+                status_outcome(&reply(armed), false, false),
+                NodeOutcome::Failed(format!("run budget exceeded: {err}"))
+            );
+        }
+        // A ledger gone or a model without pricing is an ordinary failure.
+        let mut unavailable = reply(false);
+        unavailable["failure"]["code"] = json!("harness.budget_unavailable");
+        assert_eq!(
+            status_outcome(&unavailable, false, false),
+            NodeOutcome::Failed(err.into())
+        );
+    }
+
     #[tokio::test]
     async fn a_transient_failure_settles_only_from_the_confirming_poll() {
         let (outcomes, polled, confirms) = settle(
@@ -1545,6 +1580,29 @@ mod tests {
             &def, "ro", &mut cp, false, 2_520_000, 2_400_000
         ));
         assert_eq!(cp, running_since(0));
+    }
+
+    #[test]
+    fn time_in_approval_holds_extends_the_continue_window() {
+        let def = retry_def();
+        // A 10-minute node failing at minute 9: no room without a hold.
+        let (timeout, now) = (600_000, 540_000);
+        let mut cp = running_since(0);
+        assert!(!schedule_transient_retry(
+            &def, "ro", &mut cp, false, timeout, now
+        ));
+        // 8 minutes in a hold that ended: the window ends at minute 18.
+        let mut cp = running_since(0);
+        cp.held_ms = 480_000;
+        assert!(schedule_transient_retry(
+            &def, "ro", &mut cp, false, timeout, now
+        ));
+        // A hold the sweep has not seen end yet keeps the 9 minutes left at its start.
+        let mut cp = running_since(0);
+        cp.held_since = Some(60_000);
+        assert!(schedule_transient_retry(
+            &def, "ro", &mut cp, false, timeout, now
+        ));
     }
 
     #[test]

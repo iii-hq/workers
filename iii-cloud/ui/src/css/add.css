@@ -1,0 +1,651 @@
+/* Add a project (canvas Ov14 to Ov19): the three steps, the folder and project lists of step 1, the review of step 2
+   and the GitHub screen. Every rule starts with [data-iii-ui='iii-cloud']. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 40px;
+  width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  min-height: 100%;
+  padding: 40px 24px 48px;
+  background: color-mix(in oklch, var(--color-panel), var(--color-surface));
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] {
+  gap: 0;
+  padding: 0;
+}
+
+/* The steps: a numbered dot and a name; the step in progress is ink, a done one checked */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-step[data-state='now'] {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-step + .iii-cloud-add-step::before {
+  content: '';
+  width: 64px;
+  height: 1px;
+  margin-right: 4px;
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-dot {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel);
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-dot svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-step[data-state='now'] .iii-cloud-add-dot {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-panel);
+  font-weight: 600;
+}
+/* The numerals of "What happens next" */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-dot.iii-cloud-add-num {
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-step[data-state='done'] .iii-cloud-add-dot {
+  color: var(--color-ink);
+}
+
+/* A phone says the step in its bar instead */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-bar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  width: 100%;
+  height: 56px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-bartext {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-left: 8px;
+  font-size: 14px;
+  line-height: 18px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-bartitle {
+  font-weight: 600;
+}
+/* The way back is 44 square. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-bar > button {
+  width: 44px;
+  height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-bar:has(button) .iii-cloud-add-bartext {
+  padding-left: 0;
+}
+
+/* The column: 768 wide (640 for the GitHub screen) */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  max-width: 768px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col[data-step='1'] {
+  gap: 28px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col[data-center] {
+  max-width: 640px;
+  gap: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-col {
+  box-sizing: border-box;
+  flex: 1;
+  gap: 16px;
+  padding: 20px 16px 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col[data-center] .iii-cloud-add-head {
+  align-items: center;
+  text-align: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-lead {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--color-ink-faint);
+}
+/* The GitHub screen's lead is three centred lines. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col[data-center] .iii-cloud-add-lead {
+  max-width: 460px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-lead {
+  font-size: 13px;
+  line-height: 19px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col > .iii-cloud-track {
+  align-self: flex-start;
+}
+
+/* The folder field, Browse and its walk */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-labeled {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-pathrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-pathbox {
+  position: relative;
+  display: flex;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+/* "Enter to open": the typed path opens only on Enter, so the field says so at its right. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-enter {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-pathbox:has(.iii-cloud-add-enter) .iii-cloud-add-path {
+  padding-right: 96px;
+}
+/* A long typed path gives way in a list's head with an ellipsis; the count and refresh stay on the row. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head {
+  flex-wrap: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head > .iii-cloud-row {
+  flex: 1;
+  flex-wrap: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head .iii-cloud-desc,
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-end {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+/* The empty state's "Use <path>" stays inside the card. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-empty {
+  min-width: 0;
+  max-width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-empty button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Long row strings: the name and the line under it clamp to two lines, each word kept whole where it can be. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-listrow[data-size='lg'] :is(.iii-cloud-listrow-name, .iii-cloud-listrow-sub) {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: break-word;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-browser {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  max-height: 300px;
+  overflow: auto;
+  border-radius: var(--radius-lg);
+  background: var(--color-panel);
+  box-shadow: 0 0 0 1px var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-browserhead {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-browserpath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A path on a phone is cut at its start (the ellipsis on the left), so the folder's own name stays. The invisible
+   left-to-right mark keeps "~/" at the left of a right-to-left box. */
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-pathcut {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-pathcut::before {
+  content: '\200e';
+}
+/* A name that ends in "_" or "." keeps its end in place inside the right-to-left box. */
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-pathcut::after {
+  content: '\200e';
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-browsernote {
+  padding: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-filters {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-filters:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-filters {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* A list of folders or projects: a row is an icon, a name with its line, and what it is */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-browserlist {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] {
+  flex-wrap: wrap;
+  padding: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] .iii-cloud-listrow-text {
+  flex-basis: calc(100% - 46px);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] > :is(.iii-cloud-add-where, button) {
+  margin-left: 46px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] > .iii-cloud-chev {
+  margin-left: auto;
+}
+/* Where a project is on this machine: the path gives way with an ellipsis, never past the card. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] > .iii-cloud-add-where {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: calc(100% - 46px);
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-where .iii-cloud-mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The repository after the path: 8 apart. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-repo {
+  margin-left: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-where {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-where .iii-cloud-mono {
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-where svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-where[data-kind='machine'] svg {
+  color: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-skel {
+  display: block;
+  height: 160px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-foot-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+  text-align: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-foot-note a {
+  color: var(--color-ink);
+  font-weight: 500;
+  text-decoration: underline;
+}
+
+/* The folder of a project of iii cloud, under its row */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0 20px 18px 66px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: 0 0 0 1px var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-panel {
+  margin: 0 12px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-panel-head {
+  min-height: 48px;
+  padding: 0 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-paneltitle {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* The review: label, value, action (the shared DetailRow) in the board's measures */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-rows > * + * {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail {
+  grid-template-columns: 150px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 16px;
+  padding: 16px 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-label {
+  line-height: 20px;
+}
+/* The actions of a row that has more than one: side by side (a phone stacks them). */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-add-acts {
+  display: flex;
+  gap: 4px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value .iii-cloud-mono {
+  font-size: 13px;
+}
+/* A value in ink at 500: the project, the environment, the team inside a note. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-add-val {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+/* The GitHub row says it in ink at 14. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value > .iii-cloud-add-where {
+  color: var(--color-ink);
+  font-size: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-note {
+  font-size: 13px;
+  line-height: 18px;
+}
+/* A row's problem (a name iii cloud refuses): the warning mark on the line of its sentence */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-note .iii-cloud-mark {
+  vertical-align: -2px;
+}
+@container iii-cloud (max-width: 640px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 16px;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-label {
+    font-size: 12px;
+    line-height: 16px;
+  }
+  /* "Read again" and "Ask your agent to write it" share one cell: one wrapper takes the placement, they stack. */
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail > .iii-cloud-add-acts {
+    grid-column: 2;
+    grid-row: 1;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  /* Change sits on the label's row, 4 in (Ov19); the value takes the row under. */
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-label {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail > .iii-cloud-linkbtn {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
+    min-height: 44px;
+    padding: 0 4px;
+  }
+  /* The chip stays plain text under the buttons: the line, then Check now. */
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-add-gh-chip {
+    flex-direction: column;
+    gap: 4px;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    text-align: center;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-add-sep {
+    display: none;
+  }
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-envrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-envname {
+  width: 200px;
+  max-width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-envname {
+  width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-hint {
+  font-size: 13px;
+  line-height: 18px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-steps {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] [aria-label='What happens next'] {
+  display: none;
+}
+
+/* The bar at the bottom with the one action; on a phone it is the line and a full-width button */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  border-radius: var(--radius-xl);
+  background: var(--color-panel);
+  box-shadow:
+    0 0 0 1px var(--color-edge),
+    var(--shadow-floating);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-foottext {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-foottext > :empty {
+  display: none;
+}
+/* A phone's bar is the pane's ActionBar, its line above the button; it runs across the column's 16. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-cs-bar {
+  margin: auto -16px 0;
+  padding: 12px 16px 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-cs-barnote {
+  order: -1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-cs-bar button {
+  min-height: 44px;
+}
+
+/* iii cloud cannot see the repository */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-lock {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 16px;
+  border-radius: var(--radius-xl);
+  background: var(--color-panel);
+  box-shadow: 0 0 0 1px var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-lock svg {
+  width: 24px;
+  height: 24px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-gh {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  align-self: center;
+  width: 446px;
+  max-width: 100%;
+  text-align: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-gh-note {
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip .iii-cloud-linkbtn {
+  font-size: 12px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-waits {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  border-radius: var(--radius-xl);
+  background: var(--color-panel);
+  box-shadow: 0 0 0 1px var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard > div + div {
+  border-left: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard dt {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard dd.iii-cloud-mono {
+  font-size: 13px;
+  font-weight: 400;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-waitscard {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-waitscard > div + div {
+  border-top: 1px solid var(--color-edge);
+  border-left: 0;
+}

@@ -255,6 +255,7 @@ async fn recover(deps: &Deps, binding_id: &str, operation_id: &str) {
         deps,
         event.clone(),
         Some(json!({ "__binding": binding_id })),
+        None,
     )
     .await
     {

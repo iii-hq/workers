@@ -22,7 +22,7 @@ on:
         description: Runner label used for the single Harness stack build
         type: string
         required: false
-        default: workers-ci-linux-8core
+        default: ubuntu-latest
       execution-runner:
         description: Runner label used by validation, Integration, Playwright and coverage
         type: string

@@ -31,7 +31,7 @@ the run's summary). To pick the version yourself, bump `version` in
 
 | Entry | What |
 |---|---|
-| `@iii-dev/native-ui` | `defineApp`, the components (`Column` … `RemoteScreen`), `createList`, `List` and `itemHandler`, the `iii` capability object, the hooks, `parseUrl`, `IiiError`, and the Solid primitives an app needs |
+| `@iii-dev/native-ui` | `defineApp`, the components (`Column` … `RemoteScreen`, `Widget`), `createList`, `List` and `itemHandler`, `defineWidget`, `param` and `useWidget`, the `iii` capability object, the hooks, `parseUrl`, `IiiError`, and the Solid primitives an app needs |
 | `@iii-dev/native-ui/renderer` | The `solid-js/universal` renderer the JSX compiles against (the build wires it; apps never import it) |
 | `@iii-dev/native-ui/build` | `buildNativeUi`: TSX → one IIFE bundle, with size limits, a smoke run and `--watch` |
 | `@iii-dev/native-ui/testing` | `createTestHost`: the bundle in `quickjs-emscripten` with the device VM's globals, driven like the app drives it |
@@ -80,7 +80,9 @@ slightly larger app (a list, a text field, buttons, a menu, storage) and the
 known-good bundle to load in a host: `pnpm -F @iii-dev/native-ui build:example`
 writes `examples/hello/dist/native.js`. [`examples/catalog2`](examples/catalog2)
 does the same for catalogue 2 (`build:catalog2`, `dist/catalog2.js`), one
-page per new piece, with the testTags a host's instrumented tests use.
+page per new piece, with the testTags a host's instrumented tests use, and
+[`examples/catalog3`](examples/catalog3) for catalogue 3 (`build:catalog3`,
+`dist/catalog3.js`: a dashboard-like overview, then a page per piece).
 
 ### Pages
 
@@ -98,11 +100,21 @@ after Back. `usePage()` gives the instance (`inst`, `name`, `params`) with
 in `ready`, and an iii app with an older catalogue shows "Needs a newer iii
 app" instead of running it. Declare `catalog: 2` to use what catalogue 2
 added (`Markdown`, `Lanes`, `hue`, `List.dragGroup`/`onDrop`,
-`ListDetail.listFill`), and give the worker's descriptor the same
-(`NativeUi::catalog(2)`, which the hub reads before it loads anything). The
+`ListDetail.listFill`), `catalog: 3` for catalogue 3 (`Checkbox`, `Avatar`,
+`Timestamp`, `CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps`,
+`Waveform`, `Card.tone`, `List.anchor`/`onStartReached`, a toast with an
+action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page, and
+give the worker's descriptor the same
+(`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what); an app that needs
 none of it keeps 1, as the browser does, and runs on older apps too.
+Widgets (catalogue 4, below) don't raise it: each declaration carries its
+own catalogue, so the pages keep running on older apps, and a widget's view
+uses `Stat.chart` and `Chart.curve` without a warning (the SDK can't tell a
+widget's view from a page, so in an app with widgets a page that uses them
+isn't warned either: an older app draws its sparklines under and its lines
+as it always did).
 
 ```tsx
 defineApp({ catalog: 2, pages: { root: Board, ticket: Ticket } })
@@ -115,7 +127,8 @@ One component per catalogue type, with the catalogue's names: `Column`,
 `StatusDot`, `Spinner`, `Progress`, `EmptyState`, `Image`, `StatusPanel`,
 `Markdown`, `Button`, `IconButton`, `TextField`, `Switch`, `Segmented`,
 `Chip`, `List`, `ListRow`, `Card`, `Lanes`, `Page`, `ListDetail`, `Sheet`,
-`RemoteScreen`.
+`RemoteScreen`; catalogue 3 adds `Checkbox`, `Avatar`, `Timestamp`,
+`CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps` and `Waveform`.
 
 - **Props** are typed from the catalogue (`src/generated/props.ts`). Enums
   take their names (`role="title"`, `kind="primary"`); `null`/`undefined`
@@ -127,7 +140,7 @@ One component per catalogue type, with the catalogue's names: `Column`,
 - **Events** are `on<Event>` props (`onPress`, `onLongPress`, `onChange`,
   `onSubmit`, `onSelect`, `onFocus`, `onDismiss`, `onRefresh`,
   `onEndReached`, `onFrame`, `onError`, `onKeyboard`, `onReady`, `onLink`,
-  `onDrop`). A handler
+  `onDrop`, `onStartReached`). A handler
   subscribes the node; the host only sends subscribed events and only arms
   the gestures behind them (no long-press haptic without `onLongPress`).
 - **Slots**: `children` is slot 0; the other slots are props named after
@@ -135,10 +148,14 @@ One component per catalogue type, with the catalogue's names: `Column`,
   `emptyDetail`, `header`, `empty`, `footer`). Where slot 0 has another name
   (`EmptyState.actions`, `StatusPanel.action`, `Page.body`,
   `Sheet.content`, `Lanes.lanes`), that prop works too.
-- **Text**: the JSX children of `Text`, `Button`, `Badge`, `Chip` and
-  `Markdown` become their `text` (`<Text>Count {n()}</Text>`). Text
-  anywhere else is not shown (a warning in the log).
-- `Switch`, `Segmented` and `Lanes` show the person's change at once; if the
+- **Text**: the JSX children of `Text`, `Button`, `Badge`, `Chip`,
+  `Markdown`, `Checkbox` and `CodeView` become their `text`
+  (`<Text>Count {n()}</Text>`). Text anywhere else is not shown (a warning
+  in the log).
+- **Icons**: an `icon` prop takes a Lucide name; `ICONS` (and the type
+  `KnownIcon`, which the editor offers) is the list every catalogue 3 host
+  bundles (`catalog.json` › `icons`). Another name draws a neutral square.
+- `Switch`, `Checkbox`, `Segmented` and `Lanes` show the person's change at once; if the
   app does not take it (the `checked`/`selected` prop stays), the SDK sends
   the app's value back.
 - `RemoteScreen` is only configured from the script (`session`, `wire`,
@@ -230,6 +247,196 @@ the narrowed board shows the card's lane:
 ```tsx
 const open = (lane: number) => (item: Ticket) => batch(() => { setLane(lane); setOpen(item.id) })
 ```
+
+### Catalogue 3: dashboards, people, code and progress
+
+All of these need `defineApp({ catalog: 3, … })`. The host draws each one
+whole (no node per point, per line or per bar), formats and redraws what
+changes with time, and sends one event when the person picks something.
+How each host draws them: the ide repo's
+`projects/native-ui-catalog-3/design.md`.
+
+**`Checkbox`** is a box and its label (`text` or the children), optimistic
+like `Switch`: `onChange(checked)`; `indeterminate` draws a dash (and a tap
+sends `true`); `strike` crosses a checked label out (a to-do).
+
+```tsx
+<Checkbox checked={done()} strike onChange={setDone}>Write the tests</Checkbox>
+```
+
+**`Avatar`** shows the initials of `name`, an `image` (a data URI) or an
+`icon`, in a circle or a rounded square, with an optional `status` dot. With
+`hue` none its colour comes from the name, the same on every host.
+
+**`Timestamp`** shows a moment (`at`, epoch ms) in the person's locale:
+`relative` (5 min ago), `short` (5m), `elapsed` (a running 4:05), `date`,
+`time`, `dateTime`. The host keeps it current; the script sends `at` once.
+
+```tsx
+<Timestamp at={run.started_at} style="elapsed" role="code" />
+```
+
+**`CodeView`** shows code (the children or `text`) in the app's code theme:
+`language` colours what the host knows, `diff` colours added and removed
+lines; `lineNumbers` from `startLine`, `highlight` marks lines or ranges
+(`[12, [20, 24]]`), `wrap` or a sideways scroll; `onSelect(line)` gets a tap
+on a line. Past `limits.maxCodeChars` the host draws the start and a note.
+
+**`Stat`** is a dashboard tile: `label`, `value` (formatted by the script)
+with a `unit`, an `icon` in a `hue`, a `delta` in a `deltaTone`, a `detail`
+line and a chart of `series` (`seriesKind`), always smooth. `chart`
+(catalogue 4) says where that chart goes: `under` the text (the default, a
+32 dp sparkline) or as the `backdrop`, edge to edge across the bottom of
+the Stat, from just below the text to its bottom edge. The text never sits
+on the line or the strong part of the gradient: the chart is below it in
+the layout, not behind it. A backdrop Stat takes the height its parent
+gives it (`weight`, `height={-1}`, a Row with `align="stretch"`) and the
+chart takes what the text leaves (about 32 dp at the Stat's own height;
+under about 24 dp the host drops it and keeps the text):
+
+```tsx
+<Row gap={8} height={120} align="stretch">
+  <Stat weight={1} label="CPU" value="24" unit="%" hue="blue" series={cpu} chart="backdrop" />
+  <Stat weight={1} label="Memory" value="18.4" unit="GB" hue="purple" series={ram} chart="backdrop" />
+</Row>
+```
+
+**`Chart`** draws a `line`, `area` or `bar` chart of one series (`number[]`)
+or several (`number[][]`, with `hues` and `legend`); `null` is a gap.
+`labels` name the points, `axes` adds the range and x labels, `thresholds`
+dashed lines (`[{ value, tone?, label? }]`), `min`/`max` and `unit` the
+scale. A press or a scrub shows a readout on the host; `onSelect(index)` is
+the point let go on. `curve` (catalogue 4) joins a line's or an area's
+points `smooth`ly (the default: a monotone curve, which never overshoots a
+point, so it never shows a peak or a dip the data doesn't have, and keeps a
+flat run flat) or `straight`. An area fills under its line with a gradient
+of its hue that fades to nothing at the bottom (lighter with several
+series), the same in both themes.
+
+```tsx
+<Chart kind="area" height={160} series={[api, db]} legend={['api', 'db']} labels={hours}
+  thresholds={[{ value: 250, tone: 'danger', label: 'SLO' }]} axes unit="ms" />
+<Chart kind="line" height={120} series={steps} curve="straight" />
+```
+
+**`Gauge`** fills a ring (or a `half` ring) to `value` (0..1), with the
+percent or `text` inside and a `label`; past `thresholds` (`[warn, danger]`)
+it turns warning, then danger. **`Meter`** is one bar split into `values`
+(out of `max`, or their sum), with `hues`, `labels` and a `legend`.
+
+**`Steps`** lists steps or milestones (`items: [{ title, detail?, state?,
+progress? }]`, state `pending`, `active`, `done`, `blocked`, `failed` or
+`skipped`), down a rail or across (`axis="horizontal"`), `compact` for
+titles only; `onSelect(index)` gets a tap.
+
+**`Waveform`** draws a recording's loudness (`peaks`, 0..1), the played part
+(`progress`), `markers`, and `onSelect(fraction)` for a seek.
+
+**`Card.tone`** gives a card the border and a faint fill of a tone
+(`attention` for a question waiting, `danger` for a failure).
+
+**`List.anchor="bottom"`** opens a List at its end and follows new items
+while the person is at the end (a chat log); `onStartReached()` asks for
+older items when the first ones come into view, and items spliced in at
+index 0 keep the screen where it was.
+
+**A toast with an action**: `iii.ui.toast(text, { action: 'Undo', kind? })`
+resolves `true` when the person tapped the action, `false` when the toast
+went away (at once on an older host).
+
+```tsx
+const undo = await iii.ui.toast('Message deleted', { action: 'Undo' })
+if (undo) restore(message)
+```
+
+### Home widgets (catalogue 4)
+
+A widget is a small view of the worker on the iii app's Home, next to its
+pages, in a cell of one of four sizes: S (1 × 1), M (2 × 1), L (2 × 2) and
+XL (4 × 2, only where Home has four columns or more; elsewhere the host
+draws it as L). Declare each one with `defineWidget` and list them in
+`defineApp({ widgets })` (at most `limits.maxWidgetsPerApp`, 24; the id is
+the key, `^[a-z][a-z0-9-]{0,31}$`). Its view renders one `Widget`, as a
+page renders one `Page`:
+
+```tsx
+import { defineApp, defineWidget, For, param, Stat, useWidget, Widget } from '@iii-dev/native-ui'
+
+const machine = defineWidget({
+  title: 'Machine',            // 1–40, the gallery's and the header's
+  icon: 'cpu',                 // one of catalog.json icons
+  blurb: 'CPU, memory and temperature',
+  sizes: ['S', 'M', 'L', 'XL'],
+  size: 'M',                   // the one it is added at (default M, or its first size)
+  params: {
+    metrics: param.many(['cpu', 'ram', 'temp'], { label: 'Metrics', default: ['cpu', 'ram'], min: 1, max: { S: 1, M: 2, L: 3 } }),
+    window: param.one(['1m', '15m', '1h'], { label: 'History', default: '15m' }),
+    host: param.from('system::hosts', { label: 'Machine' }),
+  },
+  view: () => {
+    const w = useWidget<typeof machine>()
+    return (
+      <Widget subtitle={w.params().window} badge="24%" tone="default" open="root">
+        <For each={w.params().metrics.slice(0, w.max('metrics'))}>{(m) => <Stat label={m} value="24" unit="%" />}</For>
+      </Widget>
+    )
+  },
+})
+
+defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
+```
+
+- **`Widget`** (tag 42) is the root: the host draws the frame, the header
+  (the declaration's icon, then `title`, by default the declaration's,
+  `subtitle` and `badge`) and the tap, which opens `open` (default `root`)
+  with `openParams` on the worker's app. `tone` colours the badge, and the
+  frame too when it is `attention` or `danger`. The children are the body:
+  it fills the rest of the cell and never scrolls (a `Scroll` there is a
+  plain column, cut). A view whose root is not a `Widget` gets a warning.
+- **`List` with `fit`** (prop 24) is for that body: the host draws the
+  rows that fit in the List's box, then one "+N more" line. Outside a
+  Widget it is ignored.
+- **`useWidget()`** gives `inst`, `widget` (the id), `size()`, `box()` (the
+  cell, `{ w, h }` in px), `params()` and `max(key)` (a `many`
+  parameter's limit at the current size; a size it doesn't list takes the
+  next smaller one's). A new cell (`surface`) or new parameters (`params`)
+  come in place: the signals change, nothing remounts.
+- **Parameters** are the widget's form on Home, drawn by the host from the
+  declaration (at most `limits.maxWidgetParams`, 12):
+  `param.one(options, …)`, `param.many(options, { min, max })` (ordered;
+  `max` a number or one per size), `param.toggle`, `param.text({
+  maxChars, placeholder })`, `param.number({ min, max, step, unit })` and
+  `param.from(fn, { multi })`, whose options the host fetches, when the
+  form opens, from `fn` (a function of the app's own namespace) answering
+  `{ options: [{ value, label, detail? }] }`. Options are strings or `{
+  value, label, icon? }` (at most `limits.maxWidgetParamOptions`, 64).
+  Every kind takes `label`, `default`, `when: { key: value }` (shown
+  only while that parameter is shown and is the value, or a `many` holds
+  it) and `sizes` (shown only while the widget is, or is being set, at one
+  of them: some of the widget's `sizes`, in S M L XL order; the build
+  refuses any other list). Both must hold. A hidden parameter keeps its
+  value, and `params()` still has it:
+
+  ```tsx
+  layout: param.one(['tiles', 'chart'], { label: 'Layout', sizes: ['L', 'XL'] }),
+  focus: param.one(['cpu', 'gpu'], { label: 'Chart of', when: { layout: 'chart' } }), // hides at S and M too
+  ```
+
+  `params()` always has every key, filled in from the defaults; values the
+  declaration doesn't allow are dropped.
+- **Several of one.** Home can hold the same widget more than once with
+  other parameters: each is its own mount, with its own instance.
+- **The declarations** go in `ready.widgets` (absent when there are none),
+  and the build writes them next to the bundle
+  (`dist/native.widgets.json` beside `dist/native.js`) for the worker's
+  descriptor (`NativeUi::widgets`), so Home lists them before the app
+  runs. The smoke run mounts every widget at its default size; an invalid
+  declaration fails the build.
+- A widget needs a catalogue 4 host (`init.features` has `widget.v1`); a
+  host of catalogue 3 shows the app's pages and no widgets.
+
+The example with every parameter kind and testTags for a host's tests:
+`examples/widgets` (`pnpm -F @iii-dev/native-ui build:widgets`).
 
 ### TextField: the text belongs to the host
 
@@ -421,7 +628,12 @@ namespace before the host's `init`. Then:
 - the file is written only then, atomically, so the worker's hot-reload
   poller never serves a broken or half-written bundle.
 
-It resolves with `{ outfile, bytes, sha256, warnings, ready }`. With
+When the app declares widgets, the declarations are written next to the
+bundle (`<outfile without .js>.widgets.json`: `dist/native.widgets.json`),
+and the file is removed when it declares none.
+
+It resolves with `{ outfile, bytes, sha256, warnings, ready, widgets,
+widgetsFile }`. With
 `watch: true` it resolves with `{ stop() }` instead, rebuilds on every
 change and logs each result; a failed rebuild leaves the last good bundle in
 place. The same module exports `checkBundle(source, { ns, smoke })` (the
@@ -449,7 +661,7 @@ expect(host.tree()).toMatchInlineSnapshot()
 
 Options, with their defaults: `bundle` (required), `ns` (`demo`), `appKey`
 (`worker:<ns>`), `catalog` (the catalogue the host renders, `init.catalog`:
-the SDK's, 2; a bundle whose `ready` needs more fails to load with
+the SDK's, 4; a bundle whose `ready` needs more fails to load with
 `VmFailure` kind `catalog`, as the app shows "Needs a newer iii app"),
 `host` and `engine` (what `init` says: `android 0.1.0`,
 `quickjs-emscripten 0.31.0`), `env` (merged over `DEFAULT_ENV`), `calls`,
@@ -495,7 +707,13 @@ it; their args and filters are recorded, not evaluated), `press`,
 `longPress`, `emit`, `type`,
 `typeWhileBusy`, `submit`, `toggle`, `select`, `link`, `drop`,
 `itemPress`, `itemLongPress`, `itemEmit`, `find`, `findAll`, `prop`,
-`items`, `keys`, `lanes`, `tree`, `memory`, `dispose`; and the records `messages`, `ops`, `toVm`, `transcript`,
+`items`, `keys`, `lanes`, `tree`, `memory`, `dispose`; for widgets,
+`mountWidget(id, params?, surface?)` (resolves with the instance; the
+surface defaults to `{ size: 'M', w: 358, h: 120 }`), `resizeWidget(inst,
+surface)`, `setWidgetParams(inst, params)`, `unmountWidget(inst)` and
+`widgetForm(id, size, params?)` (the keys of the parameters the host's form
+shows at that size with those values, by `sizes` and `when`); and
+the records `messages`, `ops`, `toVm`, `transcript`,
 `requests`, `pending`, `logs`, `errors`, `exceptions`, `violations`,
 `toasts`, `menus`, `dialogs`, `clipboard`, `shared`, `saved`, `opened`,
 `focusRequests`, `subscriptions`, `storage`, `deck`, `droppedWrites`; the
@@ -503,7 +721,7 @@ state `ready` (the bundle's `ready` info), `roots`, `failed` (a `VmFailure`'s
 kind and message once the VM stopped: `watchdog`, `memory`, `reported`,
 `load`, `protocol`, `catalog`), `envState`, `clock`, `initInfo()`.
 
-The catalogue 2 events, as the device host sends them:
+The catalogue 2 and 3 events, as the device host sends them:
 
 ```ts
 await host.link('description', 'kan:KAN-12')      // a Markdown: link [href]; the href must be in its text
@@ -514,7 +732,15 @@ await host.itemLongPress('lane-todo', 'KAN-1')     // a lifted card released wit
 host.keys('lane-doing')                            // ['KAN-3', …]: the List's keys, in order
 host.items('lane-doing')                           // its items as the host holds them (enum fields as indexes)
 host.lanes('board')                                // { titles, counts, selected, lanes: NodeView[] }
+await host.toggle('todo')                          // a Switch or a Checkbox (indeterminate turns checked)
+await host.select('chart', 3)                      // a Chart's or a Stat's point, a Steps' step: select [index]
+await host.select('code', 42)                      // a CodeView's line, numbered from startLine
+await host.select('voice', 0.5)                    // a Waveform's fraction
+await host.emit('log', 'startReached')             // a List anchored at the bottom asks for older items
 ```
+
+A toast with an action waits for `ui.toast(args)` (default: `false`, the
+toast went away); `host.toasts` records it with its `action`.
 
 `drop` checks what the host guarantees: both Lists share a `dragGroup`, the
 key is in the source, the index is in range (`0..count`, one less for a
@@ -537,8 +763,9 @@ at the end, `host` what else the host did (`droppedWrites`, `toasts`,
 Every string of design §5.7 comes out of a flow byte for byte;
 `conformance/design-examples.json` lists them (`id`, `dir`, `message`,
 `decoded`, `flow`). Those flows run on a catalogue 1 host (their `init`
-says `"catalog":1`, as the design writes it); the catalogue 2 flows run on
-the SDK's.
+says `"catalog":1`, as the design writes it); the catalogue 2 and 3 flows
+run on the SDK's (their `init` says its version, 4). `widget` replays a
+widget's mount with a surface, a `surface` and a `params`.
 
 The ide repo copies these files into
 `android/app/src/test/resources/workerui/conformance/`, replays each flow
@@ -564,6 +791,11 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `list-drop.json` | Catalogue 2: a reorder, a drop across lanes, a drop into an empty lane, each spliced by the script |
 | `list-fill.json` | Catalogue 2: a card opened (`selected` and `showDetail` in one message), then dismissed |
 | `hue.json` | Catalogue 2: Icon, Badge and StatusDot in every hue, a Chip whose hue changes |
+| `catalog3.json` | Catalogue 3: every new display and data type; a Checkbox checked, then a step, a chart point, a code line and a waveform seek |
+| `toast-action.json` | Catalogue 3: a toast with Undo as a request, answered `{action: true}` |
+| `list-anchor.json` | Catalogue 3: a List anchored at the bottom; startReached brings older items in at index 0 |
+| `widget.json` | Catalogue 4: a widget declared with a parameter shown only at M and L (`sizes`), mounted in an M cell, resized to S and given new parameters in place |
+| `chart-style.json` | Catalogue 4: Stats with `chart` backdrop (area, line, bars) and under, Charts with `curve` straight and smooth; a press swaps them |
 
 ## The wire, as this SDK writes it
 

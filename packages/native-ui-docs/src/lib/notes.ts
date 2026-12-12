@@ -1,0 +1,188 @@
+/** What a component page says beyond its props: how the host treats it, and what trips apps up. Markdown. */
+export const NOTES: Record<string, string> = {
+  Column: `
+- A Column that stretches (\`align: 'stretch'\`, the default) fills its blocks across (text, rows, fields, lists); controls with a size of their own (a button, a pill, an icon) keep it unless they say \`alignSelf="stretch"\` or \`width={-1}\`.
+- \`weight\` shares the height a Column has: give the scrolling part of a page \`weight={1}\`.
+`,
+  Row: `
+- A child with \`weight\` takes the width the others leave; several weights share it in proportion.
+- \`wrap\` flows the children onto more lines, \`gap\` apart both ways.
+`,
+  Scroll: `
+- For content of a modest, known size. A long or growing collection belongs in a [List](/list), which is virtualized.
+- \`onRefresh\` arms pull to refresh: the host shows the spinner at once and keeps it until the script sets \`refreshing\` false.
+- A vertical Scroll inside another vertical scroller doesn't scroll on its own: it is drawn whole.
+`,
+  Text: `
+- \`role\` picks one of the app's type styles; \`micro\` is the app's small uppercase label, faint unless a tone says otherwise.
+- \`overflow="middle"\` cuts a path or an address in the middle, on one line.
+- Text that isn't inside a \`Text\` (or one of the components whose children are their text) is not shown.
+`,
+  Icon: `
+- \`name\` is one of the [catalogue's icons](/icons); another name draws a neutral square and logs once.
+`,
+  Image: `
+- Only a data URI (\`data:image/png|jpeg|webp;base64,…\`) of at most 512 KiB decoded: no URLs, nothing fetched. Fetch bytes in the worker and send the data URI.
+`,
+  Markdown: `
+- The host draws CommonMark and GFM (tables, task lists, strikethrough, autolinks). Raw HTML is shown as text.
+- **A link never opens by itself.** A tap is \`onLink(href)\`, with the href as the text wrote it (worker data, so \`javascript:\` too). Route your own scheme to \`iii.nav.push\` and hand the rest to \`iii.openUrl\`, which takes only http, https and mailto and asks first. Without \`onLink\`, links do nothing.
+- Past 200,000 characters the host draws the start and a note.
+`,
+  CodeView: `
+- The host colours the code in the app's editor theme for the \`language\` given (unknown or null: plain), and draws \`diff\` itself.
+- \`select\` sends the line tapped, numbered from \`startLine\`.
+- Past 200,000 characters the host cuts at a line end and says so.
+`,
+  Timestamp: `
+- The VM has no \`Intl\` and no clock that ticks for the screen: the host formats the time in the person's locale and keeps it current (every second for \`elapsed\`, every minute for relative times).
+- \`at\` is milliseconds since the epoch; null draws nothing.
+`,
+  Avatar: `
+- With no \`hue\`, the colour comes from the name: the same name is always the same colour, on every host.
+`,
+  TextField: `
+**The text belongs to the host.** Each edit of the person reaches \`onChange(text)\`; \`value\` is only a write, sent with the count of edits the field had seen, and the host drops it when the person typed again meanwhile (and never writes during IME composition). Keep \`value\` in a signal that \`onChange\` updates:
+
+\`\`\`tsx
+const [url, setUrl] = createSignal('')
+<TextField value={url()} keyboard="url" imeAction="go" onChange={setUrl} onSubmit={(text) => go(text)} />
+\`\`\`
+
+- A single-line field with no \`imeAction\` submits on Enter (Done).
+- \`iii.ui.focus(ref)\` gives it the focus; \`autofocus\` takes it once, when it first shows on the top card.
+- A TextField can't sit in a List template.
+`,
+  Switch: `
+- The person's change shows at once; if the app doesn't take it (\`checked\` stays), the SDK sends the app's value back.
+`,
+  Segmented: `
+- The choice shows at once; if the app keeps \`selected\`, the SDK puts it back.
+`,
+  Checkbox: `
+- A tap on a mixed box (\`indeterminate\`) sends \`change [true]\`.
+- \`strike\` draws a checked label struck through and muted: a done to-do.
+`,
+  List: `
+A List has no node per item. Its items live on the host, sent in splices, and up to four templates describe a row, with props bound to item fields:
+
+\`\`\`tsx
+interface Tab { key: string; kind: 0 | 1; title: string; url?: string }
+const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
+
+<List
+  source={tabs}
+  templates={[
+    (row) => <ListRow title={row.title} subtitle={row.url} onPress={(item: Tab) => select(item.key)} />,
+    (row) => <Text role="micro" text={row.title} />,
+  ]}
+  empty={<EmptyState title="No tabs" />}
+/>
+\`\`\`
+
+- A template runs **once**: \`row.title\` is \`{"$item": "title"}\` on the wire. The host formats nothing, so compute the strings a row shows into the item.
+- Handlers inside a template get the item first. A handler whose event has arguments (\`onLink\`, \`onChange\`) takes them only; wrap it in \`itemHandler\` to get the item too.
+- \`createList({ key, kind? })\` has \`items()\`, \`set\`, \`splice\`, \`update(key, patch)\`, \`remove(key)\` and \`get(key)\`; only what changed travels. Keys must be unique.
+- \`onEndReached\` fires as the last five items come into view, once per item count: load the next page there.
+- \`anchor="bottom"\` opens at the end and stays there as items arrive (a chat); \`onStartReached\` asks for older items, and the host keeps the rows in view where they are when you splice them in at 0.
+- **Drag and drop**: Lists with the same \`dragGroup\` take each other's rows; the List under the drop hears \`onDrop(key, index, source)\`. The drop is optimistic: splice both lists in \`onDrop\` itself, then call the worker, and put the item back on a failure.
+- \`TextField\`, \`List\`, \`RemoteScreen\`, \`Sheet\` and \`Lanes\` can't sit in a template: the host draws a placeholder there.
+- \`fit\` (catalogue 4) is for a [Widget](/widget)'s body: no scrolling; the host draws the rows that fit in the List's box, then one "+N more" line. Outside a Widget it is ignored.
+`,
+  ListRow: `
+- 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle.
+- \`leading\` replaces the icon; \`trailing\` holds badges, buttons or a timestamp.
+`,
+  Card: `
+- \`tone\` (catalogue 3) draws the edge and a faint fill in that tone: attention for a question waiting, danger for a failure, success, accent.
+- With \`onPress\` the whole card is a button.
+`,
+  Lanes: `
+- **The host decides the layout.** Columns side by side when at least two of \`laneWidth\` fit its width (sharing it when all fit), else one lane per page under tabs. Don't pick it from \`iii.env.windowClass\`: a ListDetail's list column is narrower than the window.
+- In pages, \`onSelect\` says which lane the person moved to; in columns it doesn't come. Keep \`selected\` for the lane you want in view.
+- Each lane is usually a List with a \`dragGroup\`, so cards move between lanes.
+`,
+  Chart: `
+- Pressing or dragging along the plot shows the readout (with a mouse, hovering does); letting go sends \`select [index]\`.
+- \`series\` is \`number[]\` or \`number[][]\`; \`null\` values are gaps. Past 8 series or 512 points the host keeps the first series and the last points.
+- \`curve\` (catalogue 4) is how a line or an area joins its points: \`smooth\` (the default) is a monotone curve through every point that never overshoots them, so a flat run stays flat and a peak stays where the data is; \`straight\` is segments. A gap breaks the curve, a lone point is a dot, and bars ignore it.
+- An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
+`,
+  Stat: `
+- The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart. Its line or area is always smooth.
+- \`chart="backdrop"\` (catalogue 4) puts the series behind the Stat, edge to edge, from just below the text down to the Stat's bottom edge: the text never sits on the chart. The Stat takes the height its parent gives it (a weighted child, a Row with \`align="stretch"\`, a Widget's body) and the chart takes what the text leaves; at its natural height it is 32 tall, and with less than about 24 left it is not drawn and the text stays. \`seriesKind\` still picks line, area or bars.
+
+\`\`\`tsx
+<Row gap={8} height={120} align="stretch">
+  <Stat weight={1} label="CPU" value="24" unit="%" hue="blue" series={cpu} chart="backdrop" />
+  <Stat weight={1} label="Memory" value="18.4" unit="GB" hue="purple" series={ram} seriesKind="line" chart="backdrop" />
+</Row>
+\`\`\`
+
+- On a page it needs \`catalog: 4\`; in a widget's view it needs nothing more (a widget is catalogue 4). A host of catalogue 3 draws the sparkline under the text instead.
+`,
+  Steps: `
+- \`select\` sends the step tapped. Horizontal steps scroll sideways and keep the active one in view.
+`,
+  Waveform: `
+- With \`onSelect\`, a tap or a drag moves the playhead; letting go sends \`select [fraction]\`, 0 to 1.
+`,
+  Page: `
+- A Page is a page as a card's root (or a ListDetail's detail): the top bar has the chevron on a pushed page, an X on a modal one, nothing at the root.
+- \`top\` and \`bottom\` stay put while the body scrolls: a search field, a composer.
+- Elsewhere a Page draws only its body.
+`,
+  ListDetail: `
+- **Wide**: the list (360 wide) beside the detail, or \`emptyDetail\` while nothing is open. With \`listFill\` the list takes the whole width until a detail opens.
+- **Compact**: the list; \`showDetail\` puts the detail over it, and Back closes it with \`onDismiss\` (set \`showDetail\` false there).
+`,
+  Sheet: `
+- Shown while \`open\`; the person closing it is \`onDismiss\` (set \`open\` false there). It opens again only on a later \`open\`.
+`,
+  Widget: `
+A widget is a small view of a worker on the iii app's Home, next to its pages. Declare it with \`defineWidget\` and list it in \`defineApp({ widgets })\`; its view renders one \`Widget\`, the way a page renders one \`Page\`:
+
+\`\`\`tsx
+const machine = defineWidget({
+  title: 'Machine',
+  icon: 'cpu',
+  blurb: 'CPU, memory and temperature',
+  sizes: ['S', 'M', 'L'],
+  params: {
+    metrics: param.many(['cpu', 'ram', 'temp'], { label: 'Metrics', default: ['cpu', 'ram'], max: { S: 1, M: 2, L: 3 } }),
+    window: param.one(['1m', '15m', '1h'], { label: 'History', default: '15m' }),
+  },
+  view: () => {
+    const w = useWidget<typeof machine>()
+    return (
+      <Widget subtitle={w.params().window} badge="24%">
+        <For each={w.params().metrics.slice(0, w.max('metrics'))}>{(m) => <Stat label={m} value="24" unit="%" />}</For>
+      </Widget>
+    )
+  },
+})
+
+defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
+\`\`\`
+
+- **Sizes.** S is one cell (1 × 1), M two side by side (2 × 1), L a square of four (2 × 2), XL four columns by two, only where Home has four columns or more (elsewhere the host draws it as L). \`size\` is the one it is added at (default M, or its first size).
+- **The host draws the frame.** The header is the declaration's icon, then \`title\` (default: the declaration's), \`subtitle\` and \`badge\`. \`tone\` colours the badge, and the frame too when it is attention or danger. A tap opens \`open\` (default \`root\`) with \`openParams\`, on the worker's app.
+- **Nothing scrolls.** The body fills the rest of the cell and is cut at its edge: a Scroll there is a plain column. Use a [List](/list) with \`fit\` for rows: the host draws the ones that fit, then "+N more".
+- **\`useWidget()\`** gives \`size()\`, \`box()\` (the cell in px), \`params()\` (filled in from the declaration's defaults) and \`max(key)\`, a many parameter's limit at the current size. A new size or new parameters come in place, without a remount.
+- **Parameters** are the widget's form on Home: \`param.one\`, \`param.many\` (ordered, with \`min\` and a \`max\` per size), \`param.toggle\`, \`param.text\`, \`param.number\` and \`param.from(fn)\`, whose options come from a function of the worker's own namespace answering \`{ options: [{ value, label, detail? }] }\`, called when the form opens. \`when: { key: value }\` shows a parameter only while another is shown and has that value (or, a many, contains it); \`sizes: ['L', 'XL']\` shows it only at those of the widget's sizes, the one it is at or the one the form is setting. A parameter the form hides keeps its value, and the view still gets it, so the view decides what a value means at a size:
+
+\`\`\`tsx
+layout: param.one(['tiles', 'chart'], { label: 'Layout', default: 'tiles', sizes: ['L', 'XL'] }),
+threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layout: 'chart' } }), // hidden with layout at S and M
+\`\`\`
+
+- An invalid \`sizes\` fails the build: it must be a non-empty list of the widget's sizes, in S M L XL order, without repeats. So does a \`when\` that leads back to its own parameter.
+- The same widget can be on Home several times with other parameters: each one is its own mount.
+- The build writes the declarations next to the bundle (\`native.widgets.json\` beside \`native.js\`) for the worker's descriptor, so Home lists the widgets before the app runs; an invalid declaration fails the build.
+- A widget is catalogue 4 whatever the app's pages declare: a host of catalogue 3 shows the app's pages and no widgets.
+`,
+  RemoteScreen: `
+- Configured only from the script: frames and gestures go between the worker and the native view, never through the VM. \`wire\` names the functions (\`frames\` is the one the host observes); each must be in the app's namespace.
+- **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
+`,
+}

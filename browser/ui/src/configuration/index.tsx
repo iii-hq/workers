@@ -117,6 +117,14 @@ const DEFAULTS = {
 } as const
 
 /** The worker's own description of `frame_density` (config.rs). */
+const ENGINE_BINARY_LABEL: Record<string, string> = {
+  lightpanda: 'Lightpanda executable',
+  obscura: 'Obscura executable',
+}
+const ENGINE_BINARY_PLACEHOLDER: Record<string, string> = {
+  lightpanda: 'Auto-detect `lightpanda` on PATH',
+  obscura: 'Auto-detect `obscura` on PATH',
+}
 const FRAME_DENSITY_HINT =
   "Pixel density of the live view, 1-3. The default, 2, keeps text sharp in a phone's view. Every tab renders at this density, so expect about 10-15% more Chromium memory; on a small host running many agent tabs, set 1. Screenshots, PDFs, picks and act coordinates stay in CSS pixels. Applies when the browser next launches."
 
@@ -1020,23 +1028,21 @@ export function BrowserConfigEditor({
                   options={[
                     { value: 'chromium', label: 'Chromium — a system Chrome, Chromium, or Edge' },
                     { value: 'lightpanda', label: 'Lightpanda — headless DOM + JavaScript engine, no browser install, no rendering' },
+                    { value: 'obscura', label: 'Obscura — headless engine with its own renderer, no browser install' },
                   ]}
-                  hint="Both speak the DevTools protocol. Lightpanda is a single binary that starts instantly on a fraction of Chrome's memory, but it does not lay out or paint pages: no live view (one text-only screenshot instead), no pick mode, no computed styles, no file:// pages."
+                  hint="All speak the DevTools protocol. Lightpanda is a single binary that starts instantly on a fraction of Chrome's memory, but it does not lay out or paint pages: no live view (one text-only screenshot instead), no pick mode, no computed styles, no file:// pages. Obscura is a single binary that paints with its own engine, so the live view and screenshots work, but pages can render differently from Chrome, phone emulation only resizes the viewport, and file:// pages are refused."
                   error={fieldError(errors, 'engine')}
                   onChange={(next) => setString('engine', next)}
                 />
                 <TextField
                   field="executable"
                   label={
-                    stringValue(value.engine) === 'lightpanda'
-                      ? 'Lightpanda executable'
-                      : 'Browser executable'
+                    ENGINE_BINARY_LABEL[stringValue(value.engine)] ?? 'Browser executable'
                   }
                   value={stringValue(value.executable)}
                   placeholder={
-                    stringValue(value.engine) === 'lightpanda'
-                      ? 'Auto-detect `lightpanda` on PATH'
-                      : 'Auto-detect Chrome, Chromium, or Edge'
+                    ENGINE_BINARY_PLACEHOLDER[stringValue(value.engine)] ??
+                    'Auto-detect Chrome, Chromium, or Edge'
                   }
                   hint="Use an absolute path only when auto-detection cannot find the intended binary."
                   error={fieldError(errors, 'executable')}

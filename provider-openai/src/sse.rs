@@ -3,6 +3,7 @@
 use crate::errors::classify;
 use crate::wire::names::decode_tool_name;
 use crate::{PROVIDER_ID, now_ms};
+use llm_router::chat::speed::FastRequest;
 use llm_router::provider_scaffold::sse_transport::{StreamEndView, arguments_incomplete};
 use llm_router::types::content::ContentBlock;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
@@ -42,9 +43,34 @@ pub struct PartialState {
     error_message: Option<String>,
     warnings: Vec<String>,
     terminated: bool,
+    /// Set when the request asked for fast mode (`service_tier: priority`).
+    fast: Option<FastRequest>,
 }
 
 impl PartialState {
+    /// Track the served tier of a fast-mode request.
+    pub fn with_fast(mut self, fast: Option<FastRequest>) -> Self {
+        self.fast = fast;
+        self
+    }
+
+    /// Fold a reported `service_tier` (chunk-level on Chat Completions,
+    /// `response.service_tier` on Responses).
+    fn note_service_tier(&mut self, tier: Option<&Value>) {
+        let (Some(fast), Some(tier)) = (self.fast.as_mut(), tier.and_then(Value::as_str)) else {
+            return;
+        };
+        if let Some(warning) = fast.note_tier(tier) {
+            self.warnings.push(warning);
+        }
+    }
+
+    /// Price usage served on the fast tier on the fast card (when known).
+    fn price_fast(&mut self) {
+        if let Some(fast) = &self.fast {
+            fast.price(&mut self.usage);
+        }
+    }
     pub fn new(warnings: Vec<String>) -> Self {
         PartialState {
             texts: Vec::new(),
@@ -58,6 +84,7 @@ impl PartialState {
             error_message: None,
             warnings,
             terminated: false,
+            fast: None,
         }
     }
 
@@ -301,8 +328,10 @@ pub fn handle_chunk(
         return events;
     }
 
+    state.note_service_tier(chunk.get("service_tier"));
     if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
         merge_usage(usage, &mut state.usage);
+        state.price_fast();
         state.usage_seen = true;
         // spec: usage SHOULD be emitted as soon as it is known
         events.push(AssistantMessageEvent::Usage {
@@ -396,11 +425,13 @@ fn string_delta(event: &Value) -> &str {
 }
 
 fn responses_usage(event: &Value, state: &mut PartialState) {
+    state.note_service_tier(event.pointer("/response/service_tier"));
     let usage = event
         .get("usage")
         .or_else(|| event.pointer("/response/usage"));
     if let Some(usage) = usage.filter(|usage| usage.is_object()) {
         merge_usage(usage, &mut state.usage);
+        state.price_fast();
         state.usage_seen = true;
     }
 }
@@ -634,6 +665,95 @@ fn handle_responses_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use llm_router::types::model::Pricing;
+
+    fn fast_state(card: Option<Pricing>) -> PartialState {
+        PartialState::new(vec![]).with_fast(Some(FastRequest::new(card)))
+    }
+
+    fn completed(tier: &str) -> Value {
+        serde_json::json!({
+            "type": "response.completed",
+            "response": {
+                "service_tier": tier,
+                "usage": { "input_tokens": 1_000_000, "output_tokens": 1_000_000 },
+            },
+        })
+    }
+
+    fn final_message(events: &[AssistantMessageEvent]) -> AssistantMessage {
+        events
+            .iter()
+            .find_map(|e| match e {
+                AssistantMessageEvent::Done { message } => Some(message.clone()),
+                _ => None,
+            })
+            .expect("a done frame")
+    }
+
+    #[test]
+    fn usage_served_on_the_priority_tier_bills_on_the_fast_card() {
+        let card = Pricing {
+            input: Some(3.5),
+            output: Some(28.0),
+            cache_read: Some(0.35),
+            cache_write: None,
+            tiers: None,
+        };
+        let mut state = fast_state(Some(card));
+        let events = handle_chunk(&completed("priority"), &mut state, "gpt-5.2");
+        let message = final_message(&events);
+        assert!((message.usage.unwrap().cost_usd.unwrap() - 31.5).abs() < 1e-9);
+        assert!(message.warnings.is_none());
+    }
+
+    #[test]
+    fn a_downgraded_fast_request_warns_and_leaves_standard_pricing() {
+        let card = Pricing {
+            input: Some(3.5),
+            output: Some(28.0),
+            cache_read: None,
+            cache_write: None,
+            tiers: None,
+        };
+        let mut state = fast_state(Some(card));
+        let message = final_message(&handle_chunk(&completed("default"), &mut state, "gpt-5.2"));
+        assert!(message.usage.unwrap().cost_usd.is_none());
+        let warnings = message.warnings.unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("downgraded"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_standard_request_ignores_the_reported_tier() {
+        let mut state = PartialState::new(vec![]);
+        let message = final_message(&handle_chunk(&completed("default"), &mut state, "gpt-5.2"));
+        assert!(message.warnings.is_none());
+        assert!(message.usage.unwrap().cost_usd.is_none());
+    }
+
+    #[test]
+    fn chat_chunks_report_the_tier_at_the_top_level() {
+        let card = Pricing {
+            input: Some(1.0),
+            output: Some(1.0),
+            cache_read: None,
+            cache_write: None,
+            tiers: None,
+        };
+        let mut state = fast_state(Some(card));
+        let chunk = serde_json::json!({
+            "service_tier": "priority",
+            "choices": [],
+            "usage": { "prompt_tokens": 1_000_000, "completion_tokens": 0 },
+        });
+        let events = handle_chunk(&chunk, &mut state, "gpt-5.2");
+        let usage = events.iter().find_map(|e| match e {
+            AssistantMessageEvent::Usage { usage } => Some(usage.clone()),
+            _ => None,
+        });
+        assert!((usage.unwrap().cost_usd.unwrap() - 1.0).abs() < 1e-9);
+    }
     use serde_json::json;
 
     fn run(chunks: &[Value]) -> (PartialState, Vec<AssistantMessageEvent>) {

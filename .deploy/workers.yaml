@@ -58,6 +58,38 @@ workers:
       - armv7-unknown-linux-gnueabihf
       windows_exception: not published to the Registry yet; no Windows build to restore
     publish: true
+  acp-client:
+    source:
+      path: acp-client
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: acp-client
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: acp-client/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
   approval-gate:
     source:
       path: approval-gate
@@ -390,14 +422,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: context-manager
-      targets:
-      - aarch64-apple-darwin
-      - x86_64-apple-darwin
-      - x86_64-unknown-linux-gnu
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
-      windows_exception: published releases have never included a Windows build
+      targets: *id001
       frontends:
       - workspace_root: .
         source_path: context-manager/ui
@@ -753,6 +778,38 @@ workers:
         version: 1.97.1
       binary: http
       targets: *id001
+    publish: true
+  iii-cloud:
+    source:
+      path: iii-cloud
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: iii-cloud
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: iii-cloud/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   iii-directory:
     source:
@@ -1545,6 +1602,24 @@ workers:
       binary: provider-anthropic
       targets: *id001
     publish: true
+  provider-antigravity:
+    source:
+      path: provider-antigravity
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: provider-antigravity
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      windows_exception: agy (the Antigravity CLI) ships for macOS and Linux only; the worker drives it over a Unix process group
+    publish: true
   provider-claude-code:
     source:
       path: provider-claude-code
@@ -2036,14 +2111,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: ide
-      targets:
-      - aarch64-apple-darwin
-      - x86_64-apple-darwin
-      - x86_64-unknown-linux-gnu
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
-      windows_exception: published releases have never included a Windows build
+      targets: *id001
       frontends:
       - workspace_root: .
         source_path: ide/ui
@@ -2311,6 +2379,64 @@ workers:
         outputs:
         - dist
     publish: true
+  ui-runtime:
+    source:
+      path: ui-runtime
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: ui-runtime
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      - armv7-unknown-linux-gnueabihf
+      windows_exception: the vendored QuickJS and the app's iiiui C build with pthreads (the watchdog thread); the MSVC runners are not set up for them yet
+    publish: true
+  system:
+    source:
+      path: system
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: system
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      - armv7-unknown-linux-gnueabihf
+      windows_exception: the system worker reads Linux's /proc and /sys or macOS's IOKit, with no Windows build
+      frontends:
+      - workspace_root: .
+        source_path: system/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
   control-plane:
     source:
       path: control-plane
@@ -2351,11 +2477,12 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
+      # The pinned Windows transcribe.cpp CUDA/Vulkan releases are x64-only.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin
       - x86_64-unknown-linux-gnu
-      windows_exception: the speech engine publishes static libraries for glibc Linux and macOS only; no musl, armv7 or Windows archive to link
+      - x86_64-pc-windows-msvc
       frontends:
       - workspace_root: .
         source_path: voice/ui

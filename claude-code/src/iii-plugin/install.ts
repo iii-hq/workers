@@ -215,7 +215,7 @@ function coveringScope(list: unknown, folder: string): string {
 }
 
 const MCP_SETUP =
-  'sessions work through the `iii` CLI, without the iii tools or default-mcp, until it runs; add the mcp-server worker behind rbac-proxy (see its README)';
+  'sessions work through the `iii` CLI, without the iii tools or the default profile, until it runs; add the mcp-server worker behind rbac-proxy (see its README)';
 
 /**
  * Where the engine's mcp-server answers: `III_PLUGIN_MCP_URL` (for a custom
@@ -260,22 +260,24 @@ export async function resolveWorkerMcp(
 }
 
 /**
- * The default-mcp profile as the text appended to Claude Code's system
+ * The default profile as the text appended to Claude Code's system
  * prompt (its prompt, then its skills to read), from iii-directory.
  */
-export async function readDefaultMcp(iii: IIIClient): Promise<{ text: string; detail: string }> {
+export async function readDefaultProfile(
+  iii: IIIClient,
+): Promise<{ text: string; detail: string }> {
   try {
     const profile = await iii.call<unknown, AgentProfile>({
       function_id: 'directory::agents::get',
-      payload: { id: 'default-mcp' },
+      payload: { id: 'default' },
       timeoutMs: 15_000,
     });
     if (!profile?.system_prompt?.trim()) {
-      return { text: '', detail: 'the default-mcp profile has no prompt' };
+      return { text: '', detail: 'the default profile has no prompt' };
     }
     return { text: profileText(profile), detail: '' };
   } catch (err) {
-    return { text: '', detail: `the default-mcp profile could not be read (${String(err)})` };
+    return { text: '', detail: `the default profile could not be read (${String(err)})` };
   }
 }
 

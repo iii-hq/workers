@@ -1,0 +1,33 @@
+iii: v1
+name: system
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: system
+tags: [system, monitor, metrics, cpu, memory, gpu, disk, network, temperature, battery, processes, containers, native-ui]
+description: The machine the engine runs on — CPU and each core, memory and swap, load, temperatures, fans, power, pressure, the battery, GPUs, disk I/O and space, SSD health, and network, now (system::snapshot) and over 24 hours (system::history), sampled every second only while someone observes system::on-sample; the busiest processes, each worker's usage and each container's while observed; plus the System page of the iii app.
+
+# Linux reads /proc and /sys, macOS sysinfo and IOKit: no Windows build.
+targets:
+  - aarch64-apple-darwin
+  - x86_64-apple-darwin
+  - x86_64-unknown-linux-gnu
+  - x86_64-unknown-linux-musl
+  - aarch64-unknown-linux-gnu
+  - armv7-unknown-linux-gnueabihf
+
+runtime:
+  kind: rust
+
+scripts:
+  install: cargo build
+  start: cargo run --bin system
+
+config:
+  observed_interval_ms: 1000
+  idle_interval_ms: 10000
+  net: { include: [], exclude: [] }
+  disks: { include: [], exclude: [] }
+  volumes: { exclude: [] }

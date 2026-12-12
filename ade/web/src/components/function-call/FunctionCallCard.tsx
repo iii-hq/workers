@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { DrawnCheck } from '@/components/chat/ChatGlyphs'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
+import { ResultPictures } from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
@@ -17,6 +18,7 @@ import {
   firstNonNull,
   firstRendered,
   rawRedactor,
+  rowSummaryOf,
   useFunctionCallRenderers,
 } from '@/components/function-call/renderer-registry'
 import {
@@ -73,6 +75,9 @@ import {
 interface FunctionCallCardProps {
   message: FunctionCallMessageType
   defaultOpen?: boolean
+  /** The call settled but its card waits on the person (an open question):
+   *  the row shows the waiting dot and says so, not a done check. */
+  waitingOnPerson?: boolean
   /**
    * Hydrate historical arguments/results when an unloaded card opens. May
    * resolve to whether the read succeeded; `false` swaps the skeleton for a
@@ -367,14 +372,18 @@ function FunctionRendererPresence({
  */
 export function FunctionCallStatusIcon({
   status,
+  waiting = false,
 }: {
   status: FunctionCallStatus
+  /** A settled call whose card still waits on the person wears the
+   *  waiting dot, not the check. */
+  waiting?: boolean
 }) {
   return (
     <span
       aria-hidden="true"
       className="activity-status-icon chat-tool-row__status"
-      data-status={status}
+      data-status={waiting && status === 'done' ? 'pending' : status}
     >
       <span data-activity-status-layer="pending">
         <StatusDot tone="warn" />
@@ -407,6 +416,10 @@ interface FunctionCallRowTextProps {
   status: FunctionCallStatus
   /** Why the row needs attention or failed; wins over the args digest. */
   subtitle: string | null
+  /** A claiming renderer's `rowSummary` title; the description still wins. */
+  summaryTitle?: string
+  /** Its line, drawn mono like the args digest; `subtitle` still wins. */
+  summaryLine?: string | null
   unresolvedTarget: boolean
 }
 
@@ -424,17 +437,30 @@ function FunctionCallRowText({
   preview,
   status,
   subtitle,
+  summaryTitle,
+  summaryLine,
   unresolvedTarget,
 }: FunctionCallRowTextProps) {
   const settled = status === 'done' || status === 'error'
   // An observe row's title already says what it watches; the args digest
   // under it would only repeat the function id.
-  const line = subtitle ?? (!description && !title && settled ? preview : null)
+  const line =
+    subtitle ??
+    summaryLine ??
+    (!description && !title && settled ? preview : null)
   const mono = subtitle === null && line !== null
+  // The row cuts a long summary title (often a whole command): hover shows it.
+  const summaryShown =
+    !title && functionId !== OBSERVE_FUNCTION_ID && !description
+      ? summaryTitle
+      : undefined
   return (
     <div className="chat-tool-row__text">
       <div className="chat-tool-row__title">
-        <span className={cn(status === 'running' && 'function-call-shimmer')}>
+        <span
+          className={cn(status === 'running' && 'function-call-shimmer')}
+          title={summaryShown || undefined}
+        >
           {title && 'functionId' in title ? (
             <>
               Observing{' '}
@@ -455,6 +481,8 @@ function FunctionCallRowText({
             )
           ) : description ? (
             description
+          ) : summaryTitle ? (
+            summaryTitle
           ) : status === 'running' && unresolvedTarget ? (
             <span className="text-ink-faint">…</span>
           ) : (
@@ -475,20 +503,27 @@ function FunctionCallRowText({
   )
 }
 
-/** `4 results · 1.2s` once a call has settled; nothing while it runs. */
+/** `4 results · 1.2s` once a call has settled; nothing while it runs. A
+ *  question still open says `1 question · waiting for you` instead. */
 function FunctionCallRowMeta({
   durationMs,
   output,
   status,
+  waiting = false,
 }: {
   durationMs?: number
   output: unknown
   status: FunctionCallStatus
+  waiting?: boolean
 }) {
   if (status !== 'done' && status !== 'error') return null
   const parts = [
     status === 'done' ? resultSummary(output) : null,
-    typeof durationMs === 'number' ? formatRowDuration(durationMs) : null,
+    waiting && status === 'done'
+      ? 'waiting for you'
+      : typeof durationMs === 'number'
+        ? formatRowDuration(durationMs)
+        : null,
   ].filter((part): part is string => part !== null)
   if (parts.length === 0) return null
   return <span className="chat-tool-row__meta">{parts.join(' · ')}</span>
@@ -579,6 +614,7 @@ function argsPreview(input: unknown): string | null {
 export function FunctionCallCard({
   message,
   defaultOpen,
+  waitingOnPerson = false,
   onLoadDetails,
   onApprove,
   onDeny,
@@ -613,6 +649,20 @@ export function FunctionCallCard({
       ? { rawInput: redact(message.input), rawOutput: redact(message.output) }
       : { rawInput: message.input, rawOutput: message.output }
   }, [renderers, message.functionId, message.input, message.output])
+  // The collapsed row's words from the claiming renderer, read from the same
+  // redacted values as the args digest. An unloaded placeholder has no input
+  // yet, so its row stays the host's.
+  const summary = useMemo(
+    () =>
+      unloaded
+        ? null
+        : rowSummaryOf(renderers, {
+            ...message,
+            input: rawInput,
+            output: rawOutput,
+          }),
+    [renderers, message, rawInput, rawOutput, unloaded],
+  )
   // Raw in-flight arguments tail (`_streaming`, injected beside the harness's
   // incrementally reconstructed fields) — rendered as a live pane.
   const streamingTail =
@@ -747,18 +797,21 @@ export function FunctionCallCard({
     ? 'pending'
     : running
       ? 'running'
-      : errored
+      : errored || summary?.failed
         ? 'error'
         : 'done'
   // The line under the title: what the row needs from the reader, or why
   // it failed. A gate denial reads as a denial, not as a failed execution.
+  // A renderer's summary line replaces the error digest, never a denial.
+  const denied = errored && isDeniedOutput(message.output)
   const subtitle = pending
     ? filesystemAccess
       ? 'Needs filesystem access to run'
       : 'Waiting for your approval'
-    : errored
+    : errored && (denied || !summary)
       ? errorSubtitle(rawOutput)
       : null
+  const summaryLine = !pending && !denied ? (summary?.subtitle ?? null) : null
   const collapsedActivityKind =
     !expandedSurface && message.functionId === OBSERVE_FUNCTION_ID
       ? 'observer-registration'
@@ -771,9 +824,11 @@ export function FunctionCallCard({
       description={description}
       title={observeTitle}
       functionId={message.functionId}
-      preview={preview}
+      preview={summary ? null : preview}
       status={status}
       subtitle={subtitle}
+      summaryTitle={summary?.title}
+      summaryLine={summaryLine}
       unresolvedTarget={!!message.unresolvedTarget}
     />
   )
@@ -782,7 +837,11 @@ export function FunctionCallCard({
       durationMs={message.durationMs}
       output={rawOutput}
       status={status}
+      waiting={waitingOnPerson}
     />
+  )
+  const statusIcon = (
+    <FunctionCallStatusIcon status={status} waiting={waitingOnPerson} />
   )
 
   if (expandableCustomDisplay) {
@@ -815,13 +874,19 @@ export function FunctionCallCard({
                   <TimelineActivityTrail kind="function" />
                   {rowText}
                   {rowMeta}
-                  <FunctionCallStatusIcon status={status} />
+                  {statusIcon}
                 </div>
               )}
             </FunctionRendererPresence>
           </CollapsibleCardTrigger>
           <CollapsibleCardContent>
             <div className="chat-tool-row__body">
+              {!running ? (
+                <ResultPictures
+                  output={message.output}
+                  sessionId={message.sessionId}
+                />
+              ) : null}
               <div data-function-renderer-details-slot="" className="p-3">
                 {customTerminal}
               </div>
@@ -867,7 +932,7 @@ export function FunctionCallCard({
           <TimelineActivityTrail kind={collapsedActivityKind} />
           {rowText}
           {rowMeta}
-          <FunctionCallStatusIcon status={status} />
+          {statusIcon}
         </button>
         <button
           type="button"
@@ -931,6 +996,12 @@ export function FunctionCallCard({
             ) : (
               <ValuePane label="response" value={rawOutput} stacked />
             )
+          ) : null}
+          {!pending && !running ? (
+            <ResultPictures
+              output={message.output}
+              sessionId={message.sessionId}
+            />
           ) : null}
           {!pending && !running ? (
             hasCustomTerminal ? (

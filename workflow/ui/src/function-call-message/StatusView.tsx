@@ -9,6 +9,7 @@ import {
   statusResponseSchema,
   tallyNodes,
 } from '../lib/parsers'
+import { splitNodeUid } from '../lib/run-view'
 import { GhostRow, NodeStateDot, ProgressBar, ResultPane, RunIdRow, RunStatusPill, WfChip } from './shared'
 
 interface StatusViewProps {
@@ -17,19 +18,13 @@ interface StatusViewProps {
   running?: boolean
 }
 
-/** Order node uids for the board: by base id alphabetically, then fanned `#i`
- *  numerically (so `read#2` precedes `read#10`, never lexical). */
+/** Order node uids for the board: by base id alphabetically, then loop pass and
+ *  fanned `#i` numerically (so `read#2` precedes `read#10`, never lexical). */
 function compareUids(a: string, b: string): number {
-  const [ba, ia] = splitUid(a)
-  const [bb, ib] = splitUid(b)
-  if (ba !== bb) return ba < bb ? -1 : 1
-  return ia - ib
-}
-
-function splitUid(uid: string): [string, number] {
-  const hash = uid.indexOf('#')
-  if (hash === -1) return [uid, -1]
-  return [uid.slice(0, hash), Number(uid.slice(hash + 1)) || 0]
+  const x = splitNodeUid(a)
+  const y = splitNodeUid(b)
+  if (x.base !== y.base) return x.base < y.base ? -1 : 1
+  return (x.suffix ?? '').localeCompare(y.suffix ?? '', undefined, { numeric: true })
 }
 
 /**
@@ -91,9 +86,21 @@ export function StatusView({ input, output, running }: StatusViewProps) {
             <span>Failed</span>
           </WfChip>
         ) : null}
+        {counts.skipped > 0 ? (
+          <WfChip>
+            <span className="wf-num">{counts.skipped}</span>
+            <span className="wf-faint">Skipped</span>
+          </WfChip>
+        ) : null}
       </MetaRow>
       {runId ? <RunIdRow runId={runId} /> : null}
-      <ProgressBar done={counts.done} running={counts.running} failed={counts.failed} total={counts.total} />
+      <ProgressBar
+        done={counts.done}
+        running={counts.running}
+        failed={counts.failed}
+        skipped={counts.skipped}
+        total={counts.total}
+      />
       {nodeEntries.length === 0 ? (
         <GhostRow label="no nodes materialized yet" />
       ) : (

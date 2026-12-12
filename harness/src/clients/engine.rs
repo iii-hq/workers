@@ -103,11 +103,25 @@ impl std::fmt::Display for DispatchError {
     }
 }
 
+/// The call-metadata key naming the session a [`EngineClient::dispatch`] is
+/// made for. Every session's calls leave on the harness's one connection, so
+/// observer delivery reads it to tell them apart (`observer_deliver`). Agents
+/// cannot set call metadata; any callee, and any observer capturing
+/// `metadata`, sees the session id.
+pub const SESSION_STAMP: &str = "__harness_session";
+
+/// The call metadata of a call made for `session_id`.
+pub fn session_stamp(session_id: &str) -> Value {
+    json!({ SESSION_STAMP: session_id })
+}
+
 #[derive(Clone)]
 pub struct EngineClient {
     iii: Arc<IIIClient>,
     timeout_ms: u64,
     compose: ComposeScope,
+    /// The session [`Self::dispatch`] calls for, stamped on each call.
+    session: Option<String>,
 }
 
 impl EngineClient {
@@ -116,6 +130,15 @@ impl EngineClient {
             iii,
             timeout_ms,
             compose: ComposeScope::from_env(),
+            session: None,
+        }
+    }
+
+    /// This client, dispatching for `session_id`.
+    pub fn for_session(&self, session_id: &str) -> Self {
+        Self {
+            session: Some(session_id.to_string()),
+            ..self.clone()
         }
     }
 
@@ -153,7 +176,11 @@ impl EngineClient {
         }
         .into();
         // Target the resolved namespace; the SDK defaults it when none is named.
-        let call = self.iii.call(request.namespace(target_namespace));
+        let mut request = request.namespace(target_namespace);
+        if let Some(session) = &self.session {
+            request = request.metadata(session_stamp(session));
+        }
+        let call = self.iii.call(request);
         let result = match baseline {
             Some(baseline) => {
                 tokio::select! {
@@ -306,6 +333,28 @@ impl EngineClient {
             .ok()?;
         let items = resp.get("functions").and_then(Value::as_array)?;
         Some(items.iter().filter_map(descriptor_of).collect())
+    }
+
+    /// Whether the engine answers `not_found` for `function_id` in
+    /// `namespace`. A failed call, an engine without batch support and any
+    /// other answer (`forbidden`, a detail) read as `false`. The read is
+    /// short: it runs inside a step, and a slow one only lets the call go on.
+    pub async fn function_not_found(&self, namespace: &str, function_id: &str) -> bool {
+        self.iii
+            .call(CallRequest {
+                function_id: "engine::functions::info".into(),
+                payload: json!({ "function_ids": [function_id], "namespace": namespace }),
+                action: None,
+                timeout_ms: Some(ENGINE_EPOCH_PROBE_TIMEOUT_MS),
+            })
+            .await
+            .is_ok_and(|resp| {
+                resp["functions"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["function_id"] == function_id && item["error"] == "not_found"
+                    })
+                })
+            })
     }
 }
 
@@ -1054,5 +1103,63 @@ mod tests {
         ] {
             assert!(!invocation_outcome_unknown(&remote(code)), "{code}");
         }
+    }
+
+    /// A dispatch for a session carries the session in its call metadata,
+    /// which observer delivery reads; one for no session carries none.
+    #[tokio::test]
+    async fn a_dispatch_for_a_session_carries_its_stamp() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen = sent.clone();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(frame)) = socket.next().await {
+                let Ok(msg) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
+                    continue;
+                };
+                if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
+                    continue;
+                }
+                let result = if msg["function_id"] == "svc::work" {
+                    seen.lock().unwrap().push(msg.clone());
+                    json!({})
+                } else {
+                    json!({ "workers": [] })
+                };
+                let reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
+                    "invocation_id": msg["invocation_id"], "result": result });
+                if socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let iii = Arc::new(iii_sdk::register_worker(
+            &url,
+            iii_sdk::InitOptions::default(),
+        ));
+        let engine = EngineClient::new(iii.clone(), 2_000);
+        engine
+            .for_session("s_1")
+            .dispatch("svc::work", None, json!({}))
+            .await
+            .unwrap();
+        engine.dispatch("svc::work", None, json!({})).await.unwrap();
+        iii.shutdown();
+        server.abort();
+
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
+        assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
     }
 }

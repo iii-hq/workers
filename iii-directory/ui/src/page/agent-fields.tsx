@@ -4,42 +4,50 @@ import {
   IconButton,
   type ModelOption,
   ModelPicker,
-  Select,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   ShadcnButton,
+  ShadcnDialog,
+  ShadcnDialogContent,
+  ShadcnDialogDescription,
+  ShadcnDialogFooter,
+  ShadcnDialogHeader,
+  ShadcnDialogTitle,
   ShadcnDropdownMenu,
   ShadcnDropdownMenuContent,
   ShadcnDropdownMenuGroup,
   ShadcnDropdownMenuItem,
   ShadcnDropdownMenuTrigger,
+  ShadcnInput,
+  ShadcnKbd,
+  ShadcnKbdGroup,
   ShadcnTabs,
   ShadcnTabsContent,
   ShadcnTabsList,
   ShadcnTabsTrigger,
+  ShadcnTextarea,
   Skeleton,
   Switch,
 } from '@iii-dev/console-ui'
+import { AGENT_SYMBOL_OPTIONS, AgentSymbol } from '@iii-dev/console-ui/agent-symbol'
 import { copyText } from '@iii-dev/console-ui/format'
 import {
-  Bot,
   Check,
-  ClipboardCheck,
-  CodeXml,
+  ChevronDown,
+  ChevronRight,
   Copy,
   CopyPlus,
-  Database,
   Ellipsis,
-  FileText,
-  FlaskConical,
-  type LucideIcon,
-  Palette,
+  Layers,
   Pencil,
   Search,
-  Terminal,
   Trash2,
   X,
 } from 'lucide-react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AGENT_STARTERS, type AgentStarter, applyStarter, matchedStarter } from './agent-starters'
 import { type FormContext, slugify } from './browser'
 import {
   frontmatterBody,
@@ -52,24 +60,11 @@ import {
 } from './frontmatter'
 import { countLabel } from './library-model'
 
-/** The nine harness `SubagentIcon` glyphs — the same Lucide icons the
- * console's session tree renders for each token (ActiveSubagentChips). */
-const TOKEN_ICONS: Record<string, LucideIcon> = {
-  agent: Bot,
-  code: CodeXml,
-  search: Search,
-  terminal: Terminal,
-  database: Database,
-  test: FlaskConical,
-  review: ClipboardCheck,
-  docs: FileText,
-  design: Palette,
-}
-
-/** The Lucide glyph for an avatar token (`agent`, `code`, …); nothing for unknown tokens. */
+/** The mark for an avatar token (`agent`, `code`, …): the shared agent
+ * symbol the composer, the chat and the sidebar render for the same token.
+ * An unknown or empty token shows the spark. */
 export function TokenIcon({ token, className }: { token: string; className?: string }) {
-  const Icon = TOKEN_ICONS[token]
-  return Icon ? <Icon aria-hidden className={className} /> : null
+  return <AgentSymbol icon={token} className={className} />
 }
 
 interface PickItem {
@@ -152,6 +147,8 @@ const fetchFunctions = (host: Host): Promise<PickItem[]> =>
 interface AgentCatalogRow {
   id: string
   name: string
+  description?: string
+  icon?: string | null
   builtin?: boolean
   inheritance_error?: string | null
 }
@@ -208,53 +205,42 @@ const fetchModels = (host: Host): Promise<ModelOption[]> =>
     }),
   )
 
-const LOGO_PRESETS: { emoji: string; token: string }[] = [
-  { emoji: '🤖', token: 'agent' },
-  { emoji: '💻', token: 'code' },
-  { emoji: '🔍', token: 'search' },
-  { emoji: '📟', token: 'terminal' },
-  { emoji: '💾', token: 'database' },
-  { emoji: '🧪', token: 'test' },
-  { emoji: '🧐', token: 'review' },
-  { emoji: '📚', token: 'docs' },
-  { emoji: '🎨', token: 'design' },
-]
-
-const AGENT_COLORS = [
-  { id: 'neutral', label: 'Neutral' },
-  { id: 'blue', label: 'Blue' },
-  { id: 'purple', label: 'Purple' },
-  { id: 'teal', label: 'Teal' },
-  { id: 'green', label: 'Green' },
-  { id: 'amber', label: 'Amber' },
-  { id: 'rose', label: 'Rose' },
-] as const
-
-type AgentColor = (typeof AGENT_COLORS)[number]['id']
-
-/** Normalise a stored colour to one of the avatar tones (neutral when unknown). */
-function agentColor(value: string): AgentColor {
-  return AGENT_COLORS.some((color) => color.id === value) ? (value as AgentColor) : 'neutral'
+/** The emoji twin of each icon token, kept in `logo` for clients that
+ * still read it (the harness composes a spawn identity from either). */
+const LOGO_FOR_TOKEN: Record<string, string> = {
+  agent: '🤖',
+  code: '💻',
+  search: '🔍',
+  terminal: '📟',
+  database: '💾',
+  test: '🧪',
+  review: '🧐',
+  docs: '📚',
+  design: '🎨',
 }
 
-/** The avatar button and its popover: pick a glyph and a tone. */
+/**
+ * The avatar button and its popover. The button is the mark in ink on an
+ * outlined square, with a small pencil badge saying it can change. The
+ * popover lists every mark with its name in a 3×3 grid, plus "No icon".
+ */
 function AvatarPicker({
   icon,
-  color,
   readOnly,
+  size = 'md',
   onIconChange,
-  onColorChange,
 }: {
   icon: string
-  color: string
   readOnly: boolean
+  /** `lg` on the creation form, where the identity is the first thing on the page. */
+  size?: 'md' | 'lg'
   onIconChange: (preset: { emoji: string; token: string } | null) => void
-  onColorChange: (color: AgentColor) => void
 }) {
   const [state, setState] = useState<'closed' | 'open' | 'closing'>('closed')
   const wrapRef = useRef<HTMLDivElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const titleId = useId()
 
   const close = useCallback(() => setState((current) => (current === 'open' ? 'closing' : current)), [])
 
@@ -284,22 +270,27 @@ function AvatarPicker({
     }
   }, [close, state])
 
-  const selectedColor = agentColor(color)
+  const shownToken = icon || 'agent'
+  const shownLabel = icon ? (AGENT_SYMBOL_OPTIONS.find((o) => o.token === icon)?.label ?? icon) : 'none'
 
   return (
-    <div ref={wrapRef} className="dir-ui-af-avatar-wrap">
+    <div ref={wrapRef} className="dir-ui-af-avatar-wrap" data-size={size}>
       <button
         ref={triggerRef}
         type="button"
         className="dir-ui-af-avatar-trigger"
-        data-color={selectedColor}
-        aria-label="Choose agent avatar"
+        aria-label={`Icon: ${shownLabel}. Change icon`}
         aria-haspopup="dialog"
         aria-expanded={state === 'open'}
         disabled={readOnly}
         onClick={() => (state === 'open' ? close() : readOnly ? undefined : setState('open'))}
       >
-        <TokenIcon token={icon || 'agent'} />
+        <AgentSymbol icon={shownToken} />
+        {readOnly ? null : (
+          <span className="dir-ui-af-avatar-badge" aria-hidden>
+            <Pencil />
+          </span>
+        )}
       </button>
       {state !== 'closed' ? (
         <div
@@ -307,51 +298,37 @@ function AvatarPicker({
           className="dir-ui-af-avatar-pop iii-ui-motion-dropdown"
           data-state={state === 'closing' ? 'closed' : 'open'}
           role="dialog"
-          aria-label="Agent avatars"
+          aria-labelledby={titleId}
           inert={state === 'closing'}
           onAnimationEnd={() => {
             if (state === 'closing') setState('closed')
           }}
         >
-          <p className="dir-ui-af-avatar-pop-title">Choose an avatar</p>
-          <div className="dir-ui-af-avatar-grid">
-            {LOGO_PRESETS.map((preset) => (
-              <button
-                key={preset.token}
-                type="button"
-                aria-pressed={icon === preset.token}
-                aria-label={preset.token}
-                className="dir-ui-af-avatar-option"
-                data-color={selectedColor}
-                onClick={() => onIconChange(preset)}
-              >
-                <TokenIcon token={preset.token} />
-              </button>
-            ))}
+          <div className="dir-ui-af-avatar-pop-head">
+            <p className="dir-ui-af-avatar-pop-title" id={titleId}>
+              Icon
+            </p>
             <button
               type="button"
+              className="dir-ui-af-avatar-none"
               aria-pressed={icon === ''}
-              aria-label="No avatar"
-              className="dir-ui-af-avatar-option"
-              data-color={selectedColor}
               onClick={() => onIconChange(null)}
             >
-              <X aria-hidden />
+              No icon
             </button>
           </div>
-          <div className="dir-ui-af-avatar-colors" role="radiogroup" aria-label="Avatar color">
-            {AGENT_COLORS.map((option) => (
-              <label key={option.id} className="dir-ui-af-avatar-color" data-color={option.id}>
-                <input
-                  type="radio"
-                  name="agent-avatar-color"
-                  value={option.id}
-                  aria-label={option.label}
-                  checked={selectedColor === option.id}
-                  disabled={readOnly}
-                  onChange={() => onColorChange(option.id)}
-                />
-              </label>
+          <div className="dir-ui-af-avatar-grid" role="group" aria-label="Icon">
+            {AGENT_SYMBOL_OPTIONS.map((option) => (
+              <button
+                key={option.token}
+                type="button"
+                aria-pressed={icon === option.token}
+                className="dir-ui-af-avatar-option"
+                onClick={() => onIconChange({ emoji: LOGO_FOR_TOKEN[option.token] ?? '🤖', token: option.token })}
+              >
+                <AgentSymbol icon={option.token} />
+                <span className="dir-ui-af-avatar-option-label">{option.label}</span>
+              </button>
             ))}
           </div>
         </div>
@@ -386,106 +363,108 @@ function useAutoResizeTextarea(value: string) {
   return ref
 }
 
-/** The agent's name and description are edited where they are read: plain
- * text you click into, no edit mode and no box. A quiet pencil after the
- * text says it can be changed. It selects the whole name, or puts the caret
- * at the end of the description. While you type, the field keeps a soft fill
- * and the pencil steps back; Enter (⌘Enter for the description) is done and
- * Escape puts back what was there when you came in. */
-function InlineTextField({
-  id,
+/**
+ * The name and the line, edited in a dialog: two fields, Cancel, Done.
+ * Done writes the draft; the page's save bar then saves it with everything
+ * else. The id (the file name) never changes here.
+ */
+function EditIdentityDialog({
+  open,
+  onOpenChange,
   name,
-  label,
-  value,
-  placeholder,
-  readOnly,
-  multiline = false,
-  onChange,
-  onBegin,
-  onCancel,
+  description,
+  filePath,
+  onApply,
 }: {
-  id: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
   name: string
-  label: string
-  value: string
-  placeholder: string
-  readOnly: boolean
-  multiline?: boolean
-  onChange: (next: string) => void
-  /** Focus arrived: remember the document as it is now. */
-  onBegin: () => void
-  /** Escape: put that document back, byte for byte (rewriting just the field
-      could re-quote the frontmatter and leave the draft "changed"). */
-  onCancel: () => void
+  description: string
+  filePath: string
+  onApply: (next: { name: string; description: string }) => void
 }) {
-  const textareaRef = useAutoResizeTextarea(value)
-  const inputRef = useRef<HTMLInputElement | null>(null)
-  const target = () => (multiline ? textareaRef.current : inputRef.current)
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (event.key === 'Escape') {
-      onCancel()
-      event.currentTarget.blur()
-      event.preventDefault()
-      return
-    }
-    if ((!multiline && event.key === 'Enter') || (event.metaKey && event.key === 'Enter')) {
-      event.preventDefault()
-      event.currentTarget.blur()
-    }
+  const [draftName, setDraftName] = useState(name)
+  const [draftDescription, setDraftDescription] = useState(description)
+  const fieldId = useId()
+  const nameRef = useRef<HTMLInputElement | null>(null)
+  // Every opening starts from what the page shows now.
+  useEffect(() => {
+    if (!open) return
+    setDraftName(name)
+    setDraftDescription(description)
+  }, [open, name, description])
+  const valid = draftName.trim().length > 0
+  const submit = () => {
+    if (!valid) return
+    onApply({ name: draftName.trim(), description: draftDescription.trim() })
+    onOpenChange(false)
   }
-  const common = {
-    id,
-    name,
-    value,
-    placeholder,
-    readOnly,
-    spellCheck: multiline,
-    autoComplete: 'off',
-    'aria-label': label,
-    onFocus: onBegin,
-    onKeyDown,
-  }
-  const field = multiline ? (
-    <textarea
-      {...common}
-      ref={textareaRef}
-      rows={1}
-      className="dir-inplace dir-inplace-description"
-      onChange={(event) => onChange(event.currentTarget.value)}
-    />
-  ) : (
-    <input
-      {...common}
-      ref={inputRef}
-      required
-      className="dir-inplace dir-inplace-name"
-      onChange={(event) => onChange(event.currentTarget.value)}
-    />
-  )
-  if (readOnly) return field
-  const noun = multiline ? 'description' : 'name'
   return (
-    <div className={`dir-inplace-field ${noun}`}>
-      {field}
-      <button
-        type="button"
-        className="dir-inplace-pencil"
-        aria-label={`Edit ${noun}`}
-        // Off the tab order: the field itself is the stop.
-        tabIndex={-1}
-        // Keep focus where it is until the click lands on the field.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          const el = target()
-          if (!el) return
-          el.focus()
-          if (multiline) el.setSelectionRange(el.value.length, el.value.length)
-          else el.select()
-        }}
-      >
-        <Pencil aria-hidden />
-      </button>
-    </div>
+    <ShadcnDialog open={open} onOpenChange={onOpenChange}>
+      <ShadcnDialogContent initialFocus={nameRef}>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            submit()
+          }}
+        >
+          <ShadcnDialogHeader>
+            <ShadcnDialogTitle>Edit agent</ShadcnDialogTitle>
+            <ShadcnDialogDescription>
+              The name and the line shown wherever this agent is picked.
+            </ShadcnDialogDescription>
+          </ShadcnDialogHeader>
+          <div className="dir-identity-fields">
+            <div className="dir-field">
+              <label htmlFor={`${fieldId}-name`} className="dir-field-label">
+                Name
+              </label>
+              <ShadcnInput
+                ref={nameRef}
+                id={`${fieldId}-name`}
+                value={draftName}
+                required
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={valid ? undefined : true}
+                aria-describedby={`${fieldId}-file`}
+                onChange={(event) => setDraftName(event.currentTarget.value)}
+              />
+              <p id={`${fieldId}-file`} className="dir-field-help dir-create-file">
+                {filePath}
+              </p>
+            </div>
+            <div className="dir-field">
+              <label htmlFor={`${fieldId}-description`} className="dir-field-label">
+                Description <span className="dir-create-optional">Optional</span>
+              </label>
+              <ShadcnTextarea
+                id={`${fieldId}-description`}
+                className="dir-identity-description"
+                value={draftDescription}
+                rows={3}
+                placeholder="One line on when to pick it."
+                onChange={(event) => setDraftDescription(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault()
+                    submit()
+                  }
+                }}
+              />
+            </div>
+          </div>
+          <ShadcnDialogFooter>
+            <ShadcnButton type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              Cancel
+            </ShadcnButton>
+            <ShadcnButton type="submit" disabled={!valid}>
+              Done
+            </ShadcnButton>
+          </ShadcnDialogFooter>
+        </form>
+      </ShadcnDialogContent>
+    </ShadcnDialog>
   )
 }
 
@@ -927,6 +906,168 @@ function PickerEditor({
   )
 }
 
+/** One agent in the "Based on" list: the shared mark, the name and the line. */
+interface BaseOption {
+  id: string
+  name: string
+  description?: string
+  icon?: string | null
+}
+
+/**
+ * The "Based on" picker: the composer's agent-picker anatomy (mark, name,
+ * one line, a tick on the chosen row) in a 360px popover with a search,
+ * and None as the first row. Arrow keys walk the rows; typing goes back
+ * to the search; Enter in the search picks the first match.
+ */
+function BasedOnPicker({
+  value,
+  options,
+  loading,
+  disabled,
+  onChange,
+}: {
+  value: string
+  options: BaseOption[]
+  loading: boolean
+  disabled: boolean
+  onChange: (id: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const listId = useId()
+  const needle = query.trim().toLowerCase()
+  const shown = options.filter(
+    (row) =>
+      !needle ||
+      row.name.toLowerCase().includes(needle) ||
+      row.id.toLowerCase().includes(needle) ||
+      (row.description ?? '').toLowerCase().includes(needle),
+  )
+  const selected = options.find((row) => row.id === value)
+  const choose = (id: string) => {
+    onChange(id)
+    setOpen(false)
+  }
+  const rows = () => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('[data-base-row]') ?? [])]
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    const all = rows()
+    if (all.length === 0) return
+    event.preventDefault()
+    const at = all.indexOf(document.activeElement as HTMLButtonElement)
+    const next = event.key === 'ArrowDown' ? Math.min(all.length - 1, at + 1) : at <= 0 ? -1 : at - 1
+    if (next < 0) searchRef.current?.focus()
+    else all[next]?.focus()
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) setQuery('')
+      }}
+    >
+      <PopoverTrigger
+        className="dir-base-trigger"
+        disabled={disabled}
+        aria-label={`Based on: ${selected ? selected.name : value || 'none'}`}
+        aria-haspopup="listbox"
+      >
+        {selected ? (
+          <>
+            <span className="dir-base-mark" aria-hidden>
+              <AgentSymbol icon={selected.icon} profileId={selected.id} />
+            </span>
+            <span className="dir-base-trigger-text">{selected.name}</span>
+          </>
+        ) : (
+          <span className="dir-base-trigger-text is-empty">{value || 'None'}</span>
+        )}
+        <ChevronDown aria-hidden className="dir-base-chevron" />
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        className="dir-base-pop"
+        initialFocus={searchRef}
+        onKeyDown={onKeyDown}
+      >
+        <label className="dir-lib-search dir-base-search">
+          <Search aria-hidden className="dir-lib-search-icon" />
+          <input
+            ref={searchRef}
+            type="search"
+            value={query}
+            placeholder="Search agents"
+            aria-label="Search agents"
+            aria-controls={listId}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              const first = shown[0]
+              if (first) choose(first.id)
+            }}
+          />
+        </label>
+        <div role="listbox" aria-label="Based on" id={listId} ref={listRef} className="dir-base-list">
+          {needle ? null : (
+            <button
+              type="button"
+              role="option"
+              aria-selected={!value}
+              data-base-row=""
+              className="dir-base-row"
+              onClick={() => choose('')}
+            >
+              <span className="dir-base-mark is-none" aria-hidden>
+                <X />
+              </span>
+              <span className="dir-base-row-text">
+                <span className="dir-base-row-name">None</span>
+                <span className="dir-base-row-desc">Only this agent’s own instructions.</span>
+              </span>
+              {value ? null : <Check aria-hidden className="dir-base-row-check" />}
+            </button>
+          )}
+          {loading && options.length === 0 ? (
+            <p className="dir-base-empty">Loading agents…</p>
+          ) : shown.length === 0 ? (
+            <p className="dir-base-empty">No agents match.</p>
+          ) : (
+            shown.map((row) => (
+              <button
+                key={row.id}
+                type="button"
+                role="option"
+                aria-selected={row.id === value}
+                data-base-row=""
+                className="dir-base-row"
+                onClick={() => choose(row.id)}
+              >
+                <span className="dir-base-mark" aria-hidden>
+                  <AgentSymbol icon={row.icon} profileId={row.id} />
+                </span>
+                <span className="dir-base-row-text">
+                  <span className="dir-base-row-name">{row.name}</span>
+                  {row.description ? <span className="dir-base-row-desc">{row.description}</span> : null}
+                </span>
+                {row.id === value ? <Check aria-hidden className="dir-base-row-check" /> : null}
+              </button>
+            ))
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 /** One placeholder block; sizes mirror the control it stands in for. */
 function Bar({ w, h = 10 }: { w: string | number; h?: number }) {
   return <Skeleton style={{ display: 'block', width: w, height: h }} />
@@ -1022,7 +1163,35 @@ function ComposerExampleField({
 
 type AgentTab = 'overview' | 'prompt' | 'skills' | 'functions'
 
-/** The agent page: identity header (edited in place), then Overview · Instructions · Skills · Functions. */
+/** One optional setting on the creation form: a disclosure whose closed
+ * line already says what the agent gets (`Session default`, `2 skills`). */
+function CreateOption({
+  label,
+  value,
+  hint,
+  children,
+}: {
+  label: string
+  value: ReactNode
+  hint?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <details className="dir-create-option">
+      <summary className="dir-create-option-summary">
+        <span className="dir-create-option-label">{label}</span>
+        <span className="dir-create-option-value">{value}</span>
+        <ChevronRight aria-hidden className="dir-create-option-chevron" />
+      </summary>
+      <div className="dir-create-option-body">
+        {hint ? <p className="dir-field-help">{hint}</p> : null}
+        {children}
+      </div>
+    </details>
+  )
+}
+
+/** The agent page: identity header (edited in place), then Overview · Instructions · Skills · Functions. A new agent gets the creation form instead. */
 export function AgentForm(ctx: FormContext) {
   const {
     host,
@@ -1037,8 +1206,12 @@ export function AgentForm(ctx: FormContext) {
     creating,
     saving,
     deleting,
+    saveError,
+    onSave,
+    onCancel,
     onRemove,
     onDuplicate,
+    onUseAsBase,
     entryKey,
   } = ctx
   const skills = readFrontmatterStringList(draft, 'skills').values
@@ -1047,7 +1220,6 @@ export function AgentForm(ctx: FormContext) {
   const model = readFrontmatterField(draft, ['model']).value.trim()
   const reasoningEffort = readFrontmatterField(draft, ['reasoning_effort']).value.trim() || 'default'
   const icon = readFrontmatterField(draft, ['icon']).value.trim()
-  const color = readFrontmatterField(draft, ['color']).value.trim()
   const hidden = readFrontmatterField(draft, ['hidden']).value.trim() === 'true'
   const composerPlaceholder = readFrontmatterField(draft, ['composer_placeholder']).value
   const skillCatalog = useCatalog(host, fetchSkills)
@@ -1055,6 +1227,27 @@ export function AgentForm(ctx: FormContext) {
   const modelCatalog = useCatalog(host, fetchModels)
   const agentCatalog = useCatalog(host, fetchAgents)
   const derived = useMemo(() => slugify(nameValue), [nameValue])
+  // A new agent that builds on another shows what it builds on: the base's
+  // instructions as chats will get them, read here, never edited from here.
+  const [baseInstructions, setBaseInstructions] = useState<string | null>(null)
+  useEffect(() => {
+    if (!creating || !extendsId) {
+      setBaseInstructions(null)
+      return
+    }
+    let cancelled = false
+    host.iii
+      .call<{ system_prompt?: string }>('directory::agents::get', { id: extendsId })
+      .then((out) => {
+        if (!cancelled) setBaseInstructions(typeof out?.system_prompt === 'string' ? out.system_prompt.trim() : null)
+      })
+      .catch(() => {
+        if (!cancelled) setBaseInstructions(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [host, creating, extendsId])
   const [tab, setTab] = useState<AgentTab>('overview')
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -1063,15 +1256,11 @@ export function AgentForm(ctx: FormContext) {
     editDraft(next)
   }
 
-  // Escape in the name/description puts back the whole document as it was
-  // when the field took focus.
-  const inPlaceSnapshot = useRef<string | null>(null)
-  const beginInPlace = () => {
-    inPlaceSnapshot.current = draftRef.current
-  }
-  const cancelInPlace = () => {
-    const snapshot = inPlaceSnapshot.current
-    if (snapshot !== null && snapshot !== draftRef.current) commitDraft(snapshot)
+  const [editingIdentity, setEditingIdentity] = useState(false)
+  const applyIdentity = (next: { name: string; description: string }) => {
+    const current = draftRef.current
+    const withName = setFrontmatterField(current, 'name', next.name)
+    commitDraft(setFrontmatterField(withName, 'description', next.description))
   }
 
   const setModel = (next: string) => {
@@ -1097,21 +1286,28 @@ export function AgentForm(ctx: FormContext) {
     )
   }
   const setAvatar = (preset: { emoji: string; token: string } | null) => {
+    const current = draftRef.current
     if (preset === null) {
-      editDraft(withoutFrontmatterFields(draft, ['logo', 'icon']))
+      commitDraft(withoutFrontmatterFields(current, ['logo', 'icon']))
       return
     }
-    const withLogo = setFrontmatterField(draft, 'logo', preset.emoji)
-    editDraft(setFrontmatterField(withLogo, 'icon', preset.token, true))
+    const withLogo = setFrontmatterField(current, 'logo', preset.emoji)
+    commitDraft(setFrontmatterField(withLogo, 'icon', preset.token, true))
   }
   const setHidden = (next: boolean) => {
-    editDraft(next ? setFrontmatterField(draft, 'hidden', 'true', true) : withoutFrontmatterFields(draft, ['hidden']))
+    const current = draftRef.current
+    commitDraft(
+      next ? setFrontmatterField(current, 'hidden', 'true', true) : withoutFrontmatterFields(current, ['hidden']),
+    )
   }
   const setComposerPlaceholder = (next: string) => {
     commitDraft(withComposerPlaceholder(draftRef.current, next))
   }
-  const setAvatarColor = (next: AgentColor) => {
-    editDraft(setFrontmatterField(draft, 'color', next, true))
+  const setInstructions = (next: string) => {
+    commitDraft(setFrontmatterBody(draftRef.current, next ? `\n${next}` : ''))
+  }
+  const useStarter = (starter: AgentStarter) => {
+    commitDraft(applyStarter(draftRef.current, starter))
   }
   const equivalentSkillIds = (catalogId: string) => {
     const ids = [catalogId]
@@ -1171,6 +1367,65 @@ export function AgentForm(ctx: FormContext) {
     ...(extendsId ? [`based on ${extendsId}`] : []),
   ].join(' · ')
 
+  // The four settings controls, shared by the Overview tab and the
+  // creation form's disclosures.
+  const modelControl = (
+    <div className="dir-agent-setting-control">
+      <ModelPicker
+        value={model || null}
+        options={pickerOptions}
+        thinkingLevel={reasoningEffort}
+        onChange={setModel}
+        onThinkingLevelChange={setReasoningEffort}
+        disabled={readOnly || modelCatalog.error}
+        loading={modelCatalog.items === null && !modelCatalog.error}
+        showRefresh={false}
+        showProviderConfiguration={false}
+        showReasoningEffort
+        placeholder="Session default"
+        className="dir-agent-picker"
+      />
+      {model && !readOnly ? (
+        <IconButton label="Use the session default model" onClick={() => setModel('')}>
+          <X />
+        </IconButton>
+      ) : null}
+    </div>
+  )
+  const basedOnControl = (
+    <div className="dir-agent-setting-control">
+      <BasedOnPicker
+        value={extendsId}
+        options={parentOptions}
+        loading={agentCatalog.items === null && !agentCatalog.error}
+        disabled={readOnly || agentCatalog.error}
+        onChange={setExtends}
+      />
+      {inheritanceError ? <p className="dir-agent-setting-error">{inheritanceError}</p> : null}
+    </div>
+  )
+  const composerExampleControl = (
+    <div className="dir-agent-setting-control">
+      <ComposerExampleField
+        id={`${fieldId}-composer-placeholder`}
+        value={composerPlaceholder}
+        readOnly={readOnly}
+        onChange={setComposerPlaceholder}
+      />
+    </div>
+  )
+  const hiddenControl = (
+    <div className="dir-agent-setting-control is-switch">
+      <Switch
+        id={`${fieldId}-hidden`}
+        aria-describedby={`${fieldId}-hidden-hint`}
+        checked={hidden}
+        disabled={readOnly}
+        onChange={(event) => setHidden(event.currentTarget.checked)}
+      />
+    </div>
+  )
+
   const settings = (
     <>
       <div className="dir-agent-settings">
@@ -1183,27 +1438,7 @@ export function AgentForm(ctx: FormContext) {
                 : 'This model is not in the model list any more.'}
             </span>
           </div>
-          <div className="dir-agent-setting-control">
-            <ModelPicker
-              value={model || null}
-              options={pickerOptions}
-              thinkingLevel={reasoningEffort}
-              onChange={setModel}
-              onThinkingLevelChange={setReasoningEffort}
-              disabled={readOnly || modelCatalog.error}
-              loading={modelCatalog.items === null && !modelCatalog.error}
-              showRefresh={false}
-              showProviderConfiguration={false}
-              showReasoningEffort
-              placeholder="Session default"
-              className="dir-agent-picker"
-            />
-            {model && !readOnly ? (
-              <IconButton label="Use the session default model" onClick={() => setModel('')}>
-                <X />
-              </IconButton>
-            ) : null}
-          </div>
+          {modelControl}
         </div>
 
         <div className="dir-agent-setting">
@@ -1213,25 +1448,7 @@ export function AgentForm(ctx: FormContext) {
               {inheritanceError ? 'The saved chain does not resolve.' : 'Start from another agent and add to it.'}
             </span>
           </div>
-          <div className="dir-agent-setting-control">
-            <Select
-              className="dir-agent-picker"
-              aria-label="Based on"
-              aria-busy={agentCatalog.items === null && !agentCatalog.error}
-              value={extendsId || undefined}
-              options={parentOptions.map((row) => ({
-                value: row.id,
-                label: row.name && row.name !== row.id ? `${row.name} (${row.id})` : row.id,
-              }))}
-              placeholder="None"
-              allowEmpty
-              emptyLabel="None"
-              onClear={() => setExtends('')}
-              disabled={readOnly || agentCatalog.error}
-              onChange={setExtends}
-            />
-            {inheritanceError ? <p className="dir-agent-setting-error">{inheritanceError}</p> : null}
-          </div>
+          {basedOnControl}
         </div>
 
         <div className="dir-agent-setting">
@@ -1243,14 +1460,7 @@ export function AgentForm(ctx: FormContext) {
               Shown in an empty chat box for this agent. Never sent, and not inherited.
             </span>
           </div>
-          <div className="dir-agent-setting-control">
-            <ComposerExampleField
-              id={`${fieldId}-composer-placeholder`}
-              value={composerPlaceholder}
-              readOnly={readOnly}
-              onChange={setComposerPlaceholder}
-            />
-          </div>
+          {composerExampleControl}
         </div>
 
         <div className="dir-agent-setting">
@@ -1262,15 +1472,7 @@ export function AgentForm(ctx: FormContext) {
               Still usable as a base for other agents.
             </span>
           </div>
-          <div className="dir-agent-setting-control is-switch">
-            <Switch
-              id={`${fieldId}-hidden`}
-              aria-describedby={`${fieldId}-hidden-hint`}
-              checked={hidden}
-              disabled={readOnly}
-              onChange={(event) => setHidden(event.currentTarget.checked)}
-            />
-          </div>
+          {hiddenControl}
         </div>
       </div>
       <p className="dir-agent-summary">
@@ -1293,6 +1495,29 @@ export function AgentForm(ctx: FormContext) {
     </>
   )
 
+  const skillsPicker = (
+    <PickerEditor
+      copy={SKILLS_COPY}
+      items={skillCatalog.items}
+      error={skillCatalog.error}
+      missing={missingSkills}
+      readOnly={readOnly}
+      isSelected={isSkillSelected}
+      onToggle={toggleSkill}
+    />
+  )
+  const functionsPicker = (
+    <PickerEditor
+      copy={FUNCTIONS_COPY}
+      items={functionCatalog.items}
+      error={functionCatalog.error}
+      missing={missingFunctions}
+      readOnly={readOnly}
+      isSelected={isFunctionSelected}
+      onToggle={toggleFunction}
+    />
+  )
+
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
@@ -1304,6 +1529,57 @@ export function AgentForm(ctx: FormContext) {
       window.clearTimeout(copyTimer.current)
       copyTimer.current = window.setTimeout(() => setCopied(false), 1400)
     })
+  }
+
+  if (creating) {
+    return (
+      <AgentCreateView
+        fieldId={fieldId}
+        name={nameValue}
+        description={descriptionValue}
+        instructions={frontmatterBody(draft).replace(/^\r?\n/, '')}
+        derived={derived}
+        starter={matchedStarter(nameValue, icon)}
+        saving={saving}
+        saveError={saveError}
+        onSave={onSave}
+        onCancel={onCancel}
+        onNameChange={setName}
+        onDescriptionChange={setDescription}
+        onInstructionsChange={setInstructions}
+        onStarter={useStarter}
+        avatar={<AvatarPicker icon={icon} readOnly={readOnly} size="lg" onIconChange={setAvatar} />}
+        options={{
+          model: {
+            value: model
+              ? `${modelLabel}${reasoningEffort !== 'default' ? ` · ${reasoningEffort}` : ''}`
+              : 'Session default',
+            control: modelControl,
+          },
+          skills: {
+            value: skills.length ? countLabel(skills.length, { one: 'skill', other: 'skills' }) : 'None',
+            control: skillsPicker,
+          },
+          functions: {
+            value: functions.length ? countLabel(functions.length, { one: 'function', other: 'functions' }) : 'None',
+            control: functionsPicker,
+          },
+          basedOn: {
+            value: extendsId ? (parentOptions.find((row) => row.id === extendsId)?.name ?? extendsId) : 'None',
+            control: basedOnControl,
+          },
+          baseName: extendsId ? (parentOptions.find((row) => row.id === extendsId)?.name ?? extendsId) : null,
+          baseInstructions: extendsId ? baseInstructions : null,
+          chat: {
+            value:
+              [composerPlaceholder.trim() ? 'example set' : '', hidden ? 'hidden' : ''].filter(Boolean).join(' · ') ||
+              'Defaults',
+            composerExample: composerExampleControl,
+            hidden: hiddenControl,
+          },
+        }}
+      />
+    )
   }
 
   return (
@@ -1318,70 +1594,70 @@ export function AgentForm(ctx: FormContext) {
       <div className="t-skel-content" aria-hidden={catalogsLoading} inert={catalogsLoading}>
         <div className="dir-agent">
           <header className="dir-agent-head">
-            <AvatarPicker
-              icon={icon}
-              color={color}
-              readOnly={readOnly}
-              onIconChange={setAvatar}
-              onColorChange={setAvatarColor}
-            />
+            <AvatarPicker icon={icon} readOnly={readOnly} onIconChange={setAvatar} />
             <div className="dir-agent-identity">
-              <InlineTextField
-                id={`${fieldId}-name`}
-                name="name"
-                label="Agent name"
-                onBegin={beginInPlace}
-                onCancel={cancelInPlace}
-                value={nameValue}
-                placeholder="Untitled agent"
-                readOnly={readOnly}
-                onChange={setName}
-              />
-              <InlineTextField
-                id={`${fieldId}-description`}
-                name="description"
-                label="Agent description"
-                onBegin={beginInPlace}
-                onCancel={cancelInPlace}
-                value={descriptionValue}
-                placeholder="Add a description"
-                readOnly={readOnly}
-                multiline
-                onChange={setDescription}
-              />
-              <p className="dir-agent-file">
-                {creating
-                  ? derived
-                    ? `Saved as agents/${derived}.md`
-                    : 'The file name comes from the name.'
-                  : `agents/${entryKey}.md`}
-              </p>
+              <div className="dir-agent-title-row">
+                <h2 className="dir-agent-title">{nameValue.trim() || 'Untitled agent'}</h2>
+                {readOnly ? null : (
+                  <IconButton label="Edit name and description" onClick={() => setEditingIdentity(true)}>
+                    <Pencil />
+                  </IconButton>
+                )}
+              </div>
+              {descriptionValue.trim() ? (
+                <p className="dir-agent-lead">{descriptionValue}</p>
+              ) : readOnly ? null : (
+                <button type="button" className="dir-agent-lead is-empty" onClick={() => setEditingIdentity(true)}>
+                  Add a description
+                </button>
+              )}
+              <p className="dir-agent-file">{`agents/${entryKey}.md`}</p>
             </div>
-            {!creating ? (
-              <ShadcnDropdownMenu>
-                <ShadcnDropdownMenuTrigger
-                  render={
-                    <ShadcnButton variant="ghost" size="icon-sm" aria-label="More agent actions">
-                      <Ellipsis aria-hidden />
-                    </ShadcnButton>
-                  }
-                />
-                <ShadcnDropdownMenuContent align="end" sideOffset={6} className="dir-menu">
-                  <ShadcnDropdownMenuGroup>
-                    <ShadcnDropdownMenuItem closeOnClick={false} onClick={copyId}>
-                      {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-                      {copied ? 'Copied' : 'Copy id'}
-                    </ShadcnDropdownMenuItem>
-                    {onDuplicate ? (
-                      <ShadcnDropdownMenuItem onClick={onDuplicate}>
-                        <CopyPlus aria-hidden />
-                        Duplicate
-                      </ShadcnDropdownMenuItem>
-                    ) : null}
-                  </ShadcnDropdownMenuGroup>
-                </ShadcnDropdownMenuContent>
-              </ShadcnDropdownMenu>
+            <EditIdentityDialog
+              open={editingIdentity}
+              onOpenChange={setEditingIdentity}
+              name={nameValue}
+              description={descriptionValue}
+              filePath={`agents/${entryKey}.md`}
+              onApply={applyIdentity}
+            />
+            {onUseAsBase ? (
+              // A new agent that builds on this one: its instructions, skills
+              // and functions come along, and the new one adds to them.
+              <ShadcnButton
+                variant="outline"
+                size="sm"
+                className="dir-agent-base"
+                title="Start a new agent that builds on this one"
+                onClick={onUseAsBase}
+              >
+                <Layers aria-hidden />
+                Use as base
+              </ShadcnButton>
             ) : null}
+            <ShadcnDropdownMenu>
+              <ShadcnDropdownMenuTrigger
+                render={
+                  <ShadcnButton variant="ghost" size="icon-sm" aria-label="More agent actions">
+                    <Ellipsis aria-hidden />
+                  </ShadcnButton>
+                }
+              />
+              <ShadcnDropdownMenuContent align="end" sideOffset={6} className="dir-menu">
+                <ShadcnDropdownMenuGroup>
+                  <ShadcnDropdownMenuItem closeOnClick={false} onClick={copyId}>
+                    {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+                    {copied ? 'Copied' : 'Copy id'}
+                  </ShadcnDropdownMenuItem>
+                  {onDuplicate ? (
+                    <ShadcnDropdownMenuItem onClick={onDuplicate}>
+                      <CopyPlus aria-hidden />
+                      Duplicate
+                    </ShadcnDropdownMenuItem>
+                  ) : null}
+                </ShadcnDropdownMenuGroup>
+              </ShadcnDropdownMenuContent>
+            </ShadcnDropdownMenu>
           </header>
 
           <ShadcnTabs value={tab} onValueChange={(next) => setTab(next as AgentTab)} className="dir-agent-tabs">
@@ -1406,34 +1682,413 @@ export function AgentForm(ctx: FormContext) {
             </ShadcnTabsContent>
             <ShadcnTabsContent value="skills" keepMounted className="dir-agent-panel is-fill">
               <p className="dir-agent-panel-hint">Selected skills load into every chat this agent starts.</p>
-              <PickerEditor
-                copy={SKILLS_COPY}
-                items={skillCatalog.items}
-                error={skillCatalog.error}
-                missing={missingSkills}
-                readOnly={readOnly}
-                isSelected={isSkillSelected}
-                onToggle={toggleSkill}
-              />
+              {skillsPicker}
             </ShadcnTabsContent>
             <ShadcnTabsContent value="functions" keepMounted className="dir-agent-panel is-fill">
               <p className="dir-agent-panel-hint">
                 Functions this agent calls all the time. Their contracts load up front, so it calls them without
                 searching first.
               </p>
-              <PickerEditor
-                copy={FUNCTIONS_COPY}
-                items={functionCatalog.items}
-                error={functionCatalog.error}
-                missing={missingFunctions}
-                readOnly={readOnly}
-                isSelected={isFunctionSelected}
-                onToggle={toggleFunction}
-              />
+              {functionsPicker}
             </ShadcnTabsContent>
           </ShadcnTabs>
         </div>
       </div>
+    </div>
+  )
+}
+
+interface CreateOptionSpec {
+  value: ReactNode
+  control: ReactNode
+}
+
+type CreateStep = 'identity' | 'instructions' | 'setup'
+
+const CREATE_STEPS: { id: CreateStep; label: string }[] = [
+  { id: 'identity', label: 'Identity' },
+  { id: 'instructions', label: 'Instructions' },
+  { id: 'setup', label: 'Setup' },
+]
+
+/**
+ * The creation flow, in three steps that each fit the pane without the page
+ * scrolling: who the agent is (a template, the mark, the name, the line),
+ * what it follows (the instructions, filling the step), and what it gets
+ * (model, skills, functions, base and chat settings as rows). A stepper
+ * names the steps and lets you jump back; the foot carries Back, Next and
+ * Create. ⌘S creates from any step once the name is usable.
+ */
+function AgentCreateView({
+  fieldId,
+  name,
+  description,
+  instructions,
+  derived,
+  starter,
+  saving,
+  saveError,
+  onSave,
+  onCancel,
+  onNameChange,
+  onDescriptionChange,
+  onInstructionsChange,
+  onStarter,
+  avatar,
+  options,
+}: {
+  fieldId: string
+  name: string
+  description: string
+  instructions: string
+  derived: string
+  starter: AgentStarter | undefined
+  saving: boolean
+  saveError: string | null
+  onSave: () => void
+  onCancel?: () => void
+  onNameChange: (next: string) => void
+  onDescriptionChange: (next: string) => void
+  onInstructionsChange: (next: string) => void
+  onStarter: (starter: AgentStarter) => void
+  avatar: ReactNode
+  options: {
+    model: CreateOptionSpec
+    skills: CreateOptionSpec
+    functions: CreateOptionSpec
+    basedOn: CreateOptionSpec
+    /** The agent this one builds on, by name; `null` for none. */
+    baseName: string | null
+    /** What the base tells every chat, to read; `null` while unknown or with no base. */
+    baseInstructions: string | null
+    chat: { value: ReactNode; composerExample: ReactNode; hidden: ReactNode }
+  }
+}) {
+  const [step, setStep] = useState<CreateStep>('identity')
+  const stepIndex = CREATE_STEPS.findIndex((s) => s.id === step)
+  const descriptionRef = useAutoResizeTextarea(description)
+  const titleId = useId()
+  const stepsId = useId()
+  const nameTyped = name.trim().length > 0
+  // A name made only of punctuation or symbols has no file name.
+  const nameUnusable = nameTyped && derived === ''
+  const nameOk = nameTyped && !nameUnusable
+  const canCreate = nameOk && !saving
+  const nameHelpId = `${fieldId}-name-help`
+  const last = stepIndex === CREATE_STEPS.length - 1
+  const status = saveError
+    ? saveError
+    : saving
+      ? 'Creating…'
+      : !nameTyped
+        ? 'Add a name to go on.'
+        : nameUnusable
+          ? 'The name needs a letter or a number.'
+          : last
+            ? `Creates agents/${derived}.md`
+            : `agents/${derived}.md · not saved yet`
+
+  // Moving on from the first step is the name check; the rest is free.
+  const goTo = (index: number) => {
+    const target = CREATE_STEPS[Math.max(0, Math.min(CREATE_STEPS.length - 1, index))]
+    if (!target || (index > 0 && !nameOk)) return
+    setStep(target.id)
+  }
+  const nameInputRef = useRef<HTMLInputElement | null>(null)
+  const instructionsRef = useRef<HTMLTextAreaElement | null>(null)
+  // Each step opens on its first field.
+  useEffect(() => {
+    if (step === 'identity') nameInputRef.current?.focus()
+    else if (step === 'instructions') instructionsRef.current?.focus()
+  }, [step])
+
+  return (
+    <div className="dir-create" aria-labelledby={titleId}>
+      <header className="dir-create-top">
+        <div className="dir-create-column dir-create-top-row">
+          <h2 className="dir-create-title" id={titleId}>
+            New agent
+          </h2>
+          <ol className="dir-create-steps" aria-label="Steps" id={stepsId}>
+            {CREATE_STEPS.map((entry, index) => {
+              const state = index === stepIndex ? 'current' : index < stepIndex ? 'done' : 'todo'
+              const reachable = index === 0 || nameOk
+              return (
+                <li key={entry.id} className="dir-create-step" data-state={state}>
+                  <button
+                    type="button"
+                    className="dir-create-step-button"
+                    aria-current={state === 'current' ? 'step' : undefined}
+                    disabled={!reachable || saving}
+                    onClick={() => goTo(index)}
+                  >
+                    <span className="dir-create-step-index" aria-hidden>
+                      {state === 'done' ? <Check /> : index + 1}
+                    </span>
+                    <span className="dir-create-step-label">{entry.label}</span>
+                  </button>
+                </li>
+              )
+            })}
+          </ol>
+        </div>
+      </header>
+
+      <div className="dir-create-scroll">
+        <div className="dir-create-column">
+          {step === 'identity' ? (
+            <section className="dir-create-panel" aria-label="Identity">
+              {options.baseName ? (
+                <p className="dir-create-base" role="note">
+                  <Layers aria-hidden />
+                  <span>
+                    Builds on <strong>{options.baseName}</strong>. Its instructions, skills and functions come along;
+                    what you add here goes on top. Change it under Setup.
+                  </span>
+                </p>
+              ) : null}
+              <div className="dir-create-identity">
+                {avatar}
+                <div className="dir-create-fields">
+                  <div className="dir-field">
+                    <label className="dir-field-label" htmlFor={`${fieldId}-name`}>
+                      Name
+                    </label>
+                    <input
+                      ref={nameInputRef}
+                      id={`${fieldId}-name`}
+                      name="name"
+                      className="dir-input dir-create-name"
+                      value={name}
+                      placeholder="Code reviewer"
+                      required
+                      autoComplete="off"
+                      spellCheck={false}
+                      readOnly={saving}
+                      aria-invalid={nameUnusable || undefined}
+                      aria-describedby={nameHelpId}
+                      onChange={(event) => onNameChange(event.currentTarget.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
+                          event.preventDefault()
+                          goTo(stepIndex + 1)
+                        }
+                      }}
+                    />
+                    <p
+                      className={
+                        nameUnusable
+                          ? 'dir-field-help dir-field-error'
+                          : derived
+                            ? 'dir-field-help dir-create-file'
+                            : 'dir-field-help'
+                      }
+                      id={nameHelpId}
+                    >
+                      {nameUnusable
+                        ? 'Use at least one letter or number: the file name comes from the name.'
+                        : derived
+                          ? `agents/${derived}.md`
+                          : 'The file name comes from the name.'}
+                    </p>
+                  </div>
+                  <div className="dir-field">
+                    <label className="dir-field-label" htmlFor={`${fieldId}-description`}>
+                      Description <span className="dir-create-optional">Optional</span>
+                    </label>
+                    <textarea
+                      ref={descriptionRef}
+                      id={`${fieldId}-description`}
+                      name="description"
+                      className="dir-textarea dir-create-description"
+                      value={description}
+                      rows={1}
+                      placeholder="One line on when to pick it. Shown under the name in the agent picker."
+                      readOnly={saving}
+                      onChange={(event) => onDescriptionChange(event.currentTarget.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="dir-create-section-head">
+                <h3 className="dir-create-section-title">Or start from a template</h3>
+                <p className="dir-create-section-lead">
+                  Fills the name, the icon and the instructions. Edit anything after.
+                </p>
+              </div>
+              <div className="dir-create-starters">
+                {AGENT_STARTERS.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    className="dir-create-starter"
+                    aria-pressed={starter?.id === option.id}
+                    disabled={saving}
+                    onClick={() => onStarter(option)}
+                  >
+                    <span className="dir-create-starter-mark" aria-hidden>
+                      <AgentSymbol icon={option.icon} />
+                    </span>
+                    <span className="dir-create-starter-text">
+                      <span className="dir-create-starter-name">{option.name}</span>
+                      <span className="dir-create-starter-desc">{option.description}</span>
+                    </span>
+                    {starter?.id === option.id ? <Check aria-hidden className="dir-create-starter-check" /> : null}
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {step === 'instructions' ? (
+            <section className="dir-create-panel is-fill" aria-label="Instructions">
+              <div className="dir-create-label-row">
+                <label className="dir-field-label" htmlFor={`${fieldId}-instructions`}>
+                  Instructions
+                </label>
+                <span className="dir-create-label-aside">Markdown</span>
+              </div>
+              <p className="dir-field-help" id={`${fieldId}-instructions-hint`}>
+                {options.baseName
+                  ? `${options.baseName}’s instructions run first. Add what this agent does differently, or leave this empty to run them alone.`
+                  : 'What every chat with this agent follows: its role, how it works, what it avoids.'}
+              </p>
+              {options.baseName && options.baseInstructions ? (
+                // The prompt this agent starts from, in full: nobody should
+                // have to leave the form to see what they are adding to.
+                <details className="dir-create-option dir-create-baseprompt">
+                  <summary className="dir-create-option-summary">
+                    <span className="dir-create-option-label">{options.baseName}’s instructions</span>
+                    <span className="dir-create-option-value">
+                      {countLabel(options.baseInstructions.split(/\r?\n/).length, { one: 'line', other: 'lines' })} ·
+                      read only
+                    </span>
+                    <ChevronRight aria-hidden className="dir-create-option-chevron" />
+                  </summary>
+                  {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region has to take the keyboard, or its text past the fold is out of reach */}
+                  <pre className="dir-create-baseprompt-text" tabIndex={0}>
+                    {options.baseInstructions}
+                  </pre>
+                </details>
+              ) : null}
+              <textarea
+                ref={instructionsRef}
+                id={`${fieldId}-instructions`}
+                name="instructions"
+                className="dir-textarea dir-create-instructions"
+                value={instructions}
+                spellCheck
+                placeholder={
+                  'You are a code reviewer. Read the change as the person who will maintain it.\n\n- Start with correctness, then readability, then missing tests.\n- Say why each issue matters and suggest a fix.'
+                }
+                aria-describedby={`${fieldId}-instructions-hint`}
+                readOnly={saving}
+                onChange={(event) => onInstructionsChange(event.currentTarget.value)}
+              />
+            </section>
+          ) : null}
+
+          {step === 'setup' ? (
+            <section className="dir-create-panel" aria-label="Setup">
+              <p className="dir-create-section-lead">The defaults suit most agents. Open what this one needs.</p>
+              <div className="dir-create-options">
+                <CreateOption
+                  label="Model"
+                  value={options.model.value}
+                  hint="The model new chats start on. Leave it on the session’s to follow whatever the person picked."
+                >
+                  {options.model.control}
+                </CreateOption>
+                <CreateOption
+                  label="Skills"
+                  value={options.skills.value}
+                  hint="Selected skills load into every chat this agent starts."
+                >
+                  {options.skills.control}
+                </CreateOption>
+                <CreateOption
+                  label="Functions"
+                  value={options.functions.value}
+                  hint="Functions this agent calls all the time. Their contracts load up front, so it calls them without searching first."
+                >
+                  {options.functions.control}
+                </CreateOption>
+                <CreateOption
+                  label="Based on"
+                  value={options.basedOn.value}
+                  hint="Start from another agent and add to it."
+                >
+                  {options.basedOn.control}
+                </CreateOption>
+                <CreateOption label="In the chat" value={options.chat.value}>
+                  <div className="dir-create-chat">
+                    <div className="dir-field">
+                      <label className="dir-field-label" htmlFor={`${fieldId}-composer-placeholder`}>
+                        Composer example
+                      </label>
+                      <p className="dir-field-help" id={`${fieldId}-composer-placeholder-hint`}>
+                        Shown in an empty chat box for this agent. Never sent.
+                      </p>
+                      {options.chat.composerExample}
+                    </div>
+                    <div className="dir-create-switch-row">
+                      <div className="dir-agent-setting-copy">
+                        <label className="dir-agent-setting-label" htmlFor={`${fieldId}-hidden`}>
+                          Hide from the new-chat list
+                        </label>
+                        <span className="dir-agent-setting-hint" id={`${fieldId}-hidden-hint`}>
+                          Still usable as a base for other agents.
+                        </span>
+                      </div>
+                      {options.chat.hidden}
+                    </div>
+                  </div>
+                </CreateOption>
+              </div>
+            </section>
+          ) : null}
+        </div>
+      </div>
+
+      <footer className="dir-create-foot">
+        <div className="dir-create-column dir-create-foot-row">
+          <p
+            className="dir-create-status"
+            data-tone={saveError ? 'alert' : undefined}
+            role={saveError ? 'alert' : 'status'}
+          >
+            {status}
+          </p>
+          <div className="dir-create-actions">
+            {stepIndex === 0 ? (
+              onCancel ? (
+                <ShadcnButton variant="ghost" size="sm" disabled={saving} onClick={onCancel}>
+                  Cancel
+                </ShadcnButton>
+              ) : null
+            ) : (
+              <ShadcnButton variant="ghost" size="sm" disabled={saving} onClick={() => goTo(stepIndex - 1)}>
+                Back
+              </ShadcnButton>
+            )}
+            {last ? (
+              <ShadcnButton size="sm" disabled={!canCreate} onClick={onSave}>
+                {saving ? 'Creating…' : saveError ? 'Try again' : 'Create agent'}
+                <ShadcnKbdGroup className="dir-savebar-kbd" aria-hidden>
+                  <ShadcnKbd>⌘</ShadcnKbd>
+                  <ShadcnKbd>S</ShadcnKbd>
+                </ShadcnKbdGroup>
+              </ShadcnButton>
+            ) : (
+              <ShadcnButton size="sm" disabled={!nameOk || saving} onClick={() => goTo(stepIndex + 1)}>
+                Next
+                <ChevronRight aria-hidden />
+              </ShadcnButton>
+            )}
+          </div>
+        </div>
+      </footer>
     </div>
   )
 }

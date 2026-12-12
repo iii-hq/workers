@@ -33,6 +33,15 @@
           "null"
         ]
       },
+      "origin": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Search only the messages this entry `origin` subset covers: an assistant message whose own `origin` holds every key with an equal value, and the person's messages it answers. The title is not searched, and each hit's `snippet.origin` echoes these keys. Absent or `{}` means no filter.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "query": {
         "description": "Words to look for, in any order; each may be a word's start or carry a typo. An empty query returns no hits. At most 256 characters and 16 words; longer is `session/invalid_request`.",
         "type": "string"
@@ -73,13 +82,63 @@
           }
         ]
       },
+      "Relation": {
+        "description": "How a hit's session belongs to its parent conversation.",
+        "oneOf": [
+          {
+            "description": "Spawned by an agent (metadata `spawned_by`, what `roots: true` leaves out).",
+            "enum": [
+              "subagent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A side chat of a conversation (metadata `side_chat_of`).",
+            "enum": [
+              "side_chat"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "SearchHit": {
         "properties": {
           "kind": {
             "$ref": "#/definitions/SessionKind"
           },
+          "match_count": {
+            "description": "How many of the session's messages hold every query word as a whole word or a word's start (typo matches are not counted); absent for a title-only hit.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "matched_in": {
             "$ref": "#/definitions/MatchedIn"
+          },
+          "parent_session_id": {
+            "description": "The conversation this session belongs to: metadata `parent_session_id`, else `side_chat_of`; null when it has neither.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relation": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Relation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`subagent` when the metadata has `spawned_by`, else `side_chat` when it has `side_chat_of`; absent otherwise (a root, or a child with neither mark, whose `parent_session_id` may still be set)."
+          },
+          "root_session_id": {
+            "description": "The conversation at the top of this session's tree, to group hits under: metadata `root_session_id`, else the parents walked up to eight levels, else the session itself.",
+            "type": "string"
           },
           "session_id": {
             "type": "string"
@@ -124,6 +183,7 @@
         "required": [
           "kind",
           "matched_in",
+          "root_session_id",
           "session_id",
           "status",
           "title",
@@ -154,9 +214,25 @@
       "Snippet": {
         "description": "A slice of the best-matching message.",
         "properties": {
+          "created_at": {
+            "description": "When the message was written, milliseconds since epoch.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "entry_id": {
             "description": "The message's entry id.",
             "type": "string"
+          },
+          "origin": {
+            "additionalProperties": true,
+            "description": "Under an `origin` filter only: the filter's keys with the values of the stamp that put this message in scope, the proof the filter was applied.",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "ranges": {
             "description": "The matched words in `text`, UTF-16 code units, sorted.",

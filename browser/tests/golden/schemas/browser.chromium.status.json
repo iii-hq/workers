@@ -18,7 +18,7 @@
     ],
     "properties": {
       "engine": {
-        "description": "The configured interactive engine (`chromium` or `lightpanda`). Scrapling's browser tiers use Chromium either way.",
+        "description": "The configured interactive engine (`chromium`, `lightpanda`, or `obscura`). Scrapling's browser tiers use Chromium either way.",
         "type": "string"
       },
       "found": {

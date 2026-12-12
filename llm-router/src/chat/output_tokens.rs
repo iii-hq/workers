@@ -26,6 +26,39 @@ pub fn resolve_max_output_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// chat-ux W1.8: with nothing requested or configured, an uncapped
+    /// router forwards the model's ceiling, whether the provider declares a
+    /// `max_tokens` default (before) or not (after: the router's 8192
+    /// fallback). The declared default only shows under a soft cap for a
+    /// model of unknown ceiling.
+    #[test]
+    fn send_without_max_tokens_uses_the_model_ceiling() {
+        for provider_default in [8192, 4096] {
+            assert_eq!(
+                resolve_max_output_tokens(None, None, Some(128_000), provider_default, None),
+                Some(128_000)
+            );
+            assert_eq!(
+                resolve_max_output_tokens(
+                    None,
+                    None,
+                    Some(128_000),
+                    provider_default,
+                    Some(32_000)
+                ),
+                Some(32_000)
+            );
+        }
+        assert_eq!(
+            resolve_max_output_tokens(None, None, None, 8192, Some(32_000)),
+            Some(8192)
+        );
+        assert_eq!(
+            resolve_max_output_tokens(None, None, None, 8192, None),
+            None
+        );
+    }
     #[test]
     fn precedence_per_spec_output_token_defaults() {
         let cap = Some(32_000);

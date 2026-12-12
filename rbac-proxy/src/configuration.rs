@@ -60,13 +60,22 @@ const FUNCTIONS_CHANGED_SOURCE: &str = "engine::on-functions-changed";
 const CONFIG_RETRIES: u32 = 3;
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 
+/// A config load/refresh failure for logs and fatal errors: the schema
+/// validator quotes the offending value (`"<url>" does not match ...`) and the
+/// engine passes it back, so a `SCHEMA_INVALID` failure is reduced to its
+/// code. Other failures (an unexpandable variable, say) keep their message.
+pub fn config_error_summary(e: &str) -> String {
+    if e.contains("remote error (SCHEMA_INVALID)") {
+        "the stored configuration was refused (code SCHEMA_INVALID)".to_string()
+    } else {
+        e.to_string()
+    }
+}
+
 /// Register the schema without replacing a stored value. When absent, use the
-/// optional seed or defaults with `engine_url` from the control connection.
-pub async fn register_config(
-    iii: &IIIClient,
-    default_engine_url: &str,
-    seed: Option<&WorkerConfig>,
-) -> Result<(), String> {
+/// optional seed or the defaults, neither with an `engine_url` unless the seed
+/// file set one: the upstream is resolved at every load.
+pub async fn register_config(iii: &IIIClient, seed: Option<Value>) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
         "name": "RBAC Proxy",
@@ -77,9 +86,7 @@ pub async fn register_config(
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
     // A seed initializes an absent entry; it never replaces a Compose override.
-    payload["initial_value"] = seed
-        .map(|value| value.to_json())
-        .unwrap_or_else(|| default_config(default_engine_url).to_json());
+    payload["initial_value"] = seed.unwrap_or_else(|| WorkerConfig::default().to_seed_json());
     ensure_configuration(iii, payload).await
 }
 
@@ -89,12 +96,24 @@ pub async fn fetch_config(
     iii: &IIIClient,
     default_engine_url: &str,
 ) -> Result<WorkerConfig, String> {
+    fetch_config_sourced(iii, default_engine_url)
+        .await
+        .map(|(cfg, _)| cfg)
+}
+
+/// [`fetch_config`], also saying whether `engine_url` came from the stored
+/// configuration (`true`) or from `default_engine_url` (`false`).
+pub async fn fetch_config_sourced(
+    iii: &IIIClient,
+    default_engine_url: &str,
+) -> Result<(WorkerConfig, bool), String> {
     let value = get_config_value(iii).await?;
     if value.is_null() {
         tracing::info!("no configuration value found; using built-in default configuration");
-        return Ok(default_config(default_engine_url));
+        return Ok((default_config(default_engine_url), false));
     }
-    WorkerConfig::from_json(&value)
+    let configured = crate::config::engine_url_is_set(value.get("engine_url"));
+    WorkerConfig::from_json_with(&value, default_engine_url).map(|cfg| (cfg, configured))
 }
 
 /// The built-in default, with `engine_url` defaulted to the control
@@ -284,7 +303,7 @@ async fn on_config_change(
     let _reload = server.reload.lock().await;
     let result = reload_authoritative_config(iii, cell, server, default_engine_url).await;
     if let Err(error) = &result {
-        tracing::error!(error, "config-change: retaining previous applied config");
+        tracing::error!(error = %config_error_summary(error), "config-change: retaining previous applied config");
     }
     let (bound_host, bound_port) = server.bound_address().await;
     OnConfigChangeResponse {
@@ -292,7 +311,7 @@ async fn on_config_change(
         applied_config: cell.read().await.as_ref().clone(),
         bound_host,
         bound_port,
-        error: result.err(),
+        error: result.err().map(|e| config_error_summary(&e)),
         registration_namespace: true,
     }
 }
@@ -391,7 +410,7 @@ async fn call_configuration_with_retry(
                     return Err(last_err);
                 }
                 if attempt < CONFIG_RETRIES {
-                    tracing::warn!(function_id, attempt, error = %last_err, "configuration RPC failed; retrying");
+                    tracing::warn!(function_id, attempt, error = %config_error_summary(&last_err), "configuration RPC failed; retrying");
                     tokio::time::sleep(Duration::from_millis(
                         CONFIG_RETRY_BACKOFF_MS * u64::from(attempt),
                     ))
@@ -548,6 +567,30 @@ mod tests {
         assert!(!stopped.ok, "reload reopened deliberately stopped server");
         assert_eq!(stopped.bound_port, 0);
         rpc.abort();
+    }
+
+    #[test]
+    fn a_refused_value_is_not_in_the_logged_summary() {
+        let e = "configuration::set failed after 3 attempts: remote error (SCHEMA_INVALID): \"ws://tok3n.host\" does not match \"^wss?://\"";
+        let s = config_error_summary(e);
+        assert_eq!(
+            s,
+            "the stored configuration was refused (code SCHEMA_INVALID)"
+        );
+        assert!(!s.contains("tok3n"));
+        assert_eq!(config_error_summary("json parse: bad"), "json parse: bad");
+        let kept = "remote error (EXPAND_FAILED): variable ENGINE_URL is not set";
+        assert_eq!(config_error_summary(kept), kept);
+    }
+
+    #[test]
+    fn the_configured_flag_follows_the_stored_value() {
+        assert!(crate::config::engine_url_is_set(
+            json!({"engine_url": "ws://h:1"}).get("engine_url")
+        ));
+        assert!(!crate::config::engine_url_is_set(
+            json!({"port": 1}).get("engine_url")
+        ));
     }
 
     #[test]

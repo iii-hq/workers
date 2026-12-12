@@ -71,6 +71,8 @@ export interface QuestionCardRef {
   title: string
   /** How many questions the card asks. */
   questionCount: number
+  /** The turn that asked (`details.turn_id`), when the card carries it. */
+  turnId?: string
 }
 
 function firstQuestion(details: Record<string, unknown>) {
@@ -107,6 +109,9 @@ export function questionCardsIn(
         header: first.header,
         title: first.question ?? description ?? 'Question from the agent',
         questionCount: Math.max(1, first.count),
+        ...(typeof details.turn_id === 'string'
+          ? { turnId: details.turn_id }
+          : {}),
       })
     }
   })

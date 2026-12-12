@@ -11,6 +11,7 @@ Outputs a JSON object to stdout AND (if $GITHUB_OUTPUT is set) writes keys:
     crates                        : shared crates/<name> dirs with source changes
     native_ui                     : bool, must the native-ui job (SDK + apps) run
     traces_ui                     : bool, must the traces-ui package job run
+    native_ui_docs                : bool, must the native-ui web host + docs site job run
     ade_web                       : bool, must the ADE console's vitest job run
     any                           : bool, any worker or crate change
 """
@@ -133,11 +134,16 @@ CRATE_FIXTURE_PREFIXES = {
 SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
+    "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
     # fp's policy drift test reads the root file with the approval gate's
     # matcher, and fp/Cargo.lock locks the gate's dependencies.
     "iii-permissions.yaml": ("fp",),
     "approval-gate/Cargo.toml": ("fp",),
     "approval-gate/src/": ("fp",),
+    # workflow's orchestration tests run function nodes through fp's transforms,
+    # and workflow/Cargo.lock locks fp's dependencies.
+    "fp/Cargo.toml": ("workflow",),
+    "fp/src/": ("workflow",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
@@ -180,6 +186,15 @@ NATIVE_UI_INFRA_PATHS = {
 # workspace or this CI changes (the same infra paths as native-ui).
 TRACES_UI_PREFIXES = ("packages/traces-ui/", "packages/console-ui/")
 TRACES_UI_PATHS = {"biome.json"}
+
+# The native-ui-docs job (ci.yml) runs @iii-dev/native-ui-web (the browser host
+# for native-ui bundles) and @iii-dev/native-ui-docs (the docs site, which
+# builds every example with the SDK's buildNativeUi): biome, typecheck, tests
+# and the site's build. It runs when either package, the SDK they build on,
+# the root biome config they extend, the root pnpm workspace or this CI
+# changes. A worker's own native app (<worker>/native-ui) doesn't reach them.
+NATIVE_UI_DOCS_PREFIXES = ("packages/native-ui-web/", "packages/native-ui-docs/", "packages/native-ui/")
+NATIVE_UI_DOCS_PATHS = {"biome.json"}
 
 # The ade-web job (ci.yml) runs the ADE console's vitest suite (ade/web) and
 # ade/ui's tests. That suite reads files outside ade/web: the workspace
@@ -412,6 +427,15 @@ def traces_ui_changed(files: list[str]) -> bool:
     )
 
 
+def native_ui_docs_changed(files: list[str]) -> bool:
+    return any(
+        f in NATIVE_UI_INFRA_PATHS
+        or f in NATIVE_UI_DOCS_PATHS
+        or f.startswith(NATIVE_UI_DOCS_PREFIXES)
+        for f in files
+    )
+
+
 def ade_web_changed(files: list[str]) -> bool:
     return any(
         f in NATIVE_UI_INFRA_PATHS
@@ -516,6 +540,7 @@ def main(argv: list[str] | None = None) -> int:
     provider_contract = provider_contract_selection(files, workers)
     native_ui = native_ui_changed(files)
     traces_ui = traces_ui_changed(files)
+    native_ui_docs = native_ui_docs_changed(files)
     ade_web = ade_web_changed(files)
     by_language: dict[str, list[str]] = {"rust": [], "go": [], "node": [], "python": []}
     for w in changed:
@@ -535,6 +560,7 @@ def main(argv: list[str] | None = None) -> int:
         "crates": changed_crates,
         "native_ui": native_ui,
         "traces_ui": traces_ui,
+        "native_ui_docs": native_ui_docs,
         "ade_web": ade_web,
     }
     print(json.dumps(payload))
@@ -559,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"crates={json.dumps(changed_crates)}\n")
             f.write(f"native_ui={'true' if native_ui else 'false'}\n")
             f.write(f"traces_ui={'true' if traces_ui else 'false'}\n")
+            f.write(f"native_ui_docs={'true' if native_ui_docs else 'false'}\n")
             f.write(f"ade_web={'true' if ade_web else 'false'}\n")
             f.write(f"any={'true' if any_change else 'false'}\n")
 

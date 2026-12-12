@@ -178,7 +178,7 @@ fn register_event(iii: &IIIClient, id: &str, description: &str, format: Value) {
     iii.register_function(id, event_registration(description, format));
 }
 
-fn event_registration(description: &str, format: Value) -> RegisterFunction {
+pub(crate) fn event_registration(description: &str, format: Value) -> RegisterFunction {
     RegisterFunction::new(|event: Value| Ok::<Value, Error>(event))
         .description(description)
         .request_format(format.clone())
@@ -223,7 +223,7 @@ fn register_capture_events(iii: &IIIClient) {
 /// An observer of a turn event never targets `harness::spawn`: delivery
 /// never creates an agent, so the observer is refused when it is added
 /// rather than no-op (or worse) on every turn.
-async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveRejection> {
+pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveRejection> {
     if obs.target() == crate::functions::SPAWN_ID {
         return Err(ObserveRejection::new(
             "FORBIDDEN",
@@ -292,15 +292,19 @@ impl TurnEvents {
         register_event(
             iii,
             ON_TURN_STARTED_FN,
-            "A harness turn began executing (first loop step). Filter on input.session_id, or \
-             on input.parent.session_id / input.parent_session_id for a sub-agent's parent.",
+            "A harness turn began executing (first loop step). For UIs and infrastructure only: \
+             agents cannot observe it. A sub-agent's end reaches its spawning session \
+             as a `[notification] child …` wake, except a cancelled child, and a successful \
+             one when the spawn result says only failures report.",
             schema_value::<TurnStartedEvent>(),
         );
         register_event(
             iii,
             ON_TURN_COMPLETED_FN,
-            "A harness turn reached a terminal status (completed/cancelled/failed). Filter on \
-             input.session_id, or on input.parent.session_id / input.parent_session_id.",
+            "A harness turn reached a terminal status (completed/cancelled/failed). For UIs and \
+             infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning \
+             session as a `[notification] child …` wake, except a cancelled child, and a \
+             successful one when the spawn result says only failures report.",
             schema_value::<TurnCompletedEvent>(),
         );
         for id in [ON_ASK_FN, ON_ASK_SETTLED_FN] {
@@ -308,22 +312,22 @@ impl TurnEvents {
             register_event(
                 iii,
                 id,
-                "A durable ask was accepted or changed state. Carries the whole entry; filter on input.session_id.",
+                "A durable ask was accepted or changed state. Carries the whole entry. For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
                 schema_value::<crate::ask_store::Entry>(),
             );
         }
         register_event(
             iii,
             ON_MESSAGE_QUEUED_FN,
-            "A message parked in a session's server-side queue while its turn streams. Filter on \
-             input.session_id.",
+            "A message parked in a session's server-side queue while its turn streams. For UIs \
+             and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<MessageQueuedEvent>(),
         );
         register_event(
             iii,
             ON_OBSERVERS_CHANGED_FN,
             "A session's observer set or fire count changed: refetch harness::observers::list. \
-             Filter on input.session_id.",
+             For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<ObserversChangedEvent>(),
         );
         if capture_mode
@@ -340,7 +344,8 @@ impl TurnEvents {
              user-facing `message`). `trigger` says what started it: command (/compact), auto \
              (the end of a turn past the autocompact threshold), inline (a turn's assembly at \
              the autocompact budget) or limit (at the model's limit); inline and limit emit only \
-             `completed`. Filter on input.session_id or input.compaction_id.",
+             `completed`. For UIs and infrastructure only (filter on input.session_id or \
+             input.compaction_id): agents cannot observe it.",
             schema_value::<CompactionEvent>(),
         );
         register_event(
@@ -355,10 +360,16 @@ impl TurnEvents {
             crate::functions::chat_settings::ON_CHANGED_DESC,
             schema_value::<crate::functions::chat_settings::ChatSettingsChangedEvent>(),
         );
+        register_event(
+            iii,
+            crate::functions::harnesses::ON_MODELS_CHANGED_FN,
+            crate::functions::harnesses::ON_MODELS_CHANGED_DESC,
+            schema_value::<crate::functions::harnesses::ModelsChangedEvent>(),
+        );
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-message-queued / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed"
+             projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
         );
 
         Self {

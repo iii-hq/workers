@@ -1,5 +1,5 @@
 {
-  "description": "List every memory bank with memory/rule/pin counts.",
+  "description": "List every memory bank with memory/vector/rule/pin counts, its largest entity and how many entities pass 5 and 4 x recall_limit live memories.",
   "function_id": "memory::bank::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -15,6 +15,32 @@
           "description": {
             "default": "",
             "type": "string"
+          },
+          "entities_over_link": {
+            "default": 0,
+            "description": "Entities on more than 5 live memories: topics, which link no update to a told line.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "entities_over_pool": {
+            "default": 0,
+            "description": "Entities on more than 4 x `recall_limit` live memories (24 by default): more than the pair passes read.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "largest_entity": {
+            "default": "",
+            "description": "The entity on the most live memories, `user` aside (recall links on the rest); `\"\"` when none.",
+            "type": "string"
+          },
+          "largest_entity_memories": {
+            "default": 0,
+            "description": "Live memories on `largest_entity`.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
           },
           "memories": {
             "description": "Live memory (memory) count.",
@@ -32,6 +58,13 @@
           },
           "rules": {
             "description": "Rule (always-injected markdown) count.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "vectors": {
+            "default": 0,
+            "description": "Live memories with a vector in the current embedding space (the model the provider last reported; any vector before its first reply since boot). Below `memories` while backfill has work left.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"

@@ -681,23 +681,39 @@ async fn delete_once(
             memory.id
         )));
     }
-    let expected = memory.clone();
     if memory.invalid_at.is_none() {
-        memory.invalid_at = Some(now_ms());
-        memory.updated_at = now_ms();
-        memory.revision += 1;
-        if bank
-            .commit_expected(memory.clone(), Some(&expected))
-            .await?
-            .is_none()
-        {
-            return Ok(None);
+        match tombstone(deps, &bank_name, &bank, memory, None).await? {
+            Some(deleted) => memory = deleted,
+            None => return Ok(None),
         }
-        deps.emitter
-            .item(ItemEvent::Deleted, &bank_name, &memory)
-            .await;
     }
     Ok(Some(MemoryResponse { memory }))
+}
+
+/// Tombstones `memory` as read (sets `invalid_at`) and emits `deleted` with
+/// `reason`. `Ok(None)`: it changed since the read, and nothing was written.
+pub(crate) async fn tombstone(
+    deps: &Deps,
+    bank_name: &str,
+    bank: &crate::store::Bank,
+    mut memory: Memory,
+    reason: Option<&str>,
+) -> Result<Option<Memory>, MemoryError> {
+    let expected = memory.clone();
+    memory.invalid_at = Some(now_ms());
+    memory.updated_at = now_ms();
+    memory.revision += 1;
+    if bank
+        .commit_expected(memory.clone(), Some(&expected))
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    deps.emitter
+        .item_with(ItemEvent::Deleted, bank_name, &memory, reason)
+        .await;
+    Ok(Some(memory))
 }
 
 /// Tries of a read/modify/write before a still-changing record fails the call.
@@ -1305,7 +1321,10 @@ mod tests {
         a_turn("gone", "user", named("gone-abc123"));
         for bank in [Some("gone-abc123"), None] {
             let refused = forbidden(turn("gone", save(&deps, note(bank, "A note."))).await);
-            assert!(refused.contains("no memory bank"), "{refused}");
+            assert!(
+                refused.contains("no memory bank") && refused.ends_with("writes only to its own"),
+                "{refused}"
+            );
             assert!(!refused.contains("pass `bank`"), "{refused}");
         }
         assert!(store.is_deleted("gone-abc123"));

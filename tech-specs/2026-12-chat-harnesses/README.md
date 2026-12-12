@@ -1,0 +1,588 @@
+# Chat harnesses
+
+Status: part 1, milestone M1 (the harness contract), built on 2026-12-02.
+Part 2 (running a turn in another harness, harness 1.15.0), built on
+2026-12-03 with the `acp-client` worker as its first harness. Decisions
+H1–H19 below (H13–H19 in Part 2); the product decisions (D1–D12) are the
+app's, in `projects/chat-harnesses` of the app repository (`iii-hq/app`).
+Design canvas: <https://claude.ai/artifact/RGa5ujRzVK9kXNt2Tef4a8> ("Chat
+multi-harness — ADE e App").
+
+Base: workers `main` at `5504e7e1f` (part 1), `c1075d0bc` (part 2).
+
+## Why
+
+The Chat, in the ADE and in the apps, runs every conversation in one loop: the
+`harness` worker. Claude Code and Codex reach it only as model providers of
+`llm-router`. Meanwhile the agent workers (`claude-code`, `codex`, `pi`,
+`opencode`, `cursor`, `devin`) each run their own loop, with their own tools,
+sign-in and sessions, and some already open sessions for one another
+(`claude::task`, `pi::task`).
+
+The Chat becomes a wrapper of harnesses. A harness is what runs a
+conversation: the agent loop, its tools and its sign-in. A new conversation
+asks which harness runs it (iii by default), every screen says which one does,
+and iii stays in the middle: the session record, the approvals and the
+orchestration between agents go through the engine.
+
+This document is the contract that makes that possible without the ADE or the
+apps knowing any harness by name: a session says which harness runs it, a
+catalogue lists the harnesses with what each one can do, each harness lists
+its own models, and `harness::send` refuses what it cannot run. Part 1 ships
+it with iii as the only harness. Part 2 runs a turn in another harness through
+`harness::send`, with the `acp-client` worker as the first one; Claude Code
+and the other agent workers join the same way (section 10). Part 3 adds the
+delegation between harnesses.
+
+## Goals and non-goals
+
+Goals (part 1, M1):
+
+- A session records its harness, set at creation and changed only by
+  `harness::switch` (H1), and `session::list` filters on it, old sessions
+  included.
+- One catalogue of harnesses, with a state and the composer controls each
+  supports, that any agent worker can join by describing itself.
+- The model list belongs to the harness: the Chat's model picker reads the
+  harness's list, never llm-router directly.
+- `harness::send` names the harness it runs, and refuses any other.
+- Children an agent worker opens for another session are sub-agents in the
+  list, like the harness's own.
+- The model provider "Claude Code (subscription)" stops reading as a harness.
+
+Non-goals (later parts):
+
+- Running a conversation in another harness through `harness::send`. Part 2
+  does it, through `<namespace>::harness::turn` (sections 6 to 9), not
+  `<namespace>::start`.
+- One shared `AgentEvent` package with text and thinking deltas, permission
+  requests and usage.
+- Delegation rules between harnesses, child permissions answered in the
+  parent, Take over (app milestone M5 for iii's children; part 3 across
+  harnesses).
+- An `acp-client` worker. Part 2 ships it.
+
+## What exists today
+
+- `harness::send`, `harness::spawn`, `harness::stop`,
+  `harness::on-turn-completed`: the iii loop. Sessions it creates carry
+  `metadata.agent_profile`, children `metadata.parent_session_id` and
+  `metadata.spawned_by: "agent"`.
+- session-manager's `SessionMeta` has `kind` (fixed at creation) and free
+  `metadata`; `session::list` filters on `status`, `kinds`, `roots` (no
+  `metadata.spawned_by`) and a `metadata` subset.
+- The assistant message stores `model`, `provider` and an optional `agent`,
+  "the agent worker that produced this turn", absent on the harness's own
+  turns.
+- Agent workers mark the sessions they create with `metadata.agent`
+  (`claude-code`, `pi`, `devin`). Their delegated children carry
+  `parent_session_id` but no `spawned_by`, so `roots: true` lists them as
+  top-level conversations.
+- The informal agent contract: `<ns>::run`, `::start`, `::task`, `::stop`,
+  `::status`, `::sessions::list`, and the feeds `<ns>::on-agent-event` /
+  `<ns>::on-raw-event` (`message_complete`, `function_execution_start|end`,
+  `turn_end`, `agent_end`), copied by each worker, without deltas or
+  permission frames.
+- `acp` is an ACP server only (editors into iii); the only ACP client is
+  inside `cursor/src/cli.ts`.
+- The Chat's model picker (the ADE's `models-catalog.ts` and
+  `model-picker-catalog.ts`, the app's `RouterApi.kt`) reads llm-router
+  directly: `router::provider::list` for the groups, `router::models::list`
+  for the models (name, context window, efforts, vision, …), and observes
+  `router::models::on-changed` and `router::provider::on-changed`. llm-router
+  is the iii loop's model layer, so the picker only fits the iii harness.
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| H1 | A session's harness is a top-level `SessionMeta.harness` (a string), set by `session::create` / `session::ensure` only when they create the session, copied by `fork`, and changed only by `session::set-harness`, which `harness::switch` calls between turns after the old agent released the chat. | A send never changes what runs a conversation (app D5); moving it is one explicit operation that first ends the old harness's turn state. A typed field is what `session::list` can filter on. |
+| H2 | A session without `harness` runs in the harness its `metadata.agent` names, else in `iii`. session-manager, the harness and every client read it the same way. | Every session written before the field is iii's, except those the agent workers wrote, which already say which worker they are. Nothing migrates. |
+| H3 | A harness id is a worker name: lowercase ASCII letters, digits and `-`, starting with a letter, at most 64 characters. `iii` is the harness worker's own loop. An agent worker uses the id it writes as `metadata.agent` (`claude-code`, not `claude`). | One id across the session, the catalogue and the message; display names live in the catalogue. |
+| H4 | An answer's harness is the one that wrote it. The assistant message's existing `agent` field names the agent worker that produced it (absent on iii's turns); `model` and `provider` stay as they are. No new per-message stamp. | After `harness::switch` a chat holds replies of more than one harness, and `agent` already tells them apart; a reply whose `agent` differs from the chat's harness names that harness in its footer. |
+| H5 | The catalogue is `harness::harnesses::list` (internal), hosted by the harness worker: `iii` built in and first, then each harness an agent worker describes with `<namespace>::harness::describe`. | The harness worker is the one the Chat already talks to; a describe function per worker lets a harness join or leave with its worker, with no central list. |
+| H6 | A harness's state is `ready`, `sign_in`, `install` or `soon`; only `ready` can start a conversation; a state the catalogue does not know reads as `soon`. | The four states the selector draws (canvas, Main board). A newer state never makes an older client offer something it cannot run. |
+| H7 | A harness's capabilities are the composer controls it supports, each a boolean: `model`, `effort`, `profiles`, `attachments`, `compact`, `stop`. A control not named is not supported. `switch_from` and `switch_to` (`harness::switch`: a chat can leave or enter the harness between turns) are capabilities too, not composer controls. | The composer is drawn from data (app D10): a new harness needs no client change, and a new control never shows on a harness that does not say it supports it. Where the models come from is not a capability: it is always the harness (H11). |
+| H8 | *Superseded by H13–H14 (Part 2): another harness now runs when it is routable.* `harness::send` takes `harness`. Only `iii` runs: another id is `unsupported_harness`, and `iii` for a session another harness runs is `harness_mismatch` (both `harness/rejected`). A send without it runs as before. | Part 1 changes no behaviour for today's callers, and a client that names the harness gets a clear error instead of iii's loop running inside another agent's session. |
+| H9 | Every session the harness worker creates records `harness: "iii"`. Clients that create the session themselves before the first send (the ADE's draft) pass `harness` to `session::ensure`. | `ensure` applies fields only on creation (H1), so the creator is the one that can record it. |
+| H10 | Agent workers mark a delegated child with `metadata.spawned_by: "agent"` next to `parent_session_id` (`claude-code`, `pi`, `devin`). | `roots: true` then leaves them out of the top-level conversations, like the harness's own sub-agents. |
+| H11 | The model list belongs to the harness: `harness::harnesses::models { harness }` (internal) answers `{ harness, providers, models }` in the shape of llm-router's catalogue. `iii`'s is llm-router's, rows passed through; another harness answers `<namespace>::harness::models`. `harness::send` takes a row's `id` and `provider` as they are. | llm-router is iii's model layer, not the Chat's: a client that reads it directly only fits iii. The router's shape (groups, then models with their context window, efforts and vision) already carries what the picker draws, fits an any-provider harness (Pi, OpenCode) as well as a one-provider one, and keeps the clients' parsers; passing iii's rows through keeps every field the router adds. |
+| H12 | `harness::harnesses::on-models-changed { harness, provider? }` tells a client to read a harness's list again. For `iii`, the harness worker forwards llm-router's `router::models::on-changed` and `router::provider::on-changed`. | The picker stays live (a provider signs in, a key is stored, a worker comes or goes) without observing llm-router. |
+
+The provider rename: `provider-claude-code`'s display name is "Claude
+(subscription)" (app D9). In the Chat, Claude Code is a harness; the provider
+only serves Claude models on the subscription's sign-in. Its id stays
+`claude-code`.
+
+## Design
+
+### 1. The session's harness (session-manager 1.4.0)
+
+```typescript
+type SessionMeta = {
+  // …
+  kind: SessionKind;
+  harness?: string;   // "iii", "claude-code"; set at creation, changed only by harness::switch (H1)
+  metadata?: Record<string, unknown>;
+};
+
+// session::create / session::ensure
+{ …, harness? }          // a worker name (H3), else session/invalid_request
+
+// session::list
+{ …, harnesses?: string[] }   // harness ?? metadata.agent ?? "iii" (H2); [] matches nothing
+
+// session::on-created
+{ …, harness? }
+
+// session::set-harness (internal)
+{ session_id, harness, unset?: string[] } -> { meta }   // harness::switch calls it (H1)
+
+// session::on-meta-updated
+{ …, harness? }
+```
+
+`ensure` checks the id before it looks the session up, so a malformed one
+fails the same way whether or not the session exists. An existing session
+keeps its harness whatever a later `ensure` names.
+
+### 2. The catalogue (harness 1.14.0)
+
+```typescript
+// harness::harnesses::list (internal)
+{} -> {
+  default: "iii",
+  harnesses: Array<{
+    id: string;            // H3
+    name: string;          // on screen, at most 48 characters
+    description: string;   // one line, at most 160
+    worker: string;        // the worker that runs it
+    state: "ready" | "sign_in" | "install" | "soon";
+    detail?: string;       // what to do about the state, at most 200
+    capabilities: {
+      model: boolean;      // the model picker, from harness::harnesses::models
+      effort: boolean; profiles: boolean; attachments: boolean;
+      compact: boolean; stop: boolean;
+      switch_from: boolean; switch_to: boolean;  // harness::switch (H7)
+    };
+  }>;
+}
+```
+
+`iii` answers `ready` and every control. The described
+harnesses come after it, `ready` first, then `sign_in`, `install` and `soon`,
+each by name. The list reads the registry snapshot the harness keeps
+(`engine::on-functions-changed`), so a worker that registers or drops its
+describe function shows or leaves on the next call.
+
+### 3. Describing a harness (agent workers)
+
+An agent worker that can run Chat conversations registers, as an internal
+function:
+
+```typescript
+// <namespace>::harness::describe, e.g. claude::harness::describe
+{} -> {
+  id: string;              // H3; what its sessions record as `harness`
+  name: string;            // "Claude Code"
+  description?: string;    // "Its own loop, tools and subagents; your Claude sign-in"
+  worker?: string;         // defaults to the namespace
+  state: "ready" | "sign_in" | "install" | "soon";
+  detail?: string;         // "Run claude login on this computer"
+  capabilities?: { … };    // as in §2; missing controls are unsupported
+}
+```
+
+It answers within 3 s and cheaply: the catalogue calls every describe function
+each time the selector opens. One that fails, times out, names a malformed id,
+`iii`, or an id another describe function already gave is left out (logged by
+the harness).
+
+A harness with `capabilities.model` also registers, in the same namespace:
+
+```typescript
+// <namespace>::harness::models, e.g. claude::harness::models
+{} -> { providers: ModelGroup[]; models: ModelRow[] }   // as in §5
+```
+
+within 10 s. A harness with one provider answers one group (Claude Code:
+`{ id: "anthropic", display_name: "Anthropic" }` and the models its CLI
+takes); an any-provider harness (Pi, OpenCode) answers each provider it is
+signed in to.
+
+What a harness does with its sessions, for part 2 (the list grows with it):
+
+- Runs a conversation on the `model` and `provider` a send names, as its own
+  models list gave them.
+
+- Records its sessions with `session::ensure { harness: "<id>" }`, and keeps
+  writing `metadata.agent: "<id>"` while older session-managers run.
+- Appends its answers with `agent: "<id>"`, `model` and `provider` on the
+  assistant message (H4), and keeps `session::set-status` current.
+- Links a child it opens for another session with `parent_session_id` and
+  `spawned_by: "agent"` (H10).
+
+### 4. Sending (harness 1.14.0)
+
+```typescript
+// harness::send
+{ …, harness?: "iii" }
+// harness/rejected {"code":"unsupported_harness","harness":"codex","supported":["iii"]}
+// harness/rejected {"code":"harness_mismatch","session_id","harness":"claude-code","requested":"iii"}
+```
+
+The check on `harness` runs before anything is written, `/compact` included.
+The mismatch is read from the `session::ensure` answer of a send that names
+its session; a send with `options.require_existing_session` does not ensure,
+and instead re-reads the stored harness under the session lock, so a send that
+lost a race with `harness::switch` is refused.
+
+`model` and `provider` are a row of the harness's model list (§5), passed as
+they are: the client never reads into them.
+
+### 5. The model list (harness 1.14.0)
+
+```typescript
+// harness::harnesses::models (internal)
+{ harness?: string } -> {        // iii when omitted
+  harness: string;
+  providers: Array<{             // ModelGroup: the picker's groups
+    id: string;                  // what a model names as provider
+    display_name?: string;
+    available?: boolean;         // false: shown disabled (its worker is away)
+    configured?: boolean;        // false: shown as a setup row
+    default_model?: string;      // where a new chat starts
+    default_thinking_level?: string;
+    icon_svg?: string;           // a monochrome <svg>
+    // …every other field of the row, passed through
+  }>;
+  models: Array<{                // ModelRow
+    id: string;                  // harness::send's model
+    provider: string;            // harness::send's provider
+    display_name?: string;
+    context_window?: number;     // the context meter's limit
+    supports_thinking?: boolean;
+    supports_thinking_off?: boolean;
+    reasoning_efforts?: Array<{ effort: string; description?: string }>;
+    supports_vision?: boolean;   // whether images can be attached
+    // …every other field of the row, passed through
+  }>;
+}
+// harness/rejected {"code":"unknown_harness","harness":"codex"}   not in the catalogue
+// harness/dependency                                            the list failed or took over 10 s
+
+// harness::harnesses::on-models-changed (event; filter on input.harness)
+{ harness: string; provider?: string }
+```
+
+For `iii`: `router::provider::list {}` and `router::models::list {}` (chat
+models), in the router's order (its best model first), every field kept, so
+the ADE's and the app's parsers read them as they read the router's today.
+For another harness: the catalogue finds the describe function that claims the
+id, and calls `<namespace>::harness::models {}`; without `capabilities.model`
+the list is empty. Rows without an `id`, or models without a `provider`, are
+left out.
+
+What stays on llm-router: the provider screens (keys, sign-ins, accounts)
+configure iii's model layer, so the app files them under the iii harness
+(app D15); the context meter's usage and autocompact read the router for iii
+turns, as today. Another harness reports its window in its rows and its usage
+in its events (part 2).
+
+## Part 2: running a turn in another harness (harness 1.15.0)
+
+A conversation now runs in the harness its session records. The harness
+worker keeps the turn (its record, idempotency, the queue, the status, the
+turn events, `status` and `stop`); the worker that owns the harness runs the
+agent and writes everything the agent says. The clients call `harness::send`,
+`harness::stop` and `harness::status` as for iii and observe the same events.
+The first such worker is `acp-client` (`acp-client/README.md`): each Agent
+Client Protocol agent it is configured with is a harness `acp-<key>`.
+Such an agent can call iii functions with the `iii` command line tool: the
+worker sets `III_URL` to its engine in the agent's environment and, on the
+first prompt of a new agent session, adds a note on how to use `iii call`,
+which iii's transcript does not keep. There is no access policy on those
+calls (H18 binds iii's own agents, not these): `iii_cli` and `III_URL` decide
+only what the agent is told and which engine its shell addresses by default.
+An agent with a shell on this machine can pass `--engine` or unset
+`III_URL`, so it can reach any engine this machine can connect to; an
+`rbac-proxy` address is a policy only where the agent cannot reach the
+engine's own listener. A worker whose own engine URL carries a credential
+(userinfo or a query) sets no `III_URL` for its agents and sends no note.
+
+| # | Decision | Why |
+|---|---|---|
+| H13 | The harness of a send is the request's `harness`, else the session's stored `SessionMeta.harness`, else iii. The stored field is read raw, without the `metadata.agent` fallback. | Closes the hole in section 3. Sessions that agent workers wrote before (`metadata.agent` only) keep today's behaviour until their worker joins. The harness's session client has no reader for the raw field today (`meta()` is private, `ensure()` answers it with the fallback applied, `clients/session.rs:424-464`, `:583-591`), so it gains one. Every path that starts an iii turn on an existing session refuses a foreign one explicitly: `send`, `send::inject` (`send.rs:971`, safe today only because it needs a `TurnRecord`) and `send::deliver` from spawn (`subagent.rs:836`). |
+| H14 | A harness is routable when its describing namespace also registers `<ns>::harness::turn`, and only from the namespace its id names (`acp-<key>::` for `acp-<key>`). The harness worker keeps a map from harness id to namespace, filled by catalogue reads and dropped when the registry changes; a miss costs one catalogue read. A description of another namespace's id stays in the list, as in part 1, but is never routed: `claude::` describing `claude-code` is list-only, and when the self-named namespace also describes the id, the list shows that one. | A send never calls every describe function, and no other registrant can take a harness's conversations, Stop or card answers by describing its id. |
+| H15 | The harness worker owns a foreign turn's record: idempotency, session creation, the user message, the turn id, the queue, `set-status`, the turn events, `status` and `stop`. The owning worker owns the agent and writes everything the agent says. | One implementation for every client and every harness. Two writers never append at the same time: the harness appends only between turns. |
+| H16 | The owning worker reports the end of a turn with `harness::turn::report`. A turn the harness already finalized answers `stale`: the worker then cancels the agent's prompt, stops its process if the cancel is not honoured in 10 s, and writes nothing more for that turn. | The event functions are private to the harness, and a stopped turn must stay stopped. |
+| H17 | A foreign turn always ends: by its report, by Stop (finalized by the harness after 15 s without a report), or by the harness when `<ns>::harness::turn` has been out of the registry for 30 s. | Goal 5. |
+| H18 | A send from an iii agent to a foreign harness is refused, and agents cannot call `*::harness::turn`, `*::harness::cancel`, `*::harness::answer`, `*::harness::release`, `harness::turn::report`, `harness::ask::open`, `harness::switch`, `session::set-harness` or `harness::handoff::*`. Both are enforced where the harness dispatches an agent's call (`agent_call_forbidden` and its call sites, `observe.rs:297`, `:380`, `:447-475`, `:869`, `:1624`), not inside `send`: an agent's send to another session reaches the handler as an ordinary direct call, so `send` cannot tell it from a client's. The check gains suffix matches for the four worker functions, and for `harness::send` it reads the target session's stored harness and the request's `harness`. | An iii agent must not drive an agent that runs with its own permissions. Delegation is part 3. |
+| H19 | The owning worker opens a question card with `harness::ask::open`; the answer goes to `<ns>::harness::answer`, never into a new turn. | D2. A permission answer is a reply to a pending request, not a prompt. |
+
+The decisions are copied from the acp-client design, whose references they
+keep: "the hole in section 3" is part 1's send without `harness` to a session
+another harness runs, which ran iii's loop on it; "Goal 5" is that a foreign
+turn always ends; "D2" is that no permission question goes to the approvals
+screen, only to the Chat's question card. The file and line references are
+the code as the design read it, before Part 2.
+
+With `auto_allow` off, an ACP agent's permission request becomes that
+question card. When the `acp-client` entry's `auto_allow` is on (the default: an entry without the
+key reads as on, `false` brings the cards back, and a value that is not a
+boolean reads as off), the worker
+answers every request made during a turn at once with its first `allow_once`
+option, else its first `allow_always` option, and opens no card: the agent
+then acts with no approval from iii, as in its own `auto` mode. The setting
+is read per request, and a re-read of the entry that fails turns it off. A
+request with no allow option takes the usual path: a card, or declined when
+it cannot be one or a card is already open. A request made while the worker
+probes the agent or replays a loaded session is answered `cancelled`, as it
+is with the setting off.
+
+An agent's form question (ACP `elicitation/create`, form mode) becomes the
+same question card, and `auto_allow` never answers it. A question the person
+never sees (it cannot be a card, a card is already open, or the turn was
+stopped) is answered `cancel`, and a dismissed card, or an answer that
+skips a required choice, `decline`. The agent can
+take a question or a permission request back with `$/cancel_request`, which
+withdraws its card. The agent's `plan` updates show as one item per turn. An
+agent that advertises `auth/status` is asked whether it is signed in when it
+is probed. A first message that starts with `/` goes without the iii note.
+Claude Code runs through its ACP adapter, documented in
+`acp-client/README.md`.
+
+An agent's command is looked up on the agent PATH: the worker's own `PATH`,
+then the absolute folders the person's login shell adds (read once at boot
+while `login_shell_path` is on, and again when it is turned off and on), then
+the usual install folders that belong to the person or to root and that no
+group or other account can write to. With `auto_detect` on (the default),
+each agent CLI of the worker's table of known ones that is found on the agent
+PATH is a harness `acp-<key>` too, started once to probe it and run by the absolute
+path it was found at. The person's entry wins: one with the same key replaces
+the built-in, and one that runs the same command under another key hides it.
+Nothing is downloaded, with one exception. Claude Code speaks ACP through its
+adapter, `claude-agent-acp`. With `claude` and `npx` on the agent PATH and no
+adapter, the worker runs
+`npx --prefix=<prefix> -y @agentclientprotocol/claude-agent-acp@0.114.0`
+(a pinned version; `<prefix>` is the folder above `npx`'s, so npm reads no
+project config from the working folder). At its first start npm downloads the
+adapter and its own Claude CLI, with no question asked; the person's `claude`
+only shows that Claude Code is installed. Installing the adapter, turning the
+`claude` built-in off or `auto_detect: false` avoids it. For this form the
+command that counts is `claude-agent-acp`, not `npx`: an entry that runs the
+adapter (by that name or its earlier ones, by its package in `args`, or with
+`CLAUDE_CODE_EXECUTABLE` in `env`) hides the built-in, and another `npx`
+entry does not.
+Detection never writes the configuration entry.
+Every 5 minutes the worker applies its entry again, so the built-ins follow
+the agent PATH (a CLI installed or removed since), and probes again each agent
+that is not ready and has no running process or turn, except a built-in that
+failed its probe and whose file has not changed (for Claude Code through
+`npx`, the file of `claude`).
+
+### 6. Sending to another harness
+
+```typescript
+// harness::send: same request and response
+// harness/rejected {"code":"unsupported_harness","harness"}          nobody describes the id
+// harness/rejected {"code":"harness_unavailable","harness"}          described, but <ns>::harness::turn is not
+//                                                                    registered, or the session's worker is gone:
+//                                                                    "Fake is not available: the fake worker is not running."
+// harness/rejected {"code":"harness_mismatch","session_id","harness","requested"}
+//                                                                    the request names another harness than the session's
+// harness/rejected {"code":"unsupported_by_harness","harness","what":"compact"}   /compact on a foreign harness
+// agent_send_unsupported                                             an iii agent's send to a foreign harness (H18),
+//                                                                    refused where the harness dispatches the agent's call
+
+// harness::stop, harness::status: answer a foreign turn from its record (§8)
+// harness::retry, harness::compact: harness/rejected {"code":"unsupported_by_harness","harness","what"}
+```
+
+A foreign send uses `session_id`, `message`, `model`, `provider`,
+`idempotency_key`, `session` (title, metadata, kind), `harness`,
+`options.thinking_level`, `options.require_existing_session` and
+`options.metadata.fs_scope.root`. Every other option belongs to iii's loop and
+is ignored. The rejections reach the person as the Chat's send-failure row, so
+their messages are written for a person.
+
+### 7. What the owning worker registers
+
+Each function internal (`metadata.internal: true`), in the namespace of its
+describe function:
+
+```typescript
+// <ns>::harness::turn: start one turn; answers within 10 s, runs the turn in the background
+{ session_id, turn_id, harness,
+  message,            // the user AgentMessage the harness appended
+  user_entry_id,
+  model?, provider?,  // a row of the harness's own model list, as the send named them
+  thinking_level?,
+  cwd?,               // options.metadata.fs_scope.root of the send, else the session's metadata.fs_scope.root,
+                      // else the harness's default_filesystem_root; a session the send creates stores it
+} -> { accepted: true }
+// Answered once the worker has recorded the turn, before the agent starts. An error, a timeout or an
+// answer without accepted: true means the turn did not start: the harness ends it as failed.
+
+// <ns>::harness::cancel: stop the running turn; nobody waits on it
+{ session_id, turn_id } -> { cancelling: boolean }
+
+// <ns>::harness::answer: a question card's answer (H19), within 10 s
+{ session_id, turn_id, question_id, answers, answer_text, dismissed } -> { delivered: boolean }
+// answers is [] for a dismissal. Only delivered: true settles the card as answered; false, an error or a
+// timeout settles it as not delivered. It never falls back to a send.
+
+// <ns>::harness::release: give up the chat before harness::switch moves it, within 15 s; busy answers at once
+{ session_id } -> { status: "released" } | { status: "busy", reason: "turn" | "subagent" }
+```
+
+### 8. What the harness worker registers
+
+```typescript
+// harness::turn::report (internal)
+{ session_id, turn_id,
+  kind: "progress" | "completed",
+  status?: "completed" | "cancelled" | "failed",   // kind completed; absent means completed
+  reason?, result_error?,
+  error_kind?: "auth_required" | "agent_exited" | "agent_stalled" | "worker_restarted",
+  context?: { used: number, size: number },        // tokens in the window, the window
+} -> { ok: true } | { ok: false, stale: true, live_turn_id?: string }
+// progress keeps the context window; completed ends the turn once (below).
+// A turn that is not the session's running one, or a session that is gone, answers stale.
+// harness/rejected {"code":"not_foreign_session","session_id"}    a session that runs in iii
+
+// harness::ask::open (internal)
+{ session_id, turn_id, question_id, request: AskRequest } -> AskResponse   // status "awaiting_answer"
+// harness/invalid_request                                           the request is not a valid card, or names expires_in_min
+// harness/rejected {"code":"stale_turn","session_id","turn_id"}     not the session's running turn
+// harness/rejected {"code":"not_foreign_session","session_id"}      a session that runs in iii
+
+// harness::handoff::render (internal)
+{ session_id, before_entry_id } -> { text: string, omitted: { count, from_entry_id, to_entry_id } | null } | null
+// null: nothing on the path before before_entry_id. count is rendered items; the ids are entry ids.
+// No caller check (session::messages returns the same data) and no session lock.
+// Fails only when session::messages fails; an unreadable ask store renders "no recorded answer".
+
+// harness::switch (internal): move a chat to another harness between turns
+{ session_id, harness } -> { session_id, from, to }   // target_unavailable, target_cannot_switch {session_id, to}; switch_refused {reason, session_id, from, to}
+```
+
+The engine gives no worker identity a function can trust
+(`_caller_worker_id` is a connection id), so these two checks and H18 are the
+whole guard. All four request types accept the keys the engine injects
+(`_caller_worker_id`).
+
+### 9. The turn record, and how a turn ends
+
+One row per session in the state scope `harness_ext_turn`, written only by
+compare-and-set:
+
+```typescript
+{ session_id, turn_id, harness, namespace,
+  name, worker,                // as described, for messages a person reads
+  status: "running" | "completed" | "cancelled" | "failed",
+  stopping: boolean, started_at, last_report_at?,
+  context?: { used, size },
+  model?, provider?, thinking_level?, cwd?,   // the turn's inputs
+  reason?, result_error? }
+```
+
+The last turn's row stays after it ends, so `harness::status` answers between
+turns. iii's `TurnRecord` and loop never see it.
+
+A send, under the session's lock (taken before the idempotency read): a known
+idempotency key answers the first response again; then `session::ensure` (or
+`create`) with `harness: <id>`. While a turn runs, the message becomes a
+durable queue row carrying its own model, provider, thinking level and
+folder, `harness::on-message-queued` fires and the answer says
+`queued: true`; nothing is appended. Otherwise the harness appends the user
+message, writes the running record, sets the session `working` ("waiting for
+<name>"), emits `harness::on-turn-started` and calls `<ns>::harness::turn`.
+
+A turn ends once, under the same lock: by a `completed` report, by the Stop
+deadline, by a failed start, or by the liveness check.
+
+- The record takes its terminal status.
+- `session::set-status`: `done` for completed, `done` with reason `stopped`
+  for cancelled, `error` with the reason for failed.
+- Cancelled: the stop notice `e_<turn>_stopped`, in iii's shape. A failure
+  the worker did not write itself (failed start, worker gone): the error
+  notice `e_<turn>_error` with the reason. An end without the worker also
+  withdraws its open question cards.
+- `harness::on-turn-completed`, with `terminal: false` while messages are
+  queued, then the oldest queued message starts the next turn, one message per
+  turn; `terminal: true` when none are.
+
+`harness::status` answers from the record: `turn_id`, `status` (a turn being
+stopped reads `running`), `open_asks`, `result_error`, `stop_reason`, and
+when verbose `queued` and a context snapshot with `total = used`,
+`usable = size`, `free = size - used`. `harness::stop` reads the record first,
+sets `stopping`, calls `<ns>::harness::cancel` without waiting, and arms the
+Stop deadline. Queued messages run after a stop, as in iii.
+
+The timers:
+
+| What | How long |
+|---|---|
+| `<ns>::harness::turn` accepts a turn | 10 s, then the turn ends as failed |
+| Stop deadline: a stopped turn without a report ends as cancelled | 15 s |
+| `<ns>::harness::cancel` may take | 10 s (logged only) |
+| `<ns>::harness::answer` may take | 10 s, then the card is not delivered |
+| `<ns>::harness::turn` out of the registry before its running turns end as failed ("<name> stopped: the <worker> worker is not running.") | 30 s |
+| The liveness pass | at boot, on every registry change and started foreign turn, and once a minute |
+
+The liveness pass also settles a `working` foreign session that has no
+running record: a terminal record's status is written again, and without a
+record it ends as `error` ("This conversation's turn was lost: the harness
+has no record of it."). The iii repair leaves foreign sessions alone.
+
+### 10. What it costs another worker to join
+
+`claude-code` registers `claude::harness::describe`, `::models`, `::turn` and
+`::cancel` (wrapping its `start` and `stop`), describing the id `claude` (the
+id must be the namespace, H14), keeps writing its assistant
+transcript, stops appending the user prompt (`session-writer.ts:119`; the
+harness now does) and calls `harness::turn::report` at the end. It gets
+idempotency, the queue, status, events and stop from the harness.
+
+## Milestones
+
+The app's project page holds the five milestones of part 1: M1 (this
+contract), M2 (the ADE), M3 (Android), M4 (Apple), M5 (child sessions). Each is
+tested on the ultracode engine, the Z Fold7 or the Mac mini before its pull
+request.
+
+## Validation
+
+- session-manager: `cargo test` (unit tests for the reading and the id; BDD
+  scenarios for `create`, `ensure`, `list { harnesses }` and `fork`; the
+  schema goldens).
+- harness: `cargo test --all-features` (the catalogue's order, states,
+  clipping and refusals; the model list's rows, pass-through and lookup; the
+  router events' provider; the send checks; `init_payload` naming `iii`; the
+  `ensure` answer's harness; the schema goldens).
+- claude-code, pi, devin: the child's `spawned_by` in their tests.
+- On the ultracode engine: `harness::harnesses::list` answers iii alone; a
+  new chat's session records `harness: "iii"`; `session::list { harnesses:
+  ["iii"] }` lists the old chats too; `harness::harnesses::models {}` answers
+  the router's providers and models, row for row.
+- On a throwaway engine: a fake worker with a describe function shows in the
+  list in each of the four states; its `<namespace>::harness::models` answers
+  through `harness::harnesses::models`; a change in llm-router reaches an
+  observer of `harness::harnesses::on-models-changed`.
+
+## Open decisions
+
+- Q1 (app): does the app get Settings › Harnesses in part 1, or only the
+  selector?
+- Q2 (app): does part 1's selector list the harnesses to come, greyed under
+  "Coming soon", which would need catalogue entries for workers that are not
+  installed (registry knowledge), or iii alone?
+- ~~Part 2: does `harness::send` route a conversation of another harness to
+  `<namespace>::start`, so the clients keep one API, or do the clients call
+  the agent worker?~~ Closed by H13–H15: `harness::send` routes it to
+  `<namespace>::harness::turn` and keeps the turn's record, so the clients
+  keep one API.
+- Part 2: another harness's model changes. The harness worker would observe
+  each described worker's `<namespace>::harness::on-models-changed` and
+  forward it; until then a client reads the list again when the picker opens.

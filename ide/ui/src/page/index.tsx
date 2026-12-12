@@ -314,6 +314,7 @@ export function ShellExplorerPage({
   const [gitMounted, setGitMounted] = useState(false)
   if (gitOpen && !gitMounted) setGitMounted(true)
   const [gitTab, setGitTab] = useState<GitTab>('log')
+  const [focusCommit, setFocusCommit] = useState<{ sha: string; seq: number } | null>(null)
   const gitToggleRef = useRef<HTMLButtonElement>(null)
   const [terminalDock, setTerminalDock] = useState<TerminalDock>('right')
   // One tool window in the docked panel at a time: a terminal opening there
@@ -1934,6 +1935,15 @@ export function ShellExplorerPage({
       setCollapsed(false)
       return
     }
+    if (context.type === 'commit') {
+      if (root === null) return
+      appliedContextRef.current = panelContext.id
+      changeRoot(context.cwd)
+      setFocusCommit((previous) => ({ sha: context.sha, seq: (previous?.seq ?? 0) + 1 }))
+      setGitTab('log')
+      setGitOpen(true)
+      return
+    }
     if (root === null) return
     appliedContextRef.current = panelContext.id
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
@@ -3041,6 +3051,7 @@ export function ShellExplorerPage({
                   onOpenWorkingFile={openWorkingFile}
                   onOpenRevision={openRevision}
                   focusPaths={historyFor}
+                  focusCommit={focusCommit}
                 />
               </DockPanel>
             ) : null}

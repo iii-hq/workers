@@ -309,7 +309,7 @@ const SCHEDULE_CALLS = ['harness::observe', 'harness::unobserve']
 
 /** What a schedule session's policy must allow. The harness refuses to
     observe a function the session's policy does not allow ("an observer
-    reads every call of the function it observes"), and a call delivery's
+    reads the calls of the function it observes"), and a call delivery's
     target must be callable by the observer too — without both, the agent's
     one `harness::observe` is refused and nothing is scheduled. */
 export function scheduleSessionAllow(target?: string): string[] {

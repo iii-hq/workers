@@ -25,6 +25,7 @@ ignore=(
   'https://iii.dev/api/subscribe'          # email signup API (ade, onboarding), POST only: 405 to GET
   'https://iii.dev/mesh/gateway'           # mesh's Tailscale node capability id, not a link
   'https://iii.dev/docs/upgrading/migrate-from-streams' # pubsub deprecation guide (MOT-3619), referenced ahead of publication — drop once live
+  'https://iii.dev/components'             # native-ui docs site (packages/native-ui-docs), served by the iii.dev proxy once deployed — drop once live
 )
 
 urls=$(grep -rhoE 'https?://[a-zA-Z0-9.-]*iii\.dev[^)"'"'"'`[:space:]>,]*' . \

@@ -4,7 +4,8 @@
 //!
 //! Pending records are processed oldest-first in bounded batches; per
 //! record, candidates from the RAW lexical and semantic arms INTERLEAVED (a
-//! fused rank buries the twin); one LLM call per batch whose every action
+//! fused rank buries the twin), plus the live records naming the same ticket
+//! key; one LLM call per batch whose every action
 //! carries a reason; targets only from the record's own candidates; parse
 //! failures bisect the batch down to one record. A record that still fails
 //! alone is skipped once another reply parses (a poison input); while none
@@ -20,7 +21,9 @@
 //! bottom only moves data between the bus and those functions.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -141,6 +144,52 @@ pub fn interleave<'a>(
             }
         }
     }
+    out
+}
+
+/// The ticket keys a text names (`KAN-162`), in order: the key part of
+/// memory's `names_work_item` (memory/src/types.rs `ticket_keys`); both run
+/// memory/tests/fixtures/ticket-key-cases.json, so they cannot drift apart.
+pub(crate) fn ticket_keys(text: &str) -> impl Iterator<Item = &str> {
+    static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Z]{2,10})-\d+\b").unwrap());
+    // Standards and zones (UTF-8, UTC-3) read like keys.
+    const STANDARDS: [&str; 34] = [
+        "ADR", "AES", "BR", "COVID", "CRC", "CVE", "CWE", "ECMA", "EIP", "ERC", "ES", "FIPS",
+        "GHSA", "GLM", "GMT", "GPT", "HTTP", "IE", "IEEE", "IPV", "ISO", "MD", "PEP", "PG", "RFC",
+        "RSA", "RUSTSEC", "SHA", "SQL", "SSL", "TLS", "UTC", "UTF", "WCAG",
+    ];
+    KEY.captures_iter(text)
+        .filter(|c| !STANDARDS.contains(&&c[1]))
+        .map(|c| c.get(0).unwrap().as_str())
+}
+
+/// The other live rows naming one of `row`'s ticket keys, last stated
+/// first, capped, skipping rows retired this run: two statuses of one
+/// ticket ("KAN-162 voltou para In review", "KAN-162 foi para Done") can
+/// share no other word, so neither recall arm pairs them.
+fn same_ticket(
+    row: &MemoryRow,
+    live: &[MemoryRow],
+    retired: &HashSet<String>,
+    written: &BTreeMap<String, Value>,
+    cap: usize,
+) -> Vec<MemoryRow> {
+    let keys: HashSet<&str> = ticket_keys(&row.text).collect();
+    let mut out: Vec<MemoryRow> = live
+        .iter()
+        .filter(|r| r.id != row.id && !retired.contains(&r.id))
+        .filter(|r| ticket_keys(&r.text).any(|k| keys.contains(k)))
+        // `live` is read once per run: a survivor an earlier batch reinforced
+        // took the later "last stated", which the direction rule must see.
+        .map(|r| {
+            written
+                .get(&r.id)
+                .and_then(|w| MemoryRow::deserialize(w).ok())
+                .unwrap_or_else(|| r.clone())
+        })
+        .collect();
+    out.sort_by(|a, b| (last_stated(b), &b.id).cmp(&(last_stated(a), &a.id)));
+    out.truncate(cap);
     out
 }
 
@@ -674,6 +723,8 @@ pub async fn run_semantic_tier<T: ConsolidationTransport + ?Sized>(
             return;
         }
     };
+    // Before the cap: a tier that stops pass after pass must not look idle.
+    report.semantic_pending = rows.iter().filter(|r| progress.cursor.is_before(r)).count();
     let todo: Vec<MemoryRow> = pending(&rows, &progress.cursor, opts.max_per_run)
         .into_iter()
         .cloned()
@@ -724,6 +775,7 @@ pub async fn run_semantic_tier<T: ConsolidationTransport + ?Sized>(
                 budget,
                 report,
                 &group,
+                &rows,
                 &mut retired,
                 &mut written,
                 overdue,
@@ -794,6 +846,7 @@ async fn judge_group<T: ConsolidationTransport + ?Sized>(
     budget: &mut usize,
     report: &mut BankReport,
     group: &[MemoryRow],
+    live: &[MemoryRow],
     retired: &mut HashSet<String>,
     written: &mut BTreeMap<String, Value>,
     overdue: bool,
@@ -832,12 +885,15 @@ async fn judge_group<T: ConsolidationTransport + ?Sized>(
             }
             Some(_) => {}
         }
-        let candidates: Vec<MemoryRow> =
+        let mut candidates: Vec<MemoryRow> =
             interleave(&lexical, &semantic, &row.id, 2 * opts.candidates)
                 .into_iter()
                 .filter(|c| !retired.contains(&c.id))
                 .cloned()
                 .collect();
+        // `build_batch` lists a row once, so one an arm also found is not
+        // repeated.
+        candidates.extend(same_ticket(row, live, retired, written, opts.candidates));
         items.push((row.clone(), candidates));
     }
     if items.iter().all(|(_, c)| c.is_empty()) {
@@ -1069,6 +1125,51 @@ mod tests {
             .map(|r| r.id.as_str())
             .collect();
         assert_eq!(capped, vec!["s1", "l1"]);
+    }
+
+    #[test]
+    fn ticket_keys_follow_the_shared_case_table() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../memory/tests/fixtures/ticket-key-cases.json"
+        ))
+        .unwrap();
+        for case in &cases {
+            let text = case["text"].as_str().unwrap();
+            let keys: Vec<&str> = ticket_keys(text).collect();
+            assert_eq!(json!(keys), case["keys"], "{text}");
+        }
+    }
+
+    #[test]
+    fn same_ticket_rows_come_last_stated_first_capped_without_self_or_retired() {
+        let mut said_late = row("late", "KAN-1 ganhou um revisor.", 1, 1);
+        said_late.stated_at = Some(9);
+        let live = vec![
+            row("me", "KAN-1 voltou para In review.", 5, 5),
+            row("done", "O KAN-1 foi para Done.", 6, 6),
+            row("gone", "KAN-1 foi reaberto.", 8, 8),
+            row("pair", "MOT-7 e KAN-1 andam juntos.", 2, 2),
+            row("near", "KAN-12 foi para Done.", 7, 7),
+            row("plain", "User drinks green tea.", 4, 4),
+            said_late,
+        ];
+        let retired = HashSet::from(["gone".to_string()]);
+        let ids = |text: &str, cap: usize| -> Vec<String> {
+            same_ticket(
+                &row("me", text, 5, 5),
+                &live,
+                &retired,
+                &BTreeMap::new(),
+                cap,
+            )
+            .iter()
+            .map(|r| r.id.clone())
+            .collect()
+        };
+        let status = "KAN-1 voltou para In review.";
+        assert_eq!(ids(status, 10), ["late", "done", "pair"]);
+        assert_eq!(ids(status, 2), ["late", "done"]);
+        assert!(ids("User drinks green tea.", 10).is_empty());
     }
 
     #[test]

@@ -107,6 +107,29 @@ describe('turnDurationMs', () => {
     expect(turnDurationMs(messages, 'a2')).toBeNull()
     expect(turnDurationMs(messages.slice(1), 'a1')).toBeNull()
   })
+  it('shows no duration for a reply stamped with its message’s own time', () => {
+    const copied: Message[] = [
+      { id: 'u1', role: 'user', content: 'hi', createdAt: 5000 },
+      { id: 'a1', role: 'assistant', content: 'hello', createdAt: 5000 },
+    ]
+    expect(turnDurationMs(copied, 'a1')).toBeNull()
+  })
+  it('skips a /compact sent while the turn ran', () => {
+    // The harness's command row carries no time of its own: a re-read gives
+    // it the time it was read, after the reply.
+    const compacted: Message[] = [
+      messages[0],
+      {
+        id: 'e_idem_c1',
+        role: 'user',
+        content: '/compact',
+        createdAt: 99_000,
+        command: true,
+      },
+      messages[1],
+    ]
+    expect(turnDurationMs(compacted, 'a1')).toBe(3200)
+  })
 
   // The live acceptance: the turn failed on its account's limit, Continue
   // re-ran it 27 s later, and the reply came in under a second.
@@ -193,8 +216,13 @@ describe('formatting', () => {
   })
   it('shows only the time for today and adds the day otherwise', () => {
     const now = new Date(2026, 9, 28, 18, 45).getTime()
-    expect(formatReplyClock(now, now)).toMatch(/6:45/)
-    expect(formatReplyClock(now - 2 * 86_400_000, now)).toMatch(/Oct 26/)
+    expect(formatReplyClock(now, now)).toBe('6:45 PM')
+    expect(formatReplyClock(now - 2 * 86_400_000, now)).toBe('Oct 26, 6:45 PM')
+  })
+  it('always says AM or PM, whatever language the browser writes times in', () => {
+    const fiveAm = new Date(2026, 11, 4, 5, 0).getTime()
+    expect(formatReplyClock(fiveAm, fiveAm)).toBe('5:00 AM')
+    expect(formatReplyClock(fiveAm + 12 * 3_600_000, fiveAm)).toBe('5:00 PM')
   })
 })
 

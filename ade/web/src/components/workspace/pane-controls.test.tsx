@@ -44,17 +44,18 @@ describe('EdgeAddZone', () => {
       <EdgeAddZone side="right" onAdd={vi.fn()} />,
     )
 
-    // The handle is always drawn, so the edge is never invisible…
-    expect(markup).toContain('h-10 w-2 border border-edge')
-    // …but it rests slim and still: no tab, no shake.
+    // The handle is always drawn, so the edge is never invisible: the full
+    // 20×48px `+` tab, tucked 12px into the wall (Motion slides it out with
+    // a transform + clip-path, never width/height) until a mouse is near.
+    expect(markup).toContain('h-12 w-5')
+    expect(markup).toContain('border border-edge')
+    expect(markup).toContain('translateX(12px)')
+    expect(markup).toContain('inset(0px 12px 0px 0px)')
+    // …it rests tucked and still: no shake.
     expect(markup).not.toContain('data-awake')
-    expect(markup).not.toContain('edge-nudge')
-    expect(markup).not.toContain('animation-delay:-5s')
-    // Near, it grows into a 20×48px `+` tab flat against the screen edge.
+    expect(markup).not.toContain('data-nudge')
     expect(markup).toContain('lucide-plus')
-    expect(markup).toContain('data-[awake]:w-5')
-    expect(markup).toContain('data-[awake]:h-12')
-    expect(markup).toContain('right-0 rounded-l-sm border-r-0')
+    expect(markup).toContain('rounded-l-sm border-r-0')
     // Focus wakes it too, in accent.
     expect(markup).toContain('group-focus-visible/edge:border-accent')
   })
@@ -65,8 +66,8 @@ describe('EdgeAddZone', () => {
     )
 
     expect(markup).toContain('data-awake=""')
-    expect(markup).toContain('edge-nudge')
-    expect(markup).toContain('animation-delay:-5s')
+    expect(markup).toContain('data-nudge=""')
+    expect(markup).toContain('inset(0px 0px 0px 0px)')
     expect(markup).toContain('aria-hidden="true"')
   })
 
@@ -76,9 +77,9 @@ describe('EdgeAddZone', () => {
     )
 
     expect(markup).toContain('data-awake=""')
-    expect(markup).toContain('left-0 rounded-r-sm border-l-0')
+    expect(markup).toContain('rounded-r-sm border-l-0')
     expect(markup).toContain('disabled=""')
-    expect(markup.match(/pointer-events-none/g)).toHaveLength(1)
+    expect(markup).toMatch(/^<div class="[^"]*pointer-events-none/)
   })
 
   it('disables a discovered edge but keeps its resting handle', () => {
@@ -87,23 +88,23 @@ describe('EdgeAddZone', () => {
     )
 
     expect(markup).not.toContain('data-awake')
-    expect(markup).toContain('h-10 w-2 border border-edge')
+    expect(markup).toContain('border border-edge')
     expect(markup).toContain('disabled=""')
-    expect(markup.match(/pointer-events-none/g)).toHaveLength(1)
+    expect(markup).toMatch(/^<div class="[^"]*pointer-events-none/)
   })
 })
 
 describe('SplitPreview', () => {
   it('is a floating pane-shaped card, not a dashed outline', () => {
     const markup = renderToStaticMarkup(
-      <SplitPreview side="right" columns={2} onAdd={vi.fn()} />,
+      <SplitPreview side="right" columns={1} onAdd={vi.fn()} />,
     )
 
     expect(markup).toContain('aria-label="Split right"')
     expect(markup).toContain('bg-panel-raised')
     expect(markup).toContain('shadow-floating')
     expect(markup).toContain('font-inter')
-    expect(markup).toContain('split-preview-enter-right')
+    expect(markup).toContain('data-side="right"')
     expect(markup).not.toContain('border-dashed')
     expect(markup).not.toContain('backdrop-blur')
     expect(markup).not.toContain('hover:border-accent')
@@ -114,10 +115,10 @@ describe('SplitPreview', () => {
       <SplitPreview side="right" columns={2} onAdd={vi.fn()} />,
     )
     expect(right.match(/bg-ink\/20/g)).toHaveLength(2)
-    expect(right.match(/split-preview-column-right/g)).toHaveLength(1)
+    expect(right.match(/shrink-0 bg-ink"/g)).toHaveLength(1)
     // The solid column is the last rectangle on the right edge…
     expect(right.indexOf('bg-ink/20')).toBeLessThan(
-      right.indexOf('split-preview-column-right'),
+      right.indexOf('shrink-0 bg-ink"'),
     )
 
     const left = renderToStaticMarkup(
@@ -125,7 +126,7 @@ describe('SplitPreview', () => {
     )
     expect(left.match(/bg-ink\/20/g)).toHaveLength(1)
     // …and the first one on the left edge.
-    expect(left.indexOf('split-preview-column-left')).toBeLessThan(
+    expect(left.indexOf('shrink-0 bg-ink"')).toBeLessThan(
       left.indexOf('bg-ink/20'),
     )
   })
@@ -164,13 +165,18 @@ describe('SplitPreview', () => {
     expect(settled).not.toContain('edge works too')
   })
 
-  it('fades out along its edge while closing', () => {
-    const markup = renderToStaticMarkup(
-      <SplitPreview side="left" columns={1} closing onAdd={vi.fn()} />,
+  it('grows out of its edge: scaled from that side, a short slide in', () => {
+    const left = renderToStaticMarkup(
+      <SplitPreview side="left" columns={1} onAdd={vi.fn()} />,
+    )
+    const right = renderToStaticMarkup(
+      <SplitPreview side="right" columns={1} onAdd={vi.fn()} />,
     )
 
-    expect(markup).toContain('split-preview-exit-left')
-    expect(markup).not.toContain('split-preview-enter-left')
+    expect(left).toContain('origin-left')
+    expect(left).toContain('translateX(-8px) scale(0.96)')
+    expect(right).toContain('origin-right')
+    expect(right).toContain('translateX(8px) scale(0.96)')
   })
 })
 

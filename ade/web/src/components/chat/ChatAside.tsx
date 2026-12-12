@@ -1083,6 +1083,7 @@ export function ChatAside({
               density="dock"
               onUpdateModel={ctx.setModel}
               onUpdateThinkingLevel={ctx.setThinkingLevel}
+              onUpdateSpeed={ctx.setSpeed}
               onUpdateWorkingDir={ctx.setWorkingDir}
               onAppendMessage={ctx.appendMessage}
               onPatchMessage={ctx.updateMessage}
@@ -1252,6 +1253,7 @@ export function ChatAside({
             density="dock"
             onUpdateModel={ctx.setModel}
             onUpdateThinkingLevel={ctx.setThinkingLevel}
+            onUpdateSpeed={ctx.setSpeed}
             onUpdateWorkingDir={ctx.setWorkingDir}
             onAppendMessage={ctx.appendMessage}
             onPatchMessage={ctx.updateMessage}

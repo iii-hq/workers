@@ -3,6 +3,37 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "BudgetLedger": {
+        "additionalProperties": false,
+        "description": "A budget ledger several root sessions share, keyed by an opaque id (the workflow worker sends `wf:<run id>`). Created by the first send that names it; its limits are frozen then.",
+        "properties": {
+          "id": {
+            "description": "1 to 128 characters.",
+            "type": "string"
+          },
+          "max_cost_usd": {
+            "description": "USD cap shared by every session on the ledger; every model used must advertise catalog pricing.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max_total_tokens": {
+            "description": "Input-plus-output token cap shared by every session on the ledger.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "ExposeMode": {
         "description": "How allowed functions reach the model (harness.md § Exposure modes).",
         "enum": [
@@ -90,10 +121,28 @@
               "null"
             ]
           },
+          "budget_ledger": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/BudgetLedger"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reserved for the workflow worker: join this session tree to a run's shared budget ledger, created by its first join with these limits. Any other caller is refused. Fixed by the first send that names one (a session whose turn finished without one may join); a later send omits it and inherits it."
+          },
           "continuation_entry_id": {
             "description": "Explicit continuation of a user entry on this session's active path. Resolved and bounded by Harness; never inferred from message text.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "force": {
+            "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -164,6 +213,13 @@
               }
             ],
             "description": "The turn's deliverable; default `{ type: \"text\" }`."
+          },
+          "parallel": {
+            "description": "Run this request in parallel (chat-ux W3.5): the turn's first step asks the agent to split it into the parts it names, one sub-agent each (a `parallel-request` notice). Ignored on a session that may not start sub-agents, and on `/compact`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "provider_options": {
             "additionalProperties": true,
@@ -298,6 +354,13 @@
       }
     },
     "properties": {
+      "harness": {
+        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` outside `iii`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "idempotency_key": {
         "description": "Webhook dedupe: a repeated key returns the original `{session_id, turn_id}` and appends nothing.",
         "type": [
@@ -310,7 +373,7 @@
         "type": "string"
       },
       "model": {
-        "description": "Required on a new session unless `options.agent` supplies a model; an existing session inherits its last turn's model when omitted.",
+        "description": "Required on a new session unless `options.agent` supplies a model; an existing session inherits its last turn's model when omitted. The `id` of a row of `harness::harnesses::models`.",
         "type": [
           "string",
           "null"
@@ -327,6 +390,7 @@
         ]
       },
       "provider": {
+        "description": "The model's group: the `provider` of its `harness::harnesses::models` row. Omit to let the model id pick it.",
         "type": [
           "string",
           "null"

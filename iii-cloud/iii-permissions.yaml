@@ -1,0 +1,81 @@
+# Agent permissions for the iii-cloud worker.
+# Spec: docs/sops/new-worker.md § 7. First-match-wins.
+#
+# The agent may call everything in iii-cloud except what the person does on the
+# page, and what is private. Denied: deploy, promote and every write to iii cloud
+# (api::write, values, secrets, settings, overrides, config import); making a
+# project or an environment; removing a project from this machine (project::forget);
+# signing out (disconnect), handing work to the
+# agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
+# page's live streams and alerts; and the internal on-* functions. The agent
+# reads (api, status, check, values, propose) and prepares; the person confirms.
+# The one exception is iii-cloud::auto::deploy and iii-cloud::auto::fill: they check the hand-off
+# themselves (automatic, still going, environment not production per iii cloud now). auto::deploy
+# does what the page's assisted deploy does, including pointing the environment at its own branch
+# and the checked compose file.
+# iii-cloud::secret::provide takes a secret value: the person types it on the
+# page, and the agent only sees that it was saved.
+#
+# A deny here blocks only the agent: the gate is the harness's pre-call hook
+# on agent tool calls, and the page calls the worker directly.
+#
+# NOTE: the policy the checked-in harness actually loads is the repo-root
+# iii-permissions.yaml, which carries these same rules. This per-worker copy
+# documents the worker's intended posture for other deployments.
+version: 1
+
+rules:
+  # Takes a secret value: the person types it on the page (a console call
+  # bypasses this gate). The agent only sees that it was saved.
+  - '!iii-cloud::secret::provide'
+  # Stops the agent's turn for a hand-off: the page's button, never the agent's call
+  # (it could stop another session's work).
+  - '!iii-cloud::handoff::stop'
+  # Hands work to the agent: the page's button (the agent reads its brief instead).
+  - '!iii-cloud::handoff'
+  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  - '!iii-cloud::agent::send'
+  - '!iii-cloud::agent::answer'
+  # The page's sign-out and cancel of a waiting sign-in.
+  - '!iii-cloud::disconnect'
+  # Removing a project from this machine deletes local work: the person's, on the page.
+  - '!iii-cloud::project::forget'
+  # The person's "Stop" of a local run, on the page.
+  - '!iii-cloud::check::cancel'
+  # Making a project or an environment is the person's explicit choice, on the page.
+  - '!iii-cloud::project::create'
+  - '!iii-cloud::project::create_environment'
+  # Private and internal: the worker calls on-change, observers read it.
+  - '!iii-cloud::on-change'
+  - '!iii-cloud::on-config-change'
+  - '!iii-cloud::ui-content'
+  # Person-only (owner decision, 26/11): deploy, approve, merge, and every
+  # write to iii cloud (variables, secrets, settings, rollback).
+  - '!iii-cloud::deploy'
+  # Opens the pull request from dev into production with the person's gh: the page's.
+  - '!iii-cloud::promote'
+  - '!iii-cloud::api::write'
+  # Writes the values the person chose on the page, secrets too: the page's.
+  - '!iii-cloud::values::save'
+  # The person's "skip for now", on the page.
+  - '!iii-cloud::values::skip'
+  # The person's "skip for now" of a cloud warning, on the page.
+  - '!iii-cloud::problem::skip'
+  # Copies the person's local config folder into iii cloud: the page's.
+  - '!iii-cloud::config::import'
+  # The person's pick for a console override, on the page.
+  - '!iii-cloud::override::choose'
+  # The page's live streams (logs, a deployment, the machines): opened and closed by the page.
+  - '!iii-cloud::logs::follow'
+  - '!iii-cloud::logs::unfollow'
+  - '!iii-cloud::stream::follow'
+  - '!iii-cloud::stream::unfollow'
+  # The person's dismissing of the alerts the page draws (iii-cloud::alerts itself only reads).
+  - '!iii-cloud::alerts::dismiss'
+  - '!iii-cloud::state::reset::dismiss'
+  - '!iii-cloud::on-log'
+  - '!iii-cloud::on-stream'
+  # iii-cloud::propose is open to the agent: it only reads, and prepares the card where the person
+  # confirms a rollback, a cancel or a retry (the write stays api::write, denied above).
+  # Everything else is open to the agent.
+  - 'iii-cloud::*'

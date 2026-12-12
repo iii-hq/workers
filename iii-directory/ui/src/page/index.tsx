@@ -27,6 +27,7 @@ import { type KitsRoute, KitsView } from '../kits/KitsView'
 import { ago } from '../lib/format'
 import { AgentForm, AgentFormSkeleton, TokenIcon } from './agent-fields'
 import { type BrowserAdapter, CollectionBrowser } from './browser'
+import { PAGE_TITLE } from './title'
 
 interface SkillRow {
   id: string
@@ -204,6 +205,7 @@ export const agentsAdapter: BrowserAdapter = {
   customLoading: () => <AgentFormSkeleton />,
   customFormOwnsContent: true,
   customFormOwnsWorkspaceHeader: true,
+  customFormOwnsCreateBar: true,
   groupOrder: ['yours', 'kit', 'worker', 'builtin'],
   onChangeFunction: 'directory::agents::on-change',
   emptyTitle: 'Agents give a chat its identity',
@@ -212,14 +214,14 @@ export const agentsAdapter: BrowserAdapter = {
   emptyListTitle: 'No agents yet',
   emptyListBody: 'Create one to give a chat its own instructions, model and skills.',
   duplicate: true,
+  baseKey: 'extends',
   async list(host) {
     const out = await host.iii.call<{ agents: AgentRow[] }>('directory::agents::list')
     return (out.agents ?? []).map((a) => ({
       key: a.id,
-      // The row glyph is the SAME token glyph the avatar picker and the
-      // console session tree render — one identity, one pictogram.
+      // The row glyph is the SAME mark the avatar picker and the console's
+      // agent picker render — one identity, one pictogram, always in ink.
       icon: <TokenIcon token={a.icon || 'agent'} />,
-      iconTone: a.color ?? 'neutral',
       title: a.name,
       description: a.description,
       fine: agentOrigin(a),
@@ -311,7 +313,7 @@ function SectionTabs({
   return (
     <div ref={wrapRef} className="dir-sections-wrap">
       <ShadcnTabs value={value} onValueChange={(next) => onChange(next as Collection)} className="dir-sections-root">
-        <ShadcnTabsList variant="line" activateOnFocus className="dir-sections" aria-label="Directory sections">
+        <ShadcnTabsList variant="line" activateOnFocus className="dir-sections" aria-label="Agents, skills and kits">
           {COLLECTIONS.map((c) => {
             const count = counts[c.value]
             return (
@@ -434,8 +436,8 @@ export function DirectoryPage({
     <PageShell className="dir-shell">
       <PageHeader
         icon={<LibraryIcon />}
-        title="Directory"
-        description="Agents, skills and kits"
+        title={PAGE_TITLE}
+        description="Agent profiles, the skills they read, and kits that install both"
         onClose={onRequestClose}
       />
       {FILE_COLLECTIONS.map((c) => (

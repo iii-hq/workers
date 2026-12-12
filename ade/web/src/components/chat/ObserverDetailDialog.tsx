@@ -1,6 +1,7 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
 import { Check, ChevronRight, Copy } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useState } from 'react'
+import { observerDisplayName } from '@/components/observer-activity/model'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -378,7 +379,7 @@ export function ObserverDetailDialog({
   onDispose: (id: string) => void
 }) {
   const [details, setDetails] = useState(false)
-  const name = observer ? observer.label || observer.functionId : ''
+  const name = observer ? observerDisplayName(observer) : ''
   const conditions = observer ? conditionNames(observer) : []
   const recent = [...events].reverse().slice(0, RECENT_EVENTS)
   const waits = events.filter(

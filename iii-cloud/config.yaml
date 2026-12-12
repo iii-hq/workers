@@ -1,0 +1,26 @@
+# Seed installed as `initial_value` with the configuration worker on first
+# registration; the live value is authoritative thereafter and hot-reloads.
+# The engine URL is bootstrap and lives on the --url flag, not here.
+
+# The console. The API is <cloud_url>/api/v1 and the device page <cloud_url>/device.
+# A change signs out: the token belongs to one cloud.
+cloud_url: https://cloud.iii.dev
+
+# The `iii` the run here uses. It must report the cloud's engine version.
+iii_bin: iii
+
+# The GitHub CLI the check asks whether you are logged in (`gh auth status`).
+gh_bin: gh
+
+# `gh pr merge` flag: merge, squash or rebase.
+merge_method: squash
+
+# The whole run here, from install to healthcheck, in seconds.
+run_timeout_s: 900
+
+# Records and run logs, relative to III_COMPOSE_DIR.
+data_dir: data/iii-cloud
+
+# Off: the person picks what the agent fixes (one item, or all) on the page.
+# true: a check the person starts hands the agent every problem that is its to fix.
+auto_fix: false

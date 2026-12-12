@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   checkProviderKey,
   composeEventProgress,
+  judgeFunctionsSignature,
   projectFileFor,
   runStep,
   SignInRequiredError,
@@ -664,6 +665,166 @@ describe('runStep wait-models', () => {
   })
 })
 
+describe('runStep check-judge', () => {
+  let answer: unknown
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetBus()
+    call.mockImplementation(async (fn: string) => {
+      order.push(fn)
+      if (fn === 'judge::models::list') {
+        if (answer instanceof Error) throw answer
+        return answer
+      }
+      return null
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const step: PlanStep = {
+    kind: 'check-judge',
+    title: 'Laya',
+    hosted: false,
+    provider: 'laya',
+  }
+  const functions = (...ids: string[]) => ({
+    event: 'functions_changed',
+    functions: ids.map((function_id) => ({ function_id })),
+  })
+
+  it('asks again only when new judge functions register', async () => {
+    answer = { status: 'error', code: 'provider_unavailable' }
+    const done = runStep(step, context)
+    await settle()
+    expect(calls('judge::models::list')).toBe(1)
+    // The long wait lets a local provider finish loading inside the call.
+    // It asks the chosen provider by name, not whatever the hub defaults to.
+    expect(call).toHaveBeenCalledWith(
+      'judge::models::list',
+      { provider: 'laya', timeout_ms: 300_000 },
+      { timeoutMs: 310_000 },
+    )
+    emit('engine::on-functions-changed', functions('judge::evaluate', 'x::y'))
+    await settle()
+    expect(calls('judge::models::list')).toBe(2)
+    // The same judge functions again (another worker changed): no new ask.
+    emit('engine::on-functions-changed', functions('judge::evaluate', 'z::w'))
+    await settle()
+    expect(calls('judge::models::list')).toBe(2)
+    answer = { models: [{ name: 'laya' }] }
+    emit(
+      'engine::on-functions-changed',
+      functions('judge::evaluate', 'judge-laya::models::list'),
+    )
+    await expect(done).resolves.toEqual({ note: 'answering' })
+  })
+
+  it('falls back to the default wait when the provider refuses the long one', async () => {
+    answer = { status: 'error', code: 'invalid_request' }
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        if (fn !== 'judge::models::list') return null
+        // Only the provider's own long wait is refused.
+        return 'provider' in payload && 'timeout_ms' in payload
+          ? answer
+          : { models: [] }
+      },
+    )
+    await expect(runStep(step, context)).resolves.toEqual({ note: 'answering' })
+  })
+
+  it('fails at once on a rejected hosted key', async () => {
+    answer = { status: 'error', http_status: 401 }
+    await expect(
+      runStep(
+        {
+          kind: 'check-judge',
+          title: 'Jev',
+          hosted: true,
+          provider: 'typesafe',
+        },
+        context,
+      ),
+    ).rejects.toThrow('Jev rejected this key')
+  })
+
+  it('writes the default again when the hub still answers with its old one', async () => {
+    // The hub booted on typesafe and missed the clef setting written while it
+    // was still starting: its default answer is typesafe's missing key.
+    let stale = true
+    const sets: unknown[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        if (fn === 'judge::models::list') {
+          if (payload.provider === 'clef')
+            return { models: [{ name: 'clef-flash' }] }
+          return stale
+            ? { status: 'error', code: 'missing_key' }
+            : { models: [{ name: 'clef-flash' }] }
+        }
+        if (fn === 'configuration::list') {
+          return {
+            configurations: [
+              { id: 'default-judge', metadata: { ui_form: 'judge' } },
+            ],
+          }
+        }
+        if (fn === 'configuration::get') return { value: { provider: 'clef' } }
+        if (fn === 'configuration::set') {
+          sets.push(payload)
+          stale = false
+          return {}
+        }
+        return null
+      },
+    )
+    const done = runStep(
+      { kind: 'check-judge', title: 'Clef', hosted: false, provider: 'clef' },
+      context,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).resolves.toEqual({ note: 'answering' })
+    expect(sets).toEqual([{ id: 'default-judge', value: { provider: 'clef' } }])
+  })
+
+  it('fails on a bus error instead of rewriting the default blindly', async () => {
+    // Laya answers by name; the hub's default read then fails at the bus
+    // level (a timeout, not a provider answer): that says nothing about the
+    // default, so it is an error, not four rewrites and wrong advice.
+    const sets: unknown[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        if (fn === 'judge::models::list') {
+          if (payload.provider === 'laya') return { models: [{ name: 'laya' }] }
+          throw new Error('call timed out')
+        }
+        if (fn === 'configuration::set') sets.push(payload)
+        return null
+      },
+    )
+    // Attached before the timers run: the step rejects while they advance.
+    const failed = expect(runStep(step, context)).rejects.toThrow(
+      /Laya answers, but the decision worker did not/,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await failed
+    expect(sets).toEqual([])
+  })
+
+  it('reads the judge functions out of a registry event', () => {
+    expect(
+      judgeFunctionsSignature(
+        functions('state::get', 'judge-laya::evaluate', 'judge::evaluate'),
+      ),
+    ).toBe('judge-laya::evaluate,judge::evaluate')
+    expect(judgeFunctionsSignature({ event: 'other' })).toBeNull()
+  })
+})
+
 describe('checkProviderKey', () => {
   let configured: boolean
 
@@ -795,5 +956,130 @@ describe('projectFileFor', () => {
       undefined,
     )
     expect(projectFileFor(null, ['x'])).toBe(undefined)
+  })
+})
+
+describe('runStep waits for the functions a step calls', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetBus()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('observes the registry, waits for compose::add, then adds', async () => {
+    // The project just started: the Compose daemon has not registered yet.
+    const registry = new Set<string>(['compose::operation'])
+    const notes: string[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        order.push(fn)
+        if (fn === 'engine::functions::list') {
+          const prefix = String(payload.prefix ?? '')
+          return {
+            functions: [...registry]
+              .filter((id) => id.startsWith(prefix))
+              .map((function_id) => ({ function_id })),
+          }
+        }
+        if (fn === 'compose::add') {
+          connected.add('secrets')
+          return { operation_id: 'op-1' }
+        }
+        if (fn === 'compose::operation') return { status: 'succeeded' }
+        return null
+      },
+    )
+    const done = runStep(
+      { kind: 'add-workers', workers: ['secrets'], why: {} },
+      {
+        ...context,
+        report: (progress) => void notes.push(progress.note ?? ''),
+      },
+    )
+    await settle()
+    expect(calls('compose::add')).toBe(0)
+    expect(notes).toContain(
+      'Waiting for the Compose daemon to register compose::add',
+    )
+    expect(live('engine::on-functions-changed')).toHaveLength(1)
+    registry.add('compose::add')
+    emit('engine::on-functions-changed', { event: 'functions_changed' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(done).resolves.toEqual({ note: 'secrets running' })
+    expect(order.indexOf('compose::add')).toBeGreaterThan(
+      order.lastIndexOf('engine::functions::list'),
+    )
+  })
+})
+
+describe('runStep remove-workers', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetBus()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('lets the decision worker start without a strategy before removing it', async () => {
+    // The template's hub waits for Jev (`start_after`): compose refuses to
+    // remove judge-typesafe while the file still names it. The reference
+    // goes first, through this ADE's compose edit, then the removal.
+    connected.add('judge')
+    connected.add('judge-typesafe')
+    const edits: unknown[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        order.push(fn)
+        if (fn === 'ade::compose::container') {
+          return { name: 'judge', start_after: ['judge-typesafe'] }
+        }
+        if (fn === 'ade::compose::edit') {
+          edits.push(payload)
+          return { operation_id: 'op-edit', status: 'accepted' }
+        }
+        if (fn === 'compose::operation') return { status: 'succeeded' }
+        if (fn === 'compose::remove') {
+          connected.delete('judge-typesafe')
+          return {}
+        }
+        return null
+      },
+    )
+    const done = runStep(
+      { kind: 'remove-workers', workers: ['judge-typesafe'] },
+      context,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).resolves.toEqual({ note: 'judge-typesafe removed' })
+    expect(edits).toEqual([{ container: 'judge', start_after: [] }])
+    expect(order.indexOf('ade::compose::edit')).toBeLessThan(
+      order.indexOf('compose::remove'),
+    )
+  })
+
+  it('removes straight away when nothing waits on the worker', async () => {
+    connected.add('judge')
+    connected.add('judge-laya')
+    call.mockImplementation(async (fn: string) => {
+      order.push(fn)
+      if (fn === 'ade::compose::container') {
+        return { name: 'judge', start_after: ['judge-typesafe'] }
+      }
+      if (fn === 'compose::remove') {
+        connected.delete('judge-laya')
+        return {}
+      }
+      return null
+    })
+    const done = runStep(
+      { kind: 'remove-workers', workers: ['judge-laya'] },
+      context,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).resolves.toEqual({ note: 'judge-laya removed' })
+    expect(calls('ade::compose::edit')).toBe(0)
   })
 })

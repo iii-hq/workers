@@ -52,13 +52,19 @@ function controller(
       toolsError: null,
       providers: [],
       providersError: null,
+      judgeProvider: null,
+      judgeKeyless: new Set<string>(),
       detections: null,
       envFile: '.env',
       installed: new Set(['browser']),
       consoleConfig: null,
       browser: MISSING,
       browserError: null,
+      waitingFor: [],
       ...snapshot,
+    },
+    latest() {
+      return this.snapshot
     },
     scanning: false,
     refresh: async () => undefined,
@@ -69,6 +75,7 @@ function controller(
     skipStep: () => undefined,
     checkChromium: async () => null,
     installChromium: async () => ({ ok: true }),
+    judgeInstalled: false,
     chromiumProgress: null,
     ...rest,
   }

@@ -127,6 +127,25 @@ describe('register', () => {
     expect(fake.calls.some((c) => c.function_id === 'session::append')).toBe(true);
   });
 
+  // Prevents: a delegated run listed as a top-level conversation —
+  // `session::list { roots: true }` leaves out sessions with `spawned_by`.
+  it('pi::task with a parent links the child as a sub-agent', async () => {
+    const fake = await registeredWorker();
+    script();
+    await fake.registered.get('pi::task')?.({
+      task: 'review',
+      session_id: 'task-2',
+      parent_session_id: 'parent-1',
+    });
+    await vi.waitFor(() => {
+      const ensure = fake.calls.find((c) => c.function_id === 'session::ensure');
+      expect(ensure?.payload).toMatchObject({
+        session_id: 'task-2',
+        metadata: { agent: 'pi', parent_session_id: 'parent-1', spawned_by: 'agent' },
+      });
+    });
+  });
+
   it('marks the session error when a background run throws mid-stream', async () => {
     const fake = await registeredWorker();
     const capture = newCapture();

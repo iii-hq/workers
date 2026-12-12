@@ -66,8 +66,16 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
   },
   directory: {
     icon: Library,
-    description: 'Skills and agent profiles.',
-    keywords: ['skills', 'agents', 'agent profiles', 'profiles'],
+    description: 'Agents, skills and kits.',
+    keywords: [
+      'agents',
+      'skills',
+      'kits',
+      'agent profiles',
+      'profiles',
+      'instructions',
+      'directory',
+    ],
   },
   editor: {
     icon: Code,

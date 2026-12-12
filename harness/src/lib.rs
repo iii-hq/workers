@@ -8,6 +8,7 @@
 //! so a crash resumes mid-turn.
 
 pub mod accounts;
+pub mod agent_extend;
 pub mod agents;
 pub mod ask;
 pub mod ask_settlement;
@@ -16,8 +17,10 @@ pub mod autocompact;
 pub mod bindings;
 pub mod budget;
 pub mod call;
+pub mod child_report;
 pub mod clients;
 pub mod compaction;
+pub mod composer_args;
 pub mod conditions;
 pub mod config;
 pub mod configuration;
@@ -32,10 +35,12 @@ pub mod discovery;
 pub mod engine_events;
 pub mod error;
 pub mod events;
+pub mod file_ledger;
 pub mod filesystem_grants;
 pub mod filesystem_scope;
 pub mod folders;
 pub mod functions;
+pub mod handoff;
 pub mod hooks;
 pub mod ids;
 pub mod inflight;
@@ -60,9 +65,23 @@ pub mod subagent;
 pub mod subscriptions;
 pub mod surface;
 pub mod timer;
+pub mod titles;
 pub(crate) mod trace_tags;
 pub mod turn_compaction;
 pub mod turn_loop;
 pub mod types;
+pub mod usage_daily;
 pub mod usage_report;
 pub mod window;
+
+/// The name this worker registers under.
+pub const WORKER_NAME: &str = "harness";
+
+/// The name the engine stamps as `caller.worker_name` on this worker's calls:
+/// the SDK swaps [`WORKER_NAME`] for a supervisor-managed `III_WORKER_NAME`.
+pub fn engine_worker_name() -> String {
+    std::env::var("III_WORKER_NAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| WORKER_NAME.to_string())
+}

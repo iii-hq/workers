@@ -573,26 +573,7 @@ pub(crate) async fn write_bank(
     let Some(session_id) = caller.session_id.as_deref() else {
         return Ok((request_bank(deps, explicit).await?, false));
     };
-    let capture = crate::hooks::session_capture_of(deps, session_id)
-        .await
-        .map_err(MemoryError::SiblingUnavailable)?;
-    if capture == crate::hooks::Capture::Scripted {
-        return Err(MemoryError::Forbidden(
-            "this session is not a user's session or its sub-agent (an automation or test \
-             run, or one session-manager does not know); it does not write memory"
-                .into(),
-        ));
-    }
-    let own = match request_scope(deps, None).await {
-        Err(MemoryError::InvalidInput(_)) => {
-            return Err(MemoryError::Forbidden(
-                "this session has no memory bank (its memory_bank is invalid or was deleted), \
-                 and a turn writes only to its own"
-                    .into(),
-            ));
-        }
-        own => own?,
-    };
+    let own = own_bank(deps, session_id, "write memory", "writes only to its own").await?;
     match explicit {
         Some(bank) if bank != own.bank => {
             let default_bank = deps.config().await.default_bank.clone();
@@ -605,6 +586,36 @@ pub(crate) async fn write_bank(
             )))
         }
         _ => Ok((own.bank, false)),
+    }
+}
+
+/// The bank of the turn `session_id` is in, for a call from it that may
+/// `does` only there (`only` says so in the refusal): refused for a session
+/// that is not a user's or its sub-agent's, and for one with no usable bank.
+pub(crate) async fn own_bank(
+    deps: &Deps,
+    session_id: &str,
+    does: &str,
+    only: &str,
+) -> Result<Resolved, MemoryError> {
+    let capture = crate::hooks::session_capture_of(deps, session_id)
+        .await
+        .map_err(MemoryError::SiblingUnavailable)?;
+    if matches!(
+        capture,
+        crate::hooks::Capture::Scripted | crate::hooks::Capture::Automation
+    ) {
+        return Err(MemoryError::Forbidden(format!(
+            "this session is not a user's session or its sub-agent (an automation or test \
+             run, or one session-manager does not know); it does not {does}"
+        )));
+    }
+    match request_scope(deps, None).await {
+        Err(MemoryError::InvalidInput(_)) => Err(MemoryError::Forbidden(format!(
+            "this session has no memory bank (its memory_bank is invalid or was deleted), \
+             and a turn {only}"
+        ))),
+        own => own,
     }
 }
 

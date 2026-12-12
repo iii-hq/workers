@@ -24,11 +24,36 @@ import (
 
 func isolatedDatabaseStorage(t *testing.T) (*databaseStorage, Config, string) {
 	t.Helper()
+	f := startArchiveWorker(t, "sqlite")
+	return f.storage(t), f.config, f.engineURL
+}
+
+type archiveWorkerFixture struct {
+	owner                  *testing.T
+	client                 *iii.Client
+	config                 Config
+	dir, engineURL, binary string
+	seed                   string
+	stopWorker             func()
+	starts                 int
+}
+
+func startArchiveWorker(t *testing.T, driver string) *archiveWorkerFixture {
+	t.Helper()
 	engine, database := os.Getenv("III_BINARY"), os.Getenv("DATABASE_BINARY")
-	if engine == "" || database == "" {
-		t.Skip("set III_BINARY and DATABASE_BINARY for real database worker integration")
+	for _, prerequisite := range []struct{ name, path string }{{"III_BINARY", engine}, {"DATABASE_BINARY", database}} {
+		if prerequisite.path == "" {
+			archivePrerequisite(t, "%s requires %s pointing to a local binary", driver, prerequisite.name)
+		}
+		if _, err := exec.LookPath(prerequisite.path); err != nil {
+			archivePrerequisite(t, "%s requires an executable %s: %v", driver, prerequisite.name, err)
+		}
 	}
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, pool := disposableArchiveDatabase(t, dir, driver)
 	socket, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -42,42 +67,107 @@ func isolatedDatabaseStorage(t *testing.T) (*databaseStorage, Config, string) {
 	}
 	smokeProcess(t, dir, "engine", engine, []string{"--config", engineConfig, "--no-update-check"}, "III_NAMESPACE=default")
 	smokeWait(t, "engine", func() bool {
-		_, err := smokeValue(engine, engineURL, "default", "engine::workers::list", map[string]any{})
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+		if err == nil {
+			c.Close()
+		}
 		return err == nil
 	})
 	seed := filepath.Join(dir, "database.yaml")
-	if err = os.WriteFile(seed, []byte("databases:\n  whatsapp:\n    url: sqlite:"+filepath.Join(dir, "whatsapp.db")+"\n    pool:\n      max: 1\nhistory_max_entries: 0\nhistory_max_bytes: 0\n"), 0600); err != nil {
+	if err = os.WriteFile(seed, []byte(fmt.Sprintf("databases:\n  whatsapp:\n    url: %q\n    pool:\n      max: %d\n    tls:\n      mode: disable\nhistory_max_entries: 0\nhistory_max_bytes: 0\n", url, pool)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	smokeProcess(t, dir, "database", database, []string{"--url", engineURL, "--config", seed}, "III_NAMESPACE="+smokeNamespace, "III_CONFIG_NAME=storage-test-database", "III_DISABLE_TRACE_PAYLOADS=1")
-	smokeWait(t, "database worker", func() bool {
-		_, err := smokeValue(engine, engineURL, smokeNamespace, "database::listDatabases", map[string]any{})
-		return err == nil
-	})
 	client := iii.New(engineURL, iii.WithName("storage-test"))
-	if err = client.Connect(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { client.Close() })
-	call := databaseCall(client, smokeNamespace, 10*time.Second)
-	// Synthetic fixtures only. Expose SQL errors to this isolated test without
-	// weakening the production adapter's sanitized errors.
-	checked := func(ctx context.Context, id string, value any) (json.RawMessage, error) {
-		raw, e := call(ctx, id, value)
-		if e != nil {
-			t.Logf("synthetic storage call %s failed: %v", id, e)
-		}
-		return raw, e
-	}
-	if err = databasestore.Validate(context.Background(), checked, "whatsapp", 10*time.Second); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err = client.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
 	config := DefaultConfig()
 	config.DataDir = filepath.Join(dir, "accounts")
+	config.Database.Namespace = smokeNamespace
 	config.Cloud = cloudTestConfig().Cloud
-	storage := &databaseStorage{call: checked, db: "whatsapp", root: config.DataDir, namespace: smokeNamespace, configID: "storage-test-whatsapp", timeout: 10 * time.Second}
-	return storage, config, engineURL
+	t.Setenv("III_NAMESPACE", smokeNamespace)
+	t.Setenv("III_CONFIG_NAME", "storage-test-whatsapp")
+	fixture := &archiveWorkerFixture{owner: t, client: client, config: config, dir: dir, engineURL: engineURL, binary: database, seed: seed}
+	fixture.restart(t)
+	return fixture
 }
+
+func (f *archiveWorkerFixture) restart(t *testing.T) {
+	t.Helper()
+	call := databaseCall(f.client, smokeNamespace, 2*time.Second)
+	if f.stopWorker != nil {
+		f.stopWorker()
+		smokeWait(t, "previous database worker to disconnect", func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := call(ctx, "database::listDatabases", map[string]any{})
+			return err != nil
+		})
+	}
+	f.starts++
+	path := filepath.Join(f.dir, fmt.Sprintf("database-%d.log", f.starts))
+	log, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(f.binary, "--url", f.engineURL, "--config", f.seed)
+	cmd.Dir = f.dir
+	cmd.Env = append(os.Environ(), "III_NAMESPACE="+smokeNamespace, "III_CONFIG_NAME=storage-test-database", "III_DISABLE_TRACE_PAYLOADS=1")
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		log.Close()
+		t.Fatal(err)
+	}
+	stopped := false
+	f.stopWorker = func() {
+		if !stopped {
+			stopped = true
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			_ = log.Close()
+		}
+	}
+	stop := f.stopWorker
+	// A restart from a subtest replaces the shared worker for its siblings.
+	f.owner.Cleanup(func() {
+		stop()
+		if f.owner.Failed() {
+			content, _ := os.ReadFile(path)
+			f.owner.Logf("database worker log: %s", content)
+		}
+	})
+	smokeWait(t, "selected database worker pool", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, err := databasestore.Discover(ctx, call, f.config.Database.Name, 2*time.Second)
+		return err == nil
+	})
+}
+
+func (f *archiveWorkerFixture) storage(t *testing.T) *databaseStorage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	storage, err := newDatabaseStorage(ctx, f.client, f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Tests use synthetic data only. Keep server diagnostics visible without
+	// changing the production adapter's error redaction.
+	call := storage.call
+	storage.call = func(ctx context.Context, id string, value any) (json.RawMessage, error) {
+		raw, err := call(ctx, id, value)
+		if err != nil {
+			t.Logf("synthetic storage call %s failed: %v", id, err)
+		}
+		return raw, err
+	}
+	return storage
+}
+
 func saveSyntheticDevice(t *testing.T, c *sqlstore.Container, user string) []byte {
 	t.Helper()
 	ctx := context.Background()
@@ -213,7 +303,11 @@ func TestDatabaseWorkerPersistence(t *testing.T) {
 func TestDatabaseWorkerLegacyMigration(t *testing.T) {
 	storage, _, engineURL := isolatedDatabaseStorage(t)
 	ctx := context.Background()
-	storage.root = t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage.root = root
 	dir := filepath.Join(storage.root, "legacy")
 	legacy, err := NewInbox(dir, 300)
 	if err != nil {
@@ -266,7 +360,7 @@ func TestDatabaseWorkerLegacyMigration(t *testing.T) {
 		// localStorage initialization can update an inbox; the fingerprint is
 		// taken by the migrator after these fixture-only writes finish.
 		prefix, _ := storage.prefix(dir, kind)
-		dest := databasestore.Open(storage.call, storage.db, prefix, 30*time.Second)
+		dest := databasestore.Open(storage.call, storage.db, prefix, 30*time.Second, databasestore.SQLite)
 		if kind == "inbox" {
 			failCall := func(ctx context.Context, id string, value any) (json.RawMessage, error) {
 				if p, ok := value.(map[string]any); ok && id == "database::transactionExecute" && strings.HasPrefix(fmt.Sprint(p["sql"]), "INSERT INTO ") && strings.Contains(fmt.Sprint(p["sql"]), prefix+"inbox_messages") {
@@ -274,7 +368,7 @@ func TestDatabaseWorkerLegacyMigration(t *testing.T) {
 				}
 				return storage.call(ctx, id, value)
 			}
-			failed := databasestore.Open(failCall, storage.db, prefix, 30*time.Second)
+			failed := databasestore.Open(failCall, storage.db, prefix, 30*time.Second, databasestore.SQLite)
 			if _, e = databasestore.Migrate(ctx, source, failed, prefix, path); e == nil {
 				t.Fatal("migration interruption was ignored")
 			}
@@ -373,7 +467,7 @@ func TestReviewRequestContextReachesStorage(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	}
-	s.inbox.db = databasestore.Open(call, "whatsapp", "wa_review_", 2*time.Second)
+	s.inbox.db = databasestore.Open(call, "whatsapp", "wa_review_", 2*time.Second, databasestore.SQLite)
 	r := NewRegistry(m)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

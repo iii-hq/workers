@@ -187,6 +187,25 @@ async fn put_then_get_round_trips_via_native_local_storage() {
     let got = B64.decode(got_b64).expect("response body is valid base64");
     assert_eq!(got, body, "round-tripped body must match");
 
+    // Every answer names the object as iii://storage/<bucket>/<key>.
+    let uri = "iii://storage/scratch/integration/hello.txt";
+    assert_eq!(put["uri"], uri);
+    assert_eq!(get["uri"], uri);
+    let listed: serde_json::Value = timeout(
+        Duration::from_secs(10),
+        client.call(CallRequest {
+            function_id: "storage::listObjects".into(),
+            payload: json!({"bucket": "scratch", "prefix": "integration/hello"}),
+            action: None,
+            timeout_ms: Some(8_000),
+        }),
+    )
+    .await
+    .expect("listObjects timed out")
+    .expect("listObjects failed");
+    assert_eq!(listed["objects"][0]["key"], "integration/hello.txt");
+    assert_eq!(listed["objects"][0]["uri"], uri);
+
     // storage::copyObject: two local buckets copy server-side.
     let copy: serde_json::Value = timeout(
         Duration::from_secs(10),
@@ -529,11 +548,9 @@ async fn multipart_controls_contract() {
         "unexpected completion error: {error}"
     );
     let completed = completed.unwrap();
-    assert_eq!(completed.checksum_type, "COMPOSITE");
+    assert_eq!(completed.checksum_type.as_deref(), Some("COMPOSITE"));
     assert_eq!(head.metadata.unwrap().get("token").unwrap(), "example");
-    assert_eq!(
-        head.checksum_sha256.as_deref(),
-        Some(completed.checksum_sha256.as_str())
-    );
+    assert!(head.checksum_sha256.is_some());
+    assert_eq!(head.checksum_sha256, completed.checksum_sha256);
     assert_eq!(head.checksum_type.as_deref(), Some("COMPOSITE"));
 }

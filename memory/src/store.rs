@@ -159,11 +159,13 @@ impl BankInner {
     /// The live record at the end of `id`'s `superseded_by` chain, if any.
     fn live_successor(&self, id: &str) -> Option<&Memory> {
         let mut next = self.memories.get(id)?.superseded_by.as_deref();
-        // shortcut: 8 hops stop a cycle and also end a chain of more than 8
-        // changes of one fact, whose oldest lines then reach nothing; walk
-        // with a visited set if such chains show up.
-        for _ in 0..8 {
-            let m = self.memories.get(next?)?;
+        let mut seen = HashSet::new();
+        while let Some(n) = next {
+            // A line met twice is a cycle with no live line on it.
+            if !seen.insert(n) {
+                return None;
+            }
+            let m = self.memories.get(n)?;
             if m.is_live() {
                 return Some(m);
             }
@@ -1442,21 +1444,29 @@ impl Store {
     /// picks the bank implicitly (a session's bank, extraction) must not
     /// bring it back; an explicit `bank` may.
     pub fn is_deleted(&self, name: &str) -> bool {
-        if self.root.join(name).is_dir() {
-            return false;
-        }
+        !self.root.join(name).is_dir() && matches!(self.deleted_at(name), Ok(Some(_)))
+    }
+
+    /// When `name` was last trashed (ms, its newest `.trash/<name>-<ms>`),
+    /// live again or not; `None` when it never was (no `.trash` too).
+    pub fn deleted_at(&self, name: &str) -> std::io::Result<Option<u64>> {
+        let entries = match std::fs::read_dir(self.root.join(TRASH_DIR)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let prefix = format!("{name}-");
-        std::fs::read_dir(self.root.join(TRASH_DIR))
-            .into_iter()
+        Ok(entries
             .flatten()
-            .flatten()
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|n| n.strip_prefix(&prefix))
-                    .is_some_and(|ms| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()))
+            .filter_map(|entry| {
+                let file = entry.file_name();
+                let ms = file.to_str()?.strip_prefix(&prefix)?;
+                // Digits only (`parse` takes a `+`): `foo` never matches `foo-bar-123`.
+                ms.bytes()
+                    .all(|b| b.is_ascii_digit())
+                    .then(|| ms.parse().ok())?
             })
+            .max())
     }
 
     /// Drop all in-RAM state and reload from disk (the recovery hatch after
@@ -3135,6 +3145,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn deleted_at_is_the_newest_trash_of_exactly_that_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        assert_eq!(store.deleted_at("foo").unwrap(), None, "no .trash");
+        for name in [
+            "foo-100",
+            "foo-300",
+            "foo-200",
+            "foo-bar-900",
+            "foo-+999",
+            "foo-",
+            "foo",
+        ] {
+            std::fs::create_dir_all(dir.path().join(TRASH_DIR).join(name)).unwrap();
+        }
+        assert_eq!(store.deleted_at("foo").unwrap(), Some(300));
+        assert_eq!(store.deleted_at("foo-bar").unwrap(), Some(900));
+        assert_eq!(store.deleted_at("fo").unwrap(), None);
+    }
+
     #[tokio::test]
     async fn trash_bank_moves_not_deletes() {
         let dir = tempfile::tempdir().unwrap();
@@ -3989,6 +4020,30 @@ mod tests {
             assert_eq!(ids(&hits), [c.id.as_str()], "{q}");
         }
         assert_eq!(bank.live_successor(&a.id).await.map(|m| m.id), Some(c.id));
+    }
+
+    #[tokio::test]
+    async fn a_chain_of_ten_changes_reaches_its_live_memory_from_the_first_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let mut lines = vec![memory("dana is on call for payments-api")];
+        lines.extend((1..=10).map(|i| memory(&format!("pager rotation handoff {i}"))));
+        for m in &lines {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        for pair in lines.windows(2) {
+            bank.supersede(&pair[0].id, &pair[1].id, false, (None, None))
+                .await
+                .unwrap();
+        }
+        let (first, live) = (&lines[0], &lines[10]);
+        assert_eq!(
+            bank.live_successor(&first.id).await.map(|m| m.id),
+            Some(live.id.clone())
+        );
+        let hits = bank.recall("payments-api", None, "", 5, 30, false).await;
+        assert_eq!(ids(&hits), [live.id.as_str()]);
     }
 
     #[tokio::test]

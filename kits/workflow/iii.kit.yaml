@@ -1,8 +1,8 @@
 iii: v1
 name: iii/workflow
-version: 0.1.14
+version: 0.2.3
 iii_engine_version: ">=0.26.0"
-description: "Sizes a goal first: a small one is done directly, with no ticket and no run, one or two tickets as one workflow run each, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork (a run ticket, subtask cards, bounded rounds, independent verification) with every phase as a workflow node, each one with its own profile and model, retried by the run's check loop. Code goals get a run branch, one run per ticket that runs alone, one worktree per ticket of a parallel wave and a kept branch. Installs beside iii/deepwork."
+description: "Does a goal itself, as a developer at the keyboard does, and starts a workflow run only where one pays and you opt in (the runs setting). The review is chosen from what a wrong result would cost. Every other feature loads on demand, the 0.1 program included: it sizes a goal, runs one or two work items as one workflow run each, with no ticket by default, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork with every phase as a workflow node. Installs beside iii/deepwork."
 license: Apache-2.0
 repo: https://github.com/iii-hq/workers/tree/main/kits/workflow
 tags: [orchestration, workflows, kanban, verification, sub-agents]
@@ -12,19 +12,31 @@ workers:
   # filesystem_root), an `output` naming a loop body node, the caller folder, workflow::status
   # details and the run-end observe (`next` + replay of workflow::on-run-completed): 0.3.0 is
   # the first release with all of them. 0.3.4: the `read_only` node key (an older worker
-  # refuses every run that sets it) and the transient-failure continue. No caret, like state
-  # and ide.
-  workflow: ">=0.3.4"
+  # refuses every run that sets it) and the transient-failure continue. 0.3.12: node effort,
+  # function nodes (`call`: the findings node, votes= and judges=) and `when` (votes=). 0.3.13,
+  # the first release after 0.3.12: from_run, workflow::pause / resume / skip, waiting_approval in
+  # workflow::status (a node held for an approval no longer times out) and a run's ceiling
+  # (`max_total_tokens` on workflow::start, which an older worker refuses as an unknown key).
+  # 0.3.17, the first release after 0.3.16: a fanout that follows another fanout item by item
+  # (`"fanout":"<k>-work"` on a list ticket's check, which an older worker refuses at start).
+  # No caret, like state and ide.
+  workflow: ">=0.3.17"
   # 1.9.9: a parked node keeps waiting while its wake is delivered, and every exchange ends
   # with its terminal completion (a reseeded turn, a failed reseed, a crashed finalize).
   # 1.9.13: `failure.retryable` on harness::status, which the transient-failure continue reads.
   # 1.10.0: durable asks (about, recommended, expiry), harness::ask::list and
   # harness::ask::withdraw, and harness::link-card.
-  harness: ^1.10.0
-  # iii-directory, state, kanban and ide: their first releases on iii-sdk 0.26 (observe v2),
-  # the same floors as iii/deepwork, so the two kits install side by side.
-  # No caret: harness pulls iii-directory@latest.
-  iii-directory: ">=1.3.0"
+  # 1.11.4, the first release after 1.11.3: a profile's `functions_policy` clamps every session that runs as it (the read-only planner).
+  # 1.11.5: a node's own effort wins over its profile's reasoning_effort (a light card's code node).
+  # 1.11.6, the first release after 1.11.5: the run budget ledger a capped run spends from
+  # (an older harness makes workflow::start refuse every run that carries a ceiling).
+  # 1.11.8, the first release after 1.11.7: harness::agent::extend, with which the Workflow profile loads its run protocol.
+  harness: ^1.11.8
+  # iii-directory, state, kanban and ide: their first releases on iii-sdk 0.26 (observe v2).
+  # Each range overlaps iii/deepwork's, so the two kits install side by side.
+  # No caret: harness pulls iii-directory@latest. 1.3.14, the first release after 1.3.13: it parses and serves `functions_policy`
+  # (an older one drops the key, so the planner would run unclamped).
+  iii-directory: ">=1.3.14"
   # No caret: harness pulls state@latest, and ^0.23 would block 0.24.
   state: ">=0.23.0"
   # 0.1.21: subtasks + parent_id, compact writes, add_labels / remove_labels.
@@ -37,13 +49,22 @@ workers:
   # shell::exec, shell::on-job-finished and coder::* for the nodes. No caret: projects pin ide@latest.
   ide: ">=0.13.0"
   # fp::pipe + fp::get read node_errors when a workflow::status reply is too large to return.
+  # 0.4.3: fp::uniqBy, which the review's findings node runs. fp::compact, fp::map, fp::flatten,
+  # fp::countBy, fp::sortBy and fp::nth run in the function nodes of votes= and judges=.
   # No caret: harness pulls fp@latest.
-  fp: ">=0.3.0"
+  fp: ">=0.4.3"
+  # 0.6.1, the first release after 0.6.0: github::pr::attention and github::pr::reply, with which
+  # Land reads its pull request and answers a review bot's thread. No caret, like state and ide.
+  github: ">=0.6.1"
   # Not listed, on purpose: `browser` is optional. A run calls browser::chromium::status once (the
   # newest call a page check needs, so an older browser worker reads as absent). When it finds a
   # Chromium, a card that changes a web page is verified in a tab; otherwise the run says pages
   # were not checked. Listing it would install the worker, and maybe a Chromium, for every run
   # that never opens a page.
-  # Not listed either: `judge` is optional. A run on the board calls judge::evaluate at most once,
-  # to ask which project its goal belongs to. Without the worker, or when the call fails, the run
-  # goes under the repository's project. (The harness already depends on judge.)
+  # Not listed either: `judge` is optional. A run on the board asks it at most once which project
+  # its goal belongs to and, under models=mixed, once per card check to give its cards a tier.
+  # Without the worker, or when a call fails, the run goes under the repository's project and the
+  # orchestrator gives the tiers. (The harness already depends on judge.)
+  # Not listed either: the iii CLI. A live check runs `iii compose --up`, `iii call --engine` and
+  # `iii kill --compose` on the PATH of the ide worker; the run probes for it and, without it, marks live
+  # criteria not checked.

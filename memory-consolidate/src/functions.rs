@@ -22,9 +22,10 @@ pub const RUN_DESC: &str = "Run one consolidation pass now (all configured banks
      near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through \
      memory::update, a near spelling only once a judge confirms it), plus the optional LLM \
      tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a \
-     reason; verify of notes against their source transcript, replacing a contradicted one), \
-     applied strictly through memory::supersede, memory::update and memory::correct; pinned \
-     memories are untouchable. dry_run plans without writing.";
+     reason; promotion of a decision written with a ticket key, rewritten without the key, which \
+     moves to its entities; verify of notes against their source transcript, replacing a \
+     contradicted one), applied strictly through memory::supersede, memory::update and \
+     memory::correct; pinned memories are untouchable. dry_run plans without writing.";
 
 pub const STATUS_ID: &str = "memory-consolidate::status";
 pub const STATUS_DESC: &str = "Check the consolidation schedule and last pass: enabled, interval, last run, due, and \
@@ -283,6 +284,20 @@ async fn run_locked<T: ConsolidationTransport + ?Sized>(
                 max_llm_calls: llm_calls_left,
             };
             crate::semantic::run_semantic_tier(transport, bank, &opts, &mut budget, &mut report)
+                .await;
+        }
+        if cfg.promote_decisions_enabled && dry_run {
+            let named = rows.iter().filter(|r| crate::promote::candidate(r)).count();
+            report.notes.push(format!(
+                "dry-run: promote tier unevaluated; {named} candidate lines name a ticket key"
+            ));
+        }
+        if cfg.promote_decisions_enabled && !dry_run {
+            let opts = crate::promote::PromoteOptions {
+                model: cfg.llm_model.clone(),
+                max_llm_calls: llm_calls_left,
+            };
+            crate::promote::run_promote_tier(transport, bank, &opts, &mut budget, &mut report)
                 .await;
         }
         if cfg.verify_enabled && !dry_run {

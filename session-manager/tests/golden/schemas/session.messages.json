@@ -194,6 +194,10 @@
               "stop_reason": {
                 "$ref": "#/definitions/StopReason"
               },
+              "streaming": {
+                "description": "The reply is still streaming: `stop_reason` is a placeholder until the final write sets the real one and clears this flag. A streaming message whose turn is no longer running was abandoned mid-stream (the writer failed or crashed before its final write).",
+                "type": "boolean"
+              },
               "timestamp": {
                 "description": "Milliseconds since epoch.",
                 "format": "int64",

@@ -1,5 +1,5 @@
 {
-  "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through memory::update, a near spelling only once a judge confirms it), plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason; verify of notes against their source transcript, replacing a contradicted one), applied strictly through memory::supersede, memory::update and memory::correct; pinned memories are untouchable. dry_run plans without writing.",
+  "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through memory::update, a near spelling only once a judge confirms it), plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason; promotion of a decision written with a ticket key, rewritten without the key, which moves to its entities; verify of notes against their source transcript, replacing a contradicted one), applied strictly through memory::supersede, memory::update and memory::correct; pinned memories are untouchable. dry_run plans without writing.",
   "function_id": "memory-consolidate::run",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -88,6 +88,12 @@
       },
       "BankReport": {
         "properties": {
+          "agent_notes": {
+            "description": "Scanned notes an agent saved from inside a turn.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "aliases": {
             "description": "Entity-handle alias pairs: merged (memories retagged through `memory::update`, each spending the per-run supersede cap), judged distinct, waiting for the judge, or ambiguous. A dry run lists what it would merge, `applied: false`.",
             "items": {
@@ -110,6 +116,18 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "decisions_promoted": {
+            "description": "Durable lines the promote tier rewrote without their ticket key through `memory::correct`, the key kept as an entity (each also spends the per-run supersede cap; not counted in `superseded`).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "decisions_refused": {
+            "description": "Promote-tier rewrites the check refused (more dropped than the ticket keys and the connector words next to them); never written.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "errors": {
             "description": "Real failures (reads, writes). Any error keeps the pass due.",
             "items": {
@@ -123,8 +141,14 @@
             },
             "type": "array"
           },
+          "live_chars": {
+            "description": "Characters (not bytes) in the scanned memories' texts.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "llm_calls": {
-            "description": "Model call attempts by the judge, alias, semantic and verify tiers, failed ones included.",
+            "description": "Model call attempts by the judge, alias, semantic, promote and verify tiers, failed ones included.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
@@ -194,6 +218,12 @@
             },
             "type": "array"
           },
+          "semantic_pending": {
+            "description": "Live memories after the semantic cursor when the tier started, counted before its per-run cap: above the cap, later passes have work left. Zero (left out) also when the tier did not read its cursor.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "semantic_rejected": {
             "description": "Judge actions dropped by validation (unknown alias, pinned target, wrong direction, a lost number, ...).",
             "format": "uint",
@@ -202,6 +232,18 @@
           },
           "superseded": {
             "description": "Supersedes actually applied (0 on dry runs).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "ticket_lines": {
+            "description": "Scanned memories that name a ticket key (`KAN-162`).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "transient": {
+            "description": "Scanned memories tagged `transient`.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
@@ -226,11 +268,15 @@
           }
         },
         "required": [
+          "agent_notes",
           "bank",
           "groups",
+          "live_chars",
           "reinforced",
           "scanned",
-          "superseded"
+          "superseded",
+          "ticket_lines",
+          "transient"
         ],
         "type": "object"
       },

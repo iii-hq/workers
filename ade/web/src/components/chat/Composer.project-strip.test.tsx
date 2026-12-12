@@ -1,13 +1,18 @@
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import { ScopedExtension } from '@/lib/ui-loader'
 import {
   getExtComposerControls,
   type RegisteredComposerControl,
   registerExtComposerControl,
 } from '@/lib/ui-slots'
 import type { ComposerControlProps } from '@/types/injectable-ui'
-import { Composer, composerControlNodes } from './Composer'
+import {
+  Composer,
+  ComposerPickerListContext,
+  composerControlNodes,
+} from './Composer'
 
 function control(
   id: string,
@@ -70,7 +75,12 @@ describe('composer controls placement', () => {
     const project = html.slice(context, toolbar)
     expect(project).toContain('data-control="ide-worktree" data-dir="/repo"')
     expect(project).not.toContain('judge-provider')
-    expect(html.slice(toolbar)).toContain('data-control="judge-provider"')
+    // A footer control sits in the toolbar row itself, beside the model
+    // (it folds to its icon there, never into a menu); never in the strip.
+    const desktop = html.slice(html.indexOf('composer-desktop-toolbar'))
+    expect(desktop).toContain('data-fold="controls"')
+    expect(desktop).toContain('data-control="judge-provider"')
+    expect(desktop).not.toContain('>Options<')
     const folder = project.indexOf(
       'aria-label="select folder, current folder: repo"',
     )
@@ -81,5 +91,64 @@ describe('composer controls placement', () => {
 
     // No strip, no project controls.
     expect(renderComposer(controls, false)).not.toContain('ide-worktree')
+  })
+})
+
+describe('an unlabeled composer control', () => {
+  it('takes no row in the Options list when it renders nothing', () => {
+    const scoped = (body: ReactNode) => () => (
+      <ScopedExtension scope="iii-directory" path="iii-directory/page.js">
+        {body}
+      </ScopedExtension>
+    )
+    const controls = composerControlNodes(
+      [
+        { id: 'profile-options', render: scoped(null) },
+        {
+          id: 'judge-provider',
+          label: 'Judge',
+          render: scoped(<span data-control="judge" />),
+        },
+      ],
+      {
+        sessionId: 's1',
+        isStreaming: false,
+        metadata: {},
+        setMetadata: vi.fn(),
+      },
+    )
+    const html = renderToStaticMarkup(
+      <ComposerPickerListContext.Provider value>
+        {controls.footer}
+      </ComposerPickerListContext.Provider>,
+    ).replaceAll('&gt;', '>')
+    expect(html).toMatch(
+      /<span class="[^"]*\bcol-span-2\b[^"]*\bhas-\[>\[data-iii-ui\]:empty\]:hidden\b[^"]*"><div data-iii-ui="iii-directory" style="display:contents"><\/div><\/span>/,
+    )
+    expect(html).toContain('<span class="text-sm text-ink-faint">Judge</span>')
+    expect(html).toContain('data-control="judge"')
+  })
+})
+
+describe('an agent composer control', () => {
+  it('sits beside the agent picker, or in the Options list when the chat has none', () => {
+    const controls = [
+      control('profile-options', 'agent'),
+      control('judge-provider'),
+    ]
+    const props = {
+      sessionId: 's1',
+      isStreaming: false,
+      metadata: {},
+      setMetadata: vi.fn(),
+    }
+    const beside = composerControlNodes(controls, props)
+    expect(beside.footer).toHaveLength(1)
+    expect(renderToStaticMarkup(beside.agent)).toBe(
+      '<span data-control="profile-options" data-dir=""></span>',
+    )
+    const alone = composerControlNodes(controls, props, false)
+    expect(alone.agent).toEqual([])
+    expect(alone.footer).toHaveLength(2)
   })
 })

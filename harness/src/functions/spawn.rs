@@ -1,8 +1,9 @@
 //! `harness::spawn` — spawn a sub-agent in a child session (harness.md §
-//! Sub-agents). Fire-and-forget: the caller gets the child's ids immediately
-//! and never its result. Designed to be called by the model through
-//! `agent_call`; the dispatch layer records the child linkage on a `Done`
-//! checkpoint (creation count, status, stop cascade).
+//! Sub-agents). Returns the child's ids immediately; a spawn from a turn, or a
+//! direct one naming `parent_session_id`, first arms the parent's child report
+//! (`child_report`), which wakes the parent when the child ends. Designed to be
+//! called by the model through `agent_call`; the dispatch layer records the
+//! child linkage on a `Done` checkpoint (creation count, status, stop cascade).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -69,10 +70,23 @@ pub struct SubagentDisplay {
     /// 48 characters when longer.
     #[schemars(length(min = 1))]
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient_icon",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<SubagentIcon>")]
     pub icon: Option<SubagentIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<SubagentColor>,
+}
+
+/// Icon is display-only like colour: an unknown token (models invent `book`)
+/// is dropped rather than refusing the spawn, so the agent profile's icon or
+/// the UI default applies.
+fn lenient_icon<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SubagentIcon>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?
+        .and_then(|t| serde_json::from_value(serde_json::Value::String(t)).ok()))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -138,12 +152,13 @@ pub struct SpawnRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// Session id to spawn into, created if absent; an existing id may be
-    /// reused only inside the caller's own tree.
+    /// Session id to spawn into, created if absent; an in-turn spawn may reuse
+    /// an existing id only for a child the caller spawned, never the caller's own session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// Display-only parent for the console tree when there is no live parent
-    /// turn; grants no policy inheritance.
+    /// Parent for the console tree when there is no live parent turn: the
+    /// child's end wakes it with the child's final reply (see `report`); grants
+    /// no policy inheritance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,25 +174,34 @@ pub struct SpawnResponse {
     /// `session_id`).
     #[serde(default)]
     pub reused: bool,
+    /// What the child's end tells `parent_session_id`: `all` wakes it once
+    /// with the final reply; `capacity` means no report, as that session
+    /// already holds 64 observers; `off` means no report, as no parent was
+    /// named or it cannot take a wake (an iii session that never ran a turn, or
+    /// whose last turn was stopped), or the task joined a running turn that
+    /// reports to another parent.
+    pub report: String,
 }
 
 /// Direct-call entry (a consumer starting a linked child). Dispatched from a
 /// turn, the dispatch layer handles linkage + guards; here we start a child
 /// and return its ids. Parent linkage is injected by the dispatcher, never
-/// trusted from model arguments — a direct call has no parent.
+/// trusted from model arguments — a direct call has no parent turn, and its
+/// `parent_session_id` only nests the child and takes its report.
 pub async fn handle(deps: &Deps, req: SpawnRequest) -> Result<SpawnResponse, HarnessError> {
     let ids = crate::subagent::spawn_child(deps, &req, None).await?;
     Ok(SpawnResponse {
         child_session_id: ids.session_id,
         child_turn_id: ids.turn_id,
         reused: ids.reused,
+        report: ids.report.as_str().into(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn spawn_skills_option_is_ids_only_on_the_wire() {
@@ -219,13 +243,18 @@ mod tests {
         assert_eq!(display.icon, Some(SubagentIcon::Code));
         assert_eq!(display.color, Some(SubagentColor::Blue));
 
-        assert!(
-            serde_json::from_value::<SpawnRequest>(json!({
+        // Icon is display-only too: an unknown token is dropped, the spawn
+        // and the name survive.
+        for icon in [json!("book"), json!("<svg>"), Value::Null] {
+            let request: SpawnRequest = serde_json::from_value(json!({
                 "task": "x",
-                "display": { "name": "Unsafe", "icon": "<svg>" }
+                "display": { "name": "Writer", "icon": icon }
             }))
-            .is_err()
-        );
+            .unwrap();
+            let display = request.display.unwrap();
+            assert_eq!(display.name, "Writer");
+            assert_eq!(display.icon, None);
+        }
         // Colour is display-only: an unknown token degrades to `neutral`
         // rather than rejecting the spawn.
         let off_palette: SpawnRequest = serde_json::from_value(json!({

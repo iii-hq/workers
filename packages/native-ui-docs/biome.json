@@ -1,0 +1,21 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.4.10/schema.json",
+  "root": false,
+  "extends": "//",
+  "files": {
+    "includes": ["**", "!.next", "!public/bundles", "!src/generated", "!next-env.d.ts", "!evidence"]
+  },
+  "css": {
+    "parser": { "tailwindDirectives": true }
+  },
+  "linter": {
+    "rules": {
+      "a11y": {
+        "useValidAriaRole": {
+          "level": "error",
+          "options": { "ignoreNonDom": true }
+        }
+      }
+    }
+  }
+}

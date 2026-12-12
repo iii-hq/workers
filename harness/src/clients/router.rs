@@ -202,6 +202,35 @@ pub struct ChatOutcome {
     pub ok: bool,
     pub stop_reason: Option<StopReason>,
     pub error: Option<ChatError>,
+    /// A frame other than the terminal one arrived (a keepalive ping
+    /// included): the provider took the request and may have spent tokens.
+    pub streamed: bool,
+    /// What the attempts the router retried reported: spent on this send,
+    /// but not part of the message's usage.
+    pub retried_usage: Option<crate::types::event::Usage>,
+}
+
+impl ChatOutcome {
+    /// The provider refused the request before it took it: a sign-in, rate
+    /// or context-size refusal that came alone, with no output and no usage
+    /// (the empty `usage: {}` of an Anthropic or Claude Code refusal reports
+    /// none). It spent nothing, so it releases its budget reservation instead
+    /// of charging it.
+    pub fn refused_before_generation(&self) -> bool {
+        !self.ok
+            && !self.streamed
+            && self.retried_usage.is_none()
+            && self
+                .message
+                .usage
+                .as_ref()
+                .is_none_or(|usage| *usage == crate::types::event::Usage::default())
+            && self.message.content.is_empty()
+            && matches!(
+                self.error.as_ref().and_then(|error| error.kind),
+                Some(ErrorKind::AuthExpired | ErrorKind::RateLimited | ErrorKind::ContextOverflow)
+            )
+    }
 }
 
 fn response_chat_error(response: &Value) -> Option<ChatError> {
@@ -262,6 +291,15 @@ fn dispatch_chat_error(error: &iii_sdk::errors::Error) -> ChatError {
             error_details: None,
         },
     }
+}
+
+/// The usage of the attempts the router retried, from the `router::chat`
+/// response.
+fn retried_usage(
+    response: &Result<Value, iii_sdk::errors::Error>,
+) -> Option<crate::types::event::Usage> {
+    let usage = response.as_ref().ok()?.get("retried_usage")?;
+    serde_json::from_value(usage.clone()).ok()
 }
 
 /// What one stream ended with, from its final message (when it sent one),
@@ -382,6 +420,44 @@ const COUNT_TOKENS_TIMEOUT_MS: u64 = 10_000;
 /// is already failing: a stalled catalog must not hold the session for a
 /// whole generation timeout. Past it the answer is unknown.
 const MODEL_LISTED_TIMEOUT_MS: u64 = 5_000;
+
+/// What the catalog says of one model, for a caller that must tell a model
+/// it does not list from a lookup that failed ([`RouterClient::model_lookup`]).
+#[derive(Debug, Clone)]
+pub enum ModelLookup {
+    /// The model's row.
+    Found(Box<Model>),
+    /// A provider-less id several providers serve (`models::get` answers
+    /// `null` for it): every row that has it.
+    Shared(Vec<Model>),
+    /// The router answered: it does not list the model.
+    Unlisted,
+    /// No answer: the router is absent, timed out, or answered something
+    /// unreadable.
+    Failed(String),
+}
+
+/// The rows of a `router::models::list` page whose id is `id`, as the
+/// router's provider-less lookup matches them: one is the model's, several a
+/// shared id, none an unlisted one.
+fn rows_serving(models: &[Value], id: &str) -> ModelLookup {
+    let matching: Vec<&Value> = models
+        .iter()
+        .filter(|m| m.get("id").and_then(Value::as_str) == Some(id))
+        .collect();
+    if matching.is_empty() {
+        return ModelLookup::Unlisted;
+    }
+    let mut rows: Vec<Model> = matching
+        .into_iter()
+        .filter_map(|m| serde_json::from_value(m.clone()).ok())
+        .collect();
+    match rows.len() {
+        0 => ModelLookup::Failed(format!("unreadable catalog rows for {id}")),
+        1 => ModelLookup::Found(Box::new(rows.remove(0))),
+        _ => ModelLookup::Shared(rows),
+    }
+}
 
 /// Whether a `router::models::list` page holds `id`, bare or as
 /// `provider/model`.
@@ -580,6 +656,7 @@ impl RouterClient {
             .unwrap_or_else(Instant::now);
         let mut final_message: Option<AssistantMessage> = None;
         let mut terminal_error: Option<String> = None;
+        let mut streamed = false;
         // Incremental tool-call arguments per call id. Block snapshots keep a
         // replay-safe placeholder until FunctioncallEnd; llm-router adds a
         // bounded identity preview so even an open `function`/`description`
@@ -675,6 +752,8 @@ impl RouterClient {
                             stop_reason: Some(StopReason::Aborted),
                             message,
                             error: None,
+                            streamed,
+                            retried_usage: None,
                         });
                     }
                     r = &mut chat_call => {
@@ -709,6 +788,7 @@ impl RouterClient {
                     terminal_error.get_or_insert(msg);
                 }
                 other => {
+                    streamed = true;
                     if let AssistantMessageEvent::FunctioncallDelta {
                         partial,
                         delta,
@@ -774,6 +854,8 @@ impl RouterClient {
             stop_reason: Some(message.stop_reason),
             message,
             error,
+            streamed,
+            retried_usage: retried_usage(&response),
         })
     }
 
@@ -889,7 +971,46 @@ impl RouterClient {
         Some(catalog_lists(resp.get("models")?.as_array()?, id))
     }
 
+    /// [`Self::models_get`] for a caller that must tell a model the catalog
+    /// does not list from a lookup that failed, and wants every row of a
+    /// provider-less id several providers serve. Capped like
+    /// [`Self::model_listed`]: it runs before a send's first turn.
+    pub async fn model_lookup(&self, provider: Option<&str>, id: &str) -> ModelLookup {
+        let mut payload = json!({ "id": id });
+        if let Some(p) = provider {
+            payload["provider"] = json!(p);
+        }
+        let resp = match self.catalog_request("router::models::get", payload).await {
+            Ok(resp) => resp,
+            Err(error) => return ModelLookup::Failed(error),
+        };
+        if let Some(model) = resp.get("model").filter(|m| !m.is_null()) {
+            return match serde_json::from_value::<Model>(model.clone()) {
+                Ok(model) => ModelLookup::Found(Box::new(model)),
+                Err(error) => ModelLookup::Failed(format!("unreadable catalog row: {error}")),
+            };
+        }
+        if provider.is_some() {
+            return ModelLookup::Unlisted;
+        }
+        let resp = match self
+            .catalog_request("router::models::list", json!({ "modality": "any" }))
+            .await
+        {
+            Ok(resp) => resp,
+            Err(error) => return ModelLookup::Failed(error),
+        };
+        match resp.get("models").and_then(Value::as_array) {
+            Some(models) => rows_serving(models, id),
+            None => ModelLookup::Failed("router::models::list answered no models".into()),
+        }
+    }
+
     async fn catalog_call(&self, function_id: &str, payload: Value) -> Option<Value> {
+        self.catalog_request(function_id, payload).await.ok()
+    }
+
+    async fn catalog_request(&self, function_id: &str, payload: Value) -> Result<Value, String> {
         self.iii
             .call(CallRequest {
                 function_id: function_id.into(),
@@ -898,7 +1019,7 @@ impl RouterClient {
                 timeout_ms: Some(self.timeout_ms.min(MODEL_LISTED_TIMEOUT_MS)),
             })
             .await
-            .ok()
+            .map_err(|error| format!("{function_id}: {error}"))
     }
 
     /// One provider's declared starting point (`None` when the router is
@@ -1673,6 +1794,78 @@ mod error_contract_tests {
             "The provider rejected this request."
         );
     }
+
+    /// Prevents: a send the provider refused before taking it (signed out,
+    /// usage limit, context too large) charging its worst-case reservation
+    /// to the run's ceiling, while a failure that may have generated (a frame
+    /// arrived first, output or usage came back) still does.
+    #[test]
+    fn only_a_lone_refusal_is_refused_before_generation() {
+        let outcome = |kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {
+            let mut terminal = error_message(None);
+            terminal.error_kind = Some(kind);
+            edit(&mut terminal);
+            let response = Ok(json!({
+                "ok": false,
+                "error": { "code": "router/provider_auth_expired", "message": "m" }
+            }));
+            let (failed, message, error) =
+                settle_outcome(Some(terminal), None, &response, "openai-codex", "gpt-6.1");
+            ChatOutcome {
+                generation_id: None,
+                ok: !failed,
+                stop_reason: Some(message.stop_reason),
+                message,
+                error,
+                streamed,
+                retried_usage: None,
+            }
+        };
+        let none = |_: &mut AssistantMessage| {};
+        for kind in [
+            ErrorKind::AuthExpired,
+            ErrorKind::RateLimited,
+            ErrorKind::ContextOverflow,
+        ] {
+            assert!(
+                outcome(kind, false, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+            // A ping or a Start came first: the provider took the request.
+            assert!(
+                !outcome(kind, true, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+        }
+        for kind in [ErrorKind::Transient, ErrorKind::Permanent] {
+            assert!(
+                !outcome(kind, false, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+        }
+        // Anthropic and Claude Code put an empty usage on every refusal.
+        let empty_usage =
+            |m: &mut AssistantMessage| m.usage = serde_json::from_value(json!({})).unwrap();
+        assert!(outcome(ErrorKind::AuthExpired, false, &empty_usage).refused_before_generation());
+        let with_usage = |m: &mut AssistantMessage| {
+            m.usage = Some(crate::types::event::Usage {
+                input: Some(1),
+                ..Default::default()
+            })
+        };
+        assert!(!outcome(ErrorKind::AuthExpired, false, &with_usage).refused_before_generation());
+        // An attempt the router retried reported usage: the send spent it.
+        let mut retried = outcome(ErrorKind::AuthExpired, false, &none);
+        retried.retried_usage = retried_usage(&Ok(json!({ "retried_usage": { "input": 7 } })));
+        assert_eq!(retried.retried_usage.as_ref().unwrap().input, Some(7));
+        assert!(!retried.refused_before_generation());
+        let with_text = |m: &mut AssistantMessage| {
+            m.content = vec![crate::types::content::ContentBlock::Text {
+                text: "partial".into(),
+            }]
+        };
+        assert!(!outcome(ErrorKind::RateLimited, false, &with_text).refused_before_generation());
+    }
 }
 
 #[cfg(test)]
@@ -1940,5 +2133,37 @@ mod catalog_tests {
         assert!(catalog_lists(&models, "openrouter/m1"));
         assert!(!catalog_lists(&models, "m2"));
         assert!(!catalog_lists(&[], "m1"));
+    }
+
+    fn row(provider: &str, id: &str, context_window: u64) -> Value {
+        json!({
+            "id": id, "provider": provider,
+            "context_window": context_window, "max_output_tokens": 8_192,
+        })
+    }
+
+    /// chat-ux W3.1: a provider-less id two providers serve gives both
+    /// rows, so the folder preload can be sized by the smaller window.
+    #[test]
+    fn a_shared_id_gives_every_row_that_serves_it() {
+        let models = vec![
+            row("kimi", "kimi-k2.6", 262_144),
+            row("opencode-go", "kimi-k2.6", 131_072),
+            row("zai", "glm-5.2", 1_000_000),
+        ];
+        let ModelLookup::Shared(rows) = rows_serving(&models, "kimi-k2.6") else {
+            panic!("two providers serve it");
+        };
+        let providers: Vec<&str> = rows.iter().map(|m| m.provider.as_str()).collect();
+        assert_eq!(providers, ["kimi", "opencode-go"]);
+        assert!(matches!(
+            rows_serving(&models, "glm-5.2"),
+            ModelLookup::Found(model) if model.provider == "zai"
+        ));
+        assert!(matches!(rows_serving(&models, "m2"), ModelLookup::Unlisted));
+        assert!(matches!(
+            rows_serving(&[json!({ "id": "m1", "provider": "p" })], "m1"),
+            ModelLookup::Failed(_)
+        ));
     }
 }

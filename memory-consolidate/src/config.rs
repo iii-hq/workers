@@ -38,7 +38,7 @@ pub struct WorkerConfig {
     pub max_supersedes_per_run: usize,
 
     /// Hard cap on `router::complete` calls in one pass, the judge, the
-    /// semantic and the verify tiers together, across every bank (safety
+    /// semantic, the promote and the verify tiers together, across every bank (safety
     /// valve; the rest waits for the next pass and the report says so).
     /// 0 = no model calls.
     #[serde(default = "default_max_llm_calls_per_run")]
@@ -62,7 +62,7 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub llm_assist_enabled: bool,
 
-    /// Model for the judge, alias, semantic and verify tiers, as `provider::id`.
+    /// Model for the judge, alias, semantic, promote and verify tiers, as `provider::id`.
     /// Empty is automatic: the default model of the first usable provider
     /// by id, else the first listed chat model of a usable provider. A
     /// usable provider is available and signed in, or owns its sign-in. The
@@ -92,7 +92,8 @@ pub struct WorkerConfig {
     pub semantic_batch: usize,
 
     /// Neighbours fetched per arm (lexical and semantic) for each new
-    /// memory; interleaved, so up to twice this many candidates.
+    /// memory; interleaved, so up to twice this many candidates, plus up
+    /// to this many more naming the same ticket key.
     #[serde(default = "default_semantic_candidates")]
     pub semantic_candidates: usize,
 
@@ -100,6 +101,19 @@ pub struct WorkerConfig {
     /// rest waits for the next pass (a bank cursor tracks progress).
     #[serde(default = "default_semantic_max_per_run")]
     pub semantic_max_per_run: usize,
+
+    /// Run the promote tier after the semantic tier: a `router::complete`
+    /// judge sorts each live, unpinned line that names a ticket key, and
+    /// that extraction wrote or an agent saved from a turn (never one a
+    /// person saved by hand), into status (left alone; memory stops giving
+    /// it to turns after 7 days) or durable (a decision, pitfall, how-to or
+    /// fact that outlives the ticket). A durable line is rewritten through
+    /// `memory::correct` without the key, the key kept as an entity, only
+    /// when the rewrite drops nothing but the keys and the connector words
+    /// next to them. Off by default; costs one LLM call per 10 new such
+    /// lines.
+    #[serde(default)]
+    pub promote_decisions_enabled: bool,
 
     /// Run the verify tier last: a `router::complete` judge checks each
     /// note against the transcript it came from (read through memory), and
@@ -236,6 +250,7 @@ mod tests {
         // The semantic tier is on by default (fail-soft without a router).
         assert!(cfg.semantic_enabled);
         assert!(!cfg.verify_enabled);
+        assert!(!cfg.promote_decisions_enabled);
         assert!(cfg.alias_merge_enabled);
         assert_eq!(cfg.verify_max_per_run, 20);
     }

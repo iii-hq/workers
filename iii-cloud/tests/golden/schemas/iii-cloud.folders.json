@@ -1,0 +1,93 @@
+{
+  "description": "The page's own: the folders of one folder under the home folder (default: the one that holds the project in use, else ~/workspaces), each with its GitHub repository and branch when it is a git repository. Add a project lists them to pick a folder from.",
+  "function_id": "iii-cloud::folders",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::folders` input.",
+    "properties": {
+      "path": {
+        "default": null,
+        "description": "Absolute, or starting with `~/`. Default: the folder that holds the project in use, else `~/workspaces`, else the home folder.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "FoldersRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Folder": {
+        "properties": {
+          "branch": {
+            "description": "The branch checked out; null when detached or not git.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "git": {
+            "description": "The top folder of a git repository.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "description": "Absolute.",
+            "type": "string"
+          },
+          "repository": {
+            "description": "`owner/repo` when its origin remote is on GitHub (iii cloud builds only from GitHub).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "description": "A linked worktree (its `.git` is a file): a copy of another folder's repository, such as the agent's copies this worker makes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "git",
+          "name",
+          "path",
+          "worktree"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The folders of one folder on this machine, to pick a project from.",
+    "properties": {
+      "folders": {
+        "description": "Sorted by name, hidden ones left out, at most 300.",
+        "items": {
+          "$ref": "#/definitions/Folder"
+        },
+        "type": "array"
+      },
+      "parent": {
+        "description": "The folder above, absolute; null at the home folder (nothing above it is listed).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "path": {
+        "description": "Absolute.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "folders",
+      "path"
+    ],
+    "title": "Folders",
+    "type": "object"
+  }
+}

@@ -3,7 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlanStep, ProviderState, ToolScan } from '@/lib/onboarding/plan'
-import { ModelsStep } from './ModelsStep'
+// The full provider list; DetectedProviders.test covers a machine that has some.
+import { ProviderChooser as ModelsStep } from './ModelsStep'
 import type {
   ActivityEntry,
   MachineSnapshot,
@@ -55,13 +56,19 @@ function controller(
       toolsError: null,
       providers: [],
       providersError: null,
+      judgeProvider: null,
+      judgeKeyless: new Set<string>(),
       detections: null,
       envFile: '.env',
       installed: new Set(['llm-router']),
       consoleConfig: null,
       browser: null,
       browserError: null,
+      waitingFor: [],
       ...snapshot,
+    },
+    latest() {
+      return this.snapshot
     },
     scanning: false,
     refresh: async () => undefined,
@@ -72,6 +79,7 @@ function controller(
     skipStep: () => undefined,
     checkChromium: async () => null,
     installChromium: async () => ({ ok: true as const }),
+    judgeInstalled: false,
     chromiumProgress: null,
     ...extra,
   }

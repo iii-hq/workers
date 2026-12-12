@@ -1,5 +1,5 @@
 import type { JsonValue } from '@iii-dev/console-ui'
-import type { ConfigPath } from './types'
+import type { ConfigPath, ObjectMapFieldSpec } from './types'
 
 export type JsonObject = { [key: string]: JsonValue }
 
@@ -116,6 +116,18 @@ export function pointerFor(path: ConfigPath): string {
   return `/${path.map((part) => part.replaceAll('~', '~0').replaceAll('/', '~1')).join('/')}`
 }
 
+/** The key a new map item gets: `account_1`, or `agent-1` with `keySeparator: '-'`. */
+export function defaultMapKey(
+  field: Pick<ObjectMapFieldSpec, 'itemLabel' | 'keySeparator'>,
+  map: Readonly<Record<string, unknown>>,
+): string {
+  const separator = field.keySeparator ?? '_'
+  const stem = field.itemLabel.toLowerCase().replaceAll(' ', separator)
+  let index = Object.keys(map).length + 1
+  while (Object.hasOwn(map, `${stem}${separator}${index}`)) index++
+  return `${stem}${separator}${index}`
+}
+
 export function cloneJson<T extends JsonValue>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
@@ -157,6 +169,16 @@ export function numberLiteralForRawValue(value: string, fallback: number): numbe
     if (Number.isFinite(parsed)) return parsed
   }
   return fallback
+}
+
+/**
+ * What a switch shows for a value that is not a raw string: an unset value
+ * shows the default, and a number, list or object reads as off, as the
+ * worker reads it.
+ */
+export function switchChecked(value: JsonValue | undefined, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value
+  return value === undefined || value === null ? fallback : false
 }
 
 export function booleanLiteralForRawValue(value: string, fallback: boolean): boolean {

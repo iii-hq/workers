@@ -20,6 +20,7 @@ fn offline_deps(dir: &Path) -> Deps {
     let iii = Arc::new(IIIClient::new("ws://127.0.0.1:1"));
     Deps {
         hook_binding: Arc::default(),
+        closed_tickets: Default::default(),
         emitter: Arc::new(memory::events::Emitter::new(iii.clone())),
         iii,
         store: Arc::new(tokio::sync::RwLock::new(Arc::new(

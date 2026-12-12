@@ -31,6 +31,7 @@ function GitToolWindowView({
   onOpenWorkingFile,
   onOpenRevision,
   focusPaths,
+  focusCommit,
 }: {
   host: Host
   root: string
@@ -55,6 +56,8 @@ function GitToolWindowView({
   onOpenRevision(file: CommitFile, sha: string): void
   /** "Show history" from the Commit panel: root-relative paths the Log narrows to. */
   focusPaths?: { paths: string[]; seq: number } | null
+  /** A panel request (a commit another page names): the log selects it once listed. */
+  focusCommit?: { sha: string; seq: number } | null
 }) {
   // The dirty marks cost a `git status` per worktree and only the
   // Worktrees tab shows them: read from the first time it does.
@@ -131,6 +134,7 @@ function GitToolWindowView({
             paneKey={paneKey}
             focusBranch={focusBranch}
             focusPaths={focusPaths ?? null}
+            focusCommit={focusCommit ?? null}
             narrow={narrow}
             onOpenCommitFile={onOpenCommitFile}
             onOpenCompareFile={onOpenCompareFile}

@@ -13,6 +13,7 @@ use crate::types::message::AgentMessage;
 pub const SCOPE: &str = "harness_ask";
 pub const ANSWER_ID: &str = "harness::ask::answer";
 pub const WITHDRAW_ID: &str = "harness::ask::withdraw";
+pub const DISMISS_ID: &str = "harness::ask::dismiss";
 pub const LIST_ID: &str = "harness::ask::list";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -93,6 +94,10 @@ pub struct Entry {
     pub outcome: Option<Outcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<i64>,
+    /// The namespace of the harness worker that opened the card: its
+    /// `<namespace>::harness::answer` takes the answer, never a send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_to: Option<String>,
 }
 
 impl Entry {
@@ -140,6 +145,13 @@ pub struct WithdrawRequest {
     #[serde(default)]
     pub session_id: String,
     pub question_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct DismissRequest {
+    pub session_id: String,
+    pub question_id: String,
+    pub by: AnswerBy,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -217,6 +229,19 @@ pub async fn accept(
     question_id: &str,
     req: &AskRequest,
 ) -> Result<(), HarnessError> {
+    accept_with(deps, session_id, turn_id, question_id, req, None).await
+}
+
+/// [`accept`] for a card whose answer goes to `deliver_to`'s
+/// `harness::answer` instead of a send.
+pub async fn accept_with(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    question_id: &str,
+    req: &AskRequest,
+    deliver_to: Option<String>,
+) -> Result<(), HarnessError> {
     let metadata = deps.session().await.metadata_of(session_id).await?;
     let asked_by = metadata
         .as_ref()
@@ -260,6 +285,7 @@ pub async fn accept(
         by: None,
         outcome: None,
         settled_at: None,
+        deliver_to,
     };
     if cas(deps, None, &entry).await? {
         arm(deps, &entry);
@@ -338,7 +364,45 @@ fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError
         .map(|lines| lines.join("\n"))
 }
 
-const DISMISS_TEXT: &str = "I dismissed your questions without answering them. Go on with your best judgement; ask again later only if you really must.";
+/// Longest question lead a dismissal names, in characters.
+const DISMISS_LEAD_MAX: usize = 120;
+
+/// What the agent reads when a card is dismissed ("Let the agent decide").
+/// It names the card's questions, so an agent with several cards open knows
+/// which one the person let it decide. The chat card's `dismissText`
+/// (harness/ui `lib/ask.ts`) builds the same text for a card without an ask
+/// entry; keep the two in step.
+pub(crate) fn dismiss_text(questions: &[AskQuestion]) -> String {
+    let lines: String = questions
+        .iter()
+        .map(|q| {
+            format!(
+                "- {}: \"{}\"\n",
+                q.header.trim(),
+                question_lead(&q.question)
+            )
+        })
+        .collect();
+    format!(
+        "I dismissed your question card without answering it:\n{lines}Go on with your best judgement on these; ask again later only if you really must."
+    )
+}
+
+/// The question itself, without the context an agent puts after it: up to
+/// the first `?` that more text follows, whitespace collapsed, at most
+/// [`DISMISS_LEAD_MAX`] characters.
+fn question_lead(question: &str) -> String {
+    let flat = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lead = match flat.find("? ") {
+        Some(at) => &flat[..=at],
+        None => flat.as_str(),
+    };
+    if lead.chars().count() <= DISMISS_LEAD_MAX {
+        return lead.to_owned();
+    }
+    let cut: String = lead.chars().take(DISMISS_LEAD_MAX - 1).collect();
+    format!("{}…", cut.trim_end())
+}
 
 fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
     if !entry.is_open() {
@@ -358,7 +422,7 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
         ));
     }
     let text = if req.dismissed {
-        DISMISS_TEXT.into()
+        dismiss_text(&entry.questions)
     } else {
         answer_text(entry, req.answers.as_deref().unwrap_or_default())?
     };
@@ -400,6 +464,39 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
+    let delivered = match entry.deliver_to.as_deref() {
+        Some(namespace) => answer_worker(deps, &entry, namespace).await,
+        None => send_answer(deps, &entry, block).await?,
+    };
+    let mut closed = entry.clone();
+    closed.state = if block {
+        AskState::Expired
+    } else if entry.outcome == Some(Outcome::Dismissed) {
+        AskState::Dismissed
+    } else {
+        AskState::Answered
+    };
+    if !delivered {
+        closed.outcome = Some(Outcome::NotDelivered);
+    }
+    if !block {
+        closed.settled_at = Some(AgentMessage::now_ms());
+    }
+    if cas(deps, Some(&entry), &closed).await? {
+        if !block {
+            deps.events
+                .emit_ask(crate::events::ON_ASK_SETTLED_FN, &closed)
+                .await;
+        }
+        Ok(closed)
+    } else {
+        get(deps, &entry.session_id, &entry.question_id).await
+    }
+}
+
+/// Deliver an iii card's answer as the session's next message. `false` when
+/// the session is gone; an error is retried.
+async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, HarnessError> {
     let mut exists = deps.session().await.exists(&entry.session_id).await?;
     if exists {
         let request = serde_json::from_value(json!({ "session_id": entry.session_id, "message": entry.answer_text,
@@ -416,29 +513,41 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
             }
         }
     }
-    let mut closed = entry.clone();
-    closed.state = if block {
-        AskState::Expired
-    } else if entry.outcome == Some(Outcome::Dismissed) {
-        AskState::Dismissed
-    } else {
-        AskState::Answered
-    };
-    if !exists {
-        closed.outcome = Some(Outcome::NotDelivered);
-    }
-    if !block {
-        closed.settled_at = Some(AgentMessage::now_ms());
-    }
-    if cas(deps, Some(&entry), &closed).await? {
-        if !block {
-            deps.events
-                .emit_ask(crate::events::ON_ASK_SETTLED_FN, &closed)
-                .await;
+    Ok(exists)
+}
+
+/// How long `<namespace>::harness::answer` may take.
+pub const WORKER_ANSWER_TIMEOUT_MS: u64 = 10_000;
+
+/// Hand a worker's card answer to `<namespace>::harness::answer`. Any answer
+/// but `delivered: true` is final: the agent request it answers ends with
+/// the agent's prompt, so it is never retried and never becomes a send.
+async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
+    let function_id = format!("{namespace}{}", crate::functions::harnesses::ANSWER_SUFFIX);
+    let call = deps.iii.call(iii_sdk::protocol::CallRequest {
+        function_id: function_id.clone(),
+        payload: json!({
+            "session_id": entry.session_id,
+            "turn_id": entry.turn_id,
+            "question_id": entry.question_id,
+            "answers": entry.answers.clone().unwrap_or_default(),
+            "answer_text": entry.answer_text,
+            "dismissed": entry.outcome == Some(Outcome::Dismissed),
+        }),
+        action: None,
+        timeout_ms: Some(WORKER_ANSWER_TIMEOUT_MS),
+    });
+    let timeout = std::time::Duration::from_millis(WORKER_ANSWER_TIMEOUT_MS);
+    match tokio::time::timeout(timeout, call).await {
+        Ok(Ok(answer)) => answer.get("delivered") == Some(&Value::Bool(true)),
+        Ok(Err(error)) => {
+            tracing::warn!(%function_id, %error, "a worker's question answer failed");
+            false
         }
-        Ok(closed)
-    } else {
-        get(deps, &entry.session_id, &entry.question_id).await
+        Err(_) => {
+            tracing::warn!(%function_id, "a worker's question answer timed out");
+            false
+        }
     }
 }
 
@@ -467,6 +576,75 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
         .await;
     Ok(next)
+}
+
+/// Close a question the person knows has gone stale, delivering nothing:
+/// the agent is not told, no turn starts. Unlike `answer` with
+/// `dismissed: true` (which tells the agent to go on with its best
+/// judgement, and so is kept to low-stakes classes), any class may be
+/// cleared this way, because the agent gets no decision to act on.
+///
+/// When that leaves the session with no open question and its last turn
+/// ended on one, the turn's ask marker is cleared and the status
+/// re-projected, so the chat stops reading "awaiting answer".
+pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessError> {
+    let before = get(deps, &req.session_id, &req.question_id).await?;
+    if !before.is_open() {
+        return Err(before.already_answered());
+    }
+    let next = Entry {
+        state: AskState::Dismissed,
+        answers: None,
+        answer_text: None,
+        by: Some(req.by),
+        outcome: Some(Outcome::Dismissed),
+        settled_at: Some(AgentMessage::now_ms()),
+        ..before.clone()
+    };
+    if !cas(deps, Some(&before), &next).await? {
+        return Err(get(deps, &req.session_id, &req.question_id)
+            .await?
+            .already_answered());
+    }
+    deps.ask_timers
+        .cancel(&format!("ask-expiry:{}", next.key()));
+    deps.events
+        .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
+        .await;
+    if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
+        tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
+    }
+    Ok(next)
+}
+
+/// Clear the "ended on a question" marker of a terminal turn once no
+/// question in the session is open any more, and re-project its status.
+/// `turn_id`, when given, limits it to that turn (a card with no ask entry,
+/// whose dismissal only a settlement records). Under the session lock: a
+/// turn starting meanwhile owns the status.
+pub(crate) async fn release_awaiting(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> Result<(), HarnessError> {
+    let _guard = deps.locks.guard(session_id).await;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some(mut record) =
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?
+    else {
+        return Ok(());
+    };
+    if !record.status.is_terminal()
+        || turn_id.is_some_and(|turn| turn != record.turn_id)
+        || record.ask_step != Some(record.step)
+        || open_count(deps, session_id).await? > 0
+    {
+        return Ok(());
+    }
+    record.ask_step = None;
+    crate::state::put_turn(&deps.iii, &record, timeout).await?;
+    crate::session_status::project(&deps.session().await, &record).await;
+    Ok(())
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, HarnessError> {
@@ -506,6 +684,28 @@ pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessE
                 && (entry.is_open() || entry.state == AskState::Answering)
         })
         .count())
+}
+
+/// The person's answer to each settled card of the session, by question id.
+pub async fn answer_texts(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<std::collections::HashMap<String, String>, HarnessError> {
+    Ok(all(deps)
+        .await?
+        .into_iter()
+        // An undelivered reservation and a block-expiry notice carry text that
+        // is not an answer.
+        .filter(|entry| {
+            entry.session_id == session_id
+                && entry.state != AskState::Answering
+                && matches!(
+                    entry.outcome,
+                    Some(Outcome::Answered | Outcome::Dismissed | Outcome::ExpiredDefault)
+                )
+        })
+        .filter_map(|entry| Some((entry.question_id, entry.answer_text?)))
+        .collect())
 }
 
 pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {

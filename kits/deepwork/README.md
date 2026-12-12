@@ -30,13 +30,13 @@ Every profile except `deepwork` is hidden.
 iii call directory::download-kit kit=iii/deepwork apply=true --timeout-ms 1200000
 ```
 
-Sometimes the reply is a plan instead of an install. That happens when there are warnings or decisions, for example a profile with the same id already exists. Review the plan and apply it in the ADE under Directory → Kits, or run:
+Sometimes the reply is a plan instead of an install. That happens when there are warnings or decisions, for example a profile with the same id already exists. Review the plan and apply it in the ADE under Agents & Skills → Kits, or run:
 
 ```
 iii call directory::kits::apply plan_id=<plan_id> --timeout-ms 1200000
 ```
 
-Applying can take minutes. If the command times out, the apply keeps running, so check Directory → Kits instead of running it again.
+Applying can take minutes. If the command times out, the apply keeps running, so check Agents & Skills → Kits instead of running it again.
 
 ### Pin the models
 
@@ -87,6 +87,8 @@ args: max_rounds=2 concurrency=4 budget_usd=5
 | `release` | – | an existing kanban release (id or name) for filing cards. Without it, the run takes the goal ticket's release, else an active or planned release that covers the goal, else creates the next one in the project's series. Dev validation groups the current wave, not all cards in that release |
 | `resume` | – | the key of an earlier run ticket to pick up from the board instead of planning anew (see Resume a run) |
 | `finish` | `keep` | in the dev flow, how the branch ends. `pr` rebases the branch on the base, pushes it and opens a PR ready for review, watches its CI (a failing check gets a `Fix CI` card) and moves the run ticket to In review; `pr-merge` also squash-merges it once CI is green. Both are the Finish answer given up front: no Finish card is asked. They act only on a run that completes; any other run keeps its branch |
+
+**Run settings.** The composer shows the Deepwork profile's settings: Approvals (`approve=on` or `off`) and When done (`finish=pr`). A pick applies to the run your next message starts, on top of the defaults, and a typed arg wins. A pick changes no run already going, and a resume keeps the run ticket's args.
 
 ### Hard cost cap
 

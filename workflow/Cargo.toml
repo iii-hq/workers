@@ -2,7 +2,7 @@
 
 [package]
 name = "workflow"
-version = "0.3.10"
+version = "0.3.17"
 edition = "2024"
 publish = false
 
@@ -37,11 +37,15 @@ schemars = "0.8"
 # features as the harness).
 jsonschema = { version = "0.18", default-features = false }
 uuid = { version = "1", features = ["v4"] }
+# Matches deny globs the way the harness does (harness/src/policy.rs).
+globset = "0.4"
 
 [dev-dependencies]
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "test-util"] }
+# tests/orchestration.rs runs function nodes through fp's own transforms.
+fp = { path = "../fp" }
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

@@ -467,3 +467,58 @@ async fn expiry_is_persisted_without_pr_polling() {
     assert!(data.get("calls").is_none());
     s.iii.shutdown_async().await;
 }
+
+#[tokio::test]
+async fn ignore_self_follows_a_switched_token_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path()).await;
+    // gh answers GET /user with a login named after the token it ran with.
+    let gh = dir.path().join("whoami-gh.sh");
+    std::fs::write(
+        &gh,
+        "#!/bin/sh\ncase \"$*\" in *user*) printf '{\"login\":\"login-%s\"}' \"$GH_TOKEN\" ;; *) echo '{}' ;; esac\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let runs_as = |token: &str| {
+        let cfg = crate::config::Config {
+            gh_executable: gh.display().to_string(),
+            token: token.into(),
+            ..Default::default()
+        };
+        Arc::new(cfg)
+    };
+    let comment_by = |actor: &str| {
+        let mut event =
+            normalize::make_event(&watch("w1"), Category::Comments, "comment", "c1", 0, false);
+        event.detail.actor = Some(actor.into());
+        event
+    };
+    let policy = |login: Option<String>| notifications::NotificationPolicy {
+        ignore_self: true,
+        resolved_self: login,
+        ..Default::default()
+    };
+
+    *s.cell.write().await = runs_as("account-a");
+    let a = s.discover_self().await;
+    assert_eq!(a.as_deref(), Some("login-account-a"));
+
+    // The token switches to another account; the worker keeps running.
+    *s.cell.write().await = runs_as("account-b");
+    let b = s.discover_self().await;
+    assert_eq!(b.as_deref(), Some("login-account-b"));
+    let policy = policy(b);
+    assert!(notifications::is_self(
+        &comment_by("login-account-b"),
+        &policy
+    ));
+    assert!(!notifications::is_self(
+        &comment_by("login-account-a"),
+        &policy
+    ));
+}

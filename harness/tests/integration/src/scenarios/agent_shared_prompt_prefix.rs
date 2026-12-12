@@ -59,6 +59,12 @@ pub(super) fn scenario() -> ScenarioFixture {
     // generation is uniquely matchable (the parent's opener by its exact
     // message, the peer's by its session id in the runtime aid).
     .match_any_dispatch()
+    // The first turn parks on the child's report, which wakes it once.
+    .terminal_turn_statuses(["completed", "completed"])
+    .parked_completions(1)
+    .expect_traces(1)
+    // Hold the child until its parent parked, so the report wakes a parked turn.
+    .release_gate_after_parked(1, "peer-hold")
     .generation(
         Generation::new(1)
             .expect(
@@ -87,6 +93,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([json!({ "role": "user" })])
                     .tools_subset([]),
             )
+            .gate("peer-hold")
             .respond(Response::text("hello from the peer", 10, 2)),
     )
     .generation(
@@ -107,14 +114,38 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("delegated to the peer", 10, 2)),
     )
+    .generation(
+        Generation::new(4)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_regex("^You are the integration lead\\.")
+                    .messages_subset([
+                        json!({ "role": "user" }),
+                        json!({ "role": "assistant", "content": [
+                            { "type": "function_call", "id": "call-peer", "function_id": SPAWN }
+                        ] }),
+                        json!({ "role": "function_result", "function_call_id": "call-peer" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "user" }),
+                    ])
+                    .tools_subset([]),
+            )
+            .respond(Response::text("the peer said hello", 10, 2)),
+    )
     .verify(|run| {
-        run.expect_assistant_texts(["delegated to the peer"])?;
+        run.expect_assistant_texts(["delegated to the peer", "the peer said hello"])?;
+        let notifications = run.notifications();
+        anyhow::ensure!(
+            notifications.len() == 1 && notifications[0].contains("hello from the peer"),
+            "the child's report must wake the parent once with its reply: {notifications:?}"
+        );
         run.expect_no_duplicate_messages()?;
 
         let openers = run.step_zero_requests();
         anyhow::ensure!(
-            openers.len() == 2,
-            "expected the parent's and the peer's opening requests, got {}",
+            openers.len() == 3,
+            "expected the parent's two opening requests and the peer's, got {}",
             openers.len()
         );
         let mut heads = std::collections::BTreeSet::new();
@@ -176,10 +207,11 @@ mod tests {
     fn fixture_declares_one_profile_and_the_peer_generation() {
         let fixture = scenario();
         fixture.validate().unwrap();
-        assert_eq!(fixture.expected_turn_statuses, ["completed"]);
+        assert_eq!(fixture.expected_turn_statuses, ["completed", "completed"]);
+        assert_eq!(fixture.expected_terminal_turns, 1);
         assert_eq!(fixture.expected_traces(), 1);
-        // Three generations: two parent (spawn, final), one peer.
-        assert_eq!(fixture.script.generations.len(), 3);
+        // Four generations: two parent (spawn, final), one peer, one woken parent.
+        assert_eq!(fixture.script.generations.len(), 4);
         assert_eq!(fixture.agent_files.len(), 1);
         assert_eq!(fixture.scenario.send.options.agent.as_deref(), Some("lead"));
     }

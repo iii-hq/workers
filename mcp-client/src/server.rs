@@ -54,8 +54,8 @@ use crate::refs::{Ref, Resolved, Store, Text, event_matches, ref_error, resolve_
 use crate::resources::{self, list_id, read_id, resource_wanted, templates_id};
 use crate::stdio::{self, ChildGuard, LogLine, RestartPolicy, StderrRing};
 use crate::translate::{
-    BlockCtx, CallFailure, ServerSecrets, cap_blocks, failure_text, prompt_result, read_result,
-    scrub, strip_args, tool_result,
+    BlockCtx, CallFailure, Keep, ServerSecrets, cap_blocks, failure_text, prompt_result,
+    read_result, scrub, strip_args, tool_result, view_result,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -144,6 +144,9 @@ pub struct Timings {
     pub stable_after: Duration,
     pub stop_grace: Duration,
     pub relist_min_interval: Duration,
+    /// How long the callback route waits for the connection after a sign-in,
+    /// counted from the request's arrival.
+    pub callback_wait: Duration,
 }
 
 impl Default for Timings {
@@ -162,6 +165,7 @@ impl Default for Timings {
             stable_after: s(60),
             stop_grace: s(5),
             relist_min_interval: s(60),
+            callback_wait: s(20),
         }
     }
 }
@@ -276,11 +280,31 @@ impl std::fmt::Debug for LoginStart {
 }
 
 /// A sign-in waiting for its callback: the rmcp session, the store it saves
-/// to, and the resolved URL that store is bound to.
+/// to, the resolved URL that store is bound to, and the issuer rule of the
+/// provider's metadata.
 struct Login {
     session: AuthorizationSession,
     store: VaultCredentialStore,
     url: String,
+    issuer: auth::IssuerRule,
+}
+
+/// Why finishing a sign-in failed: the text `login_complete` returns, and
+/// whether a live sign-in was answered without a `code` by an issuer that
+/// passes the rule the code path applies.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoginFailure {
+    pub message: String,
+    pub answered_without_code: bool,
+}
+
+impl LoginFailure {
+    fn new(message: impl Into<String>) -> LoginFailure {
+        LoginFailure {
+            message: message.into(),
+            answered_without_code: false,
+        }
+    }
 }
 
 /// The text of every failure to read or refresh a sign-in session; rmcp's
@@ -318,14 +342,16 @@ async fn oauth_manager(
     Ok(manager)
 }
 
-/// Sets the metadata `challenge` points at, else the discovered one.
+/// Sets the metadata `challenge` points at, else the discovered one; the
+/// issuer rule it sets for a callback.
 async fn discover(
     manager: &mut AuthorizationManager,
     challenge: Option<&str>,
-) -> Result<(), AuthError> {
+) -> Result<auth::IssuerRule, AuthError> {
     let resolution = manager.resolve_metadata_from_challenge(challenge).await?;
+    let rule = auth::IssuerRule::of(&resolution.metadata);
     manager.set_metadata(resolution.metadata);
-    Ok(())
+    Ok(rule)
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -405,8 +431,20 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 fn client_config() -> ClientConfig {
+    // MCP Apps: a server may leave a tool's view out for a client that does not say it takes them.
+    let mut capabilities = ClientCapabilities::default();
+    capabilities.extensions = Some(
+        [(
+            "io.modelcontextprotocol/ui".to_string(),
+            serde_json::Map::from_iter([(
+                "mimeTypes".to_string(),
+                json!([crate::reconcile::VIEW_MIME]),
+            )]),
+        )]
+        .into(),
+    );
     ClientConfig::new(
-        ClientCapabilities::default(),
+        capabilities,
         Implementation::new("iii-mcp-client", env!("CARGO_PKG_VERSION")),
     )
     .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
@@ -713,7 +751,7 @@ fn tool_views(wanted: &WantedSet) -> BTreeMap<String, Option<Value>> {
     wanted
         .values()
         .filter_map(|w| match &w.target {
-            Target::Tool { name } => Some((
+            Target::Tool { name, .. } => Some((
                 name.clone(),
                 w.def.metadata.pointer("/mcp/annotations").cloned(),
             )),
@@ -2359,12 +2397,16 @@ impl Server {
                 let content = cap_blocks(vec![block], "instructions cut at 120 KiB");
                 Ok(json!({ "content": content }))
             }
-            Target::Tool { name } => {
+            Target::Tool { name, app, typed } => {
                 let params = &CallToolRequestParams::new(name.clone()).with_arguments(args);
                 let call_tool =
                     move |p: Peer<RoleClient>| async move { p.call_tool(params.clone()).await };
                 let result = self.send(conn, call, call_tool, Some(&self.relist));
-                tool_result(&wire(result.await?), &ctx)
+                let keep = Keep {
+                    structured: *app || *typed,
+                    meta: *app,
+                };
+                tool_result(&wire(result.await?), &ctx, keep)
             }
             Target::ResourceList => {
                 let params = &page_params(&args)?;
@@ -2393,6 +2435,19 @@ impl Server {
                     move |p: Peer<RoleClient>| async move { p.read_resource(params.clone()).await };
                 let result = self.send(conn, call, read, None).await?;
                 Ok(read_result(&wire(result), uri, &ctx))
+            }
+            Target::UiRead => {
+                let Some(Value::String(uri)) = args.get("uri") else {
+                    return Err("invalid_argument: uri must be a string".into());
+                };
+                if !uri.starts_with("ui://") {
+                    return Err("invalid_argument: uri must be a ui:// address".into());
+                }
+                let params = &ReadResourceRequestParams::new(uri.clone());
+                let read =
+                    move |p: Peer<RoleClient>| async move { p.read_resource(params.clone()).await };
+                let result = self.send(conn, call, read, None).await?;
+                view_result(&wire(result), uri)
             }
             Target::Prompt { name } => {
                 let params = &GetPromptRequestParams::new(name.clone())
@@ -2552,6 +2607,11 @@ impl Manager {
 
     pub fn stdio_enabled(&self) -> bool {
         self.opts.stdio_enabled
+    }
+
+    /// How long the callback route waits for a connection.
+    pub fn callback_wait(&self) -> Duration {
+        self.opts.timings.callback_wait
     }
 
     /// The host this manager was built with.
@@ -2807,13 +2867,14 @@ impl Manager {
         let store = s.store(&url);
         let started: Result<_, AuthError> = async {
             let mut manager = oauth_manager(&url, store.clone()).await?;
-            discover(&mut manager, challenge.as_deref()).await?;
+            let issuer = discover(&mut manager, challenge.as_deref()).await?;
             AuthorizationSession::new(manager, request)
                 .await
+                .map(|session| (session, issuer))
                 .map_err(|(_, e)| e)
         }
         .await;
-        let session = started.map_err(|e| auth::login_error_text(&e))?;
+        let (session, issuer) = started.map_err(|e| auth::login_error_text(&e))?;
         let authorize_url = session.get_authorization_url().to_string();
         let state = auth::state_of(&authorize_url).ok_or("sign-in failed")?;
         let now = std::time::Instant::now();
@@ -2821,6 +2882,7 @@ impl Manager {
             session,
             store,
             url,
+            issuer,
         };
         self.logins.insert(state, server, login, now);
         let expires_at = self.logins.pending(server, now).unwrap_or_default();
@@ -2835,19 +2897,53 @@ impl Manager {
     /// Finishes the sign-in the callback's `state` started, whichever server
     /// that is, and connects it. The pending login is spent whatever the outcome.
     pub async fn login_complete(&self, callback_url: &str) -> Result<(String, State), String> {
-        let state = auth::state_of(callback_url).ok_or(
-            "this address holds no sign-in state; paste the whole address the browser ended on",
-        )?;
+        let finished = self.login_finish(callback_url, None, false).await;
+        finished.map_err(|failure| failure.message)
+    }
+
+    /// `login_complete` with its failure typed. The wait for the connection
+    /// ends by `wait_until` when one is given; `refuse_code` ends the live
+    /// sign-in without sending its code.
+    pub async fn login_finish(
+        &self,
+        callback_url: &str,
+        wait_until: Option<Instant>,
+        refuse_code: bool,
+    ) -> Result<(String, State), LoginFailure> {
+        let state = auth::state_of(callback_url).ok_or_else(|| {
+            LoginFailure::new(
+                "this address holds no sign-in state; paste the whole address the browser ended on",
+            )
+        })?;
         let now = std::time::Instant::now();
-        let (name, login) = self.logins.take(&state, now).ok_or(NONE_WAITING)?;
+        if refuse_code {
+            // Spent only when its issuer passes, as rmcp spends a code's state.
+            let issuer = auth::issuer_of(callback_url);
+            let pass = |login: &Login| login.issuer.accepts(issuer.as_deref());
+            let (name, _) = self
+                .logins
+                .take_if(&state, now, pass)
+                .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
+            self.emit_login(&name);
+            let refused = AuthError::AuthorizationFailed(String::new());
+            return Err(LoginFailure::new(auth::login_error_text(&refused)));
+        }
+        let (name, login) = self
+            .logins
+            .take(&state, now)
+            .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
         self.emit_login(&name);
+        let answered_without_code = auth::answered_without_code(callback_url, &login.issuer);
         let exchanged = {
             // rmcp saves the exchanged session without this guard: a refresh in
             // flight, which loaded the old session, saves first.
             let _refresh = login.store.acquire_refresh_guard().await;
             login.session.handle_callback_url(callback_url).await
         };
-        exchanged.map_err(|e| auth::login_error_text(&e))?;
+        exchanged.map_err(|e| LoginFailure {
+            message: auth::login_error_text(&e),
+            answered_without_code,
+        })?;
         let s = {
             let servers = self.servers.lock().await;
             let Some(s) = servers.get(&name).cloned() else {
@@ -2855,14 +2951,17 @@ impl Manager {
                 if let Err(e) = login.store.sign_out().await {
                     tracing::warn!("clearing the sign-in session of removed `{name}` failed: {e}");
                 }
-                return Err(format!("no server named `{name}`"));
+                return Err(LoginFailure::new(format!("no server named `{name}`")));
             };
             *s.handoff.lock().unwrap() = Some((login.url, login.session.auth_manager));
             s.restart(None).await;
             s
         };
         let mut status = s.status.subscribe();
-        let limit = self.opts.timings.http_handshake + self.opts.timings.list;
+        let mut limit = self.opts.timings.http_handshake + self.opts.timings.list;
+        if let Some(deadline) = wait_until {
+            limit = limit.min(deadline.saturating_duration_since(Instant::now()));
+        }
         let _ = timeout(limit, status.wait_for(|s| s.state != State::Connecting)).await;
         let state = s.status.borrow().state;
         Ok((name, state))
@@ -2947,6 +3046,11 @@ fn refused_url_target(url: &str) -> String {
 mod tests {
     use super::*;
     use crate::config::check_entry;
+
+    #[test]
+    fn the_callback_wait_defaults_to_20_seconds() {
+        assert_eq!(Timings::default().callback_wait, Duration::from_secs(20));
+    }
 
     #[test]
     fn a_server_error_message_is_cut_and_its_data_never_shown() {

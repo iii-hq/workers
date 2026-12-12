@@ -15,14 +15,16 @@
  * therefore win over the transport's class when they are unambiguous.
  */
 
+import { CLAUDE_CODE_PROVIDER } from '@/lib/backend/claude-accounts'
 import {
   LIMIT_WAIT_STEP,
   type LockedAccount,
+  limitTitle,
   lockedAccountRemoved,
   SIDE_CHAT_LIMIT_STEP,
   SUB_AGENT_LIMIT_HINT,
 } from '@/lib/claude-accounts-words'
-import type { SystemMessage } from '@/types/chat'
+import type { SystemMessage, SystemNoticeFailure } from '@/types/chat'
 
 export type TurnFailureCategory =
   | 'auth'
@@ -67,7 +69,7 @@ export interface TurnFailurePresentation {
 export const SEND_FAILED_CODE = 'console.send_failed'
 /** The harness kickoff failure prefix the real backend surfaces as a stop reason. */
 export const KICKOFF_FAILED_PREFIX = 'harness::send failed'
-/** A Claude Code account's usage limit (chat-projects D147): its own card, not billing. */
+/** A plan's usage limit (chat-projects D147; Claude Code's or another provider's): its own card, not billing. */
 export const USAGE_LIMIT_FAILURE_CODE = 'llm.usage_limit'
 /** A conversation pinned to a Claude Code account that was removed. */
 export const UNKNOWN_ACCOUNT_FAILURE_CODE = 'harness.unknown_account'
@@ -393,6 +395,26 @@ function copyFor(
 }
 
 /**
+ * Another provider's usage limit (Antigravity's, say): it has no accounts to
+ * move to, so the steps are waiting and a model from another provider. The
+ * wait names no reset time: nothing draws the card again once it passes.
+ */
+function providerLimitCopy(
+  provider: string,
+  usage: SystemNoticeFailure['usageLimit'],
+  locked: LockedAccount,
+): Copy {
+  return {
+    title: limitTitle(provider, usage?.window ?? null),
+    ownership: `Your ${provider} plan takes no more messages until its limit resets. This is the plan’s limit, not an iii or ADE failure.`,
+    // A side chat or a sub-agent keeps its model: waiting is its only step.
+    actions: locked
+      ? [LIMIT_WAIT_STEP]
+      : [LIMIT_WAIT_STEP, 'Or switch to a model from another provider.'],
+  }
+}
+
+/**
  * Categories where the console's own steps are more specific than the
  * harness's generic "review the provider settings" advice.
  */
@@ -437,13 +459,23 @@ export function classifyTurnFailure(
   })
   const owner = OWNER_BY_CATEGORY[category]
   const provider = options.providerName ?? details?.provider
-  const copy = copyFor(
-    category,
-    code,
-    provider,
-    UNREACHABLE_PATTERN.test(text),
-    options.lockedAccount ?? null,
-  )
+  // A record without a provider is Claude Code's: it had the only usage limit.
+  const copy =
+    category === 'usage-limit' &&
+    details?.provider &&
+    details.provider !== CLAUDE_CODE_PROVIDER
+      ? providerLimitCopy(
+          options.providerName ?? details.provider,
+          message.failure?.usageLimit,
+          options.lockedAccount ?? null,
+        )
+      : copyFor(
+          category,
+          code,
+          provider,
+          UNREACHABLE_PATTERN.test(text),
+          options.lockedAccount ?? null,
+        )
   const harnessActions = message.nextActions?.filter(
     (action) => action.trim().length > 0,
   )

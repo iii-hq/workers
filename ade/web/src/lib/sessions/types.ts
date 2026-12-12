@@ -52,6 +52,11 @@ export type AgentMessage =
       error_message?: string
       /** The agent worker that ran the turn, when it names itself. */
       agent?: string
+      /**
+       * Still streaming: `stop_reason` is a placeholder until the final write.
+       * Left set when the writer died mid-stream and its turn is no longer running.
+       */
+      streaming?: boolean
       model: string
       provider: string
       timestamp: number
@@ -88,6 +93,13 @@ export type SessionMeta = {
    * kinds — read it as `user`.
    */
   kind?: SessionKind
+  /**
+   * The harness that runs the session (`iii`, `claude-code`), set at
+   * creation (session-manager 1.4.0) and changed only by `harness::switch`.
+   * Absent from older sessions and older session-managers: read
+   * `metadata.agent`, else `iii` (`sessionHarnessId`).
+   */
+  harness?: string
   /** App-defined; console keys coexist with harness linkage/presentation. */
   metadata?: Record<string, unknown>
   forked_from?: string
@@ -183,6 +195,14 @@ export type MetaUpdatedEvent = {
   description: string
   metadata?: Record<string, unknown>
   timestamp: number
+  /**
+   * The session's stored harness after this write, on every meta write and
+   * not only on a switch. When it is absent, keep the harness you hold: an
+   * older session-manager omits it, and a session without a recorded harness
+   * omits it too. Clear the local model, effort and speed only when `harness`
+   * is present and differs from the harness you hold.
+   */
+  harness?: string
 }
 
 export type SessionDeletedEvent = {

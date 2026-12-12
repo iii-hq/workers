@@ -56,6 +56,12 @@ pub struct AssistantMessage {
     pub warnings: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// The reply is still streaming into the transcript: `stop_reason` is a
+    /// placeholder until the final write records the real one and the
+    /// session store clears this flag. A streaming reply whose turn is no
+    /// longer running (`harness::status`) was abandoned mid-stream.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub streaming: bool,
     pub model: String,
     pub provider: String,
     pub timestamp: i64,
@@ -91,6 +97,17 @@ impl AssistantMessage {
         self.content
             .iter()
             .any(|block| !matches!(block, ContentBlock::Text { text } if text.trim().is_empty()))
+    }
+
+    /// Cut at the output limit before any function call or reply text: only
+    /// reasoning, or nothing. The model decided nothing in it.
+    pub fn cut_before_reply(&self) -> bool {
+        self.stop_reason == StopReason::Length
+            && !crate::description::has_reply_text(&self.content)
+            && !self
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::FunctionCall { .. }))
     }
 }
 
@@ -216,6 +233,7 @@ pub fn empty_assistant(provider: &str, model: &str) -> AssistantMessage {
         error_details: None,
         warnings: None,
         usage: None,
+        streaming: false,
         model: model.to_string(),
         provider: provider.to_string(),
         timestamp: AgentMessage::now_ms(),

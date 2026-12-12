@@ -172,6 +172,10 @@
 [data-iii-ui="whatsapp"] .wa-ui-config-environment dt { margin-bottom: 4px; color: var(--color-ink-faint); }
 [data-iii-ui="whatsapp"] .wa-ui-config-environment dd { margin: 0; overflow-wrap: anywhere; }
 [data-iii-ui="whatsapp"] .wa-ui-config-footer { padding-top: 4px; }
+[data-iii-ui="whatsapp"] .wa-ui-config-connections { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+[data-iii-ui="whatsapp"] .wa-ui-config-connections-heading { margin: 0; font-size: 13px; font-weight: 600; }
+[data-iii-ui="whatsapp"] .wa-ui-config-connections-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+[data-iii-ui="whatsapp"] .wa-ui-config-connections-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 32px; padding: 4px 8px; border-radius: 6px; background: var(--color-panel-raised); }
 /* Keep connection actions and pairing ahead of optional help. */
 [data-iii-ui="whatsapp"] .wa-ui-connection-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 [data-iii-ui="whatsapp"] .wa-ui-connection-summary { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-width: 0; padding-block: 4px 12px; }

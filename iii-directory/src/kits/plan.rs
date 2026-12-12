@@ -454,7 +454,7 @@ fn now_rfc3339(now: chrono::DateTime<chrono::Utc>) -> String {
     now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-pub const REVIEW_HINT: &str = "Review it in the ADE (Directory → Kits) or apply it with \
+pub const REVIEW_HINT: &str = "Review it in the ADE (Agents & Skills → Kits) or apply it with \
      `iii call directory::kits::apply plan_id=<plan_id>`.";
 
 /// Everything a plan builder reads besides the registry.

@@ -17,6 +17,13 @@
           "string",
           "null"
         ]
+      },
+      "work_remains": {
+        "description": "false when the text beside this call is the final reply and no calls follow: the turn ends on that text.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "required": [

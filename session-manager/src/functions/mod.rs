@@ -1,4 +1,4 @@
-//! The 28 `session::*` functions: 24 session operations (among them
+//! The 29 `session::*` functions: 25 session operations (among them
 //! `session::read-attachment` and `session::search`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
@@ -33,6 +33,7 @@ pub mod read_attachment;
 pub mod search;
 pub mod set_active_leaf;
 pub mod set_draft;
+pub mod set_harness;
 pub mod set_meta;
 pub mod set_status;
 pub mod store_protocol;
@@ -183,6 +184,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
     register(
         iii,
         state,
+        "session::set-harness",
+        "Move a session to another harness: store `harness` (a worker name) and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
+        true,
+        |d, r| async move { set_harness::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
         "session::set-draft",
         "Park (or clear) the session's unsent composer input — text and attachment ids; event-silent, read back on SessionMeta.draft / draft_attachments.",
         true,
@@ -328,7 +337,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         search::FUNCTION_ID,
-        "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds and roots filter.",
+        "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds and roots filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
         |d, r| async move { search::handle(&d, r).await },
     );

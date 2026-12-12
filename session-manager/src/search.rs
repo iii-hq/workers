@@ -19,13 +19,19 @@
 //! anything looser; newest first inside a tier. Content hits carry a
 //! snippet of the best message with the matched words marked, offsets in
 //! UTF-16 code units so a browser can slice the string directly.
+//!
+//! An `origin` filter (see [`match_scoped`]) narrows a session to the
+//! messages a stamp covers: an assistant message by its own entry
+//! `origin`, a person's message by the origin of the first assistant
+//! message that answers it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::types::{AgentMessage, ContentBlock, SessionEntry};
+use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_matches};
 
 /// How strongly one query word matched one transcript word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,7 +54,13 @@ pub enum SnippetRole {
 struct DocMessage {
     entry_id: String,
     role: SnippetRole,
+    /// The entry's timestamp, milliseconds since epoch.
+    created_at: i64,
     text: String,
+    /// The stamp that puts this message in an `origin` filter's scope,
+    /// shared with the assistant message it comes from. `None` for a
+    /// message no stamp covers.
+    stamp: Option<Arc<JsonMap>>,
 }
 
 /// A session's searchable text, built once per revision and reused until
@@ -71,9 +83,16 @@ impl SearchDoc {
                 .cmp(&b.timestamp())
                 .then_with(|| a.id().cmp(b.id()))
         });
+        let stamps = stamps(&sorted);
         let mut doc = SearchDoc::default();
         for entry in sorted {
-            let SessionEntry::Message { id, message, .. } = entry else {
+            let SessionEntry::Message {
+                id,
+                message,
+                timestamp,
+                ..
+            } = entry
+            else {
                 continue;
             };
             let (role, content) = match message.as_ref() {
@@ -81,6 +100,7 @@ impl SearchDoc {
                 AgentMessage::Assistant { content, .. } => (SnippetRole::Assistant, content),
                 _ => continue,
             };
+            let stamp = stamps.get(id.as_str()).cloned().flatten();
             let text = content
                 .iter()
                 .filter_map(|block| match block {
@@ -99,11 +119,62 @@ impl SearchDoc {
             doc.messages.push(DocMessage {
                 entry_id: id.clone(),
                 role,
+                created_at: *timestamp,
                 text,
+                stamp,
             });
         }
         doc
     }
+}
+
+/// Each message's stamp by entry id. An assistant message keeps its own
+/// `origin`. A user message without one takes the stamp of the first
+/// assistant message (in `sorted` order) whose parent chain reaches it
+/// through non-assistant entries only; the walk stops at the previous
+/// assistant message, stamped or not. A user message with its own `origin`
+/// is a harness notice and gets no stamp.
+fn stamps<'a>(sorted: &[&'a SessionEntry]) -> HashMap<&'a str, Option<Arc<JsonMap>>> {
+    let by_id: HashMap<&str, &SessionEntry> = sorted.iter().map(|e| (e.id(), *e)).collect();
+    let mut stamps = HashMap::new();
+    for entry in sorted {
+        let SessionEntry::Message {
+            id,
+            parent_id,
+            origin,
+            message,
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        if !matches!(message.as_ref(), AgentMessage::Assistant { .. }) {
+            continue;
+        }
+        let stamp = origin.clone().map(Arc::new);
+        stamps.insert(id.as_str(), stamp.clone());
+        let mut parent = parent_id.as_deref();
+        // Bounded by the entry count: a `parent_id` cycle must not spin.
+        for _ in 0..sorted.len() {
+            let Some(up) = parent.and_then(|p| by_id.get(p)) else {
+                break;
+            };
+            match up {
+                SessionEntry::Message {
+                    message, origin, ..
+                } => match message.as_ref() {
+                    AgentMessage::Assistant { .. } => break,
+                    AgentMessage::User { .. } if origin.is_none() => {
+                        stamps.entry(up.id()).or_insert_with(|| stamp.clone());
+                    }
+                    _ => {}
+                },
+                SessionEntry::Custom { .. } => {}
+            }
+            parent = up.parent_id();
+        }
+    }
+    stamps
 }
 
 /// Ranking tiers, best first.
@@ -138,6 +209,14 @@ pub struct Snippet {
     pub text: String,
     /// The matched words in `text`, UTF-16 code units, sorted.
     pub ranges: Vec<Range16>,
+    /// When the message was written, milliseconds since epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
+    /// Under an `origin` filter only: the filter's keys with the values of
+    /// the stamp that put this message in scope, the proof the filter was
+    /// applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<JsonMap>,
 }
 
 /// How one session matched a query.
@@ -148,6 +227,10 @@ pub struct DocMatch {
     pub title_ranges: Vec<Range16>,
     /// Absent when the title alone answered the query.
     pub snippet: Option<Snippet>,
+    /// How many messages hold every query word as a whole word or a word's
+    /// start (typo matches are not counted); absent when the title alone
+    /// answered the query.
+    pub match_count: Option<u32>,
 }
 
 /// A parsed query: its lowercase words and the phrase they make.
@@ -244,6 +327,7 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             tier,
             title_ranges,
             snippet: None,
+            match_count: None,
         });
     }
 
@@ -258,6 +342,7 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             .collect()
     };
     let mut best: Option<(u8, usize, usize)> = None; // (rank, covered, index)
+    let mut match_count = 0u32;
     for (index, message) in doc.messages.iter().enumerate() {
         let spans = words(&message.text);
         let per_word: Vec<Vec<Option<Strength>>> = spans
@@ -271,9 +356,13 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
         if count == 0 {
             continue;
         }
+        let strong = covered.iter().all(|s| *s >= Some(Strength::Prefix));
+        if strong {
+            match_count = match_count.saturating_add(1);
+        }
         let rank = if has_phrase(&per_word, query.terms.len()) {
             3
-        } else if covered.iter().all(|s| *s >= Some(Strength::Prefix)) {
+        } else if strong {
             2
         } else if count == query.terms.len() {
             1
@@ -308,13 +397,74 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             role: message.role,
             text,
             ranges,
+            created_at: Some(message.created_at),
+            origin: None,
         }
     });
     Some(DocMatch {
         tier,
         title_ranges,
         snippet,
+        match_count: Some(match_count),
     })
+}
+
+/// Match only the messages `want` (non-empty) puts in scope: a message
+/// whose stamp holds every key of `want` with an equal value. The title is
+/// not searched, so a hit always carries a snippet, and the snippet's
+/// `origin` is `want`'s keys as that message's stamp holds them. `None`
+/// when nothing is in scope or some query word lands nowhere in scope.
+pub fn match_scoped(query: &Query, doc: &SearchDoc, want: &JsonMap) -> Option<DocMatch> {
+    let in_scope: Vec<&DocMessage> = doc
+        .messages
+        .iter()
+        .filter(|m| {
+            m.stamp
+                .as_deref()
+                .is_some_and(|s| metadata_matches(want, Some(s)))
+        })
+        .collect();
+    if in_scope.is_empty() {
+        return None;
+    }
+    // The scope's words are a subset of the session's: a query word the cached
+    // vocabulary cannot match ends it before any text is copied.
+    if !query.terms.iter().all(|term| {
+        doc.vocabulary
+            .iter()
+            .any(|word| strength(term, word).is_some())
+    }) {
+        return None;
+    }
+    let messages: Vec<DocMessage> = in_scope.into_iter().cloned().collect();
+    // shortcut: vocabulary rebuilt per filtered call, cache per (session, filter) if history gets hot
+    let vocabulary = messages
+        .iter()
+        .flat_map(|m| {
+            words(&m.text)
+                .into_iter()
+                .map(|(s, e)| m.text[s..e].to_lowercase())
+        })
+        .collect();
+    let scoped = SearchDoc {
+        messages,
+        vocabulary,
+    };
+    let mut found = match_doc(query, "", &scoped)?;
+    let snippet = found.snippet.as_mut()?;
+    let stamp = scoped
+        .messages
+        .iter()
+        .find(|m| m.entry_id == snippet.entry_id)?
+        .stamp
+        .as_deref()?;
+    snippet.origin = Some(
+        want.keys()
+            .filter_map(|key| stamp.get_key_value(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    );
+    Some(found)
 }
 
 /// The word where the query's words cluster: the hit whose next few words
@@ -630,7 +780,9 @@ mod tests {
             doc.messages.push(DocMessage {
                 entry_id: format!("e{index}"),
                 role: *role,
+                created_at: 1_000 + index as i64,
                 text: (*text).to_string(),
+                stamp: None,
             });
         }
         doc
@@ -775,6 +927,184 @@ mod tests {
         assert_eq!(slice16(&text, ranges[0]), "rocket");
         let ranges = mark("🚀 Rocket launch", |w| w == "Rocket");
         assert_eq!(slice16("🚀 Rocket launch", ranges[0]), "Rocket");
+    }
+
+    type Row<'a> = (&'a str, Option<&'a str>, &'a str, Option<&'a str>, &'a str);
+
+    /// One entry per row `(id, parent, kind, bank, text)`, every row at the
+    /// same millisecond so entry order is id order. `kind` is `user`,
+    /// `assistant`, `result` (a function result), `custom` (a role-custom
+    /// message) or `notice` (a `kind: "custom"` entry); `bank` stamps
+    /// `origin.memory_bank`.
+    fn transcript(rows: &[Row]) -> Vec<SessionEntry> {
+        let entries: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|&(id, parent, kind, bank, text)| {
+                let content = serde_json::json!([{ "type": "text", "text": text }]);
+                let mut entry = match kind {
+                    "notice" => serde_json::json!({
+                        "kind": "custom", "id": id, "parent_id": parent, "timestamp": 1,
+                        "custom_type": "notice", "data": { "message": text }
+                    }),
+                    _ => {
+                        let message = match kind {
+                            "user" => serde_json::json!({
+                                "role": "user", "timestamp": 1, "content": content
+                            }),
+                            "assistant" => serde_json::json!({
+                                "role": "assistant", "timestamp": 1, "model": "m",
+                                "provider": "p", "stop_reason": "end", "content": content
+                            }),
+                            "result" => serde_json::json!({
+                                "role": "function_result", "timestamp": 1,
+                                "function_call_id": "c", "function_id": "f", "content": content
+                            }),
+                            "custom" => serde_json::json!({
+                                "role": "custom", "timestamp": 1,
+                                "custom_type": "marker", "content": content
+                            }),
+                            other => panic!("unknown row kind {other}"),
+                        };
+                        serde_json::json!({
+                            "kind": "message", "id": id, "parent_id": parent, "timestamp": 1,
+                            "message": message
+                        })
+                    }
+                };
+                if let Some(bank) = bank {
+                    entry["origin"] = serde_json::json!({ "memory_bank": bank, "turn_id": id });
+                }
+                entry
+            })
+            .collect();
+        serde_json::from_value(serde_json::Value::Array(entries)).expect("entries deserialize")
+    }
+
+    fn bank(name: &str) -> JsonMap {
+        serde_json::json!({ "memory_bank": name })
+            .as_object()
+            .expect("object")
+            .clone()
+    }
+
+    /// The entry id of the scoped snippet for `words` under bank `name`.
+    fn scoped_hit(entries: &[SessionEntry], words: &str, name: &str) -> Option<String> {
+        let doc = SearchDoc::from_entries(entries);
+        let found = match_scoped(&query(words), &doc, &bank(name))?;
+        let snippet = found.snippet.expect("a scoped hit has a snippet");
+        assert_eq!(
+            snippet.origin,
+            Some(bank(name)),
+            "proof holds only the filter's keys"
+        );
+        Some(snippet.entry_id)
+    }
+
+    #[test]
+    fn a_person_takes_the_stamp_of_the_answer_past_a_notice() {
+        let entries = transcript(&[
+            ("u1", None, "user", None, "the walrus plan"),
+            ("n1", Some("u1"), "notice", None, "memory recalled"),
+            ("v1", Some("n1"), "assistant", Some("a"), "noted"),
+        ]);
+        assert_eq!(scoped_hit(&entries, "walrus", "a").as_deref(), Some("u1"));
+        assert_eq!(scoped_hit(&entries, "walrus", "b"), None);
+    }
+
+    #[test]
+    fn a_person_takes_the_stamp_of_the_answer_past_a_custom_message() {
+        let entries = transcript(&[
+            ("u1", None, "user", None, "the walrus plan"),
+            ("c1", Some("u1"), "custom", None, "marker"),
+            ("v1", Some("c1"), "assistant", Some("a"), "noted"),
+        ]);
+        assert_eq!(scoped_hit(&entries, "walrus", "a").as_deref(), Some("u1"));
+        assert_eq!(scoped_hit(&entries, "marker", "a"), None);
+    }
+
+    #[test]
+    fn a_word_the_session_never_says_ends_the_match_before_any_copy() {
+        let entries = transcript(&[
+            ("u1", None, "user", None, "the walrus plan"),
+            ("v1", Some("u1"), "assistant", Some("a"), "noted"),
+        ]);
+        let mut doc = SearchDoc::from_entries(&entries);
+        assert!(match_scoped(&query("walrus"), &doc, &bank("a")).is_some());
+        // The text still holds the word: only the cached vocabulary can say no.
+        doc.vocabulary.remove("walrus");
+        assert!(match_scoped(&query("walrus"), &doc, &bank("a")).is_none());
+    }
+
+    #[test]
+    fn an_unanswered_message_is_in_no_scope() {
+        let entries = transcript(&[
+            ("u1", None, "user", None, "the walrus plan"),
+            ("v1", Some("u1"), "assistant", Some("a"), "noted"),
+            ("u2", Some("v1"), "user", None, "and the narwhal budget"),
+        ]);
+        assert_eq!(scoped_hit(&entries, "walrus", "a").as_deref(), Some("u1"));
+        assert_eq!(scoped_hit(&entries, "narwhal", "a"), None);
+    }
+
+    // Same-millisecond entries sort by id, so `b2` is walked before `x1`:
+    // only the stop at `x1` keeps `u1` from taking `b2`'s stamp.
+    #[test]
+    fn the_cover_stops_at_an_unstamped_assistant() {
+        let entries = transcript(&[
+            ("u1", None, "user", None, "the walrus plan"),
+            ("x1", Some("u1"), "assistant", None, "noted"),
+            ("u2", Some("x1"), "user", None, "the narwhal budget"),
+            ("b2", Some("u2"), "assistant", Some("a"), "noted too"),
+        ]);
+        assert_eq!(scoped_hit(&entries, "narwhal", "a").as_deref(), Some("u2"));
+        assert_eq!(scoped_hit(&entries, "walrus", "a"), None);
+    }
+
+    #[test]
+    fn a_function_result_does_not_carry_the_cover_back() {
+        let entries = transcript(&[
+            ("u1", None, "user", None, "the walrus plan"),
+            ("x1", Some("u1"), "assistant", Some("b"), "looking"),
+            ("r1", Some("x1"), "result", None, "walrus file dump"),
+            ("b2", Some("r1"), "assistant", Some("a"), "found it"),
+        ]);
+        assert_eq!(
+            scoped_hit(&entries, "walrus plan", "b").as_deref(),
+            Some("u1")
+        );
+        assert_eq!(scoped_hit(&entries, "walrus", "a"), None);
+    }
+
+    #[test]
+    fn the_first_answer_wins_a_regenerated_branch() {
+        let entries = transcript(&[
+            ("u1", None, "user", None, "the walrus plan"),
+            ("v1", Some("u1"), "assistant", Some("a"), "noted"),
+            ("v2", Some("u1"), "assistant", Some("b"), "noted again"),
+        ]);
+        assert_eq!(scoped_hit(&entries, "walrus", "a").as_deref(), Some("u1"));
+        assert_eq!(scoped_hit(&entries, "walrus", "b"), None);
+        assert_eq!(scoped_hit(&entries, "again", "b").as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn a_user_message_with_its_own_origin_is_never_in_scope() {
+        let entries = transcript(&[
+            ("u1", None, "user", Some("a"), "wake: the walrus task"),
+            ("v1", Some("u1"), "assistant", Some("a"), "on it"),
+        ]);
+        assert_eq!(scoped_hit(&entries, "walrus", "a"), None);
+        assert_eq!(scoped_hit(&entries, "on", "a").as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn a_parent_cycle_terminates() {
+        let entries = transcript(&[
+            ("u1", Some("n1"), "user", None, "the walrus plan"),
+            ("n1", Some("u1"), "notice", None, "loop"),
+            ("v1", Some("u1"), "assistant", Some("a"), "noted"),
+        ]);
+        assert_eq!(scoped_hit(&entries, "walrus", "a").as_deref(), Some("u1"));
     }
 
     #[test]

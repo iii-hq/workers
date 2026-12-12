@@ -6,8 +6,9 @@
 //! Missing prices leave cost enrichment unavailable and prevent
 //! `max_cost_usd` budgets; they never hide a model from the live catalog.
 use llm_router::chat::pricing::fill_cost_usd;
+use llm_router::chat::speed::FAST;
 use llm_router::types::events::Usage;
-use llm_router::types::model::Pricing;
+use llm_router::types::model::{PriceTier, Pricing, SpeedTier};
 
 /// Cache reads are priced per model (0.1x input on most, deeper on newer
 /// ones); cache writes use the 5-minute rate, 1.25x input.
@@ -17,14 +18,32 @@ fn price(input: f64, output: f64, cache_read: f64) -> Pricing {
         output: Some(output),
         cache_read: Some(cache_read),
         cache_write: Some(input * 1.25),
+        tiers: None,
     }
+}
+
+/// The catalog's card for a model: its base card, with a long-prompt card
+/// published as a pricing tier (`tiers`) for the readers of the catalog.
+/// Billing reads the cards themselves ([`provider_cost_usd`]).
+pub fn pricing_for(model_id: &str) -> Option<Pricing> {
+    let card = base_card(model_id)?;
+    let tiers = long_prompt_card(model_id).map(|(threshold, long)| {
+        vec![PriceTier {
+            above_prompt_tokens: threshold,
+            input: long.input,
+            output: long.output,
+            cache_read: long.cache_read,
+            cache_write: long.cache_write,
+        }]
+    });
+    Some(Pricing { tiers, ..card })
 }
 
 /// USD per MTok by base model id. Verify against anthropic.com/pricing
 /// before release; a missing row leaves `cost_usd` unset, which nulls cost
 /// rollups and refuses `max_cost_usd` sends, but never affects routing or
 /// capability gating.
-pub fn pricing_for(model_id: &str) -> Option<Pricing> {
+fn base_card(model_id: &str) -> Option<Pricing> {
     match base_id(model_id) {
         "claude-opus-5-5" => Some(price(4.0, 20.0, 0.20)),
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6"
@@ -36,10 +55,62 @@ pub fn pricing_for(model_id: &str) -> Option<Pricing> {
         "claude-haiku-5-5" => Some(price(0.10, 0.50, 0.01)),
         // The Mythos 5.1 cache-read rate was unannounced at launch; it is
         // assumed to match Fable 5.1.
+        "claude-fable-5-2" | "claude-mythos-5-2" => Some(price(8.0, 40.0, 0.20)),
         "claude-fable-5-1" | "claude-mythos-5-1" => Some(price(10.0, 50.0, 0.25)),
         "claude-fable-5" | "claude-mythos-5" => Some(price(10.0, 50.0, 1.0)),
         _ => None,
     }
+}
+
+/// Fast mode (`speed: "fast"`, up to 2.5x output tokens/s) bills every token
+/// category at 2x the standard card. GA (no beta header) on Opus 5.5, Fable
+/// 5.2 and Mythos 5.2; a research preview on Opus 5 that needs
+/// [`FAST_MODE_PREVIEW_BETA`] and waitlist access (an account without it is
+/// refused, and the stream retries at standard). Opus 4.8's preview ended
+/// 2026-11-30.
+fn fast_mode_card(model_id: &str) -> Option<Pricing> {
+    match base_id(model_id) {
+        "claude-opus-5-5" | "claude-fable-5-2" | "claude-mythos-5-2" | "claude-opus-5" => {
+            let card = base_card(model_id)?;
+            let double = |v: Option<f64>| v.map(|v| v * 2.0);
+            Some(Pricing {
+                input: double(card.input),
+                output: double(card.output),
+                cache_read: double(card.cache_read),
+                cache_write: double(card.cache_write),
+                tiers: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The beta header fast mode needs on a research-preview model.
+pub const FAST_MODE_PREVIEW_BETA: &str = "fast-mode-2026-02-01";
+
+/// `Some(beta)` when fast mode on this model is a research preview.
+pub fn fast_mode_beta(model_id: &str) -> Option<&'static str> {
+    (base_id(model_id) == "claude-opus-5").then_some(FAST_MODE_PREVIEW_BETA)
+}
+
+/// The speed tiers a model advertises in the catalog.
+pub fn speed_tiers(model_id: &str) -> Option<Vec<SpeedTier>> {
+    let card = fast_mode_card(model_id)?;
+    let description = if fast_mode_beta(model_id).is_some() {
+        "Research preview: up to 2.5x faster output at 2x the token price (needs fast-mode access)"
+    } else {
+        "Up to 2.5x faster output at 2x the token price"
+    };
+    Some(vec![SpeedTier {
+        speed: FAST.into(),
+        description: Some(description.into()),
+        pricing: Some(card),
+    }])
+}
+
+/// Whether `speed: "fast"` may be sent for this model.
+pub fn supports_fast(model_id: &str) -> bool {
+    fast_mode_card(model_id).is_some()
 }
 
 /// Models billed on a second card once the prompt (input + cache reads +
@@ -57,19 +128,27 @@ fn long_prompt_card(model_id: &str) -> Option<(u64, Pricing)> {
 /// past its model's long-prompt threshold. `None` otherwise (or when the
 /// model has no price), leaving the router to price the usage from the
 /// catalog.
-pub fn provider_cost_usd(model_id: &str, usage: &Usage, cache_write_1h: u64) -> Option<f64> {
+pub fn provider_cost_usd(
+    model_id: &str,
+    usage: &Usage,
+    cache_write_1h: u64,
+    fast: bool,
+) -> Option<f64> {
     let prompt = [usage.input, usage.cache_read, usage.cache_write]
         .iter()
         .map(|t| t.unwrap_or(0))
         .sum::<u64>();
+    // A fast response bills on the fast card, which the catalog's flat card
+    // cannot express; none of the fast models has a long-prompt card.
+    let fast_card = fast.then(|| fast_mode_card(model_id)).flatten();
     let long = long_prompt_card(model_id)
         .and_then(|(threshold, card)| (prompt > threshold).then_some(card));
-    if cache_write_1h == 0 && long.is_none() {
+    if cache_write_1h == 0 && long.is_none() && fast_card.is_none() {
         return None;
     }
-    let pricing = match long {
+    let pricing = match fast_card.or(long) {
         Some(card) => card,
-        None => pricing_for(model_id)?,
+        None => base_card(model_id)?,
     };
     let input = pricing.input?;
     let five_minute = Usage {
@@ -111,12 +190,91 @@ mod tests {
     }
 
     #[test]
+    fn fast_mode_is_offered_only_where_it_is_ga_and_bills_double() {
+        for id in [
+            "claude-opus-5-5",
+            "claude-opus-5-5-20260901",
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+        ] {
+            assert!(supports_fast(id), "{id}");
+            let tiers = speed_tiers(id).unwrap();
+            assert_eq!(tiers.len(), 1);
+            assert_eq!(tiers[0].speed, "fast");
+            let card = tiers[0].pricing.clone().unwrap();
+            let base = pricing_for(id).unwrap();
+            assert_eq!(card.input, base.input.map(|v| v * 2.0), "{id}");
+            assert_eq!(card.output, base.output.map(|v| v * 2.0), "{id}");
+        }
+        assert_eq!(
+            speed_tiers("claude-opus-5-5").unwrap()[0]
+                .pricing
+                .clone()
+                .unwrap()
+                .input,
+            Some(8.0)
+        );
+        assert_eq!(
+            speed_tiers("claude-fable-5-2").unwrap()[0]
+                .pricing
+                .clone()
+                .unwrap()
+                .output,
+            Some(80.0)
+        );
+        // Opus 5: a research preview at $10 / $50, behind a beta header.
+        let opus5 = speed_tiers("claude-opus-5").unwrap();
+        assert_eq!(opus5[0].pricing.clone().unwrap().input, Some(10.0));
+        assert!(
+            opus5[0]
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("Research preview")
+        );
+        assert_eq!(
+            fast_mode_beta("claude-opus-5"),
+            Some(FAST_MODE_PREVIEW_BETA)
+        );
+        assert_eq!(fast_mode_beta("claude-opus-5-5"), None);
+        for id in [
+            "claude-opus-4-8",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-1",
+        ] {
+            assert!(!supports_fast(id), "{id}");
+            assert!(speed_tiers(id).is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_fast_response_is_priced_on_the_fast_card() {
+        // 1M input + 1M output on Opus 5.5 fast: $8 + $40.
+        let usage = Usage {
+            input: Some(1_000_000),
+            output: Some(1_000_000),
+            ..Usage::default()
+        };
+        let cost = provider_cost_usd("claude-opus-5-5", &usage, 0, true).unwrap();
+        assert!((cost - 48.0).abs() < 1e-9, "{cost}");
+        // Standard leaves pricing to the router's catalog card.
+        assert_eq!(provider_cost_usd("claude-opus-5-5", &usage, 0, false), None);
+        // A model without fast mode never takes the fast path.
+        assert_eq!(
+            provider_cost_usd("claude-sonnet-5-5", &usage, 0, true),
+            None
+        );
+    }
+
+    #[test]
     fn current_models_carry_their_own_cache_read_rate() {
         let expect = |input, output, cache_read, cache_write| Pricing {
             input: Some(input),
             output: Some(output),
             cache_read: Some(cache_read),
             cache_write: Some(cache_write),
+            tiers: None,
         };
         for (id, pricing) in [
             ("claude-opus-5-5", expect(4.0, 20.0, 0.20, 5.0)),
@@ -128,13 +286,82 @@ mod tests {
             ("claude-sonnet-5-5", expect(2.0, 10.0, 0.20, 2.5)),
             // the catalog carries the short-prompt card (prompt <= 100K)
             ("claude-haiku-5-5", expect(0.10, 0.50, 0.01, 0.125)),
+            ("claude-fable-5-2", expect(8.0, 40.0, 0.20, 10.0)),
+            ("claude-mythos-5-2", expect(8.0, 40.0, 0.20, 10.0)),
             ("claude-fable-5-1", expect(10.0, 50.0, 0.25, 12.5)),
             ("claude-fable-5", expect(10.0, 50.0, 1.0, 12.5)),
             ("claude-mythos-5-1", expect(10.0, 50.0, 0.25, 12.5)),
             ("claude-mythos-5", expect(10.0, 50.0, 1.0, 12.5)),
         ] {
-            assert_eq!(pricing_for(id), Some(pricing), "{id}");
+            // The base card; Haiku 5.5's long-prompt tier has its own test.
+            let card = pricing_for(id).map(|card| Pricing {
+                tiers: None,
+                ..card
+            });
+            assert_eq!(card, Some(pricing), "{id}");
         }
+    }
+
+    /// chat-ux W1.2: the long-prompt card is published as a tier, with the
+    /// same rates billing uses past 100k prompt tokens.
+    #[test]
+    fn haiku_5_5_has_long_prompt_tier() {
+        for id in ["claude-haiku-5-5", "claude-haiku-5-5-20261101"] {
+            let card = pricing_for(id).unwrap();
+            assert_eq!(
+                (card.input, card.output, card.cache_read, card.cache_write),
+                (Some(0.10), Some(0.50), Some(0.01), Some(0.125)),
+                "{id}"
+            );
+            assert_eq!(
+                card.tiers,
+                Some(vec![PriceTier {
+                    above_prompt_tokens: 100_000,
+                    input: Some(0.50),
+                    output: Some(2.50),
+                    cache_read: Some(0.05),
+                    cache_write: Some(0.625),
+                }]),
+                "{id}"
+            );
+        }
+        let wire = serde_json::to_value(pricing_for("claude-haiku-5-5").unwrap()).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write": 0.125,
+                "tiers": [{ "above_prompt_tokens": 100_000, "input": 0.5, "output": 2.5,
+                            "cache_read": 0.05, "cache_write": 0.625 }]
+            })
+        );
+        // Billing past the threshold is the tier's card, as before.
+        let long = Usage {
+            input: Some(200_000),
+            output: Some(1_000),
+            ..Usage::default()
+        };
+        let cost = provider_cost_usd("claude-haiku-5-5", &long, 0, false).unwrap();
+        assert!(
+            (cost - (200_000.0 * 0.5 + 1_000.0 * 2.5) / 1e6).abs() < 1e-12,
+            "{cost}"
+        );
+    }
+
+    #[test]
+    fn opus_has_no_tiers() {
+        for id in [
+            "claude-opus-5-5",
+            "claude-opus-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-4-5",
+        ] {
+            assert_eq!(pricing_for(id).unwrap().tiers, None, "{id}");
+        }
+        // Nor does a fast card.
+        let fast = speed_tiers("claude-opus-5-5").unwrap();
+        assert_eq!(fast[0].pricing.as_ref().unwrap().tiers, None);
+        let wire = serde_json::to_value(pricing_for("claude-opus-5-5").unwrap()).unwrap();
+        assert!(wire.get("tiers").is_none(), "{wire}");
     }
 
     fn opus_usage() -> Usage {
@@ -150,15 +377,18 @@ mod tests {
     #[test]
     fn one_hour_cache_writes_bill_at_twice_input() {
         // 10*4 + 20*20 + 1000*0.20 + 100*5 (5m) + 1000*8 (1h), per MTok.
-        let cost = provider_cost_usd("claude-opus-5-5", &opus_usage(), 1_000).unwrap();
+        let cost = provider_cost_usd("claude-opus-5-5", &opus_usage(), 1_000, false).unwrap();
         assert!((cost - 9_140.0 / 1_000_000.0).abs() < 1e-12, "{cost}");
     }
 
     #[test]
     fn without_one_hour_writes_or_a_price_the_router_prices_it() {
-        assert_eq!(provider_cost_usd("claude-opus-5-5", &opus_usage(), 0), None);
         assert_eq!(
-            provider_cost_usd("claude-unknown", &opus_usage(), 1_000),
+            provider_cost_usd("claude-opus-5-5", &opus_usage(), 0, false),
+            None
+        );
+        assert_eq!(
+            provider_cost_usd("claude-unknown", &opus_usage(), 1_000, false),
             None
         );
     }
@@ -172,14 +402,16 @@ mod tests {
             ..Usage::default()
         };
         // 150000*0.50 + 1000*2.50 per MTok.
-        let cost = provider_cost_usd("claude-haiku-5-5", &usage(150_000, 0, 1_000), 0).unwrap();
+        let cost =
+            provider_cost_usd("claude-haiku-5-5", &usage(150_000, 0, 1_000), 0, false).unwrap();
         assert!((cost - 77_500.0 / 1_000_000.0).abs() < 1e-12, "{cost}");
         // Cache reads count toward the prompt size: 1000*0.50 + 120000*0.05 + 100*2.50.
-        let cost = provider_cost_usd("claude-haiku-5-5", &usage(1_000, 120_000, 100), 0).unwrap();
+        let cost =
+            provider_cost_usd("claude-haiku-5-5", &usage(1_000, 120_000, 100), 0, false).unwrap();
         assert!((cost - 6_750.0 / 1_000_000.0).abs() < 1e-12, "{cost}");
         // Up to 100K the catalog's short-prompt card applies (the router prices it).
         assert_eq!(
-            provider_cost_usd("claude-haiku-5-5", &usage(100_000, 0, 1_000), 0),
+            provider_cost_usd("claude-haiku-5-5", &usage(100_000, 0, 1_000), 0, false),
             None
         );
     }

@@ -44,6 +44,15 @@ describe('imageZoomTarget', () => {
     expect(imageZoomTarget(img({ inControl: true }))).toBeNull()
   })
 
+  it('opens a picture marked as one at any drawn size', () => {
+    const wide = {
+      ...(img({ width: 160, height: 20 }) as object),
+      hasAttribute: (name: string) => name === 'data-image-zoom',
+    } as unknown as EventTarget
+    expect(imageZoomTarget(wide)?.src).toBe('data:image/png;base64,AAAA')
+    expect(imageZoomTarget(img({ width: 160, height: 20 }))).toBeNull()
+  })
+
   it('leaves icons and avatars alone', () => {
     expect(imageZoomTarget(img({ width: 24, height: 24 }))).toBeNull()
     expect(imageZoomTarget(img({ width: 200, height: 16 }))).toBeNull()

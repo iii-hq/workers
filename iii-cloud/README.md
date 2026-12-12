@@ -1,0 +1,243 @@
+# iii-cloud
+
+Take any project to iii cloud from your harness. The worker signs in to iii
+cloud, shows the cloud's plan for a commit, runs your app on this machine the
+way the cloud runs it, and keeps secret values out of your agent's context.
+When you are ready, it merges the pull request (production) or, for any other
+environment, sends the checked commit to the environment's own branch (an
+assisted deploy), and deploys, pinned to the plan you saw, and follows the deploy to Ready. Your agent knows the path through the
+`cloud-ready` profile and the `iii-cloud` skill. The worker adds the
+`iii cloud` page to the console. This is a worker of your harness, not the
+`iii cloud` command-line tool: the two are separate.
+
+## Install
+
+Add the worker to your harness, not to the project you are taking to the cloud.
+
+```bash
+iii call compose::add worker=iii-cloud
+```
+
+`iii call compose::add` resolves the worker and its dependencies, writes exact
+declarations to `worker-compose.yaml`, and reconciles the Compose project.
+
+## Upgrade
+
+Update the worker (`iii call compose::update worker=iii-cloud`) to take the
+newest version; `compose::add` only declares a worker the compose file lacks.
+What survives: your sign-in, your projects, the checks, the
+hand-offs and the choices you made, because they live in the data directory
+(`data_dir`, below) and the worker reads them on start. What does not: a local
+run going at that moment (it fails with `WORKER_RESTARTED`). If the worker
+cannot read some of its records after an upgrade, it sets them aside in a dated
+`state.json.bad-*` file next to them and says so on the page, wherever it opens;
+if it cannot set the file aside it leaves it as it is and saves nothing over
+it. Nothing changes in iii cloud. The page shows the worker's version in its settings.
+
+The worker needs these on the machine:
+
+- `git`.
+- The [GitHub CLI](https://cli.github.com), logged in with `gh auth login`.
+  The worker uses it to read and merge your pull request with your own login.
+- Docker, only when your app has a database resource. The run here starts a
+  local Postgres in it. Without a database resource, no Docker is needed.
+- The worker itself runs on engine 0.26 or newer (`iii.worker.yaml`). The run
+  here needs the iii version iii cloud's engine runs: the worker reads it from
+  iii cloud (`LOCAL_ENGINE_VERSION` says when yours differs), and 0.26 refuses
+  the `cloud:` block. `iii --version` shows yours.
+
+## Quickstart
+
+Ask your agent: "Put this project on iii cloud." Pick the `Cloud ready` profile
+if you want it from the start. It plans the steps and does them. You act at these
+moments, and only on the page or at the cloud:
+
+- the sign-in code, typed at the cloud's device page;
+- GitHub access, when iii cloud cannot see the repository yet;
+- Create, on the page, which adds the project and its first environment;
+- the values (secrets and variables) your app needs, typed on the page;
+- the decisions your agent brings you, such as a choice between two fixes;
+- the deploy: "Deploy" for an environment that is not production;
+- merging the pull request, for production.
+
+To drive it yourself, use the functions in order. Name the namespace your
+compose file declares (`namespace:`) with `-n <namespace>`: without it `iii call`
+looks in `default`. The default timeout is 30 s, so the long calls carry
+`--timeout-ms`:
+
+```bash
+# 1. Sign in. Type the code it returns at <cloud_url>/device.
+iii call -n <namespace> iii-cloud::connect method=browser
+
+# 2. Find the project and its environment from the folder's git remote.
+iii call -n <namespace> iii-cloud::project::resolve path=/path/to/your/project
+
+# 3. Select the environment and create a worktree to work in.
+iii call -n <namespace> --timeout-ms 300000 iii-cloud::project::use \
+  path=/path/to/your/project environment_id=<environment id> mode=worktree
+
+# 4. Check: the cloud plan plus the fast checks here. Add run=true to run the app.
+iii call -n <namespace> --timeout-ms 300000 iii-cloud::check run=true
+```
+
+A project iii cloud does not have yet is added on the page ("Add a project"):
+step 2 finds nothing to select until then, so there is no environment id.
+
+`check run=true` waits up to 240 s. When the run is still going then, the call
+returns with `run.status: "running"`: follow it with `iii-cloud::check::get id=<check id>`
+(or observe `iii-cloud::on-change`, below). If your client gave up first (the
+CLI's timeout), the check is still kept: read it with `iii-cloud::check::get`,
+never start the check again. `iii-cloud::check::cancel` stops
+the local run going for the selected environment (`RUN_CANCELLED`; `NO_RUN`
+when none is going).
+
+The answer of `check` lists each problem with its file, line and who fixes it,
+and a `ready` flag. Deploy needs only iii cloud's plan to accept the commit: the
+local run and the checks here inform, iii cloud runs its own stages and keeps what
+is live when a deployment fails them. For production, open the pull request
+from your fix branch (`gh pr create --base <environment branch> --head <fix branch>`)
+and press
+"Merge and deploy" on the `iii cloud` page. Any other environment gets an assisted
+deploy: press "Deploy <commit> to <env>". The local run reads the environment's
+console config over the compose file, as a deployment does.
+
+`manifest=<path>` checks another `worker-compose*.yaml` of the repository
+instead of the environment's; iii cloud changes nothing. Deploying a ready
+check of that file is what switches the environment to it: the deploy sets
+the environment's compose file first, and puts the old one back if the deploy
+fails before a deployment exists.
+
+To sign in with an API key instead, save the key in the secrets vault from the
+page, then pass only its name:
+
+```bash
+iii call -n <namespace> iii-cloud::connect method=api_key secret=<secret name>
+```
+
+The worker finds the key's team and environment through the cloud. Older
+clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
+and deploy one environment. It cannot import a project or change settings.
+
+`iii-cloud::disconnect` signs out: it stops a sign-in that is waiting and
+forgets the stored credential. It never deletes the secret from the vault.
+
+`iii-cloud::project::forget` removes a project from this machine. Only what
+is in iii cloud stays, along with the person's own checkout. Its row on Home
+goes, with the worker's records of its environments (choices, checks,
+hand-offs, local runs) and the worktrees and `iii-cloud/` branches the worker
+made. Without `confirm` it deletes nothing and lists what would go, including
+work that is on no remote. A running agent and the local runs of the project
+are stopped first. The project in use can be removed too, even when it is the
+only one: nothing is selected afterwards, and Home starts over.
+
+## After the first deploy
+
+The `iii cloud` page keeps working on the project. Its places, from the sidebar:
+
+- **Overview**: what is live and what to do next.
+- **Check**: the check, then the deploy.
+- **Deployments**: the history, and a rollback.
+- **Logs**: the environment's logs, live.
+- **Secrets & variables**: the values, set here and in iii cloud.
+- **Settings in iii cloud**: the environment's settings, on iii cloud's website.
+
+A push to the environment's branch deploys it in iii cloud, and the page shows
+that deployment. The next change to the project is a new check, then a deploy.
+
+## Automatic mode
+
+The page's "Do it for me" (on the check stage of an imported environment, once it
+has a check) hands the agent the whole way: readiness, the local run, and the
+deploy of an environment that is not production. The import stays the person's
+click. `iii-cloud::handoff` takes `kind: "auto"` with a required `mode` (`test` or
+`production`, the person's choice on the page) and refuses with `NOT_IMPORTED`,
+`CHECK_FIRST` or `MODE_REQUIRED`. The agent's two powers are
+functions that check everything from the hand-off id; `iii-cloud::deploy` and
+`iii-cloud::values::save` stay the person's.
+
+| Function | Args | Does |
+|---|---|---|
+| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and iii cloud says now that the environment is not production. It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION` or `NOT_READY`. Answers like `iii-cloud::deploy`. |
+| `iii-cloud::auto::fill` | `handoff_id`, `items: [{name, how: "generate" \| "placeholder"}]` | Test mode only, non-production only. The worker makes the value (32 random bytes as hex, or `iii-placeholder-not-a-real-value`), writes it as a secret and answers names only. Refuses the whole call for a name the compose file does not read, `IIICLOUD_*` or `III_*`, a database URL, a name iii cloud binds, or one already set in iii cloud or in a `.env` file here (`ALREADY_SET`). It stops part way with `NOT_FILLED` (naming what it wrote) when the environment becomes production, a name becomes set, or a write fails. The values card marks such a name until the person saves their own. |
+
+## Configuration
+
+The entry is `iii-cloud`. `config.yaml` only seeds the first start: after that
+the live values are the ones in the console's configuration for the worker,
+and a change there applies without a restart.
+
+```yaml
+cloud_url: https://cloud.iii.dev   # the console; calls go to its functions at <cloud_url>/_iii/ws (<cloud_url>/api/v1 while that socket is down). A change signs you out
+iii_bin: iii                       # the iii the run here uses; it must be the version iii cloud's engine runs
+gh_bin: gh                         # the GitHub CLI the check asks whether you are logged in (`gh auth status`)
+merge_method: squash               # merge, squash or rebase: the gh pr merge flag
+run_timeout_s: 900                 # the whole run here, from install to healthcheck
+data_dir: data/iii-cloud           # records and run logs, relative to the compose directory
+auto_fix: false                    # true: a check the person starts hands the agent every problem that is its to fix by itself. Off: the person picks one item or all on the page
+```
+
+## Event functions
+
+| Function | Args | Called when | Event (what observers receive) |
+|---|---|---|---|
+| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts", "id", "terminal", "summary", "record" }` |
+
+`terminal` is true when a run or deploy finished, a secret was answered, or a
+sign-in settled. A `project` event whose `record` is `null` says the project in
+use was removed: nothing is selected. Wake an agent only on the end of something:
+
+```bash
+iii call harness::observe function_id=iii-cloud::on-change \
+  filters='{"input.kind":{"$eq":"deploy"},"input.terminal":{"$eq":true}}'
+```
+
+The page observes the same function to stay live. Filter a deploy on its
+`input.id`. A deploy replaced by the worker's own confirmation is not the end, one replaced by someone else's deployment ends with `replaced_by`, and `needs_action` means the
+cloud waits for a confirmation.
+
+A failed call returns a code, such as `NOT_CONNECTED`, `CLOUD_ERROR`,
+`WORKTREE_FAILED`, `IDEMPOTENCY_KEY_REUSED` or `DEPLOY_BUSY`. The message says
+what to do. Some codes arrive in a record instead of a call's error:
+`WORKER_RESTARTED` and `RUN_PANIC` on a run, `DEVICE_CODE_EXPIRED` and
+`ACCOUNT_BLOCKED` on a connection. When `secret::provide` answers `local: "skipped"`, your `.env`
+is tracked by git and the worker did not write it.
+
+## What the run here does not cover
+
+The run here repeats the cloud's steps in the cloud's order: the frozen install,
+the build command, the release command, the compose file, every worker, the
+routes and the healthcheck. It does not cover:
+
+- The cloud's build container.
+- Production's secret values.
+- Its machine size.
+- Real traffic.
+- Queue, state and storage resources. They run with local defaults here.
+
+The run here moves every engine, http and ade port to a free one. It never
+uses 3111, 3112, 3113 or 49134, so your harness keeps running.
+
+For these, the worker follows the deploy after the merge. When it fails, the
+evidence goes back to your agent.
+
+Secret values never enter your agent's context. You type them on the page. They
+go to iii cloud and to the `.env` of the copy your agent works in (the page
+shows that copy's path), and the agent only sees that they were saved.
+
+The skill and the profile ship in this worker: see the
+[skill](https://github.com/iii-hq/workers/blob/main/iii-cloud/skills/SKILL.md)
+and the
+[`cloud-ready` profile](https://github.com/iii-hq/workers/blob/main/iii-cloud/agents/cloud-ready.md).
+
+## The UI (for contributors)
+
+The `iii cloud` page is built from `ui/`:
+
+```bash
+cd ui && pnpm typecheck && pnpm test && pnpm build
+pnpm watch                      # rebuild on every save
+```
+
+`III_III_CLOUD_UI_WATCH=1` makes the ADE reload the page on a rebuild (hot
+reload). `SKIP_UI_BUILD=1` makes `cargo build` use the existing `ui/dist/` instead of
+building the UI, for Rust-only work. CI runs `pnpm test` and `pnpm lint` for `ui/`.

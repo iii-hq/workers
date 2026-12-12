@@ -188,6 +188,14 @@ pub struct AgentGetOutput {
     /// harness skips them; an empty list also results when the engine could
     /// not be asked.
     pub unknown_functions: Vec<String>,
+    /// ENFORCED function policy (`functions_policy:`), resolved through
+    /// `extends` per field (`allow` nearest-wins, `deny` the chain's union):
+    /// the harness narrows every session running as this
+    /// profile to it — allow intersected with the send's, deny added (deny
+    /// wins). A missing `allow` keeps the send's allow-list. Omitted when no
+    /// profile in the chain sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functions_policy: Option<fs_source::AgentFunctionsPolicy>,
     /// Model id for sessions using this profile, resolved through `extends`;
     /// `null` = the send decides. Served verbatim — resolution against the
     /// live model catalog happens where it is used.
@@ -216,6 +224,10 @@ pub struct AgentGetOutput {
     /// profile's own value, never inherited; omitted when absent or blank.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer_placeholder: Option<String>,
+    /// The profile's own composer run settings (`options:`), never inherited
+    /// through `extends`; omitted when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<fs_source::AgentOption>,
     /// Bundled with the worker, no file behind it (see `list`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub builtin: bool,
@@ -365,8 +377,10 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
              `extends` chain, display fields, preloaded `skills` (skill ids whose bodies \
              the harness pre-loads into the session prompt) plus `unknown_skills`, preloaded `functions` (engine \
              function ids the harness pre-loads into the session prompt) plus \
-             `unknown_functions`, model, reasoning_effort, `skills_index` (false = sessions \
-             start without the skills index), and `inheritance_error` when \
+             `unknown_functions`, `functions_policy` (the enforced allow/deny ceiling the \
+             harness narrows sessions to), model, reasoning_effort, `skills_index` (false = sessions \
+             start without the skills index), the profile's own `options` (composer run \
+             settings: key, label, choices; never inherited, omitted when none), and `inheritance_error` when \
              the chain does not resolve. Pass raw: true for the exact on-disk file to \
              edit with directory::agents::update.",
         ),
@@ -392,7 +406,8 @@ fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
             "Create a new agent profile at <agents_folder>/<id>.md from full-file \
              markdown (frontmatter with a non-empty `name`, emoji-only `logo`, optional \
              `skills:` preloads, `skills_index: false` to start sessions without the skills \
-             index, and `functions:` list of engine function ids to pre-load into sessions; the body is the system prompt and may be empty). Rejects ids \
+             index, `functions:` list of engine function ids to pre-load into sessions, and \
+             `functions_policy: {allow, deny}` to limit what sessions may call; the body is the system prompt and may be empty). Rejects ids \
              or paths that already exist; a bundled id is shadowed.",
         )
         .metadata(json!({"tool": {"label": "Create agent profile"}})),
@@ -417,7 +432,7 @@ fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
         .description(
             "Overwrite one existing agent profile with full-file markdown \
              (frontmatter with a non-empty `name`, emoji-only `logo`, optional `skills:` \
-             and `functions:` lists and `skills_index`; the body is the system prompt and may be empty). \
+             and `functions:` lists, `functions_policy` and `skills_index`; the body is the system prompt and may be empty). \
              Updating a bundled profile creates a local file that shadows it. To change \
              only the preloaded functions, prefer directory::agents::functions::add / remove.",
         )
@@ -631,7 +646,10 @@ fn resolve_chain<'a>(
 
 /// What a profile inherits through its `extends` chain. `model`,
 /// `reasoning_effort` and `skills_index` are single values: the nearest chain
-/// member that sets one wins. `skills` and `functions` are lists and inherit ADDITIVELY: the
+/// member that sets one wins. `functions_policy` resolves per field: `allow`
+/// from the nearest member that sets it, `deny` the chain's union (root first),
+/// so a deny-only child keeps its parent's allow-list and cannot drop a parent's
+/// deny. `skills` and `functions` are lists and inherit ADDITIVELY: the
 /// resolved list is the union of every list along the chain, root first and
 /// first occurrence kept, so a child extends what its parents allow / preload
 /// instead of replacing it — an empty list means "adds nothing here", never
@@ -643,15 +661,24 @@ struct Inherited {
     model: Option<String>,
     reasoning_effort: Option<String>,
     skills_index: Option<bool>,
+    functions_policy: Option<fs_source::AgentFunctionsPolicy>,
 }
 
 fn inherit(chain: &[&FsAgent]) -> Inherited {
+    let policies: Vec<_> = chain
+        .iter()
+        .filter_map(|a| a.functions_policy.as_ref())
+        .collect();
     Inherited {
         skills: union_root_first(chain.iter().rev().map(|a| a.skills.as_slice())),
         functions: union_root_first(chain.iter().rev().map(|a| a.functions.as_slice())),
         model: chain.iter().find_map(|a| a.model.clone()),
         reasoning_effort: chain.iter().find_map(|a| a.reasoning_effort.clone()),
         skills_index: chain.iter().find_map(|a| a.skills_index),
+        functions_policy: (!policies.is_empty()).then(|| fs_source::AgentFunctionsPolicy {
+            allow: policies.iter().find_map(|p| p.allow.clone()),
+            deny: union_root_first(policies.iter().rev().map(|p| p.deny.as_slice())),
+        }),
     }
 }
 
@@ -812,6 +839,7 @@ pub fn get_agent(
         // Filled by the registered handler, which can ask the engine; the
         // engine-free core serves an empty list.
         unknown_functions: Vec::new(),
+        functions_policy: inherited.functions_policy,
         model: inherited.model,
         reasoning_effort: inherited.reasoning_effort,
         skills_index: inherited.skills_index,
@@ -820,6 +848,7 @@ pub fn get_agent(
         extends: agent.extends.clone(),
         hidden: agent.hidden,
         composer_placeholder: agent.composer_placeholder.clone(),
+        options: agent.options.clone(),
         builtin: agent.builtin,
         inheritance_error,
         raw,
@@ -948,7 +977,7 @@ fn edit_agent_functions(
 ) -> Result<AgentFunctionsOutput, String> {
     validate_name(&req.id)?;
     for function_id in &req.functions {
-        fs_source::validate_function_id(function_id)
+        fs_source::validate_function_id(function_id, "functions")
             .map_err(|e| invalid_input_message("D416", &e, AGENT_FUNCTIONS_NEXT))?;
     }
     let requested = fs_source::normalize_function_ids(req.functions.clone());
@@ -1399,6 +1428,78 @@ mod tests {
         assert!(err.contains("skills_index"), "got: {err}");
     }
 
+    /// `functions_policy` resolves per field: `get` serves it, a child without
+    /// the key inherits the parent's, a deny-only child keeps the parent's
+    /// allow-list and adds its deny, a child's own `allow` replaces the
+    /// parent's but never drops a parent deny, and the field is omitted when
+    /// no profile in the chain sets it.
+    #[test]
+    fn functions_policy_inherits_allow_nearest_and_deny_unioned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/base.md",
+            "---\nname: Base\nfunctions_policy:\n  allow: [state::get]\n  deny: [shell::*]\n---\nBase.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/child.md",
+            "---\nname: Child\nextends: base\n---\nChild.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/narrower.md",
+            "---\nname: Narrower\nextends: child\nfunctions_policy:\n  deny: [fp::*, shell::*]\n---\nNarrower.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/open.md",
+            "---\nname: Open\nextends: base\nfunctions_policy:\n  allow: [\"*\"]\n---\nOpen.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/plain.md",
+            "---\nname: Plain\n---\nPlain.\n",
+        );
+        let get = |id: &str| {
+            get_agent(
+                &cfg,
+                AgentGetInput {
+                    id: id.into(),
+                    raw: None,
+                },
+                &[],
+            )
+            .unwrap()
+        };
+        let policy = |allow: &[&str], deny: &[&str]| {
+            Some(fs_source::AgentFunctionsPolicy {
+                allow: Some(allow.iter().map(|s| s.to_string()).collect()),
+                deny: deny.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        assert_eq!(
+            get("base").functions_policy,
+            policy(&["state::get"], &["shell::*"])
+        );
+        assert_eq!(
+            get("child").functions_policy,
+            policy(&["state::get"], &["shell::*"])
+        );
+        assert_eq!(
+            get("narrower").functions_policy,
+            policy(&["state::get"], &["shell::*", "fp::*"])
+        );
+        assert_eq!(get("open").functions_policy, policy(&["*"], &["shell::*"]));
+        let plain = serde_json::to_value(get("plain")).unwrap();
+        assert!(plain.get("functions_policy").is_none());
+        assert_eq!(
+            serde_json::to_value(get("narrower")).unwrap()["functions_policy"],
+            json!({ "allow": ["state::get"], "deny": ["shell::*", "fp::*"] })
+        );
+    }
+
     /// Profile-local: a child that sets no example does not inherit its
     /// parent's, so the UI falls back to its generic hint.
     #[test]
@@ -1568,10 +1669,7 @@ mod tests {
             .into_iter()
             .map(|agent| agent.id)
             .collect::<Vec<_>>();
-        assert_eq!(
-            ids,
-            vec!["current", "default", "default-mcp", "iii", "iii-minimal"]
-        );
+        assert_eq!(ids, vec!["current", "default", "iii", "iii-minimal"]);
     }
 
     #[test]
@@ -1656,6 +1754,11 @@ mod tests {
             (
                 "---\nname: X\ncolor: ultraviolet\n---\nbody\n",
                 "`color` must be one of",
+            ),
+            ("---\nname: X\noptions: nope\n---\nbody\n", "options"),
+            (
+                "---\nname: X\noptions:\n  - key: Bad\n    label: B\n    choices:\n      - { value: x, label: X }\n---\nbody\n",
+                "`options`: key",
             ),
         ] {
             let err = create_agent(
@@ -1774,7 +1877,6 @@ mod tests {
             vec![
                 ("captain", "Local Captain"),
                 ("default", "Default"),
-                ("default-mcp", "Default (MCP)"),
                 ("iii", "iii"),
                 ("iii-minimal", "iii-minimal"),
                 ("scout", "Scout")
@@ -1850,6 +1952,100 @@ mod tests {
             },
             &[],
         )
+    }
+
+    const WITH_OPTIONS: &str = "---\nname: Flow\noptions:\n  - key: finish\n    label: Finish\n    default_help: Asks at the end\n    choices:\n      - { value: pr, label: Open a PR, help: \"Push and open a pull request\" }\n      - { value: keep, label: Keep the branch }\n---\nFlow.\n";
+
+    #[test]
+    fn options_round_trip_through_create_and_get() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        create_agent(
+            &cfg,
+            &AgentCreateInput {
+                id: "flow".into(),
+                content: WITH_OPTIONS.into(),
+            },
+        )
+        .unwrap();
+        let got = get(&cfg, "flow", true).unwrap();
+        assert_eq!(got.options.len(), 1);
+        assert_eq!(got.options[0].key, "finish");
+        let values: Vec<&str> = got.options[0]
+            .choices
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect();
+        assert_eq!(values, ["pr", "keep"]);
+        let json = serde_json::to_value(&got).unwrap();
+        assert_eq!(json["options"][0]["default_help"], "Asks at the end");
+        assert_eq!(
+            json["options"][0]["choices"][0]["help"],
+            "Push and open a pull request"
+        );
+        assert_eq!(
+            json["options"][0]["choices"][1],
+            serde_json::json!({ "value": "keep", "label": "Keep the branch" })
+        );
+        // a raw edit of another field keeps the block
+        let edited = got.raw.unwrap().replace("name: Flow", "name: Flow Two");
+        update_agent(
+            &cfg,
+            &AgentUpdateInput {
+                id: "flow".into(),
+                content: edited,
+            },
+        )
+        .unwrap();
+        assert_eq!(get(&cfg, "flow", false).unwrap().options.len(), 1);
+        // list is unchanged, and a profile without options serves no key
+        let listed = list_agents(&cfg);
+        let row = listed.agents.iter().find(|a| a.id == "flow").unwrap();
+        assert!(serde_json::to_value(row).unwrap().get("options").is_none());
+        write_fixture(
+            tmp.path(),
+            "agents/plain.md",
+            "---\nname: Plain\n---\nHi.\n",
+        );
+        assert!(
+            serde_json::to_value(get(&cfg, "plain", false).unwrap())
+                .unwrap()
+                .get("options")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn options_are_not_inherited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/parent.md",
+            &WITH_OPTIONS.replace("name: Flow", "name: Parent"),
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/child.md",
+            "---\nname: Child\nextends: parent\n---\nChild.\n",
+        );
+        let child = get(&cfg, "child", false).unwrap();
+        assert!(child.inheritance_error.is_none());
+        assert!(child.options.is_empty());
+        assert_eq!(get(&cfg, "parent", false).unwrap().options.len(), 1);
+    }
+
+    #[test]
+    fn an_invalid_options_block_hides_the_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/bad.md",
+            "---\nname: Bad\noptions:\n  - key: Bad\n    label: B\n    choices:\n      - { value: x, label: X }\n---\nBad.\n",
+        );
+        assert!(list_agents(&cfg).agents.iter().all(|a| a.id != "bad"));
+        assert!(get(&cfg, "bad", false).is_err());
     }
 
     #[test]

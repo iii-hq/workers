@@ -1,0 +1,110 @@
+/*
+ * The Chat cards for an ACP agent's tool calls, scoped under
+ * `[data-iii-ui="acp-client"]`. The card frame is ide's `.shui-card*`;
+ * console tokens only, so light and dark come for free. No fixed widths:
+ * the strip and the footer wrap, streams scroll inside themselves.
+ */
+
+[data-iii-ui="acp-client"] .acp-ui-card {
+  overflow: hidden;
+  min-width: 0;
+  border-radius: var(--radius-xl);
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+[data-iii-ui="acp-client"] .acp-ui-card-head {
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--color-panel-raised);
+}
+[data-iii-ui="acp-client"] .acp-ui-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+}
+[data-iii-ui="acp-client"] .acp-ui-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--color-panel-raised);
+}
+[data-iii-ui="acp-client"] .acp-ui-running {
+  padding: 12px;
+  color: var(--color-ink-faint);
+  font-style: italic;
+}
+
+[data-iii-ui="acp-client"] .acp-ui-title {
+  overflow: hidden;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+[data-iii-ui="acp-client"] .acp-ui-desc,
+[data-iii-ui="acp-client"] .acp-ui-note {
+  margin: 0;
+  min-width: 0;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="acp-client"] .acp-ui-reply {
+  margin: 0;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="acp-client"] .acp-ui-open {
+  margin-left: auto;
+}
+[data-iii-ui="acp-client"] .acp-ui-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* ── the plan checklist ───────────────────────────────────────────── */
+
+[data-iii-ui="acp-client"] .acp-ui-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui="acp-client"] .acp-ui-plan li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui="acp-client"] .acp-ui-plan svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="acp-client"] .acp-ui-plan span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="acp-client"] .acp-ui-plan li[data-status="done"] svg {
+  color: var(--color-ok);
+}
+[data-iii-ui="acp-client"] .acp-ui-plan li[data-status="active"] svg {
+  color: var(--color-accent);
+}
+[data-iii-ui="acp-client"] .acp-ui-plan li[data-status="pending"] span,
+[data-iii-ui="acp-client"] .acp-ui-plan li[data-status="unknown"] span {
+  color: var(--color-ink-faint);
+}

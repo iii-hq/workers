@@ -276,6 +276,12 @@ export interface PaletteSource {
   kind: 'file' | 'item'
   prefix?: string
   minQuery?: number
+  /**
+   * Answer a typed query in the unfiltered palette too, beside pages and
+   * commands. For a small inventory people look up by name; a large one
+   * stays behind its prefix. Default false.
+   */
+  bare?: boolean
   search(query: string, context: PaletteSearchContext): Promise<readonly PaletteSourceRow[]>
 }
 
@@ -315,6 +321,20 @@ export interface FunctionCallMessage {
   running?: boolean
   pendingApproval?: boolean
   createdAt: number
+}
+
+/** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
+export interface FunctionCallRowSummary {
+  /** Replaces the function id as the row's title. */
+  title: string
+  /** Replaces the line under the title, including a failed call's error digest. */
+  subtitle?: string
+  /**
+   * The settled call failed though its output is no `{ error }` envelope (a
+   * command that exited nonzero): the row shows the error status. Ignored
+   * while the call is pending or running.
+   */
+  failed?: boolean
 }
 
 /**
@@ -362,6 +382,15 @@ export interface FunctionCallRenderer {
    * here costs you the view, never the secret.
    */
   redactRaw?(value: unknown): unknown
+  /**
+   * Words for the collapsed row of a call this renderer claims. `title`
+   * replaces the function id (an agent's own `description` still wins);
+   * `subtitle` replaces the line under it, a failed call's error digest
+   * included (a pending approval and a gate denial keep theirs). Plain text:
+   * the host makes both one line and clips them. Receives the message after
+   * `redactRaw`. Pure; a throw or `null` keeps the host's row.
+   */
+  rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
 }
 
 /**
@@ -641,6 +670,12 @@ export interface ComposerControlProps {
    * predate it; `isStreaming` is the fallback.
    */
   locked?: boolean
+  /**
+   * The chat's selected Directory agent profile. A draft's is included: a draft's
+   * profile is not in `metadata` until its first send. Absent when the chat has
+   * none, and on consoles that predate it; then read `metadata.agent_profile`.
+   */
+  agentProfile?: { id: string; name?: string; icon?: string; color?: string }
 }
 
 /**
@@ -657,10 +692,19 @@ export interface ComposerControlRegistration {
    * `footer` (the default) sits beside the model picker. `project` sits in
    * the working-directory strip above the composer, right after the folder,
    * for what belongs to that folder (its git branch); it shows only where
-   * the console shows that strip. Consoles that predate it render every
-   * control in the footer.
+   * the console shows that strip. `agent` sits right after the agent
+   * picker, for what belongs to the chat's agent profile (its run
+   * settings); a chat without that picker shows it in the footer.
+   * Consoles that predate a placement render the control in the footer.
    */
-  placement?: 'footer' | 'project'
+  placement?: 'footer' | 'project' | 'agent'
+  /**
+   * The control's name when the composer folds its pickers into a list
+   * (a row too narrow for every pill): "Judge" beside the judge's own pill.
+   * A control without one fills its row alone, and takes no row when it
+   * renders `null`.
+   */
+  label?: string
 }
 
 /** Props for a worker-owned annotation detail rendered in the transcript. */
@@ -2630,8 +2674,11 @@ export interface DirectoryPickerProps {
   /** The stack's launch folder, pinned at the top of the projects list. */
   defaultDir?: string | null
   className?: string
-  /** `inline`: a text-only trigger for use inside a sentence. */
-  triggerAppearance?: 'default' | 'inline'
+  /**
+   * `inline`: a text-only trigger for use inside a sentence. `chip`: a
+   * dropdown-looking trigger (hover fill and a caret) for a standalone choice.
+   */
+  triggerAppearance?: 'default' | 'inline' | 'chip'
   /** Trigger copy while no directory has been resolved yet. */
   emptyLabel?: string
   /** `embedded`: only the picker content, inside an existing sheet page. */

@@ -1,6 +1,11 @@
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { getIiiClient } from '@/lib/iii-client'
-import type { ModelOption, ReasoningEffortOption } from '@/types/chat'
+import { subscribeObserved } from '@/lib/observe-events'
+import type {
+  ModelOption,
+  ReasoningEffortOption,
+  SpeedOption,
+} from '@/types/chat'
 
 /** Wire shape returned by `router::models::list` over the iii bus. */
 export interface CatalogModelRow {
@@ -13,6 +18,27 @@ export interface CatalogModelRow {
   supports_vision?: boolean
   reasoning_efforts?: ReasoningEffortOption[]
   supports_thinking_off?: boolean
+  speeds?: SpeedOption[]
+}
+
+/** `speeds` rows other than `standard` (always implied), deduplicated. */
+export function parseSpeeds(value: unknown): SpeedOption[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const seen = new Set<string>()
+  const speeds: SpeedOption[] = []
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue
+    const row = raw as Record<string, unknown>
+    const speed = typeof row.speed === 'string' ? row.speed.trim() : ''
+    if (!speed || speed === 'standard' || seen.has(speed)) continue
+    seen.add(speed)
+    const description =
+      typeof row.description === 'string' && row.description.trim()
+        ? row.description.trim()
+        : undefined
+    speeds.push({ speed, description })
+  }
+  return speeds.length > 0 ? speeds : undefined
 }
 
 function parseReasoningEfforts(
@@ -42,7 +68,15 @@ export async function fetchModelsCatalog(): Promise<CatalogModelRow[]> {
     'router::models::list',
     {},
   )
-  const rows = res?.models
+  return parseModelRows(res?.models)
+}
+
+/**
+ * The `models` rows of a `router::models::list` (or
+ * `harness::harnesses::models`) reply. A row without an id or a provider is
+ * left out.
+ */
+export function parseModelRows(rows: unknown): CatalogModelRow[] {
   if (!Array.isArray(rows)) return []
   const out: CatalogModelRow[] = []
   for (const raw of rows) {
@@ -65,6 +99,7 @@ export async function fetchModelsCatalog(): Promise<CatalogModelRow[]> {
         ? o.supports_thinking_off
         : undefined
     const reasoning_efforts = parseReasoningEfforts(o.reasoning_efforts)
+    const speeds = parseSpeeds(o.speeds)
     if (!id || !provider) continue
     out.push({
       id,
@@ -75,6 +110,7 @@ export async function fetchModelsCatalog(): Promise<CatalogModelRow[]> {
       supports_vision,
       supports_thinking_off,
       reasoning_efforts,
+      speeds,
     })
   }
   return out
@@ -134,6 +170,7 @@ export function catalogRowsToModelOptions(
     // Tri-state too: Off is offered, disabled, or hidden on true/unknown/false.
     supportsThinkingOff: m.supports_thinking_off,
     reasoningEfforts: m.reasoning_efforts,
+    speeds: m.speeds,
   }))
 }
 
@@ -242,6 +279,62 @@ export async function subscribeProviderChanges(
       onChange({ provider: row.provider, op: row.op })
     },
   )
+}
+
+/** A harness's model list: the picker's groups and their models (chat harnesses D15). */
+export const HARNESS_MODELS_FN = 'harness::harnesses::models'
+/** Says when a harness's model list changed; filtered on `input.harness`. */
+export const HARNESS_MODELS_CHANGED_FN = 'harness::harnesses::on-models-changed'
+
+export interface HarnessModelList {
+  providers: ProviderListEntry[]
+  rows: CatalogModelRow[]
+}
+
+/**
+ * A harness's model list, in `llm-router`'s shape: iii's is the router's,
+ * row for row, so the picker reads it as it read the router. The provider
+ * rows are remembered for iii (the turn-failure card's provider text).
+ */
+export async function fetchHarnessModels(
+  harness: string,
+): Promise<HarnessModelList> {
+  const client = await getIiiClient()
+  const res = await client.call<{ providers?: unknown; models?: unknown }>(
+    HARNESS_MODELS_FN,
+    { harness },
+  )
+  const providers = parseProviderList(res?.providers)
+  if (harness === 'iii') rememberProviderList(providers)
+  return { providers, rows: parseModelRows(res?.models) }
+}
+
+/**
+ * Observe `harness::harnesses::on-models-changed` for one harness: iii's
+ * forwards llm-router's model and provider changes. Returns a disposer; a
+ * client that cannot observe gets a no-op one (the picker's refresh button
+ * and the config-save hook still re-read).
+ */
+export async function subscribeHarnessModelChanges(
+  harness: string,
+  onChange: (provider: string | undefined) => void,
+): Promise<() => void> {
+  try {
+    return await subscribeObserved<unknown>(
+      HARNESS_MODELS_CHANGED_FN,
+      { filters: { 'input.harness': { $eq: harness } } },
+      (payload) => {
+        const provider =
+          payload && typeof payload === 'object'
+            ? (payload as Record<string, unknown>).provider
+            : undefined
+        onChange(typeof provider === 'string' ? provider : undefined)
+      },
+      { handler: 'iii::console::harness_models_changed' },
+    )
+  } catch {
+    return () => {}
+  }
 }
 
 /**

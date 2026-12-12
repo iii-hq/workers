@@ -1,5 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
+import {
+  type ProviderQuota,
+  seedProviderQuotasForTests,
+} from '@/lib/backend/provider-quota'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
   rawUsage,
@@ -26,7 +30,43 @@ function levels() {
   }
 }
 
-function seed(suggestion: boolean, withLevels: boolean) {
+/** provider-antigravity's `agy usage`: Gemini barely used, Claude and GPT at 85 % of its 5 hours. */
+const ANTIGRAVITY: ProviderQuota[] = [
+  {
+    id: 'antigravity',
+    groups: [
+      {
+        name: 'Gemini Models',
+        fiveHour: { usedPercent: 0, resetsAtMs: null, resetSinceRead: false },
+        week: {
+          usedPercent: 1,
+          resetsAtMs: NOW + 5 * 86_400_000,
+          resetSinceRead: false,
+        },
+      },
+      {
+        name: 'Claude and GPT models',
+        fiveHour: {
+          usedPercent: 85,
+          resetsAtMs: NOW + 2 * 3_600_000,
+          resetSinceRead: false,
+        },
+        week: {
+          usedPercent: 40,
+          resetsAtMs: NOW + 5 * 86_400_000,
+          resetSinceRead: false,
+        },
+      },
+    ],
+  },
+]
+
+function seed(
+  suggestion: boolean,
+  withLevels: boolean,
+  quota: 'none' | 'with' | 'only',
+) {
+  seedProviderQuotasForTests(quota === 'none' ? [] : ANTIGRAVITY)
   setChatCapabilitiesForTests({
     harnessRetry: true,
     tmuxAccounts: true,
@@ -35,20 +75,22 @@ function seed(suggestion: boolean, withLevels: boolean) {
   seedClaudeAccountsForTests({
     usage: usageFixture(
       NOW,
-      withLevels
-        ? levels()
-        : suggestion
-          ? {
-              suggestion: {
-                id: 'sug_1',
-                from: 'default',
-                to: 'side-project',
-                reason: 'week_90',
-                following: 2,
-                at_ms: NOW,
-              },
-            }
-          : {},
+      quota === 'only'
+        ? { accounts: [] }
+        : withLevels
+          ? levels()
+          : suggestion
+            ? {
+                suggestion: {
+                  id: 'sug_1',
+                  from: 'default',
+                  to: 'side-project',
+                  reason: 'week_90',
+                  following: 2,
+                  at_ms: NOW,
+                },
+              }
+            : {},
     ),
   })
 }
@@ -65,6 +107,7 @@ const meta = {
       seed(
         context.parameters.suggestion === true,
         context.parameters.levels === true,
+        context.parameters.quota ?? 'none',
       )
       return (
         <div className="flex h-96 w-64 flex-col justify-end rounded-lg border border-border bg-sidebar">
@@ -86,3 +129,9 @@ export const HighAndFull: Story = { parameters: { levels: true } }
 
 /** tmux suggests a switch: "Sign in to Side project" (it isn't signed in). */
 export const WithSuggestion: Story = { parameters: { suggestion: true } }
+
+/** Antigravity's row under Claude Code: a ring per model group, its fuller window (blue, then orange). */
+export const WithAntigravity: Story = { parameters: { quota: 'with' } }
+
+/** Antigravity alone: no Claude Code accounts. */
+export const AntigravityOnly: Story = { parameters: { quota: 'only' } }

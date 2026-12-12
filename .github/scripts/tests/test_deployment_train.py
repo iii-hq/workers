@@ -521,6 +521,23 @@ def test_matrix_is_exactly_the_descriptor_build_units_windows_included(
     ]}
 
 
+def test_matrix_sends_the_linux_builds_to_the_pool_the_variable_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELEASE_LINUX_BUILD_RUNNER", "hetzner-8cpu-once")
+    selected = rust_descriptor("smoke", "a" * 40, ["x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"])
+    path = tmp_path / "deployment-descriptor.json"
+    path.write_text(json.dumps(selected), encoding="utf-8")
+
+    assert matrix(argparse.Namespace(descriptor=path)) == 0
+
+    rows = json.loads(capsys.readouterr().out)["include"]
+    assert {row["target"]: row["runner"] for row in rows} == {
+        "x86_64-unknown-linux-musl": "hetzner-8cpu-once",
+        "x86_64-pc-windows-msvc": "windows-latest",
+    }
+
+
 def test_matrix_of_a_bundle_is_its_single_untargeted_unit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

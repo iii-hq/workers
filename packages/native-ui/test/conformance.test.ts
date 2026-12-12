@@ -15,9 +15,9 @@ const read = (rel: string) => readFileSync(join(pkg, rel), 'utf8')
 /** design.md §5.7, verbatim. */
 const DESIGN = {
   'counter.ready':
-    '[[23,{"sdk":"0.1.0","catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1"],"pages":[{"name":"root","modal":false,"fullScreen":false}]}]]',
+    '[[23,{"sdk":"0.1.0","catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1","widget.v1"],"pages":[{"name":"root","modal":false,"fullScreen":false}]}]]',
   'counter.init':
-    '[[1,{"catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1"],"host":"android 0.1.0","engine":"quickjs-ng 0.17.0","app":{"key":"worker:demo","ns":"demo"},"env":{"windowClass":"compact","posture":"flat","platform":"android","visible":true,"theme":"dark","locale":"en-US","online":true}}],[6,1,"root",{}]]',
+    '[[1,{"catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1","widget.v1"],"host":"android 0.1.0","engine":"quickjs-ng 0.17.0","app":{"key":"worker:demo","ns":"demo"},"env":{"windowClass":"compact","posture":"flat","platform":"android","visible":true,"theme":"dark","locale":"en-US","online":true}}],[6,1,"root",{}]]',
   'counter.mount':
     '[[1,1,40],[2,1,16,"Demo"],[1,2,1],[2,2,16,12],[2,2,8,16],[1,3,10],[2,3,16,"Count 0"],[2,3,17,7],[3,2,0,0,3],[1,4,20],[2,4,16,"Add"],[2,4,17,1],[2,4,2,2],[3,2,0,1,4],[3,1,0,0,2],[7,1,1]]',
   'counter.press': '[[2,4,1,[]]]',
@@ -48,7 +48,7 @@ const MEANING: Record<string, unknown[]> = {
       info: {
         sdk: '0.1.0',
         catalog: 1,
-        features: ['ops.json.v0', 'list.splice.v1', 'text.handshake.v1', 'remote-screen.v1'],
+        features: ['ops.json.v0', 'list.splice.v1', 'text.handshake.v1', 'remote-screen.v1', 'widget.v1'],
         pages: [{ name: 'root', modal: false, fullScreen: false }],
       },
     },
@@ -214,11 +214,14 @@ describe('conformance files', () => {
     expect(FLOWS.map((f: { name: string }) => f.name).sort()).toEqual(
       [
         'action-menu',
+        'catalog3',
+        'chart-style',
         'counter',
         'env',
         'hue',
         'lanes-select',
         'list',
+        'list-anchor',
         'list-drop',
         'list-fill',
         'list-splice',
@@ -228,6 +231,8 @@ describe('conformance files', () => {
         'requests',
         'text',
         'text-handshake',
+        'toast-action',
+        'widget',
       ].sort(),
     )
     const handshake = JSON.parse(read('conformance/text-handshake.json'))

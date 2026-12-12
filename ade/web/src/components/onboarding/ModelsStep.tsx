@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
+import { ownersOf } from '@/lib/onboarding/functions'
 import {
   connectPlan,
   type KeyInput,
@@ -17,11 +18,13 @@ import {
 import { cn } from '@/lib/utils'
 import { fetchRegistryProviders } from '@/lib/workers-registry'
 import { Button, Checkbox } from './controls'
+import { DetectedProviders, detectedProviders } from './DetectedProviders'
 import { ProviderMark } from './ProviderMark'
 import {
   CommandLine,
   defaultKeyInput,
   EngineLog,
+  FooterHint,
   KeyField,
   keyInputReady,
   Rows,
@@ -30,6 +33,7 @@ import {
   StepHeader,
   StepLayout,
   Terminal,
+  WaitingNotice,
 } from './parts'
 import { ScanButton } from './ScanButton'
 import type { OnboardingController } from './use-onboarding'
@@ -63,10 +67,51 @@ export function ModelsStep({
   onBack: () => void
   onNext: () => void
 }) {
+  // Decided once the first scan has answered, then kept: a provider that
+  // connects (or blinks while it re-registers) must not swap the screen.
+  const [view, setView] = useState<'detected' | 'choose' | null>(null)
+  const { snapshot } = onboarding
+  const ready = snapshot.tools !== null && snapshot.waitingFor.length === 0
+  const detected = ready ? detectedProviders(snapshot) : null
+  useEffect(() => {
+    if (view !== null || !ready) return
+    setView(detected ? 'detected' : 'choose')
+  }, [view, ready, detected])
+  if (view === 'detected' && detected) {
+    return (
+      <DetectedProviders
+        onboarding={onboarding}
+        setup={detected}
+        onBack={onBack}
+        onNext={onNext}
+        onChoose={() => setView('choose')}
+      />
+    )
+  }
+  return (
+    <ProviderChooser onboarding={onboarding} onBack={onBack} onNext={onNext} />
+  )
+}
+
+/**
+ * The full provider list, for a machine with nothing found (or someone who
+ * wants another provider than the one found).
+ */
+export function ProviderChooser({
+  onboarding,
+  onBack,
+  onNext,
+}: {
+  onboarding: OnboardingController
+  onBack: () => void
+  onNext: () => void
+}) {
   const { snapshot, scanning, refresh, activity, running, run, signInNeeded } =
     onboarding
   const [registry, setRegistry] = useState<RegistryProviderRow[]>([])
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map())
+  // The key provider the person just ticked: its key field takes the focus.
+  const [justTicked, setJustTicked] = useState<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -167,9 +212,10 @@ export function ModelsStep({
   const removals = all.filter(
     (choice) => choice.ready && !draftFor(choice).selected,
   )
-  const incomplete = selections.some(
+  const missingKey = selections.find(
     ({ choice, key }) => choice.kind === 'key' && !keyInputReady(key),
   )
+  const incomplete = missingKey !== undefined
   const plan = connectPlan(
     selections,
     snapshot.installed,
@@ -179,7 +225,9 @@ export function ModelsStep({
   const log = activity.filter((entry) => entry.group === 'models')
   // A failed Connect leaves a way on: retrying is not the only choice.
   const failed = log.at(-1)?.status === 'failed'
-  const busy = running !== null
+  // Nothing connects while the scan still waits on a worker (llm-router not
+  // registered yet): the rows would be read from half a picture.
+  const busy = running !== null || snapshot.waitingFor.length > 0
   const anyReady = all.some((choice) => choice.ready)
   const changes = selections.length + removals.length
   const needsKey = selections.filter(({ choice }) => choice.kind === 'key') as {
@@ -189,6 +237,18 @@ export function ModelsStep({
   // A provider serves models and nothing new waits to be connected (or the
   // last Connect failed on the rest): going on is the expected move.
   const continuePrimary = anyReady && (changes === 0 || failed)
+  // Ticked, but still waiting on a sign-in (it joins once that lands).
+  const waitingSignIn = all.find(
+    (choice) =>
+      !choice.ready &&
+      draftFor(choice).selected &&
+      awaitingSignIn(choice, signInNeeded),
+  )
+  const blocker = connectBlocker({
+    missingKey,
+    waitingSignIn,
+    nothingToDo: !continuePrimary && changes === 0,
+  })
   const continueRef = useRef<HTMLButtonElement>(null)
   // When Continue becomes the primary action, or a run ends with it there,
   // it takes the focus so Enter moves on: the Connect button that had it
@@ -230,7 +290,10 @@ export function ModelsStep({
       choice={choice}
       selected={draftFor(choice).selected}
       disabled={busy || !usable(choice)}
-      onToggle={(selected) => update(choice, { selected })}
+      onToggle={(selected) => {
+        if (selected && choice.kind === 'key') setJustTicked(choice.providerId)
+        update(choice, { selected })
+      }}
     />
   )
 
@@ -241,7 +304,11 @@ export function ModelsStep({
           <Button variant="outline" onClick={onBack} disabled={busy}>
             Back
           </Button>
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 items-center gap-2">
+            {/* Why the primary button waits, said beside it. */}
+            {blocker && !busy ? (
+              <FooterHint target={blocker.target}>{blocker.text}</FooterHint>
+            ) : null}
             {continuePrimary ? (
               // A provider already serves models: Continue is the primary
               // action and Enter takes it. After a Connect that failed on
@@ -288,7 +355,7 @@ export function ModelsStep({
       }
     >
       <StepHeader
-        title="Connect a model"
+        title="Connect a provider"
         lead="Bring a subscription you already use, or connect with an API key."
         action={
           <ScanButton
@@ -298,6 +365,13 @@ export function ModelsStep({
           />
         }
       />
+
+      {snapshot.waitingFor.length > 0 ? (
+        <WaitingNotice>
+          Waiting for {ownersOf(snapshot.waitingFor)} to start. The scan
+          continues on its own.
+        </WaitingNotice>
+      ) : null}
 
       {snapshot.toolsError ? (
         <p
@@ -371,37 +445,29 @@ export function ModelsStep({
                 : 'billed by the provider'
             }
           >
-            <div className="grid gap-2 @sm:grid-cols-2">
-              {[...keyed, ...connectedOthers].map(renderTile)}
-            </div>
-            {needsKey.map(({ choice, key }) => (
-              <div
-                key={choice.providerId}
-                className="flex flex-col rounded-xl border border-border bg-card"
-              >
-                <span className="flex h-9 items-center gap-2 border-b border-border px-3.5 font-sans text-body font-medium text-ink">
-                  <ProviderMark
-                    id={choice.providerId}
-                    label={choice.title}
-                    className="size-4 text-ink"
+            {/* A ticked provider's key opens right under its tile, full
+                width; dense flow lets the next tile fill the gap beside it. */}
+            <div className="grid grid-flow-dense gap-2 @sm:grid-cols-2">
+              {[...keyed, ...connectedOthers].map((choice) => {
+                const pending = needsKey.find(
+                  (entry) => entry.choice.providerId === choice.providerId,
+                )
+                return pending ? (
+                  <KeyCard
+                    key={choice.providerId}
+                    choice={pending.choice}
+                    value={pending.key}
+                    disabled={busy}
+                    autoFocus={justTicked === choice.providerId}
+                    onToggle={(selected) => update(choice, { selected })}
+                    onChange={(next) => update(choice, { key: next })}
+                    envFile={snapshot.envFile}
                   />
-                  {choice.title} key
-                  <span className="ml-auto font-mono text-xs font-normal text-muted-foreground">
-                    {choice.provider.envVar}
-                  </span>
-                </span>
-                <KeyField
-                  envVar={choice.provider.envVar}
-                  detection={choice.detection}
-                  value={key}
-                  onChange={(next) => update(choice, { key: next })}
-                  keysUrl={choice.provider.keysUrl}
-                  stores={ROUTER_KEY_STORES}
-                  envFile={snapshot.envFile}
-                  className="px-3.5 py-3"
-                />
-              </div>
-            ))}
+                ) : (
+                  renderTile(choice)
+                )
+              })}
+            </div>
           </Section>
 
           {extra.length > 0 ? (
@@ -482,6 +548,7 @@ function DeviceRow({
   const id = useId()
   return (
     <div
+      data-setup-target={choice.providerId}
       className={cn(
         'flex flex-col gap-1 px-3.5 py-2.5 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
         selected && 'bg-muted ',
@@ -528,6 +595,118 @@ function DeviceRow({
           />
         </div>
       )}
+    </div>
+  )
+}
+
+/**
+ * What the primary button waits on, most pressing first: a key still to
+ * paste, a sign-in still to finish, or nothing ticked yet. `target` names
+ * the row the hint jumps to.
+ */
+export function connectBlocker({
+  missingKey,
+  waitingSignIn,
+  nothingToDo,
+}: {
+  missingKey?: ProviderSelection
+  waitingSignIn?: ProviderChoice
+  nothingToDo: boolean
+}): { text: string; target?: string } | null {
+  if (missingKey) {
+    const { choice, key } = missingKey
+    const typed = key?.mode === 'paste' ? key.value.trim().length : 0
+    return {
+      text:
+        typed > 0
+          ? `That ${choice.title} key looks too short`
+          : `Paste your ${choice.title} key to connect`,
+      target: choice.providerId,
+    }
+  }
+  if (!nothingToDo) return null
+  if (waitingSignIn) {
+    return {
+      text:
+        waitingSignIn.kind === 'device'
+          ? `Finish signing in to ${waitingSignIn.title}`
+          : `Sign in to ${waitingSignIn.title}, then scan again`,
+      target: waitingSignIn.providerId,
+    }
+  }
+  return { text: 'Tick a provider to connect it' }
+}
+
+/**
+ * A ticked key provider: its tile grows into the key field, right where it
+ * was ticked, instead of a card at the end of the list.
+ */
+function KeyCard({
+  choice,
+  value,
+  disabled,
+  autoFocus,
+  onToggle,
+  onChange,
+  envFile,
+}: {
+  choice: Extract<ProviderChoice, { kind: 'key' }>
+  value: KeyInput | undefined
+  disabled: boolean
+  autoFocus: boolean
+  onToggle: (selected: boolean) => void
+  onChange: (next: KeyInput) => void
+  envFile: string
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!autoFocus) return
+    const input = ref.current?.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    )
+    input?.focus({ preventScroll: true })
+    ref.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [autoFocus])
+  return (
+    <div
+      ref={ref}
+      data-setup-target={choice.providerId}
+      className="flex flex-col rounded-lg border border-input bg-muted @sm:col-span-2"
+    >
+      <Checkbox
+        aria-label={`Connect ${choice.title}`}
+        title={choice.reason}
+        checked
+        disabled={disabled}
+        onChange={(event) => onToggle(event.currentTarget.checked)}
+        className="flex h-10 flex-row-reverse px-3"
+        label={
+          <span className="flex min-w-0 items-center gap-2.5">
+            <ProviderMark
+              id={choice.providerId}
+              label={choice.title}
+              className="size-4 shrink-0 text-ink"
+            />
+            <span className="min-w-0 flex-1 truncate text-body font-medium text-ink">
+              {choice.title}
+            </span>
+            <span className="hidden font-mono text-xs font-normal text-muted-foreground @sm:inline">
+              {choice.provider.envVar}
+            </span>
+            <ChoiceStatus choice={choice} selected />
+          </span>
+        }
+      />
+      <KeyField
+        envVar={choice.provider.envVar}
+        detection={choice.detection}
+        value={value}
+        onChange={onChange}
+        keysUrl={choice.provider.keysUrl}
+        stores={ROUTER_KEY_STORES}
+        envFile={envFile}
+        className="border-t border-border px-3 py-3"
+      />
     </div>
   )
 }
@@ -658,6 +837,7 @@ function SubscriptionRow({
   const deviceLogin = rejected ? provider.deviceLogin : undefined
   return (
     <div
+      data-setup-target={choice.providerId}
       className={cn(
         'flex flex-col gap-1 px-3.5 py-2.5 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
         selected && 'bg-muted ',

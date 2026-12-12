@@ -5,7 +5,8 @@
 //! metadata for known families, conservative defaults for unknown ones, and
 //! the legacy-generation denylist.
 use crate::PROVIDER_ID;
-use llm_router::types::model::{Model, Pricing};
+use llm_router::chat::speed::FAST;
+use llm_router::types::model::{Model, Pricing, SpeedTier};
 
 fn price(input: f64, output: f64) -> Pricing {
     Pricing {
@@ -13,6 +14,7 @@ fn price(input: f64, output: f64) -> Pricing {
         output: Some(output),
         cache_read: Some(input * 0.1),
         cache_write: None, // automatic caching; no write surcharge
+        tiers: None,
     }
 }
 
@@ -81,6 +83,50 @@ fn family_meta(base: &str) -> Option<FamilyMeta> {
     }
 }
 
+/// Fast mode (priority processing, renamed 2026-07-30) per OpenAI's "Fast
+/// pricing data" table: the models it prices, and the fast card where the
+/// standard card is flat (`None` where rates are tiered by context length, as
+/// the standard card is). Requested with `service_tier: "priority"`, which
+/// every listed model accepts (`"fast"` is the newer alias, GPT-6 only).
+fn fast_card(base: &str) -> Option<Option<Pricing>> {
+    match base {
+        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra"
+        | "gpt-6-luna" | "gpt-6-sol" | "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra"
+        | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5" => Some(None),
+        // The -pro configurations of GPT-6 and GPT-5.6 serve priority too
+        // (OpenAI's own `openai/fast` endpoint on OpenRouter); no flat card.
+        "gpt-6.2-astra-pro" | "gpt-6.2-sol-pro" | "gpt-6-astra-pro" | "gpt-6.1-sol-pro"
+        | "gpt-6.1-terra-pro" | "gpt-6-luna-pro" | "gpt-6-sol-pro" | "gpt-5.6-sol-pro"
+        | "gpt-5.6-terra-pro" | "gpt-5.6-luna-pro" => Some(None),
+        // Healthcare configurations of GPT-6 price fast mode too.
+        "gpt-6.2-astra-healthcare"
+        | "gpt-6.2-sol-healthcare"
+        | "gpt-6-astra-healthcare"
+        | "gpt-6.1-sol-healthcare" => Some(None),
+        "gpt-5.2" | "gpt-5.3-codex" => Some(Some(price(3.50, 28.0))),
+        "gpt-5.1" => Some(Some(price(2.50, 20.0))),
+        "gpt-5-mini" => Some(Some(price(0.45, 3.60))),
+        _ => None,
+    }
+}
+
+/// The speed tiers a model advertises in the catalog.
+pub fn speed_tiers(id: &str) -> Option<Vec<SpeedTier>> {
+    let pricing = fast_card(base_id(id))?;
+    Some(vec![SpeedTier {
+        speed: FAST.into(),
+        description: Some(
+            "Priority processing: faster responses at about 2x the token price".into(),
+        ),
+        pricing,
+    }])
+}
+
+/// Whether `service_tier: "priority"` may be sent for this model.
+pub fn supports_fast(id: &str) -> bool {
+    fast_card(base_id(id)).is_some()
+}
+
 /// One live id → catalog Model: known-family metadata or documented token
 /// limits, conservative defaults otherwise. Tools and automatic caching are
 /// uniform across the chat families we admit; vision/thinking/xhigh stay
@@ -106,6 +152,7 @@ pub fn enrich(id: &str) -> Model {
             supports_structured_output: Some(true), // native json_schema mode
             thinking_budgets: None,                 // effort enum, not token budgets
             pricing,
+            speeds: speed_tiers(id),
             speech: None,
         },
         None => {
@@ -131,6 +178,7 @@ pub fn enrich(id: &str) -> Model {
                 supports_structured_output: None,
                 thinking_budgets: None,
                 pricing: None,
+                speeds: speed_tiers(id),
                 speech: None,
             }
         }
@@ -187,6 +235,39 @@ mod tests {
         ] {
             assert!(!is_legacy_generation(current), "{current} should be kept");
         }
+    }
+
+    #[test]
+    fn fast_mode_follows_the_fast_pricing_table() {
+        for id in [
+            "gpt-6.2-sol",
+            "gpt-6-luna",
+            "gpt-5.6-sol",
+            "gpt-5.5",
+            "gpt-5",
+            "gpt-5.1-2025-11-13",
+            "gpt-5-mini",
+            "gpt-6.2-sol-healthcare",
+            "gpt-6-astra-pro",
+            "gpt-5.6-sol-pro",
+        ] {
+            assert!(supports_fast(id), "{id}");
+            assert_eq!(enrich(id).speeds.unwrap()[0].speed, "fast", "{id}");
+        }
+        for id in [
+            "gpt-5-nano",
+            "gpt-5.4-nano",
+            "gpt-5.5-pro",
+            "gpt-5.6-cyber",
+            "gpt-unlisted",
+        ] {
+            assert!(!supports_fast(id), "{id}");
+            assert!(enrich(id).speeds.is_none(), "{id}");
+        }
+        // Flat standard card → flat fast card at 2x; tiered → none.
+        let fast = speed_tiers("gpt-5.2").unwrap()[0].pricing.clone().unwrap();
+        assert_eq!((fast.input, fast.output), (Some(3.50), Some(28.0)));
+        assert!(speed_tiers("gpt-5.6-sol").unwrap()[0].pricing.is_none());
     }
 
     #[test]

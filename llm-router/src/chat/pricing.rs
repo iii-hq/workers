@@ -42,6 +42,7 @@ mod tests {
             output: Some(15.0),
             cache_read: Some(0.3),
             cache_write: Some(3.75),
+            tiers: None,
         }
     }
 

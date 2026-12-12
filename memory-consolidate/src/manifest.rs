@@ -34,9 +34,21 @@ pub fn build_manifest() -> ModuleManifest {
             "semantic_batch": 8,
             "semantic_candidates": 4,
             "semantic_max_per_run": 48,
+            "promote_decisions_enabled": false,
             "verify_enabled": false,
             "verify_max_per_run": 20,
         }),
         supported_targets: vec![env!("TARGET").to_string()],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_config_mirrors_the_worker_default() {
+        assert_eq!(
+            super::build_manifest().default_config,
+            serde_json::to_value(crate::config::WorkerConfig::default()).unwrap()
+        );
     }
 }
