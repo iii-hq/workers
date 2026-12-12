@@ -141,8 +141,10 @@ impl Pane {
         Ok(())
     }
 
-    /// Pastes `text` as one bracketed paste, then presses Enter.
-    pub async fn paste_and_enter(&self, text: &str) -> Result<()> {
+    /// Pastes `text` as one bracketed paste, then presses Enter, unless
+    /// `stopped` says the turn was stopped while the paste settled: the
+    /// draft is erased instead. Answers whether Enter was pressed.
+    pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
         // The terminal must not read the end-of-paste marker inside the text.
         let text = text.replace("\u{1b}[201~", "");
         let mut bytes = b"\x1b[200~".to_vec();
@@ -151,7 +153,14 @@ impl Pane {
         self.write(&bytes)?;
         let settle = 200 + (text.len() as u64 / 20).min(1500);
         tokio::time::sleep(Duration::from_millis(settle)).await;
-        self.write(b"\r")
+        if stopped() {
+            // The Stop's single Escape leaves a draft in place, and the next
+            // prompt would be typed after it.
+            self.write(&erase_draft(&text))?;
+            return Ok(false);
+        }
+        self.write(b"\r")?;
+        Ok(true)
     }
 
     pub fn escape(&self) -> Result<()> {
@@ -171,6 +180,14 @@ impl Drop for Pane {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// The Backspaces that erase a pasted draft: one per character, eight per
+/// tab (which may be drawn as spaces). Extra ones on an empty prompt do
+/// nothing, and a long paste shown as "[Pasted text …]" is shorter still.
+fn erase_draft(text: &str) -> Vec<u8> {
+    let keys: usize = text.chars().map(|c| if c == '\t' { 8 } else { 1 }).sum();
+    vec![0x7f; keys]
 }
 
 /// Claude Code draws its prompt: ready for a message.
@@ -271,6 +288,13 @@ mod tests {
             Some("Status   Config\n\nVersion: 2.1.346\nModel: Opus")
         );
         assert_eq!(screen_of("❯ hello\n? for shortcuts"), None);
+    }
+
+    #[test]
+    fn a_stopped_draft_is_erased_key_by_key() {
+        assert_eq!(erase_draft("olá\nok"), vec![0x7f; 6]);
+        assert_eq!(erase_draft("a\tb").len(), 10);
+        assert!(erase_draft("").is_empty());
     }
 
     #[test]

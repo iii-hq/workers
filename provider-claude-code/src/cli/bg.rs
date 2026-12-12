@@ -152,19 +152,64 @@ pub async fn start(
             out.trim()
         )
     })?;
-    // The daemon lists the session right away, else a moment later.
-    for attempt in 0..10 {
-        if let Some(row) = agents(config, false)
-            .await?
-            .into_iter()
-            .find(|r| r.id == id)
-            && let Some(session_id) = row.session_id
-        {
-            return Ok(Started::Ok { id, session_id });
-        }
-        tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+    match listed(config, &id, &LISTED_DELAYS_MS).await {
+        Ok(session_id) => Ok(Started::Ok { id, session_id }),
+        // Without its UUID the worker cannot follow the session, nor stop it
+        // later: nobody would own it.
+        Err(error) => Err(abandon(config, &id, error).await),
     }
-    bail!("background session {id} started but claude agents does not list it")
+}
+
+/// How long `start` waits between listings for the session it started.
+const LISTED_DELAYS_MS: [u64; 10] = [300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000];
+/// How long `start` keeps asking when listings fail (each may take 20 s).
+const LISTED_BUDGET: Duration = Duration::from_secs(60);
+
+/// The session UUID of the background session `id`, which the daemon lists
+/// right away, else a moment later. A listing that fails (a timeout, say) is
+/// asked again, as one that does not show it yet.
+async fn listed(config: &Config, id: &str, delays: &[u64]) -> Result<String> {
+    let started = std::time::Instant::now();
+    let mut failed = None;
+    for delay in delays {
+        match agents(config, false).await {
+            Ok(rows) => {
+                if let Some(session_id) = rows
+                    .into_iter()
+                    .find(|r| r.id == id)
+                    .and_then(|r| r.session_id)
+                {
+                    return Ok(session_id);
+                }
+            }
+            Err(error) => {
+                failed = Some(error);
+                if started.elapsed() >= LISTED_BUDGET {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(*delay)).await;
+    }
+    Err(match failed {
+        Some(error) => {
+            anyhow!("background session {id} started but claude agents failed: {error:#}")
+        }
+        None => anyhow!("background session {id} started but claude agents does not list it"),
+    })
+}
+
+/// Stops and forgets the session `id`, which `start` launched but could not
+/// name: `error` says why, and also when stopping it failed.
+async fn abandon(config: &Config, id: &str, error: anyhow::Error) -> anyhow::Error {
+    let cleanup = match stop(config, id).await {
+        Ok(()) => rm(config, id).await,
+        Err(stop_error) => Err(stop_error),
+    };
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup) => anyhow!("{error:#}; stopping it failed too: {cleanup:#}"),
+    }
 }
 
 /// `backgrounded · <id>` in what `claude --bg` printed.
@@ -387,6 +432,82 @@ mod tests {
         let out = "note: background session af2c552c keeps its own saved options, so the flags you passed started a copy as 00075732. Without flags, the same command continues af2c552c itself.\nbackgrounded · 00075732 (idle — send a prompt to start)\n  claude agents             list sessions\n";
         assert_eq!(backgrounded_id(out).as_deref(), Some("00075732"));
         assert_eq!(backgrounded_id("Starting background service…"), None);
+    }
+
+    /// A fake `claude` running `body` (a shell script) in a folder of its
+    /// own, with `$OUT` naming that folder.
+    fn fake_claude(body: &str) -> (tempfile::TempDir, Config) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().display().to_string();
+        let script = dir.path().join("claude.sh");
+        std::fs::write(&script, format!("OUT='{out}'\n{body}\n")).unwrap();
+        // Written once, and only reads the script: see catalog.rs's fake.
+        let bin = dir.path().join("claude");
+        std::fs::write(&bin, "#!/bin/sh\nexec /bin/sh \"$0.sh\" \"$@\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = Config {
+            claude_bin: bin,
+            claude_args: Vec::new(),
+            config_dir: dir.path().join("config"),
+            config_dir_env: None,
+            state_dir: dir.path().join("state"),
+            stream: false,
+            proxy_port: 0,
+            compact: false,
+            debug: false,
+        };
+        (dir, config)
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_fails_once_is_asked_again() {
+        // `agents` answers garbage twice, then lists the session.
+        let (dir, config) = fake_claude(
+            r#"echo "$@" >> "$OUT/calls"
+n=$(grep -c agents "$OUT/calls")
+if [ "$n" -le 2 ]; then echo 'not json'; exit 0; fi
+echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"ab12cd34-0000","status":"idle"}]'"#,
+        );
+        let session = listed(&config, "ab12cd34", &[10, 10, 10, 10])
+            .await
+            .unwrap();
+        assert_eq!(session, "ab12cd34-0000");
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cannot_be_named_is_stopped_and_removed() {
+        let (dir, config) = fake_claude(
+            r#"echo "$@" >> "$OUT/calls"
+case "$1" in agents) echo 'not json' ;; esac"#,
+        );
+        let error = listed(&config, "ab12cd34", &[10, 10]).await.unwrap_err();
+        let error = abandon(&config, "ab12cd34", error).await.to_string();
+        assert!(error.contains("claude agents failed"), "{error}");
+        assert!(!error.contains("stopping it failed"), "{error}");
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                "agents --json",
+                "agents --json",
+                "stop ab12cd34",
+                "rm ab12cd34"
+            ]
+        );
+        // A stop that fails is said too.
+        let (_dir, config) = fake_claude(r#"echo 'daemon unreachable'; exit 1"#);
+        let error = abandon(&config, "ab12cd34", anyhow!("not listed"))
+            .await
+            .to_string();
+        assert!(
+            error.starts_with(
+                "not listed; stopping it failed too: claude stop ab12cd34: daemon unreachable"
+            ),
+            "{error}"
+        );
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub struct Turn {
     pub wake: bool,
     pub started_at: u64,
     pub idle_since: Option<u64>,
+    /// The Chat stopped the turn: nothing more is typed for it.
+    pub stopping: bool,
 }
 
 impl Turn {
@@ -56,6 +58,7 @@ impl Turn {
             wake: false,
             started_at: now,
             idle_since: None,
+            stopping: false,
         }
     }
 }
@@ -140,6 +143,10 @@ pub struct Sess {
     pub partial: Vec<u8>,
     pub busy: bool,
     pub turn: Option<Turn>,
+    /// The message of the last turn the worker types, until it is typed: a
+    /// retry (H23) of a turn that failed before handing it over types it
+    /// rather than `continue`.
+    pub unsent: Option<Value>,
     /// Chat turns on the way for something that already runs in Claude Code
     /// (a prompt typed in the terminal, a wake): idempotency keys, oldest first.
     pub external: VecDeque<String>,
@@ -204,6 +211,7 @@ impl Sess {
             partial: Vec::new(),
             busy: false,
             turn: None,
+            unsent: None,
             external: VecDeque::new(),
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
