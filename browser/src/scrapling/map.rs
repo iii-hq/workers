@@ -3,9 +3,11 @@
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::io::Read;
+use std::time::Duration;
 
 use flate2::read::MultiGzDecoder;
 use serde_json::Value;
+use tokio::time::Instant;
 use xmloxide::parser::{ParseOptions, parse_str_with_options};
 
 use crate::scrapling::page::PageData;
@@ -17,6 +19,9 @@ const DEFAULT_LIMIT: usize = 1000;
 const MAX_LIMIT: usize = 5000;
 const MAX_URL_BYTES: usize = 2048; // sitemaps.org's URL limit
 const MAX_HOPS: usize = 5;
+/// Spec rule 14.
+const MAX_SITEMAP_FILES: usize = 20;
+const MAX_CALL_TIME: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapOpts {
@@ -82,6 +87,8 @@ where
     F: Fn(String, bool) -> Fut,
     Fut: Future<Output = Result<PageData, String>>,
 {
+    // tokio's clock, so a paused test drives it.
+    let deadline = Instant::now() + MAX_CALL_TIME;
     let start = fetch(opts.url.clone(), true).await?;
     let mut walk = Walk {
         opts,
@@ -93,6 +100,10 @@ where
         used: 1,
         urls: Vec::new(),
         sitemaps: Vec::new(),
+        deadline,
+        files: 0,
+        bytes: 0,
+        capped: false,
     };
     let stopped = walk.walk(&fetch, start).await;
     Ok(MapOutcome {
@@ -116,6 +127,14 @@ struct Walk<'a> {
     used: usize,
     urls: Vec<String>,
     sitemaps: Vec<String>,
+    /// No request starts at or after this instant (spec rule 14).
+    deadline: Instant,
+    /// Queued files whose first request was made.
+    files: usize,
+    /// Text bytes read from queued files (spec rule 14).
+    bytes: usize,
+    /// The file cap alone refused a URL (spec rule 15).
+    capped: bool,
 }
 
 impl Walk<'_> {
@@ -133,27 +152,34 @@ impl Walk<'_> {
                 }
             }
         }
-        if let Some(url) = crawl::normalize_link(&site, "/robots.txt")
-            && let Some(page) = self.get_file(fetch, url).await
-            && is_2xx(page.status)
-        {
-            for sitemap in robots::parse(&page.html).sitemaps() {
-                self.enqueue(crawl::normalize_link(&page.url, sitemap));
+        if let Some(url) = crawl::normalize_link(&site, "/robots.txt") {
+            match self.get_file(fetch, url).await {
+                Err(stop) => return stop,
+                Ok(Some(page)) if is_2xx(page.status) => {
+                    for sitemap in robots::parse(&page.html).sitemaps() {
+                        self.enqueue(crawl::normalize_link(&page.url, sitemap));
+                    }
+                }
+                Ok(_) => {}
             }
         }
         self.enqueue(crawl::normalize_link(&site, "/sitemap.xml"));
         while let Some(queued) = self.queue.pop_front() {
-            let Some(page) = self.get_file(fetch, queued.clone()).await else {
-                continue;
-            };
-            if !is_2xx(page.status) {
-                continue;
+            if self.bytes >= MAX_SITEMAP_BYTES {
+                return "max_bytes";
             }
+            self.files += 1;
+            let page = match self.get_file(fetch, queued.clone()).await {
+                Err(stop) => return stop,
+                Ok(Some(page)) if is_2xx(page.status) => page,
+                Ok(_) => continue,
+            };
             let base = page.url.clone();
             // A 50 MiB parse must not stall the runtime.
-            let (_, sitemap) = tokio::task::spawn_blocking(move || read_sitemap(&page))
+            let (read, sitemap) = tokio::task::spawn_blocking(move || read_sitemap(&page))
                 .await
                 .unwrap_or((0, None));
+            self.bytes += read;
             match sitemap {
                 Some(Sitemap::Index(locs)) => {
                     self.sitemaps.push(queued);
@@ -175,7 +201,7 @@ impl Walk<'_> {
                 None => {}
             }
         }
-        "done"
+        if self.capped { "max_sitemaps" } else { "done" }
     }
 
     /// Spec rule 11.
@@ -190,16 +216,26 @@ impl Walk<'_> {
             })
     }
 
-    /// Spec rule 7, which redirect targets pass too (rule 8); marks `url` as queued.
-    fn admit(&mut self, url: &str) -> bool {
-        url.len() <= MAX_URL_BYTES && self.on_site(url) && self.seen.insert(url.to_string())
+    /// Spec rule 7 without the file cap, as redirect targets pass it (rule 8).
+    fn fresh(&self, url: &str) -> bool {
+        url.len() <= MAX_URL_BYTES && self.on_site(url) && !self.seen.contains(url)
     }
 
+    /// A redirect target: marks `url` as queued (spec rule 8).
+    fn admit(&mut self, url: &str) -> bool {
+        self.fresh(url) && self.seen.insert(url.to_string())
+    }
+
+    /// Spec rule 7.
     fn enqueue(&mut self, url: Option<String>) {
-        if let Some(url) = url
-            && self.admit(&url)
-        {
+        let Some(url) = url.filter(|url| self.fresh(url)) else {
+            return;
+        };
+        if self.files + self.queue.len() < MAX_SITEMAP_FILES {
+            self.seen.insert(url.clone());
             self.queue.push_back(url);
+        } else {
+            self.capped = true;
         }
     }
 
@@ -229,23 +265,36 @@ impl Walk<'_> {
         None
     }
 
-    /// Spec rule 8: `None` on a fetch error or a refused hop. A 3xx left after `MAX_HOPS` is
-    /// returned as is, and the caller skips it as non-2xx.
-    async fn get_file<F, Fut>(&mut self, fetch: &F, url: String) -> Option<PageData>
+    /// Spec rule 8: `Ok(None)` on a fetch error or a refused hop. A 3xx left after `MAX_HOPS`
+    /// is returned as is, and the caller skips it as non-2xx. `Err("max_time")` when a request
+    /// would start past the deadline (rule 14).
+    async fn get_file<F, Fut>(
+        &mut self,
+        fetch: &F,
+        url: String,
+    ) -> Result<Option<PageData>, &'static str>
     where
         F: Fn(String, bool) -> Fut,
         Fut: Future<Output = Result<PageData, String>>,
     {
-        let mut page = fetch(url, false).await.ok()?;
-        for _ in 0..MAX_HOPS {
-            let Some(location) = redirect_location(&page) else {
-                break;
+        let (mut next, mut hops) = (url, 0);
+        loop {
+            if Instant::now() >= self.deadline {
+                return Err("max_time");
+            }
+            let Ok(page) = fetch(next, false).await else {
+                return Ok(None);
             };
-            let next =
-                crawl::normalize_link(&page.url, location).filter(|next| self.admit(next))?;
-            page = fetch(next, false).await.ok()?;
+            let location = match redirect_location(&page) {
+                Some(location) if hops < MAX_HOPS => location,
+                _ => return Ok(Some(page)),
+            };
+            hops += 1;
+            match crawl::normalize_link(&page.url, location).filter(|url| self.admit(url)) {
+                Some(url) => next = url,
+                None => return Ok(None),
+            }
         }
-        Some(page)
     }
 }
 
@@ -760,6 +809,112 @@ mod tests {
         let out = map_on(&o, None, &site).await.0.unwrap();
         assert_eq!(out.urls.len(), 3001);
         assert_eq!(out.stopped, "done");
+    }
+
+    #[tokio::test]
+    async fn sitemap_files_are_capped_at_twenty() {
+        let files: Vec<String> = (0..30).map(|i| format!("https://e.com/s{i}.xml")).collect();
+        let sets: Vec<String> = (0..30)
+            .map(|i| urlset(&[&format!("https://e.com/p{i}")]))
+            .collect();
+        let idx = index(&files.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut site = vec![(E, 200, ""), (M, 200, idx.as_str())];
+        site.extend(
+            files
+                .iter()
+                .zip(&sets)
+                .map(|(file, set)| (file.as_str(), 200, set.as_str())),
+        );
+        let (out, fetched) = map_on(&opts(json!({"url": E})), None, &site).await;
+        let out = out.unwrap();
+        assert_eq!(out.stopped, "max_sitemaps");
+        assert_eq!(out.sitemaps.len(), 20);
+        assert_eq!(out.sitemaps[0], M);
+        assert_eq!(out.sitemaps[19], "https://e.com/s18.xml");
+        assert_eq!(out.urls.len(), 20);
+        assert_eq!(out.urls[19], "https://e.com/p18");
+        assert_eq!(fetched.len(), 22);
+    }
+
+    #[tokio::test]
+    async fn sitemap_bytes_are_capped_at_fifty_mib() {
+        let big = "x".repeat(26 * 1024 * 1024);
+        let c = urlset(&["https://e.com/c"]);
+        let site = [
+            (E, 200, ""),
+            (
+                R,
+                200,
+                "Sitemap: https://e.com/s1.xml\nSitemap: https://e.com/s2.xml\nSitemap: https://e.com/s3.xml\n",
+            ),
+            // Not sitemaps, yet counted.
+            ("https://e.com/s1.xml", 200, &big),
+            ("https://e.com/s2.xml", 200, &big),
+            ("https://e.com/s3.xml", 200, &c),
+        ];
+        let (out, fetched) = map_on(&opts(json!({"url": E})), None, &site).await;
+        let out = out.unwrap();
+        assert_eq!(out.stopped, "max_bytes");
+        assert!(out.sitemaps.is_empty());
+        assert_eq!(out.urls, [E]);
+        assert_eq!(
+            fetched,
+            [E, R, "https://e.com/s1.xml", "https://e.com/s2.xml"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_stops_after_120_seconds() {
+        let files: Vec<String> = (0..10).map(|i| format!("https://e.com/s{i}.xml")).collect();
+        let idx = index(&files.iter().map(String::as_str).collect::<Vec<_>>());
+        let fetched = RefCell::new(Vec::new());
+        let out = run(&opts(json!({"url": E})), None, |url: String, _| {
+            fetched.borrow_mut().push(url.clone());
+            let slow = files.iter().position(|file| *file == url);
+            let body = match url.as_str() {
+                E => Some(String::new()),
+                M => Some(idx.clone()),
+                _ => slow.map(|i| urlset(&[&format!("https://e.com/p{i}")])),
+            };
+            async move {
+                if slow.is_some() {
+                    tokio::time::sleep(Duration::from_secs(50)).await;
+                }
+                let Some(html) = body else {
+                    return Err("unreachable".to_string());
+                };
+                Ok(PageData {
+                    status: Some(200),
+                    url,
+                    html,
+                    ..Default::default()
+                })
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(out.stopped, "max_time");
+        assert_eq!(
+            out.urls,
+            [
+                E,
+                "https://e.com/p0",
+                "https://e.com/p1",
+                "https://e.com/p2"
+            ]
+        );
+        // `s2` starts at 100 s; `s3` would start at 150 s.
+        assert_eq!(
+            fetched.into_inner(),
+            [
+                E,
+                R,
+                M,
+                "https://e.com/s0.xml",
+                "https://e.com/s1.xml",
+                "https://e.com/s2.xml"
+            ]
+        );
     }
 
     fn gz(bytes: &[u8]) -> Vec<u8> {
