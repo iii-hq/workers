@@ -215,6 +215,13 @@ async function pressEnter(input: HTMLInputElement) {
   )
   await flush()
 }
+function rowButton(id: string): HTMLElement {
+  const found = document.querySelector<HTMLElement>(
+    `[data-import-row="${id}"] [data-row-button]`,
+  )
+  if (!found) throw new Error(`no row button for ${id}`)
+  return found
+}
 const listed = {
   agent_session_id: 'ses_1',
   cwd: '/work/app',
@@ -224,11 +231,13 @@ const listed = {
 function withAgents(
   sessions: (payload: unknown, id: string) => unknown,
   attach: () => Promise<unknown> = async () => ({ session_id: 'chat-1' }),
+  preview?: (payload: unknown) => unknown,
 ) {
   setChatCapabilitiesForTests({
     harnesses: true,
     adoptHarnesses: ['acp-claude', 'acp-grok', 'acp-opencode'],
     sessionHarnesses: ['acp-claude', 'acp-grok', 'acp-opencode'],
+    ...(preview ? { sessionPreview: true } : {}),
   })
   const agent = (id: string, name: string, state: 'ready' | 'sign_in') => ({
     id,
@@ -251,6 +260,8 @@ function withAgents(
   mocks.call.mockImplementation(async (id, payload) => {
     if (id.endsWith('::harness::sessions')) return sessions(payload, id)
     if (id === 'ade::conversations::attach') return attach()
+    if (preview && id === 'acp-client::sessions::preview')
+      return preview(payload)
     return files?.(id, payload)
   })
 }
@@ -671,13 +682,6 @@ it('says a listed row’s selection, and keeps a row reachable by Tab while the 
   withAgents(() => ({ status: 'ok', sessions: rows, truncated: false }))
   await openDialog()
   await pickSource('OpenCode')
-  const rowButton = (id: string) => {
-    const found = document.querySelector<HTMLElement>(
-      `[data-import-row="${id}"] [data-row-button]`,
-    )
-    if (!found) throw new Error(`no row button for ${id}`)
-    return found
-  }
   expect(rowButton('ses_1').getAttribute('aria-pressed')).toBe('false')
   expect(rowButton('ses_1').hasAttribute('aria-current')).toBe(false)
   await click(rowButton('ses_1'))
@@ -755,4 +759,258 @@ it('forgets the picked agent when the dialog closes', async () => {
   await openDialog()
   expect(listings()).toHaveLength(1) // still only the first pick's list: reopening starts no agent
   expect(sourceSelect().textContent?.trim()).toBe('Codex')
+})
+
+const previewCalls = () =>
+  mocks.call.mock.calls
+    .filter(([id]) => id === 'acp-client::sessions::preview')
+    .map(([, payload]) => payload)
+const ask = (id: string) => ({
+  harness: 'acp-opencode',
+  agent_session_id: id,
+  cwd: '/work/app',
+})
+const twoRows = [
+  listed,
+  { ...listed, agent_session_id: 'ses_2', title: 'Ship the docs' },
+]
+const replay = (text: string) => ({
+  status: 'ok',
+  messages: [
+    { id: 'h0', role: 'user', text: 'Fix it' },
+    { id: 'h1', role: 'assistant', text },
+  ],
+  truncated: false,
+})
+const list =
+  (rows: unknown[] = twoRows) =>
+  () => ({ status: 'ok', sessions: rows, truncated: false })
+async function press(id: string, key: string) {
+  // React listens at the root: a keydown that does not bubble never reaches the row.
+  await act(async () =>
+    rowButton(id).dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true }),
+    ),
+  )
+  await flush()
+}
+/** A preview that answers only when told to, counting the replays running at once. */
+function deferred() {
+  const pending: ((answer: unknown) => void)[] = []
+  let running = 0
+  const kit = {
+    most: 0,
+    preview: () => {
+      running += 1
+      kit.most = Math.max(kit.most, running)
+      return new Promise((resolve) => {
+        pending.push((answer) => {
+          running -= 1
+          resolve(answer)
+        })
+      })
+    },
+    async resolve(answer: unknown) {
+      await act(async () => pending.shift()?.(answer))
+      await flush()
+    },
+  }
+  return kit
+}
+const body = () => document.body.textContent ?? ''
+const dataStep = () =>
+  document.querySelector('[data-step]')?.getAttribute('data-step')
+
+it('previews a listed session only once the person opens it', async () => {
+  withAgents(list(), undefined, () => replay('The parser is fixed.'))
+  await openDialog()
+  await pickSource('OpenCode')
+  expect(previewCalls()).toEqual([])
+  expect(body()).toContain('Choose a session to read the end of it here.')
+  expect(rowButton('ses_1').getAttribute('aria-current')).toBe('true')
+  expect(rowButton('ses_1').hasAttribute('aria-pressed')).toBe(false)
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toEqual([ask('ses_1')])
+  expect(body()).toContain('The parser is fixed.')
+  expect(button('Continue in OpenCode').hasAttribute('disabled')).toBe(true)
+  expect(dataStep()).toBe('preview')
+  await click(rowButton('ses_2'))
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(2)
+})
+
+it('asks one session at a time: A, then B before A answers, then A again', async () => {
+  const kit = deferred()
+  withAgents(list(), undefined, kit.preview)
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  await click(rowButton('ses_2'))
+  expect(previewCalls()).toHaveLength(1)
+  await kit.resolve(replay('A said this.'))
+  expect(previewCalls()).toHaveLength(2)
+  expect(previewCalls()[1]).toEqual(ask('ses_2'))
+  await click(rowButton('ses_1'))
+  expect(body()).toContain('A said this.')
+  expect(previewCalls()).toHaveLength(2)
+  await kit.resolve(replay('B said this.'))
+  expect(previewCalls()).toHaveLength(2)
+  expect(kit.most).toBe(1)
+})
+
+it('moving through the rows with the arrow keys asks at most two sessions, one at a time', async () => {
+  const kit = deferred()
+  const rows = ['ses_1', 'ses_2', 'ses_3', 'ses_4'].map((id) => ({
+    ...listed,
+    agent_session_id: id,
+  }))
+  withAgents(list(rows), undefined, kit.preview)
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  await press('ses_1', 'ArrowDown')
+  await press('ses_2', 'ArrowDown')
+  await press('ses_3', 'ArrowDown')
+  expect(previewCalls()).toHaveLength(1)
+  await kit.resolve(replay('One.'))
+  expect(previewCalls()).toHaveLength(2)
+  expect(previewCalls()[1]).toEqual(ask('ses_4'))
+  await kit.resolve(replay('Four.'))
+  expect(previewCalls()).toHaveLength(2)
+  expect(kit.most).toBe(1)
+})
+
+it('asks an agent that does not replay only once', async () => {
+  const sentence = "OpenCode does not replay a session's messages."
+  withAgents(list(), undefined, () => ({
+    status: 'unsupported',
+    message: sentence,
+  }))
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(body()).toContain(sentence)
+  expect(body()).toContain('The session can still be continued.')
+  await click(rowButton('ses_2'))
+  expect(body()).toContain(sentence)
+  expect(body()).toContain('The session can still be continued.')
+  expect(previewCalls()).toHaveLength(1)
+})
+
+it('offers Try again after a failed replay, and asks again without relisting', async () => {
+  const answers: unknown[] = [
+    { status: 'failed', message: 'session/load failed: session gone' },
+    replay('Back again.'),
+  ]
+  withAgents(list(), undefined, () => answers.shift())
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(body()).toContain('OpenCode could not replay this session')
+  expect(body()).toContain('session/load failed: session gone')
+  await click(button('Try again'))
+  expect(previewCalls()).toHaveLength(2)
+  expect(body()).toContain('Back again.')
+  expect(sessionCalls()).toEqual([{}])
+})
+
+it('forgets the previews when the dialog closes', async () => {
+  withAgents(list(), undefined, () => replay('Kept words.'))
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(1)
+  await openDialog(vi.fn(), false)
+  await openDialog()
+  await pickSource('OpenCode')
+  expect(previewCalls()).toHaveLength(1)
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(2)
+})
+
+it('previews the highlighted row when the search hides the opened one', async () => {
+  withAgents(list(), undefined, () => replay('Some words.'))
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(1)
+  await typeInto(
+    document.querySelector('input[name="import-search"]') as HTMLInputElement,
+    'docs',
+  )
+  expect(previewCalls()).toHaveLength(2)
+  expect(previewCalls()[1]).toEqual(ask('ses_2'))
+})
+
+it('asks nothing while a continue runs, and asks again once it ends', async () => {
+  let finish: (answer: unknown) => void = () => {}
+  withAgents(
+    list(),
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    () => replay('Some words.'),
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(1)
+  await click(selectBox('ses_1'))
+  await click(button('Continue in OpenCode'))
+  await click(rowButton('ses_2'))
+  expect(previewCalls()).toHaveLength(1)
+  await act(async () => finish({ session_id: 'chat-1' }))
+  await flush()
+  expect(previewCalls()).toHaveLength(2)
+  expect(previewCalls()[1]).toEqual(ask('ses_2'))
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(3)
+})
+
+it("keeps two agents' previews apart when their sessions share an id", async () => {
+  withAgents(list([listed]), undefined, (payload) =>
+    replay(`from ${(payload as { harness: string }).harness}`),
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(body()).toContain('from acp-opencode')
+  await pickSource('Grok Build')
+  await click(rowButton('ses_1'))
+  expect(previewCalls()[1]).toEqual({ ...ask('ses_1'), harness: 'acp-grok' })
+  expect(body()).toContain('from acp-grok')
+  expect(body()).not.toContain('from acp-opencode')
+})
+
+it('a relist while a replay runs shows no preview and returns to the list', async () => {
+  const kit = deferred()
+  withAgents(list(), undefined, kit.preview)
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(dataStep()).toBe('preview')
+  await typeInto(folderInput(), '/work/app')
+  await pressEnter(folderInput())
+  await kit.resolve(replay('Late words.'))
+  expect(body()).not.toContain('Late words.')
+  expect(body()).toContain('Choose a session to read the end of it here.')
+  expect(dataStep()).toBe('list')
+})
+
+it("keeps today's listed row for an agent of another worker", async () => {
+  withAgents(list(), undefined, () => replay('x'))
+  const catalog = getHarnessCatalog()
+  setHarnessCatalogForTests({
+    ...catalog,
+    harnesses: catalog.harnesses.map((h) =>
+      h.id === 'acp-opencode' ? { ...h, worker: 'other-worker' } : h,
+    ),
+  })
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(rowButton('ses_1').getAttribute('aria-pressed')).toBe('true')
+  expect(previewCalls()).toEqual([])
+  expect(body()).toContain('No preview')
 })
