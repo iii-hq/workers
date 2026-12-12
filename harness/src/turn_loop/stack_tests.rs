@@ -2373,6 +2373,16 @@ async fn finalize_with_a_queued_wake(
 }
 
 async fn finalize_t1_with_a_queued_wake(deps: &Deps, failed: bool) {
+    let finalized = finalize_t1_after_queueing_a_wake(deps, failed).await;
+    assert!(finalized.unwrap().status.is_terminal());
+}
+
+/// Queue a wake for `s`, then finalize `t1` completed or `failed`; returns
+/// what the finalize returned.
+async fn finalize_t1_after_queueing_a_wake(
+    deps: &Deps,
+    failed: bool,
+) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
     let wake = crate::state::QueuedMessage {
         id: "q_wake".into(),
@@ -2392,12 +2402,146 @@ async fn finalize_t1_with_a_queued_wake(deps: &Deps, failed: bool) {
         .unwrap()
         .unwrap();
     let session = deps.session().await;
-    let finalized = if failed {
+    if failed {
         finalize_failed(deps, &session, &mut record, "boom", INTERNAL_FAILURE).await
     } else {
         finalize_completed(deps, &session, &mut record, None).await
+    }
+}
+
+/// Whether an engine call writes `t1` failed and continuing: the terminal
+/// write of a failed turn whose finalize drained a queued wake.
+fn writes_t1_failed(function: &str, data: &Value) -> bool {
+    function == "state::set"
+        && data["scope"] == "harness_turn"
+        && data["value"]["turn_id"] == "t1"
+        && data["value"]["status"] == "failed"
+        && data["value"]["continues"] == true
+}
+
+/// The reply of a call whose caller gave up waiting.
+fn timed_out() -> Value {
+    json!({"code": "TIMEOUT", "message": "invocation timed out"})
+}
+
+/// Finalize `t1` failed with a wake queued, on an engine whose failed-turn
+/// write of `t1` (the write and its retry) answers `refused_with`, stored all
+/// the same when `lands`. Returns what the finalize returned, the engine
+/// calls and the stored turn.
+async fn finalize_failed_with_its_write_refused(
+    lands: bool,
+    refused_with: Value,
+) -> (
+    Result<TurnStepResult, HarnessError>,
+    Vec<(String, Value)>,
+    Value,
+) {
+    let landing: fn(&str, &Value) -> bool = if lands {
+        writes_t1_failed
+    } else {
+        |_, _| false
     };
-    assert!(finalized.unwrap().status.is_terminal());
+    let hooks = json!({ "harness::on-turn-completed": {} });
+    run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        None,
+        hooks,
+        writes_t1_failed,
+        landing,
+        refused_with,
+        |deps| async move { finalize_t1_after_queueing_a_wake(&deps, true).await },
+    )
+    .await
+}
+
+/// `status` of every `harness::on-turn-completed` for `t1`, in order.
+fn t1_completion_statuses(calls: &[(String, Value)]) -> Vec<Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "harness::on-turn-completed" && data["turn_id"] == "t1"
+        })
+        .map(|(_, data)| data["status"].clone())
+        .collect()
+}
+
+/// Whether the finalize started the turn its queued wake asked for.
+fn started_a_queued_turn(calls: &[(String, Value)], turn: &Value) -> bool {
+    turn["turn_id"] != "t1"
+        && calls
+            .iter()
+            .any(|(function, data)| function == "harness::turn" && reseeds(data))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_ack_failed_write_ends_the_step_failed() {
+    let (finalized, calls, _) = finalize_failed_with_its_write_refused(true, timed_out()).await;
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(function, data)| writes_t1_failed(function, data))
+            .count(),
+        2,
+        "the write and its retry both time out: {calls:?}"
+    );
+    let step = finalized.expect("a stored failed turn ends the step");
+    assert_eq!(step.status, TurnStatus::Failed);
+    assert!(!step.skipped);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_ack_failed_write_publishes_the_failed_turn() {
+    let (_, calls, _) = finalize_failed_with_its_write_refused(true, timed_out()).await;
+    assert_eq!(t1_completion_statuses(&calls), [json!("failed")]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_ack_failed_write_starts_the_queued_turn() {
+    let (_, calls, turn) = finalize_failed_with_its_write_refused(true, timed_out()).await;
+    assert!(started_a_queued_turn(&calls, &turn), "{turn} {calls:?}");
+    assert_eq!(turn["status"], "running", "{turn}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unlanded_failed_write_keeps_the_timeout_error() {
+    let (finalized, calls, turn) = finalize_failed_with_its_write_refused(false, timed_out()).await;
+    let error = finalized.expect_err("a write that did not land fails the finalize");
+    let text = error.to_string();
+    assert!(text.contains("state::set harness_turn/s"), "{text}");
+    assert!(text.contains("invocation timed out"), "{text}");
+    assert!(t1_completion_statuses(&calls).is_empty(), "{calls:?}");
+    assert!(!started_a_queued_turn(&calls, &turn), "{turn} {calls:?}");
+    assert_eq!(turn["turn_id"], "t1", "{turn}");
+    assert_eq!(turn["status"], "running", "{turn}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_write_with_a_non_timeout_reply_keeps_the_error() {
+    let (finalized, calls, turn) = finalize_failed_with_its_write_refused(true, store_busy()).await;
+    let error = finalized.expect_err("a rejected write fails the finalize");
+    assert!(error.to_string().contains("store busy"), "{error}");
+    let refused = calls
+        .iter()
+        .rposition(|(function, data)| writes_t1_failed(function, data))
+        .expect("the failed turn is written");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(function, data)| writes_t1_failed(function, data))
+            .count(),
+        1,
+        "a rejection is not retried: {calls:?}"
+    );
+    assert!(
+        !calls[refused..].iter().any(|(function, data)| {
+            (function == "state::get" || function == "harness::state::get")
+                && data["scope"] == "harness_turn"
+        }),
+        "nothing is read back: {calls:?}"
+    );
+    assert_eq!(turn["status"], "failed", "the write landed: {turn}");
+    assert!(t1_completion_statuses(&calls).is_empty(), "{calls:?}");
 }
 
 /// Whether an engine call writes `t1` settled: completed, no longer continuing.
@@ -3009,6 +3153,11 @@ fn observed_hook_points(hooks: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The error a refused engine call answers unless a test names another.
+fn store_busy() -> Value {
+    json!({"code": "UNAVAILABLE", "message": "store busy"})
+}
+
 /// [`run_on_faulty_engine`], storing a refused turn write that `lands` matches all
 /// the same: the error does not tell whether the write happened.
 async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
@@ -3018,6 +3167,32 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
     hooks: Value,
     refuse: fn(&str, &Value) -> bool,
     lands: fn(&str, &Value) -> bool,
+    drive: impl FnOnce(Deps) -> F,
+) -> (T, Vec<(String, Value)>, Value) {
+    run_on_engine_refusing_with(
+        checkpoints,
+        stored,
+        reply,
+        hooks,
+        refuse,
+        lands,
+        store_busy(),
+        drive,
+    )
+    .await
+}
+
+/// [`run_on_misleading_engine`], answering every refused call with `refused_with`
+/// (`{code, message}`) instead of [`store_busy`].
+#[allow(clippy::too_many_arguments)]
+async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
+    checkpoints: Value,
+    stored: Value,
+    reply: Option<Value>,
+    hooks: Value,
+    refuse: fn(&str, &Value) -> bool,
+    lands: fn(&str, &Value) -> bool,
+    refused_with: Value,
     drive: impl FnOnce(Deps) -> F,
 ) -> (T, Vec<(String, Value)>, Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3130,7 +3305,7 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                 let reply = json!({
                     "type": "invocationresult", "invocation_id": message["invocation_id"],
                     "function_id": function,
-                    "error": {"code": "UNAVAILABLE", "message": "store busy"}
+                    "error": refused_with.clone()
                 });
                 let frame = tokio_tungstenite::tungstenite::Message::Text(reply.to_string().into());
                 if socket.send(frame).await.is_err() {
