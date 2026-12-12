@@ -303,7 +303,8 @@ pub struct KeyHealth {
     /// The key loads and matches the vault.
     pub ok: bool,
     /// Why it cannot be used; absent when `ok`, and when the cause is none of
-    /// these (an unreadable key file, a key that does not match the vault).
+    /// these (an unreadable key file, a key that does not match the vault, a
+    /// vault without a key check none of whose values can be read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<KeyReason>,
     /// The key file in use or expected, when the key does not come from
