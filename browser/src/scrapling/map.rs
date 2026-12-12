@@ -176,9 +176,10 @@ impl Walk<'_> {
             };
             let base = page.url.clone();
             // A 50 MiB parse must not stall the runtime.
-            let (read, sitemap) = tokio::task::spawn_blocking(move || read_sitemap(&page))
-                .await
-                .unwrap_or((0, None));
+            let (read, sitemap) =
+                tokio::task::spawn_blocking(move || read_sitemap(&page, parse_sitemap))
+                    .await
+                    .unwrap_or((0, None));
             self.bytes += read;
             match sitemap {
                 Some(Sitemap::Index(locs)) => {
@@ -357,13 +358,15 @@ fn parse_sitemap(text: &str) -> Option<Sitemap> {
 }
 
 /// Spec rule 8: (text bytes counted toward `max_bytes`, the sitemap if the text is one).
-fn read_sitemap(page: &PageData) -> (usize, Option<Sitemap>) {
+/// `parse` is `parse_sitemap`; a panic in it is a failed parse whose text still counts (rule 14).
+fn read_sitemap(page: &PageData, parse: fn(&str) -> Option<Sitemap>) -> (usize, Option<Sitemap>) {
+    let guarded = |text: &str| std::panic::catch_unwind(|| parse(text)).ok().flatten();
     match page.raw.as_deref() {
         Some(raw) if raw.starts_with(&[0x1f, 0x8b]) => match inflate_gzip(raw, MAX_SITEMAP_BYTES) {
-            Some(bytes) => (bytes.len(), parse_sitemap(&String::from_utf8_lossy(&bytes))),
+            Some(bytes) => (bytes.len(), guarded(&String::from_utf8_lossy(&bytes))),
             None => (raw.len(), None),
         },
-        _ => (page.html.len(), parse_sitemap(&page.html)),
+        _ => (page.html.len(), guarded(&page.html)),
     }
 }
 
@@ -988,8 +991,9 @@ mod tests {
             raw,
             ..Default::default()
         };
+        let read = |page| read_sitemap(&page, parse_sitemap);
         assert_eq!(
-            read_sitemap(&page(Some(gz(xml)), "\u{fffd}junk")),
+            read(page(Some(gz(xml)), "\u{fffd}junk")),
             (
                 xml.len(),
                 Some(Sitemap::Urls(vec!["https://e.com/a".into()]))
@@ -998,22 +1002,26 @@ mod tests {
         let mut two = gz(b"<urlset><url><loc>https://e.com/a</loc></url>");
         two.extend(gz(b"<url><loc>https://e.com/b</loc></url></urlset>"));
         assert_eq!(
-            read_sitemap(&page(Some(two), "")).1,
+            read(page(Some(two), "")).1,
             Some(Sitemap::Urls(vec![
                 "https://e.com/a".into(),
                 "https://e.com/b".into()
             ]))
         );
         assert_eq!(
-            read_sitemap(&page(None, "<urlset/>")),
+            read(page(None, "<urlset/>")),
             (9, Some(Sitemap::Urls(vec![])))
         );
         // Compat mode: `raw` is None, so a gzip body is junk text and not a sitemap (spec rule 8).
-        assert_eq!(read_sitemap(&page(None, "\u{1f}\u{fffd}\u{8}junk")).1, None);
+        assert_eq!(read(page(None, "\u{1f}\u{fffd}\u{8}junk")).1, None);
+        assert_eq!(read(page(Some(vec![0x1f, 0x8b, 0, 0]), "")), (4, None));
+        // A parser panic is not a sitemap, and the text still counts toward `max_bytes`.
+        let boom: fn(&str) -> Option<Sitemap> = |_| panic!("parser bug");
         assert_eq!(
-            read_sitemap(&page(Some(vec![0x1f, 0x8b, 0, 0]), "")),
-            (4, None)
+            read_sitemap(&page(Some(gz(xml)), ""), boom),
+            (xml.len(), None)
         );
+        assert_eq!(read_sitemap(&page(None, "<urlset/>"), boom), (9, None));
         assert_eq!(
             inflate_gzip(&gz(&[b' '; 1024]), 1024).map(|v| v.len()),
             Some(1024)
