@@ -78,6 +78,12 @@ pub struct WorkerManifest {
 
     pub license: Option<String>,
 
+    // The worker's source repository, which the Registry's publishing guide
+    // (https://iii.dev/registry/publish) puts in `iii.worker.yaml`. Accepted
+    // in any shape and never read, so a bundle that loaded while `repo` was an
+    // unknown key still loads.
+    pub repo: Option<YamlValue>,
+
     pub config: Option<YamlValue>,
 
     pub language: Option<String>,
