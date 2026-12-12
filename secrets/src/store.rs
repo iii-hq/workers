@@ -1,32 +1,43 @@
 //! The vault in memory: every operation runs under one lock, writes go to a
-//! copy that replaces the in-memory vault only after it is on disk. The env
+//! copy that replaces the in-memory vault only after it is on disk. A worker
+//! that keeps a value is never asked while the lock is held. The env
 //! store's operations take the same lock: its grants live in the vault, its
 //! values in `.env`.
+mod values;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::access::is_authorized;
 use crate::api::{
     DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, SecretMeta,
     StatusResponse, StoreKind,
 };
+use crate::backend::{Caller, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, Target};
 use crate::config::SecretsConfig;
 use crate::crypto::MasterKey;
 use crate::detect::Found;
 use crate::envstore::EnvSource;
 use crate::error::{SecretsError, codes};
 use crate::events::{ChangeAction, ChangedEvent};
+use crate::fsutil;
 use crate::keys::{self, EnvKey, KeyRequest};
 use crate::names::{self, mask, normalize_consumers, validate_name};
 use crate::secret::SecretString;
-use crate::vault::{EnvGrant, SecretRecord, VAULT_FILE, Vault};
+use crate::vault::{EnvGrant, RemoteValue, SecretRecord, VAULT_FILE, Vault};
+use values::{Placed, Remotes, Values};
 
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
 pub const MAX_DETECT_NAMES: usize = 64;
+/// How often a write to a worker starts over when its vault, or the worker
+/// its value belongs with, changed while that worker was asked.
+const ATTEMPTS: usize = 3;
 
 /// Resolved filesystem locations for one configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +82,19 @@ pub struct Store {
     env_key: EnvKey,
     /// Whether the env store falls back to this worker's environment.
     process_env: bool,
-    state: Mutex<State>,
+    /// Shared with the background drops, which check under it that no
+    /// record points at an item before they drop it.
+    state: std::sync::Arc<Mutex<State>>,
+    /// Reaches the workers that keep values outside the vault.
+    caller: Option<std::sync::Arc<dyn Caller>>,
+    /// The configured worker's `timeout_ms`, 0 for none: a copy of
+    /// `State::backend` that a compare-and-set reads before it has the lock,
+    /// to bound its wait for it.
+    budget_ms: AtomicU64,
+    /// Whether the vault may hold a value a worker keeps: so a
+    /// compare-and-set's first wait for the lock is bounded even with no
+    /// worker configured. Kept by [`State`].
+    worker_held: std::sync::Arc<AtomicBool>,
 }
 
 /// What the env store last saw of a shared variable: a digest of its value,
@@ -80,17 +103,30 @@ type Seen = Option<[u8; 32]>;
 
 struct State {
     paths: StorePaths,
+    /// The worker new vault secrets keep their values in; `None`: the vault.
+    /// Kept with the paths so a reload changes both at once.
+    backend: Option<Target>,
     /// Loaded on first use; `None` again after a reconfiguration.
     vault: Option<Vault>,
     key: Option<MasterKey>,
     /// Per shared variable; filled by the first scan.
     env_seen: HashMap<String, Seen>,
+    /// [`Store::worker_held`]: true until the vault is loaded, then whether
+    /// it holds a value a worker keeps.
+    worker_held: std::sync::Arc<AtomicBool>,
 }
 
 impl State {
-    fn new(paths: StorePaths) -> Self {
+    fn new(
+        paths: StorePaths,
+        backend: Option<Target>,
+        worker_held: std::sync::Arc<AtomicBool>,
+    ) -> Self {
+        worker_held.store(true, Ordering::Relaxed);
         Self {
             paths,
+            backend,
+            worker_held,
             vault: None,
             key: None,
             env_seen: HashMap::new(),
@@ -111,6 +147,8 @@ impl State {
                     vault
                 }
             };
+            self.worker_held
+                .store(vault.holds_worker_values(), Ordering::Relaxed);
             self.vault = Some(vault);
         }
         Ok(self.vault.as_ref().expect("vault loaded above"))
@@ -118,7 +156,10 @@ impl State {
 
     /// The master key for the loaded vault. `create` lets a write generate
     /// the key file, which only ever happens for a vault that has never
-    /// sealed a value. The first key used is pinned in the header.
+    /// sealed a value. The first key used is pinned in the header: at once
+    /// for a vault that already holds values, with the first record for one
+    /// that does not (see [`State::commit`]), so a write that fails first
+    /// pins nothing.
     fn key(&mut self, env: &EnvKey, create: bool) -> Result<&MasterKey, SecretsError> {
         if self.key.is_none() {
             let vault = self.vault()?.clone();
@@ -136,7 +177,7 @@ impl State {
             {
                 tracing::info!(path = %file.display(), "created master key file");
             }
-            if vault.key_check.is_none() {
+            if vault.key_check.is_none() && !vault.secrets.is_empty() {
                 let mut next = vault;
                 next.key_check = Some(loaded.key.key_check());
                 self.commit(next)?;
@@ -146,30 +187,98 @@ impl State {
         Ok(self.key.as_ref().expect("key loaded above"))
     }
 
-    fn commit(&mut self, next: Vault) -> Result<(), SecretsError> {
+    fn commit(&mut self, mut next: Vault) -> Result<(), SecretsError> {
+        if next.key_check.is_none()
+            && !next.secrets.is_empty()
+            && let Some(key) = &self.key
+        {
+            next.key_check = Some(key.key_check());
+        }
+        next.version = next.format_version();
         next.save(&self.paths.vault_path())?;
+        self.worker_held
+            .store(next.holds_worker_values(), Ordering::Relaxed);
         self.vault = Some(next);
         Ok(())
     }
 }
 
-fn write_value(
-    state: &mut State,
-    env_key: &EnvKey,
-    name: &str,
-    value: &SecretString,
+/// One write of a vault secret: its value, and the allowlist and description
+/// to set (`None` keeps the current ones).
+struct Write<'a> {
+    name: &'a str,
+    value: &'a SecretString,
     consumers: Option<Vec<String>>,
     description: Option<Option<String>>,
+}
+
+/// An item a worker keeps that no record points at, to drop once the vault
+/// lock is released.
+struct Orphan {
+    name: String,
+    remote: RemoteValue,
+    /// The vault's directory, when a commit is what stopped pointing at the
+    /// item: it is dropped only once that commit is durable, since a vault
+    /// that came back without it would point at the item again. `None` for
+    /// an item no saved record ever pointed at.
+    committed_in: Option<PathBuf>,
+}
+
+impl Orphan {
+    /// An item written for `name` that no saved record points at.
+    fn unsaved(name: &str, remote: RemoteValue) -> Self {
+        Self {
+            name: name.to_owned(),
+            remote,
+            committed_in: None,
+        }
+    }
+}
+
+/// Apply `write` to the record of `write.name` as it is now, with its value
+/// already `placed` (or sealed here), and commit. Every worker call is made
+/// before: this runs under the vault lock and asks no worker. Until a saved
+/// record points at a new item, `to_drop` holds it; once one does, the item
+/// the record pointed at before, if any.
+fn commit_write(
+    state: &mut State,
+    env_key: &EnvKey,
+    write: Write<'_>,
+    placed: Placed,
+    to_drop: &mut Option<Orphan>,
 ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
-    let (sealed, fingerprint) = {
-        let key = state.key(env_key, true)?;
-        let plaintext = value.expose().as_bytes();
-        (key.seal(name, plaintext)?, key.fingerprint(plaintext))
+    let Write {
+        name,
+        value,
+        consumers,
+        description,
+    } = write;
+    let new_item = match &placed {
+        Placed::Kept(remote) => Some(remote.clone()),
+        Placed::Sealed => None,
     };
+    *to_drop = new_item.clone().map(|remote| Orphan::unsaved(name, remote));
+    let fingerprint = state
+        .key(env_key, true)?
+        .fingerprint(value.expose().as_bytes());
     let at = now();
     let mut next = state.vault()?.clone();
+    let before = next
+        .secrets
+        .get(name)
+        .and_then(|record| record.backend.clone());
+    // A backend that hands out a reference already in use broke the
+    // contract: the item behind it now holds this value. Nothing is saved,
+    // and nothing is dropped, since another record may point at that item.
+    if let Some(new) = &new_item
+        && in_use(&next, new)
+    {
+        *to_drop = None;
+        return Err(crate::backend::reused_reference(&new.worker));
+    }
     let action = match next.secrets.get_mut(name) {
         Some(record) => {
+            placed.apply(state, env_key, record, value)?;
             if let Some(consumers) = consumers {
                 record.consumers = consumers;
             }
@@ -178,7 +287,6 @@ fn write_value(
             }
             record.hint = mask(value.expose());
             record.fingerprint = fingerprint.clone();
-            record.set_sealed(&sealed);
             record.updated_at = at.clone();
             ChangeAction::Rotated
         }
@@ -195,18 +303,126 @@ fn write_value(
                 fingerprint: fingerprint.clone(),
                 nonce: String::new(),
                 ciphertext: String::new(),
+                backend: None,
             };
-            record.set_sealed(&sealed);
+            placed.apply(state, env_key, &mut record, value)?;
             next.secrets.insert(name.to_owned(), record);
             ChangeAction::Created
         }
     };
     let meta = next.secrets[name].meta();
+    // Only once the vault has saved the record is the item it pointed at
+    // before dropped; if it cannot, the new item is dropped and the old one
+    // kept. The caller drops either in the background, once the vault lock
+    // is released.
     state.commit(next)?;
+    *to_drop = before
+        .filter(|before| new_item.as_ref() != Some(before))
+        .map(|remote| Orphan {
+            name: name.to_owned(),
+            remote,
+            committed_in: Some(state.paths.data_dir.clone()),
+        });
     Ok((
         meta,
         ChangedEvent::new(name, action, Some(fingerprint), &at),
     ))
+}
+
+/// Whether a record in `vault` points at `remote`.
+fn in_use(vault: &Vault, remote: &RemoteValue) -> bool {
+    vault
+        .secrets
+        .values()
+        .any(|record| record.backend.as_ref() == Some(remote))
+}
+
+/// Whether `remote`, written for `name` while the vault lock was released,
+/// still belongs where it went: the vault is still the one at `paths`, and
+/// its record of `name` (or, without one, the setting for new secrets) still
+/// keeps the value with that worker. A reload, or a write that made the
+/// secret elsewhere meanwhile, means the write starts over.
+fn still_placed(
+    state: &mut State,
+    paths: &StorePaths,
+    name: &str,
+    remote: &RemoteValue,
+) -> Result<bool, SecretsError> {
+    if state.paths != *paths {
+        return Ok(false);
+    }
+    let configured = state.backend.clone();
+    let remotes = Remotes {
+        caller: None,
+        configured: configured.as_ref(),
+    };
+    let record = state.vault()?.secrets.get(name);
+    Ok(Values::at(record, remotes).worker() == Some(remote.worker.as_str()))
+}
+
+/// A write that found its vault, or the worker its value belongs with,
+/// changed every time it asked a worker.
+fn kept_changing() -> SecretsError {
+    SecretsError::new(
+        codes::SECRET_BACKEND_UNAVAILABLE,
+        "the vault kept changing while the worker that keeps the value was asked; try again",
+    )
+}
+
+/// Who may compare-and-set a secret whose record is `record`, or, when
+/// there is none, that would be created with `consumers`.
+fn swap_grants<'a>(
+    record: Option<&'a SecretRecord>,
+    consumers: Option<&'a [String]>,
+) -> &'a [String] {
+    record
+        .map(|record| record.consumers.as_slice())
+        .unwrap_or_else(|| consumers.unwrap_or_default())
+}
+
+/// The secret's worker item, if any: what a compare-and-set compared, and
+/// must still find when it commits.
+fn item_of(record: Option<&SecretRecord>) -> Option<Option<&RemoteValue>> {
+    record.map(|record| record.backend.as_ref())
+}
+
+/// The record of `name` if `caller` is among its consumers.
+fn authorized_record(
+    state: &mut State,
+    name: &str,
+    caller: Option<&str>,
+) -> Result<SecretRecord, SecretsError> {
+    let record = state
+        .vault()?
+        .secrets
+        .get(name)
+        .cloned()
+        .ok_or_else(|| SecretsError::not_found(name))?;
+    if !is_authorized(&record.consumers, caller) {
+        return Err(forbidden(
+            StoreKind::Vault,
+            name,
+            caller,
+            record.consumers.is_empty(),
+        ));
+    }
+    Ok(record)
+}
+
+/// Record who resolved `name`, and when. Bookkeeping only: a failed write
+/// never withholds an authorized value.
+fn note_resolution(state: &mut State, name: &str, caller: Option<&str>) {
+    let Ok(vault) = state.vault() else {
+        return;
+    };
+    let mut next = vault.clone();
+    if let Some(record) = next.secrets.get_mut(name) {
+        record.last_resolved_at = Some(now());
+        record.last_resolved_by = caller.map(str::to_owned);
+    }
+    if let Err(error) = state.commit(next) {
+        tracing::warn!(error = %error, "could not record the resolution");
+    }
 }
 
 fn now() -> String {
@@ -267,11 +483,143 @@ pub fn validate_detect_names(names: Vec<String>) -> Result<Vec<String>, SecretsE
 
 impl Store {
     pub fn new(paths: StorePaths, env_key: EnvKey) -> Self {
+        let worker_held = std::sync::Arc::new(AtomicBool::new(true));
         Self {
             env_key,
             process_env: true,
-            state: Mutex::new(State::new(paths)),
+            state: std::sync::Arc::new(Mutex::new(State::new(paths, None, worker_held.clone()))),
+            caller: None,
+            budget_ms: AtomicU64::new(0),
+            worker_held,
         }
+    }
+
+    /// Reach workers that keep values (`backend: worker`) through `caller`.
+    pub fn with_caller(mut self, caller: std::sync::Arc<dyn Caller>) -> Self {
+        self.caller = Some(caller);
+        self
+    }
+
+    /// Keep new vault secrets' values in `target`, or in the vault (`None`).
+    /// Secrets that already exist stay where they are.
+    pub async fn set_backend(&self, target: Option<Target>) {
+        let mut state = self.state.lock().await;
+        self.note_budget(target.as_ref());
+        state.backend = target;
+    }
+
+    fn note_budget(&self, target: Option<&Target>) {
+        self.budget_ms.store(
+            target.map_or(0, |target| target.timeout_ms),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The vault lock, waited for until `deadline` at most (no limit for
+    /// `None`): a compare-and-set's waits count against its budget whenever
+    /// a worker may keep the value.
+    async fn lock_by(
+        &self,
+        deadline: Option<Instant>,
+    ) -> Result<MutexGuard<'_, State>, SecretsError> {
+        let Some(deadline) = deadline else {
+            return Ok(self.state.lock().await);
+        };
+        tokio::time::timeout_at(deadline.into(), self.state.lock())
+            .await
+            .map_err(|_| {
+                SecretsError::new(
+                    codes::SECRET_BACKEND_UNAVAILABLE,
+                    "the vault was busy for all the time this call may take",
+                )
+            })
+    }
+
+    /// Who reaches values outside the vault, with `configured` (read under
+    /// the vault lock) as the worker new secrets go to.
+    fn remotes<'a>(&'a self, configured: &'a Option<Target>) -> Remotes<'a> {
+        Remotes {
+            caller: self.caller.as_deref(),
+            configured: configured.as_ref(),
+        }
+    }
+
+    /// Ask the worker that kept `orphan`'s value to drop it, in the
+    /// background: the reply, and the `secrets::on-changed` that follows it,
+    /// wait for no worker. Only for an item the committed vault no longer
+    /// points at, and only once that commit is durable; an item no saved
+    /// record pointed at, only while no record of the vault points at it.
+    /// An item that is not dropped is logged.
+    fn drop_in_background(&self, configured: Option<Target>, orphan: Option<Orphan>) {
+        let Some(Orphan {
+            name,
+            remote,
+            committed_in,
+        }) = orphan
+        else {
+            return;
+        };
+        let caller = self.caller.clone();
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            let remotes = Remotes {
+                caller: caller.as_deref(),
+                configured: configured.as_ref(),
+            };
+            match committed_in {
+                Some(dir) => {
+                    if let Err(error) = fsutil::sync_dir(&dir) {
+                        tracing::warn!(
+                            name,
+                            worker = remote.worker,
+                            code = codes::VAULT_ERROR,
+                            error = %error.kind(),
+                            "left this secret's old value in the worker that keeps it: the vault update that stopped using it is not known to be durable"
+                        );
+                        return;
+                    }
+                }
+                // A backend that handed out a reference already in use broke
+                // the contract, and the item behind it is another record's.
+                None => {
+                    let mut state = state.lock().await;
+                    if !state.vault().is_ok_and(|vault| !in_use(vault, &remote)) {
+                        tracing::warn!(
+                            name,
+                            worker = remote.worker,
+                            code = codes::BACKEND_ERROR,
+                            "left an item a write did not use in the worker that keeps it: a record may point at it"
+                        );
+                        return;
+                    }
+                }
+            }
+            Values::delete(&name, &remote, remotes).await;
+        });
+    }
+
+    /// Commit `write` (see [`commit_write`]), release the vault lock, then
+    /// drop in the background the item the commit left unused.
+    fn finish_write(
+        &self,
+        mut guard: MutexGuard<'_, State>,
+        write: Write<'_>,
+        placed: Placed,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        let mut to_drop = None;
+        let result = commit_write(&mut guard, &self.env_key, write, placed, &mut to_drop);
+        let configured = guard.backend.clone();
+        drop(guard);
+        self.drop_in_background(configured, to_drop);
+        result
+    }
+
+    /// Release the vault lock, and drop in the background the item `remote`
+    /// written for `name`, which no saved record points at.
+    fn abandon(&self, guard: MutexGuard<'_, State>, name: &str, remote: RemoteValue) {
+        let configured = guard.backend.clone();
+        drop(guard);
+        self.drop_in_background(configured, Some(Orphan::unsaved(name, remote)));
     }
 
     /// Read the env store from `.env` only (tests).
@@ -306,13 +654,32 @@ impl Store {
     /// [`Store::env_changes`] after it to report what a new env file changed.
     pub async fn reconfigure(&self, paths: StorePaths) -> bool {
         let mut state = self.state.lock().await;
+        let backend = state.backend.clone();
+        Self::repoint(&mut state, paths, backend)
+    }
+
+    /// Apply a configuration: the locations, as [`Store::reconfigure`], and
+    /// the worker new vault secrets go to, together under the vault lock. A
+    /// write that asked a worker meanwhile checks both again when it commits
+    /// and starts over if either moved its value, so no write lands in one
+    /// setting's vault with the other's worker. Returns whether the
+    /// locations changed; a new `backend` applies either way.
+    pub async fn apply_config(&self, paths: StorePaths, backend: Option<Target>) -> bool {
+        let mut state = self.state.lock().await;
+        self.note_budget(backend.as_ref());
+        Self::repoint(&mut state, paths, backend)
+    }
+
+    fn repoint(state: &mut State, paths: StorePaths, backend: Option<Target>) -> bool {
         if state.paths == paths {
+            state.backend = backend;
             return false;
         }
         // What the env store last saw carries over, so a new env file is
         // compared with the old one and the difference reported.
         let seen = std::mem::take(&mut state.env_seen);
-        *state = State::new(paths);
+        let worker_held = state.worker_held.clone();
+        *state = State::new(paths, backend, worker_held);
         state.env_seen = seen;
         if let Err(error) = state.vault() {
             tracing::warn!(error = %error, "re-configured vault is not usable yet");
@@ -321,7 +688,12 @@ impl Store {
     }
 
     /// Create or rotate. `consumers`/`description` of `None` keep the current
-    /// values (`[]`/none for a new secret).
+    /// values (`[]`/none for a new secret). A value the vault keeps is sealed
+    /// and committed under one vault lock; one a worker keeps is written
+    /// without it, then applied to the record as it is by then: of two
+    /// writes, the last to commit wins. A write whose vault, or the worker
+    /// its value belongs with, changed meanwhile drops its item and starts
+    /// over, at most [`ATTEMPTS`] times.
     pub async fn set(
         &self,
         name: &str,
@@ -333,12 +705,45 @@ impl Store {
         validate_value(value)?;
         let consumers = consumers.map(normalize_consumers).transpose()?;
         let description = normalize_description(description)?;
-        let mut guard = self.state.lock().await;
-        let state = &mut *guard;
-        write_value(state, &self.env_key, name, value, consumers, description)
+        let write = Write {
+            name,
+            value,
+            consumers,
+            description,
+        };
+        for _ in 0..ATTEMPTS {
+            let mut guard = self.state.lock().await;
+            let configured = guard.backend.clone();
+            let current = guard.vault()?.secrets.get(name).cloned();
+            let values = Values::at(current.as_ref(), self.remotes(&configured));
+            if let Values::File = values {
+                return self.finish_write(guard, write, Placed::Sealed);
+            }
+            // The key must be there before a worker is asked.
+            guard.key(&self.env_key, true)?;
+            let paths = guard.paths.clone();
+            drop(guard);
+            let remote = values.put_to_worker(name, value).await?;
+            let mut guard = self.state.lock().await;
+            match still_placed(&mut guard, &paths, name, &remote) {
+                Ok(true) => return self.finish_write(guard, write, Placed::Kept(remote)),
+                placed => {
+                    self.abandon(guard, name, remote);
+                    placed?;
+                }
+            }
+        }
+        Err(kept_changing())
     }
 
-    /// Authorize, compare and commit under the same vault lock.
+    /// Authorize, compare and commit. For a value the vault keeps, all of it
+    /// under one vault lock. For one a worker keeps, the worker is asked
+    /// without the lock, and the swap commits only if the record is still
+    /// the one compared and the caller still allowed: of concurrent swaps,
+    /// one wins. A swap whose vault, or the worker a new secret's value
+    /// belongs with, changed meanwhile drops its item and starts over, at
+    /// most [`ATTEMPTS`] times and within its budget. `started` is when the
+    /// request came in, so whatever ran before this counts too.
     pub async fn compare_and_set(
         &self,
         name: &str,
@@ -346,6 +751,7 @@ impl Store {
         value: &SecretString,
         consumers: Option<Vec<String>>,
         caller: Option<&str>,
+        started: Instant,
     ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
@@ -353,31 +759,143 @@ impl Store {
             validate_value(expected)?;
         }
         let consumers = consumers.map(normalize_consumers).transpose()?;
-        let mut state = self.state.lock().await;
-        let current = state.vault()?.secrets.get(name).cloned();
-        let grants = current
-            .as_ref()
-            .map(|r| r.consumers.as_slice())
-            .unwrap_or_else(|| consumers.as_deref().unwrap_or_default());
-        if !is_authorized(grants, caller) {
-            return Err(forbidden(StoreKind::Vault, name, caller, grants.is_empty()));
-        }
-        match (current.as_ref(), expected) {
-            (None, None) => {}
-            (Some(record), Some(expected)) => {
-                let plaintext = state
-                    .key(&self.env_key, false)?
-                    .open(name, &record.sealed()?)?;
-                if plaintext.as_slice() != expected.expose().as_bytes() {
+        // With a worker, the waits for the lock, the read compared against
+        // and the write share one budget, that worker's `timeout_ms` from
+        // `started`, so the caller hears back within it. Until the record is
+        // read, the configured worker's budget bounds the wait, or the
+        // default one with none configured while the vault may hold a value
+        // a worker keeps; an attempt that starts over keeps the deadline it
+        // had.
+        let budget = match self.budget_ms.load(Ordering::Relaxed) {
+            0 if self.worker_held.load(Ordering::Relaxed) => DEFAULT_TIMEOUT_MS,
+            budget => budget,
+        };
+        let mut deadline = (budget > 0).then(|| started + Duration::from_millis(budget));
+        let mut kept: Option<Instant> = None;
+        for _ in 0..ATTEMPTS {
+            let mut guard = self.lock_by(deadline).await?;
+            let configured = guard.backend.clone();
+            let remotes = self.remotes(&configured);
+            let current = guard.vault()?.secrets.get(name).cloned();
+            let grants = swap_grants(current.as_ref(), consumers.as_deref());
+            if !is_authorized(grants, caller) {
+                return Err(forbidden(StoreKind::Vault, name, caller, grants.is_empty()));
+            }
+            let expected = match (current.as_ref(), expected) {
+                (None, None) => None,
+                (Some(record), Some(expected)) => Some((record, expected)),
+                _ => return Ok(None),
+            };
+            // An update cannot use this API to change the existing read allowlist.
+            let write = Write {
+                name,
+                value,
+                consumers: current.is_none().then(|| consumers.clone()).flatten(),
+                description: None,
+            };
+            let values = Values::at(current.as_ref(), remotes);
+            if let Values::File = values {
+                if let Some((record, expected)) = expected
+                    && !values
+                        .matches(&mut guard, &self.env_key, record, expected)
+                        .await?
+                {
                     return Ok(None);
                 }
+                return Ok(Some(self.finish_write(guard, write, Placed::Sealed)?.1));
             }
-            _ => return Ok(None),
+            deadline = values
+                .deadline(started)
+                .map(|own| kept.map_or(own, |kept| kept.min(own)));
+            kept = deadline;
+            // The key must be there before a worker is asked.
+            guard.key(&self.env_key, true)?;
+            let paths = guard.paths.clone();
+            drop(guard);
+
+            // Compare against the worker's value. A read that fails because
+            // the record changed meanwhile is a swap lost, not an error.
+            // Without a read to measure the worker, the write needs a guess.
+            let mut at_least = values.unmeasured_write();
+            if let Some((record, expected)) = expected {
+                let read = Instant::now();
+                let held = match values
+                    .within(deadline, Duration::ZERO)?
+                    .get_from_worker(record)
+                    .await
+                {
+                    Ok(held) => held,
+                    Err(error) => {
+                        // Out of time for the lock: the read's error stands.
+                        let Ok(mut guard) = self.lock_by(deadline).await else {
+                            return Err(error);
+                        };
+                        // A reload meanwhile proves nothing about the
+                        // record read, so the read's error stands.
+                        if guard.paths == paths
+                            && let Ok(vault) = guard.vault()
+                            && item_of(vault.secrets.get(name)) != item_of(current.as_ref())
+                        {
+                            return Ok(None);
+                        }
+                        return Err(error);
+                    }
+                };
+                if held.expose() != expected.expose() {
+                    return Ok(None);
+                }
+                // The write needs about as long as the read took, and at most
+                // what the shortest `timeout_ms` allows: a write the backend
+                // may still finish after `secrets` stops waiting would only
+                // leave an item nothing points at.
+                at_least = read.elapsed().min(Duration::from_millis(MIN_TIMEOUT_MS));
+            }
+            let remote = values
+                .within(deadline, at_least)?
+                .put_to_worker(name, value)
+                .await?;
+
+            // Commit only if the record is still the one compared, in the
+            // vault it was read from, and still with that worker.
+            let mut guard = match self.lock_by(deadline).await {
+                Ok(guard) => guard,
+                Err(error) => {
+                    self.drop_in_background(configured, Some(Orphan::unsaved(name, remote)));
+                    return Err(error);
+                }
+            };
+            if guard.paths == paths {
+                let lost = match guard.vault() {
+                    Ok(vault) => {
+                        let now = vault.secrets.get(name);
+                        item_of(now) != item_of(current.as_ref())
+                            || !is_authorized(swap_grants(now, write.consumers.as_deref()), caller)
+                    }
+                    Err(error) => {
+                        self.abandon(guard, name, remote);
+                        return Err(error);
+                    }
+                };
+                if lost {
+                    self.abandon(guard, name, remote);
+                    return Ok(None);
+                }
+                match still_placed(&mut guard, &paths, name, &remote) {
+                    Ok(true) => {
+                        return Ok(Some(
+                            self.finish_write(guard, write, Placed::Kept(remote))?.1,
+                        ));
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.abandon(guard, name, remote);
+                        return Err(error);
+                    }
+                }
+            }
+            self.abandon(guard, name, remote);
         }
-        // An update cannot use this API to change the existing read allowlist.
-        let consumers = current.is_none().then_some(consumers).flatten();
-        let (_, event) = write_value(&mut state, &self.env_key, name, value, consumers, None)?;
-        Ok(Some(event))
+        Err(kept_changing())
     }
 
     /// Replace the allowlist.
@@ -418,14 +936,20 @@ impl Store {
             return Ok(None);
         }
         let mut next = state.vault()?.clone();
-        next.secrets.remove(name);
+        let Some(record) = next.secrets.remove(name) else {
+            return Ok(None);
+        };
         state.commit(next)?;
-        Ok(Some(ChangedEvent::new(
-            name,
-            ChangeAction::Deleted,
-            None,
-            &now(),
-        )))
+        let deleted = ChangedEvent::new(name, ChangeAction::Deleted, None, &now());
+        let configured = state.backend.clone();
+        let orphan = record.backend.map(|remote| Orphan {
+            name: name.to_owned(),
+            remote,
+            committed_in: Some(state.paths.data_dir.clone()),
+        });
+        drop(guard);
+        self.drop_in_background(configured, orphan);
+        Ok(Some(deleted))
     }
 
     pub async fn get(&self, name: &str) -> Result<Option<SecretMeta>, SecretsError> {
@@ -463,35 +987,63 @@ impl Store {
         caller: Option<&str>,
     ) -> Result<SecretString, SecretsError> {
         let mut guard = self.state.lock().await;
-        let state = &mut *guard;
-        let record = state
-            .vault()?
-            .secrets
-            .get(name)
-            .ok_or_else(|| SecretsError::not_found(name))?;
-        if !is_authorized(&record.consumers, caller) {
-            return Err(forbidden(
-                StoreKind::Vault,
-                name,
-                caller,
-                record.consumers.is_empty(),
-            ));
+        let mut configured = guard.backend.clone();
+        let record = {
+            let state = &mut *guard;
+            let record = authorized_record(state, name, caller)?;
+            if record.backend.is_none() {
+                let value = Values::of(&record, self.remotes(&configured))
+                    .get(state, &self.env_key, &record)
+                    .await?;
+                note_resolution(state, name, caller);
+                return Ok(value);
+            }
+            record
+        };
+        drop(guard);
+        // A worker is asked without the vault lock, so a slow worker delays
+        // only the calls for its own secrets. Afterwards the record is
+        // checked again: an allowlist change or a delete that landed meanwhile
+        // wins, as it does for a value the vault keeps, and a failure caused
+        // by a rotation or a delete meanwhile is answered for the record as it
+        // is now (asked once more if it now points elsewhere).
+        let mut record = record;
+        let mut asked_again = false;
+        loop {
+            let result = Values::of(&record, self.remotes(&configured))
+                .get_from_worker(&record)
+                .await;
+            let mut guard = self.state.lock().await;
+            let state = &mut *guard;
+            let current = authorized_record(state, name, caller)?;
+            // The worker answered for the item the record pointed at when it
+            // was asked; if the record points elsewhere now, that answer is
+            // not this secret's.
+            if current.backend == record.backend {
+                let value = result?;
+                note_resolution(state, name, caller);
+                return Ok(value);
+            }
+            if current.backend.is_none() {
+                // Deleted and created again in the vault meanwhile.
+                let value = Values::of(&current, self.remotes(&configured))
+                    .get(state, &self.env_key, &current)
+                    .await?;
+                note_resolution(state, name, caller);
+                return Ok(value);
+            }
+            if asked_again {
+                return Err(SecretsError::new(
+                    codes::SECRET_BACKEND_UNAVAILABLE,
+                    "this secret changed while its worker was asked for it; try again",
+                ));
+            }
+            asked_again = true;
+            // Asked with the setting read under the lock that chose the
+            // record, as a fresh resolve of it would be.
+            configured = state.backend.clone();
+            record = current;
         }
-        let sealed = record.sealed()?;
-        let plaintext = state.key(&self.env_key, false)?.open(name, &sealed)?;
-        let value = std::str::from_utf8(&plaintext)
-            .map(SecretString::from)
-            .map_err(|_| SecretsError::vault(format!("stored value for `{name}` is not UTF-8")))?;
-        let mut next = state.vault()?.clone();
-        if let Some(record) = next.secrets.get_mut(name) {
-            record.last_resolved_at = Some(now());
-            record.last_resolved_by = caller.map(str::to_owned);
-        }
-        // Bookkeeping only: a failed write never withholds an authorized value.
-        if let Err(error) = state.commit(next) {
-            tracing::warn!(error = %error, "could not record the resolution");
-        }
-        Ok(value)
     }
 
     /// Combine detected values with what is stored: masked hints, and
@@ -904,7 +1456,14 @@ mod tests {
         let next = SecretString::from("rotated-synthetic-session");
         let grants = Some(vec![CONSUMER.into()]);
         let created = store
-            .compare_and_set("SESSION", None, &first, grants, Some(CONSUMER))
+            .compare_and_set(
+                "SESSION",
+                None,
+                &first,
+                grants,
+                Some(CONSUMER),
+                Instant::now(),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -912,7 +1471,7 @@ mod tests {
         let before = std::fs::read(fx.paths.vault_path()).unwrap();
         assert!(
             store
-                .compare_and_set("SESSION", None, &next, None, Some(CONSUMER))
+                .compare_and_set("SESSION", None, &next, None, Some(CONSUMER), Instant::now())
                 .await
                 .unwrap()
                 .is_none()
@@ -925,6 +1484,7 @@ mod tests {
                 &next,
                 Some(vec!["intruder".into()]),
                 Some(CONSUMER),
+                Instant::now(),
             )
             .await
             .unwrap()
@@ -955,7 +1515,14 @@ mod tests {
         let value = SecretString::from(VALUE);
         for caller in [None, Some("intruder")] {
             let error = store
-                .compare_and_set("SESSION", None, &value, Some(vec![CONSUMER.into()]), caller)
+                .compare_and_set(
+                    "SESSION",
+                    None,
+                    &value,
+                    Some(vec![CONSUMER.into()]),
+                    caller,
+                    Instant::now(),
+                )
                 .await
                 .unwrap_err();
             assert_eq!(error.code, codes::SECRET_FORBIDDEN);
@@ -967,7 +1534,7 @@ mod tests {
         for caller in [None, Some("intruder")] {
             assert_eq!(
                 store
-                    .compare_and_set("SESSION", None, &value, None, caller)
+                    .compare_and_set("SESSION", None, &value, None, caller, Instant::now())
                     .await
                     .unwrap_err()
                     .code,
@@ -977,7 +1544,14 @@ mod tests {
         store.access("SESSION", vec![]).await.unwrap();
         assert_eq!(
             store
-                .compare_and_set("SESSION", Some(&value), &value, None, Some(CONSUMER))
+                .compare_and_set(
+                    "SESSION",
+                    Some(&value),
+                    &value,
+                    None,
+                    Some(CONSUMER),
+                    Instant::now()
+                )
                 .await
                 .unwrap_err()
                 .code,
@@ -997,8 +1571,22 @@ mod tests {
         let a = SecretString::from("candidate-a");
         let b = SecretString::from("candidate-b");
         let (a, b) = tokio::join!(
-            store.compare_and_set("SESSION", Some(&value), &a, None, Some(CONSUMER)),
-            store.compare_and_set("SESSION", Some(&value), &b, None, Some(CONSUMER)),
+            store.compare_and_set(
+                "SESSION",
+                Some(&value),
+                &a,
+                None,
+                Some(CONSUMER),
+                Instant::now()
+            ),
+            store.compare_and_set(
+                "SESSION",
+                Some(&value),
+                &b,
+                None,
+                Some(CONSUMER),
+                Instant::now()
+            ),
         );
         assert_eq!(
             usize::from(a.unwrap().is_some()) + usize::from(b.unwrap().is_some()),
@@ -1010,7 +1598,14 @@ mod tests {
         ] {
             assert_eq!(
                 store
-                    .compare_and_set("SESSION", None, &invalid, None, Some(CONSUMER))
+                    .compare_and_set(
+                        "SESSION",
+                        None,
+                        &invalid,
+                        None,
+                        Some(CONSUMER),
+                        Instant::now()
+                    )
                     .await
                     .unwrap_err()
                     .code,
@@ -1039,7 +1634,8 @@ mod tests {
                     Some(&value),
                     &"replacement".into(),
                     None,
-                    Some(CONSUMER)
+                    Some(CONSUMER),
+                    Instant::now()
                 )
                 .await
                 .is_err()
@@ -1784,5 +2380,1728 @@ mod tests {
         assert!(store.reconfigure(second.paths.clone()).await);
         assert!(store.list().await.unwrap().is_empty());
         assert_eq!(store.vault_path().await, second.paths.vault_path());
+    }
+
+    fn keeper(worker: &str) -> Target {
+        Target {
+            worker: worker.into(),
+            timeout_ms: 5_000,
+        }
+    }
+
+    async fn stand_in_store(
+        fx: &Fixture,
+    ) -> (Store, std::sync::Arc<crate::backend::testing::StandIn>) {
+        let stand_in = std::sync::Arc::new(crate::backend::testing::StandIn::default());
+        let store = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in.clone());
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        (store, stand_in)
+    }
+
+    /// The reference `name`'s record points at.
+    async fn reference_of(store: &Store, name: &str) -> String {
+        store.state.lock().await.vault().unwrap().secrets[name]
+            .backend
+            .clone()
+            .unwrap()
+            .reference
+    }
+
+    /// Wait up to five seconds for `done`, failing with `what` after that.
+    async fn eventually(what: &str, done: impl Fn() -> bool) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Wait for an item that a commit stopped pointing at to be dropped. It
+    /// is dropped only once the vault's directory is synced, which only unix
+    /// can do (`fsutil::sync_dir`); elsewhere the item stays, so `done`,
+    /// which needs it gone, must not hold.
+    async fn eventually_dropped(what: &str, done: impl Fn() -> bool) {
+        #[cfg(unix)]
+        eventually(what, done).await;
+        #[cfg(not(unix))]
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(
+                !done(),
+                "{what}: dropped, though the vault cannot be synced"
+            );
+        }
+    }
+
+    /// Run `write` while a directory stands where vault.json is, so the
+    /// vault cannot save, then put the file back.
+    async fn with_unsaveable_vault<T>(
+        fx: &Fixture,
+        write: impl std::future::Future<Output = T>,
+    ) -> T {
+        let path = fx.paths.vault_path();
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let result = write.await;
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, saved).unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn a_reload_applies_the_backend_with_the_paths() {
+        let first = fixture();
+        let second = fixture();
+        let stand_in = std::sync::Arc::new(crate::backend::testing::StandIn::default());
+        let store =
+            Store::new(first.paths.clone(), EnvKey::default()).with_caller(stand_in.clone());
+        // Only the backend changes: it applies all the same.
+        assert!(
+            !store
+                .apply_config(first.paths.clone(), Some(keeper("vault-keeper")))
+                .await
+        );
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        assert_eq!(stand_in.items.lock().unwrap().len(), 1);
+        // Both change at once.
+        assert!(store.apply_config(second.paths.clone(), None).await);
+        store.set("B", &VALUE.into(), None, None).await.unwrap();
+        assert_eq!(store.vault_path().await, second.paths.vault_path());
+        let record = store.state.lock().await.vault().unwrap().secrets["B"].clone();
+        assert!(record.backend.is_none() && !record.ciphertext.is_empty());
+        assert_eq!(stand_in.items.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_worker_keeps_new_values_and_the_vault_keeps_the_record() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        let (meta, event) = store
+            .set("A", &VALUE.into(), Some(vec!["llm-router".into()]), None)
+            .await
+            .unwrap();
+        assert_eq!(event.action, ChangeAction::Created);
+        assert_eq!(meta.backend.as_deref(), Some("vault-keeper"));
+        assert_eq!(meta.hint, mask(VALUE));
+        // The value is in the worker, not in vault.json.
+        let file = std::fs::read_to_string(fx.paths.vault_path()).unwrap();
+        assert!(!file.contains(VALUE));
+        let record = store.state.lock().await.vault().unwrap().secrets["A"].clone();
+        let remote = record.backend.clone().unwrap();
+        assert_eq!(remote.worker, "vault-keeper");
+        assert!(record.nonce.is_empty() && record.ciphertext.is_empty());
+        assert_eq!(stand_in.value(&remote.reference).as_deref(), Some(VALUE));
+
+        // Resolve reads it back; the allowlist is still enforced here.
+        assert_eq!(
+            store
+                .resolve("A", Some("llm-router"))
+                .await
+                .unwrap()
+                .expose(),
+            VALUE
+        );
+        assert_eq!(
+            store.resolve("A", Some("intruder")).await.unwrap_err().code,
+            codes::SECRET_FORBIDDEN
+        );
+
+        // Rotation writes a new item, then drops the old one.
+        let rotated = "sk-ant-api03-rotated-value-0000";
+        store.set("A", &rotated.into(), None, None).await.unwrap();
+        let second = reference_of(&store, "A").await;
+        assert_ne!(second, remote.reference);
+        assert_eq!(stand_in.value(&second).as_deref(), Some(rotated));
+        eventually_dropped("the rotated-out item to be dropped", || {
+            stand_in.value(&remote.reference).is_none()
+        })
+        .await;
+        // Compare-and-set compares against the worker's value.
+        assert!(
+            store
+                .compare_and_set(
+                    "A",
+                    Some(&VALUE.into()),
+                    &"x-value-123456".into(),
+                    None,
+                    Some("llm-router"),
+                    Instant::now()
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .compare_and_set(
+                    "A",
+                    Some(&rotated.into()),
+                    &VALUE.into(),
+                    None,
+                    Some("llm-router"),
+                    Instant::now()
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let third = reference_of(&store, "A").await;
+        assert_eq!(stand_in.value(&third).as_deref(), Some(VALUE));
+        eventually_dropped("the swapped-out item to be dropped", || {
+            stand_in.value(&second).is_none()
+        })
+        .await;
+
+        // Metadata never calls the worker.
+        let before = stand_in.calls.lock().unwrap().len();
+        store.list().await.unwrap();
+        store.get("A").await.unwrap();
+        assert_eq!(stand_in.calls.lock().unwrap().len(), before);
+
+        // Delete drops the record, then the worker's item.
+        store.delete("A").await.unwrap();
+        assert!(store.get("A").await.unwrap().is_none());
+        eventually_dropped("the deleted secret's item to be dropped", || {
+            stand_in.items.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_secret_stays_where_it_was_created() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("REMOTE", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(None).await;
+        store
+            .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let state = store.state.lock().await.vault().unwrap().clone();
+        assert!(state.secrets["LOCAL"].backend.is_none());
+        assert!(!state.secrets["LOCAL"].ciphertext.is_empty());
+        assert!(state.secrets["REMOTE"].backend.is_some());
+        // Still read from the worker after the setting went back to the vault.
+        assert_eq!(
+            store.resolve("REMOTE", Some("w")).await.unwrap().expose(),
+            VALUE
+        );
+        assert_eq!(
+            store.resolve("LOCAL", Some("w")).await.unwrap().expose(),
+            VALUE
+        );
+        assert_eq!(stand_in.items.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_missing_worker_is_unavailable_and_the_vault_unchanged() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        *stand_in.missing.lock().unwrap() = true;
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap_err().code,
+            codes::SECRET_BACKEND_UNAVAILABLE
+        );
+        let before = std::fs::read(fx.paths.vault_path()).unwrap();
+        assert_eq!(
+            store
+                .set("B", &VALUE.into(), None, None)
+                .await
+                .unwrap_err()
+                .code,
+            codes::SECRET_BACKEND_UNAVAILABLE
+        );
+        assert!(store.get("B").await.unwrap().is_none());
+        assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
+        // Without an engine connection at all, the same answer.
+        let detached = Store::new(fx.paths.clone(), EnvKey::default());
+        assert_eq!(
+            detached.resolve("A", Some("w")).await.unwrap_err().code,
+            codes::SECRET_BACKEND_UNAVAILABLE
+        );
+    }
+
+    fn vault_json(fx: &Fixture) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(fx.paths.vault_path()).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_first_write_that_fails_pins_no_key() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        *stand_in.missing.lock().unwrap() = true;
+        assert_eq!(
+            store
+                .set("A", &VALUE.into(), None, None)
+                .await
+                .unwrap_err()
+                .code,
+            codes::SECRET_BACKEND_UNAVAILABLE
+        );
+        let vault = vault_json(&fx);
+        assert!(vault.get("key_check").is_none(), "{vault}");
+        // Pinned with the first record the vault saves.
+        *stand_in.missing.lock().unwrap() = false;
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        assert!(vault_json(&fx)["key_check"].is_string());
+    }
+
+    #[tokio::test]
+    async fn the_vault_is_version_2_only_while_a_worker_holds_a_value() {
+        let fx = fixture();
+        let (store, _stand_in) = stand_in_store(&fx).await;
+        store.set_backend(None).await;
+        store.set("LOCAL", &VALUE.into(), None, None).await.unwrap();
+        assert_eq!(vault_json(&fx)["version"], 1);
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        store
+            .set("REMOTE", &VALUE.into(), None, None)
+            .await
+            .unwrap();
+        // A worker that reads only version 1 refuses it instead of dropping
+        // the records' `backend` on its next write.
+        assert_eq!(vault_json(&fx)["version"], 2);
+        assert_eq!(
+            Store::new(fx.paths.clone(), EnvKey::default())
+                .open()
+                .await
+                .unwrap(),
+            2
+        );
+        store.delete("REMOTE").await.unwrap();
+        assert_eq!(vault_json(&fx)["version"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_rotation_writes_a_new_item_even_when_the_old_one_is_lost() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let first = reference_of(&store, "A").await;
+        // The worker lost the item: a rotation never needed it.
+        stand_in.items.lock().unwrap().clear();
+        store
+            .set("A", &"x-rotated-value-1".into(), None, None)
+            .await
+            .unwrap();
+        let second = reference_of(&store, "A").await;
+        assert_ne!(first, second);
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-rotated-value-1"
+        );
+        // Asked to drop the lost one all the same.
+        eventually_dropped("the lost item's drop", || {
+            stand_in
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.ends_with("::delete"))
+        })
+        .await;
+        assert_eq!(stand_in.items.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_rotation_changes_nothing_and_a_failed_drop_still_deletes() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let before = std::fs::read(fx.paths.vault_path()).unwrap();
+        // A missing item is the backend's failure, from a put as from the rest.
+        for code in ["VAULT_LOCKED", "SECRET_NOT_FOUND"] {
+            *stand_in.fail_with.lock().unwrap() = Some(serde_json::json!({ "code": code }));
+            let error = store
+                .set("A", &"x-rotated-value".into(), None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, codes::BACKEND_ERROR);
+            assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
+        }
+        // The worker cannot drop the value: the secret is gone anyway.
+        assert!(store.delete("A").await.unwrap().is_some());
+        assert!(store.get("A").await.unwrap().is_none());
+        eventually_dropped("the attempted drop", || {
+            stand_in
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.ends_with("::delete"))
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_value_kept_for_a_record_the_vault_could_not_save_is_dropped() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let result = with_unsaveable_vault(&fx, store.set("B", &VALUE.into(), None, None)).await;
+        assert_eq!(result.unwrap_err().code, codes::VAULT_ERROR);
+        assert!(store.get("B").await.unwrap().is_none());
+        // Only A's item is left in the worker.
+        eventually("B's unsaved item to be dropped", || {
+            stand_in.items.lock().unwrap().len() == 1
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_secret_keeps_its_worker_when_new_ones_go_to_another() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store
+            .set_backend(Some(Target {
+                worker: "other-keeper".into(),
+                timeout_ms: 2_000,
+            }))
+            .await;
+        stand_in.calls.lock().unwrap().clear();
+        assert_eq!(store.resolve("A", Some("w")).await.unwrap().expose(), VALUE);
+        store.set("B", &VALUE.into(), None, None).await.unwrap();
+        assert_eq!(
+            stand_in.calls.lock().unwrap().as_slice(),
+            ["vault-keeper::secrets::get", "other-keeper::secrets::put"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rotation_the_vault_cannot_save_keeps_the_old_item() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let kept = reference_of(&store, "A").await;
+        let result =
+            with_unsaveable_vault(&fx, store.set("A", &"x-rotated-value-1".into(), None, None))
+                .await;
+        assert_eq!(result.unwrap_err().code, codes::VAULT_ERROR);
+        assert_eq!(store.resolve("A", Some("w")).await.unwrap().expose(), VALUE);
+        eventually("the unsaved rotation's item to be dropped", || {
+            stand_in.items.lock().unwrap().len() == 1
+        })
+        .await;
+        assert_eq!(stand_in.value(&kept).as_deref(), Some(VALUE));
+
+        // A compare-and-set the vault cannot save leaves the value it
+        // compared against live, so the same call succeeds once it can.
+        let (expected, swapped) = (VALUE.into(), "x-swapped-value-1".into());
+        let swap = || {
+            store.compare_and_set(
+                "A",
+                Some(&expected),
+                &swapped,
+                None,
+                Some("w"),
+                Instant::now(),
+            )
+        };
+        let result = with_unsaveable_vault(&fx, swap()).await;
+        assert_eq!(result.unwrap_err().code, codes::VAULT_ERROR);
+        assert_eq!(stand_in.value(&kept).as_deref(), Some(VALUE));
+        assert!(swap().await.unwrap().is_some());
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-swapped-value-1"
+        );
+        eventually_dropped("every item but the live one to be dropped", || {
+            stand_in.items.lock().unwrap().len() == 1
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_write_that_lands_late_leaves_only_an_item_nothing_points_at() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let before = std::fs::read(fx.paths.vault_path()).unwrap();
+        // The worker writes, but only after `secrets` stopped waiting.
+        *stand_in.land_then_time_out.lock().unwrap() = Some("put");
+        let late = store
+            .compare_and_set(
+                "A",
+                Some(&VALUE.into()),
+                &"x-late-value".into(),
+                None,
+                Some("w"),
+                Instant::now(),
+            )
+            .await;
+        *stand_in.land_then_time_out.lock().unwrap() = None;
+        assert_eq!(late.unwrap_err().code, codes::SECRET_BACKEND_UNAVAILABLE);
+        assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
+        assert_eq!(store.resolve("A", Some("w")).await.unwrap().expose(), VALUE);
+        // A later compare-and-set wins; the late value is in an item no
+        // record points at.
+        assert!(
+            store
+                .compare_and_set(
+                    "A",
+                    Some(&VALUE.into()),
+                    &"x-later-value".into(),
+                    None,
+                    Some("w"),
+                    Instant::now(),
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-later-value"
+        );
+        let live = reference_of(&store, "A").await;
+        let items = stand_in.items.lock().unwrap().clone();
+        assert!(
+            items
+                .iter()
+                .any(|(reference, value)| value == "x-late-value" && reference != &live)
+        );
+    }
+
+    #[tokio::test]
+    async fn compare_and_set_is_unavailable_without_its_worker() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let before = std::fs::read(fx.paths.vault_path()).unwrap();
+        *stand_in.missing.lock().unwrap() = true;
+        let error = store
+            .compare_and_set(
+                "A",
+                Some(&VALUE.into()),
+                &"x-new-value-1".into(),
+                None,
+                Some("w"),
+                Instant::now(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE);
+        assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
+    }
+
+    /// Hold the stand-in's next `op` call, and wait (up to five seconds)
+    /// until it is being held.
+    async fn held(
+        stand_in: &crate::backend::testing::StandIn,
+        op: &'static str,
+        start: impl std::future::Future<Output = ()>,
+    ) -> std::sync::Arc<tokio::sync::Notify> {
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        *stand_in.hold.lock().unwrap() = Some((op, gate.clone()));
+        start.await;
+        eventually(&format!("the stand-in to receive `{op}`"), || {
+            stand_in.hold.lock().unwrap().is_none()
+        })
+        .await;
+        gate
+    }
+
+    #[tokio::test]
+    async fn a_slow_worker_delays_only_its_own_secrets() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("REMOTE", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(None).await;
+        store
+            .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let store = std::sync::Arc::new(store);
+
+        // A resolve waiting on the worker.
+        let mut slow = None;
+        let gate = held(&stand_in, "get", async {
+            let store = store.clone();
+            slow = Some(tokio::spawn(async move {
+                store.resolve("REMOTE", Some("w")).await
+            }));
+        })
+        .await;
+        let local = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            store.resolve("LOCAL", Some("w")),
+        )
+        .await
+        .expect("a value the vault keeps does not wait for the worker");
+        assert_eq!(local.unwrap().expose(), VALUE);
+        // Revoked while the worker was answering: refused, as for the vault.
+        store.access("REMOTE", vec![]).await.unwrap();
+        gate.notify_one();
+        assert_eq!(
+            slow.unwrap().await.unwrap().unwrap_err().code,
+            codes::SECRET_FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resolve_answers_for_the_record_as_it_is_when_it_ends() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let store = std::sync::Arc::new(store);
+        let mut waiting = None;
+        let resolve_held = |waiting: &mut Option<_>| {
+            let store = store.clone();
+            *waiting = Some(tokio::spawn(
+                async move { store.resolve("A", Some("w")).await },
+            ));
+            async {}
+        };
+
+        // Rotated while the resolve waits, and A's old id reused by the
+        // worker for another secret: answered with A's rotated value.
+        let first = reference_of(&store, "A").await;
+        let gate = held(&stand_in, "get", resolve_held(&mut waiting)).await;
+        store
+            .set("A", &"x-rotated-value-1".into(), None, None)
+            .await
+            .unwrap();
+        eventually_dropped("A's old item to be dropped", || {
+            stand_in.value(&first).is_none()
+        })
+        .await;
+        stand_in
+            .items
+            .lock()
+            .unwrap()
+            .insert(first, "x-another-secret-value".into());
+        gate.notify_one();
+        assert_eq!(
+            waiting.take().unwrap().await.unwrap().unwrap().expose(),
+            "x-rotated-value-1"
+        );
+
+        // Changed again while it asks once more: unavailable, never a guess.
+        let gate = held(&stand_in, "get", resolve_held(&mut waiting)).await;
+        store
+            .set("A", &"x-rotated-value-2".into(), None, None)
+            .await
+            .unwrap();
+        let again = held(&stand_in, "get", async {
+            gate.notify_one();
+        })
+        .await;
+        store
+            .set("A", &"x-rotated-value-3".into(), None, None)
+            .await
+            .unwrap();
+        again.notify_one();
+        assert_eq!(
+            waiting.take().unwrap().await.unwrap().unwrap_err().code,
+            codes::SECRET_BACKEND_UNAVAILABLE
+        );
+
+        // Deleted and created again in the vault while it waits: the vault's
+        // value.
+        let gate = held(&stand_in, "get", resolve_held(&mut waiting)).await;
+        store.delete("A").await.unwrap();
+        store.set_backend(None).await;
+        store
+            .set("A", &"x-vault-value".into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        gate.notify_one();
+        assert_eq!(
+            waiting.take().unwrap().await.unwrap().unwrap().expose(),
+            "x-vault-value"
+        );
+
+        // Deleted while it waits: no such secret.
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        store.delete("A").await.unwrap();
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let gate = held(&stand_in, "get", resolve_held(&mut waiting)).await;
+        store.delete("A").await.unwrap();
+        gate.notify_one();
+        assert_eq!(
+            waiting.take().unwrap().await.unwrap().unwrap_err().code,
+            codes::SECRET_NOT_FOUND
+        );
+    }
+
+    /// `future`'s output, which must not take five seconds.
+    #[cfg(unix)]
+    async fn in_time<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(5), future)
+            .await
+            .unwrap_or_else(|_| panic!("{what} waited for the worker's drop"))
+    }
+
+    // Waits on the drop of a replaced item, which only unix makes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reply_waits_for_no_drop() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(None).await;
+        store
+            .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+
+        // A rotation answers while the worker is still dropping the old item,
+        // and nothing else waits for that either.
+        let old = reference_of(&store, "A").await;
+        let gate = held(&stand_in, "delete", async {
+            in_time(
+                "a rotation",
+                store.set("A", &"x-rotated-value".into(), None, None),
+            )
+            .await
+            .unwrap();
+        })
+        .await;
+        let local = in_time("a resolve", store.resolve("LOCAL", Some("w"))).await;
+        assert_eq!(local.unwrap().expose(), VALUE);
+        assert!(stand_in.value(&old).is_some());
+        gate.notify_one();
+        eventually_dropped("the old item to be dropped", || {
+            stand_in.value(&old).is_none()
+        })
+        .await;
+
+        // So does a delete.
+        let gate = held(&stand_in, "delete", async {
+            let deleted = in_time("a delete", store.delete("A")).await;
+            assert!(deleted.unwrap().is_some());
+        })
+        .await;
+        assert!(store.get("A").await.unwrap().is_none());
+        gate.notify_one();
+        eventually_dropped("the deleted secret's item to be dropped", || {
+            stand_in.items.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_reused_reference_is_refused_and_nothing_is_saved() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let taken = store.state.lock().await.vault().unwrap().secrets["A"]
+            .backend
+            .clone()
+            .unwrap()
+            .reference;
+        let before = std::fs::read(fx.paths.vault_path()).unwrap();
+        // A backend that hands B the id A's item already has.
+        *stand_in.answer.lock().unwrap() = Some(serde_json::json!({ "reference": taken }));
+        let error = store
+            .set("B", &"x-other-value-1".into(), None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, codes::BACKEND_ERROR);
+        assert!(error.message.contains("INVALID_REPLY_REFERENCE"), "{error}");
+        assert!(store.get("B").await.unwrap().is_none());
+        assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_old_item_is_dropped_only_once_the_vault_update_is_durable() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set("B", &VALUE.into(), None, None).await.unwrap();
+        let (a, b) = (
+            reference_of(&store, "A").await,
+            reference_of(&store, "B").await,
+        );
+        // The vault's directory takes the rename but cannot be opened to
+        // sync it, as on a platform that cannot sync a directory.
+        let dir = &fx.paths.data_dir;
+        let mode = |mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
+        mode(0o300).unwrap();
+        if std::fs::File::open(dir).is_ok() {
+            // Root opens it anyway: nothing to show.
+            mode(0o700).unwrap();
+            return;
+        }
+        let rotated = store
+            .set("A", &"x-rotated-value-1".into(), None, None)
+            .await;
+        let deleted = store.delete("B").await;
+        // The drops run on this test's thread while it sleeps.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        mode(0o700).unwrap();
+        rotated.unwrap();
+        assert!(deleted.unwrap().is_some());
+        // Both old items are left where they are, not dropped.
+        assert_eq!(stand_in.value(&a).as_deref(), Some(VALUE));
+        assert_eq!(stand_in.value(&b).as_deref(), Some(VALUE));
+        assert!(
+            !stand_in
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.ends_with("::delete"))
+        );
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-rotated-value-1"
+        );
+        // Once the directory syncs again, so do the drops.
+        let second = reference_of(&store, "A").await;
+        store
+            .set("A", &"x-rotated-value-2".into(), None, None)
+            .await
+            .unwrap();
+        eventually("the rotated-out item to be dropped", || {
+            stand_in.value(&second).is_none()
+        })
+        .await;
+    }
+
+    /// The store with its worker's `timeout_ms` at the minimum, 1000.
+    async fn hurried_store(
+        fx: &Fixture,
+    ) -> (
+        std::sync::Arc<Store>,
+        std::sync::Arc<crate::backend::testing::StandIn>,
+    ) {
+        let (store, stand_in) = stand_in_store(fx).await;
+        store
+            .set_backend(Some(Target {
+                worker: "vault-keeper".into(),
+                timeout_ms: 1_000,
+            }))
+            .await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        (std::sync::Arc::new(store), stand_in)
+    }
+
+    /// The timeouts the stand-in was given for `op`.
+    fn timeouts(stand_in: &crate::backend::testing::StandIn, op: &str) -> Vec<u64> {
+        stand_in
+            .timeouts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(function_id, _)| function_id.ends_with(&format!("::{op}")))
+            .map(|(_, timeout)| *timeout)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_compare_and_set_answers_within_its_workers_timeout() {
+        let fx = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        stand_in.timeouts.lock().unwrap().clear();
+        let swap = |from: &'static str, to: &'static str| {
+            let store = store.clone();
+            async move {
+                store
+                    .compare_and_set(
+                        "A",
+                        Some(&from.into()),
+                        &to.into(),
+                        None,
+                        Some("w"),
+                        Instant::now(),
+                    )
+                    .await
+            }
+        };
+
+        // Both calls fit: swapped, the write given what the read left.
+        *stand_in.delay.lock().unwrap() = Some(std::time::Duration::from_millis(100));
+        assert!(swap(VALUE, "x-swapped-value-1").await.unwrap().is_some());
+        assert!(timeouts(&stand_in, "get")[0] <= 1_000);
+        assert!(timeouts(&stand_in, "put")[0] <= 900);
+
+        // The read takes most of it: the write gets only the rest, and the
+        // caller hears back within the 1000 ms, not after two of them.
+        stand_in.timeouts.lock().unwrap().clear();
+        *stand_in.delay.lock().unwrap() = Some(std::time::Duration::from_millis(700));
+        let before = std::fs::read(fx.paths.vault_path()).unwrap();
+        let started = std::time::Instant::now();
+        let error = swap("x-swapped-value-1", "x-too-late-value")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE);
+        assert!(
+            error
+                .message
+                .contains("less time was left than the write needs"),
+            "{error}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_millis(1_300));
+        // Less was left than the read took: the write is never started, so
+        // no item is written that nothing would point at.
+        assert!(timeouts(&stand_in, "put").is_empty());
+        assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
+        *stand_in.delay.lock().unwrap() = None;
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-swapped-value-1"
+        );
+
+        // The wait for the lock uses it all: answered in time while the lock
+        // is still held, and the write is never started.
+        let puts = timeouts(&stand_in, "put").len();
+        let guard = store.state.lock().await;
+        for (name, expected) in [("C", None), ("A", Some("x-swapped-value-1"))] {
+            let started = std::time::Instant::now();
+            let error = before_the_caller_gives_up(store.compare_and_set(
+                name,
+                expected.map(SecretString::from).as_ref(),
+                &VALUE.into(),
+                Some(vec!["w".into()]),
+                Some("w"),
+                Instant::now(),
+            ))
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE, "{name}");
+            assert!(started.elapsed() < std::time::Duration::from_millis(1_500));
+        }
+        assert_eq!(timeouts(&stand_in, "put").len(), puts);
+        drop(guard);
+        assert!(store.get("C").await.unwrap().is_none());
+    }
+
+    /// `future`'s output, which must come within the five seconds a caller
+    /// may wait.
+    async fn before_the_caller_gives_up<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(5), future)
+            .await
+            .expect("answered in time")
+    }
+
+    /// A compare-and-set of `A` from `from` to `to` by `w`, spawned.
+    fn spawn_swap(
+        store: &std::sync::Arc<Store>,
+        from: &'static str,
+        to: &'static str,
+    ) -> tokio::task::JoinHandle<Result<Option<ChangedEvent>, SecretsError>> {
+        let store = store.clone();
+        tokio::spawn(async move {
+            store
+                .compare_and_set(
+                    "A",
+                    Some(&from.into()),
+                    &to.into(),
+                    None,
+                    Some("w"),
+                    Instant::now(),
+                )
+                .await
+        })
+    }
+
+    #[tokio::test]
+    async fn a_compare_and_set_waits_for_the_lock_to_commit_only_within_its_budget() {
+        let fx = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        let live = reference_of(&store, "A").await;
+        let started = std::time::Instant::now();
+        let mut swap = None;
+        let gate = held(&stand_in, "put", async {
+            swap = Some(spawn_swap(&store, VALUE, "x-unsaved-value"));
+        })
+        .await;
+        // The write is done, but the lock stays taken past the deadline.
+        let guard = store.state.lock().await;
+        gate.notify_one();
+        let error = before_the_caller_gives_up(swap.unwrap())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE);
+        assert!(started.elapsed() < std::time::Duration::from_millis(1_500));
+        drop(guard);
+        assert_eq!(reference_of(&store, "A").await, live);
+        eventually("the unsaved item to be dropped", || {
+            stand_in.items.lock().unwrap().len() == 1
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_compare_and_set_of_a_worker_held_secret_waits_within_the_default_with_none_configured()
+     {
+        let fx = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        // No worker configured any more; `A`'s value is still kept by one.
+        store.set_backend(None).await;
+        assert!(store.worker_held.load(Ordering::Relaxed));
+        let puts = timeouts(&stand_in, "put").len();
+        // A request that came in most of the default budget ago, while the
+        // lock stays taken: answered in time, and no write is started.
+        let started = Instant::now()
+            .checked_sub(Duration::from_millis(DEFAULT_TIMEOUT_MS - 300))
+            .unwrap();
+        let guard = store.state.lock().await;
+        let waited = std::time::Instant::now();
+        let error = before_the_caller_gives_up(store.compare_and_set(
+            "A",
+            Some(&VALUE.into()),
+            &"x-swapped-value-1".into(),
+            None,
+            Some("w"),
+            started,
+        ))
+        .await
+        .unwrap_err();
+        // It waited out the rest of the default budget, about 300 ms.
+        assert!(waited.elapsed() >= Duration::from_millis(250));
+        drop(guard);
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE, "{error}");
+        assert_eq!(timeouts(&stand_in, "put").len(), puts);
+
+        // A vault that has been read and holds no such value is not taken to
+        // hold one, so its wait stays unbounded, as before.
+        let other = fixture();
+        let plain = Store::new(other.paths.clone(), EnvKey::default());
+        plain.list().await.unwrap();
+        assert!(!plain.worker_held.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn a_slow_read_leaves_the_write_only_what_it_needs() {
+        let fx = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        *stand_in.delay_only.lock().unwrap() = Some("get");
+        // A read of 400 of the 1000 ms leaves enough for the write.
+        *stand_in.delay.lock().unwrap() = Some(std::time::Duration::from_millis(400));
+        assert!(swap_now(&store, VALUE, "x-swapped-value-1").await.is_some());
+        // A read of 1800 of 3000 ms leaves 1200: less than the read took,
+        // but more than a write needs.
+        store
+            .set_backend(Some(Target {
+                worker: "vault-keeper".into(),
+                timeout_ms: 3_000,
+            }))
+            .await;
+        stand_in.timeouts.lock().unwrap().clear();
+        *stand_in.delay.lock().unwrap() = Some(std::time::Duration::from_millis(1_800));
+        assert!(
+            swap_now(&store, "x-swapped-value-1", "x-swapped-value-2")
+                .await
+                .is_some()
+        );
+        assert!(timeouts(&stand_in, "put")[0] <= 1_200);
+        *stand_in.delay.lock().unwrap() = None;
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-swapped-value-2"
+        );
+    }
+
+    async fn swap_now(store: &Store, from: &str, to: &str) -> Option<ChangedEvent> {
+        store
+            .compare_and_set(
+                "A",
+                Some(&from.into()),
+                &to.into(),
+                None,
+                Some("w"),
+                Instant::now(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_vault_value_resolves_while_a_worker_is_written_or_read() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(None).await;
+        store
+            .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        let store = std::sync::Arc::new(store);
+        let local = || async {
+            let value = before_the_caller_gives_up(store.resolve("LOCAL", Some("w"))).await;
+            assert_eq!(value.unwrap().expose(), VALUE);
+        };
+
+        // While a set's write is held.
+        let mut set = None;
+        let gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            set = Some(tokio::spawn(async move {
+                store
+                    .set("A", &"x-rotated-value-1".into(), None, None)
+                    .await
+            }));
+        })
+        .await;
+        local().await;
+        gate.notify_one();
+        set.unwrap().await.unwrap().unwrap();
+
+        // While a compare-and-set's read is held.
+        let mut swap = None;
+        let gate = held(&stand_in, "get", async {
+            swap = Some(spawn_swap(&store, "x-rotated-value-1", "x-swapped-value-1"));
+        })
+        .await;
+        local().await;
+        gate.notify_one();
+        assert!(swap.unwrap().await.unwrap().unwrap().is_some());
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-swapped-value-1"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_compare_and_set_that_the_record_moved_past_writes_nothing_pointed_at() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let store = std::sync::Arc::new(store);
+        let only_the_live_item = || {
+            let store = store.clone();
+            let stand_in = stand_in.clone();
+            async move {
+                let live = reference_of(&store, "A").await;
+                eventually_dropped("every item but the live one to be dropped", || {
+                    let items = stand_in.items.lock().unwrap();
+                    items.len() == 1 && items.contains_key(&live)
+                })
+                .await;
+            }
+        };
+
+        // Rotated while it reads.
+        let mut swap = None;
+        let gate = held(&stand_in, "get", async {
+            swap = Some(spawn_swap(&store, VALUE, "x-swapped-value-1"));
+        })
+        .await;
+        store
+            .set("A", &"x-rotated-value-1".into(), None, None)
+            .await
+            .unwrap();
+        gate.notify_one();
+        assert!(swap.unwrap().await.unwrap().unwrap().is_none());
+        only_the_live_item().await;
+
+        // Rotated while it writes.
+        let mut swap = None;
+        let gate = held(&stand_in, "put", async {
+            swap = Some(spawn_swap(&store, "x-rotated-value-1", "x-swapped-value-2"));
+        })
+        .await;
+        store
+            .set("A", &"x-rotated-value-2".into(), None, None)
+            .await
+            .unwrap();
+        gate.notify_one();
+        assert!(swap.unwrap().await.unwrap().unwrap().is_none());
+        only_the_live_item().await;
+
+        // Revoked while it writes.
+        let mut swap = None;
+        let gate = held(&stand_in, "put", async {
+            swap = Some(spawn_swap(&store, "x-rotated-value-2", "x-swapped-value-3"));
+        })
+        .await;
+        store.access("A", vec![]).await.unwrap();
+        gate.notify_one();
+        assert!(swap.unwrap().await.unwrap().unwrap().is_none());
+        only_the_live_item().await;
+        store.access("A", vec!["w".into()]).await.unwrap();
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-rotated-value-2"
+        );
+    }
+
+    #[tokio::test]
+    async fn of_two_compare_and_sets_on_a_worker_value_one_wins() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let store = std::sync::Arc::new(store);
+        // Both have compared; the first one's write is held while the
+        // second one commits.
+        let mut first = None;
+        let gate = held(&stand_in, "put", async {
+            first = Some(spawn_swap(&store, VALUE, "x-first-value"));
+        })
+        .await;
+        assert!(swap_now(&store, VALUE, "x-second-value").await.is_some());
+        gate.notify_one();
+        assert!(first.unwrap().await.unwrap().unwrap().is_none());
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-second-value"
+        );
+        // And left to race on their own.
+        let (a, b) = tokio::join!(
+            spawn_swap(&store, "x-second-value", "x-third-value-a"),
+            spawn_swap(&store, "x-second-value", "x-third-value-b"),
+        );
+        let (a, b) = (a.unwrap().unwrap(), b.unwrap().unwrap());
+        assert_eq!(usize::from(a.is_some()) + usize::from(b.is_some()), 1);
+        let live = reference_of(&store, "A").await;
+        eventually_dropped("every item but the live one to be dropped", || {
+            let items = stand_in.items.lock().unwrap();
+            items.len() == 1 && items.contains_key(&live)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_set_that_races_a_delete_creates_the_secret_again() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let store = std::sync::Arc::new(store);
+        let mut set = None;
+        let gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            set = Some(tokio::spawn(async move {
+                store
+                    .set("A", &"x-after-delete".into(), Some(vec!["w".into()]), None)
+                    .await
+            }));
+        })
+        .await;
+        assert!(store.delete("A").await.unwrap().is_some());
+        gate.notify_one();
+        let (_, event) = set.unwrap().await.unwrap().unwrap();
+        assert_eq!(event.action, ChangeAction::Created);
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-after-delete"
+        );
+        let live = reference_of(&store, "A").await;
+        eventually_dropped("the deleted secret's item to be dropped", || {
+            let items = stand_in.items.lock().unwrap();
+            items.len() == 1 && items.contains_key(&live)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_write_that_lands_after_a_later_commit_changes_nothing() {
+        let fx = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        // The first compare-and-set's write is held past its time: it gives
+        // up while the worker has not written yet.
+        let mut first = None;
+        held(&stand_in, "put", async {
+            let store = store.clone();
+            first = Some(tokio::spawn(async move {
+                store
+                    .compare_and_set(
+                        "A",
+                        Some(&VALUE.into()),
+                        &"x-late-value".into(),
+                        None,
+                        Some("w"),
+                        Instant::now(),
+                    )
+                    .await
+            }));
+        })
+        .await;
+        assert_eq!(
+            first.unwrap().await.unwrap().unwrap_err().code,
+            codes::SECRET_BACKEND_UNAVAILABLE
+        );
+        // A later one commits.
+        assert!(
+            store
+                .compare_and_set(
+                    "A",
+                    Some(&VALUE.into()),
+                    &"x-later-value".into(),
+                    None,
+                    Some("w"),
+                    Instant::now(),
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let live = reference_of(&store, "A").await;
+        // Then the first write lands.
+        stand_in.land_late();
+        let items = stand_in.items.lock().unwrap().clone();
+        let (late, _) = items
+            .iter()
+            .find(|(_, value)| *value == "x-late-value")
+            .expect("the late write landed");
+        assert_ne!(late, &live);
+        assert_eq!(reference_of(&store, "A").await, live);
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-later-value"
+        );
+        let vault = store.state.lock().await.vault().unwrap().clone();
+        assert!(
+            vault.secrets.values().all(|record| record
+                .backend
+                .as_ref()
+                .map(|remote| &remote.reference)
+                != Some(late))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resolve_asked_again_uses_the_setting_it_was_chosen_under() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let store = std::sync::Arc::new(store);
+        let mut waiting = None;
+        let gate = held(&stand_in, "get", async {
+            let store = store.clone();
+            waiting = Some(tokio::spawn(
+                async move { store.resolve("A", Some("w")).await },
+            ));
+        })
+        .await;
+        // Meanwhile A is made again on another worker, with its own timeout.
+        store.delete("A").await.unwrap();
+        store
+            .set_backend(Some(Target {
+                worker: "other-keeper".into(),
+                timeout_ms: 1_500,
+            }))
+            .await;
+        store
+            .set("A", &"x-moved-value-1".into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        stand_in.timeouts.lock().unwrap().clear();
+        gate.notify_one();
+        assert_eq!(
+            waiting.unwrap().await.unwrap().unwrap().expose(),
+            "x-moved-value-1"
+        );
+        assert_eq!(
+            stand_in
+                .timeouts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(function_id, _)| function_id.ends_with("::get"))
+                .collect::<Vec<_>>(),
+            [&("other-keeper::secrets::get".to_owned(), 1_500)]
+        );
+    }
+
+    /// `millis` ago.
+    fn ago(millis: u64) -> Instant {
+        Instant::now()
+            .checked_sub(Duration::from_millis(millis))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_create_with_too_little_left_starts_no_write() {
+        let fx = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        let puts = timeouts(&stand_in, "put").len();
+        let create = |started| {
+            let store = store.clone();
+            async move {
+                store
+                    .compare_and_set(
+                        "C",
+                        None,
+                        &VALUE.into(),
+                        Some(vec!["w".into()]),
+                        Some("w"),
+                        started,
+                    )
+                    .await
+            }
+        };
+        // 300 of the 1000 ms are left, and no read measured the worker: a
+        // write needs half its `timeout_ms`, so none is started.
+        let error = create(ago(700)).await.unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE);
+        assert!(
+            error
+                .message
+                .contains("less time was left than the write needs"),
+            "{error}"
+        );
+        assert_eq!(timeouts(&stand_in, "put").len(), puts);
+        assert!(store.get("C").await.unwrap().is_none());
+        // With 800 ms left, it writes.
+        assert!(create(ago(200)).await.unwrap().is_some());
+        // Under a millisecond is no time at all: a worker would be given 0.
+        let values = Values::Worker {
+            target: keeper("vault-keeper"),
+            caller: None,
+        };
+        let soon = Instant::now() + Duration::from_micros(500);
+        let error = values.within(Some(soon), Duration::ZERO).err().unwrap();
+        assert!(error.message.contains("no time was left"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_compare_and_set_counts_from_when_the_request_came_in() {
+        let fx = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        stand_in.timeouts.lock().unwrap().clear();
+        let swap = |from: &'static str, to: &'static str, started| {
+            let store = store.clone();
+            async move {
+                store
+                    .compare_and_set(
+                        "A",
+                        Some(&from.into()),
+                        &to.into(),
+                        None,
+                        Some("w"),
+                        started,
+                    )
+                    .await
+            }
+        };
+        // Whatever ran before the store, the caller lookup say, took 600 ms:
+        // the read and the write get only the 400 left.
+        assert!(
+            swap(VALUE, "x-swapped-value-1", ago(600))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(timeouts(&stand_in, "get")[0] <= 400);
+        assert!(timeouts(&stand_in, "put")[0] <= 400);
+        // It took all of it: neither is asked.
+        stand_in.timeouts.lock().unwrap().clear();
+        let error = swap("x-swapped-value-1", "x-swapped-value-2", ago(1_000))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE);
+        assert!(error.message.contains("no time was left"), "{error}");
+        assert!(stand_in.timeouts.lock().unwrap().is_empty());
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-swapped-value-1"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_set_that_finds_the_secret_made_in_the_vault_meanwhile_keeps_it_there() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        let store = std::sync::Arc::new(store);
+        let mut set = None;
+        let gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            set = Some(tokio::spawn(async move {
+                store
+                    .set(
+                        "A",
+                        &"x-worker-value-1".into(),
+                        Some(vec!["w".into()]),
+                        None,
+                    )
+                    .await
+            }));
+        })
+        .await;
+        // Meanwhile another write makes A in the vault, and new secrets go
+        // to the worker again.
+        store.set_backend(None).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        gate.notify_one();
+        let (meta, event) = set.unwrap().await.unwrap().unwrap();
+        // The set started over, and A stays where it was made.
+        assert_eq!(event.action, ChangeAction::Rotated);
+        assert!(meta.backend.is_none());
+        let record = store.state.lock().await.vault().unwrap().secrets["A"].clone();
+        assert!(record.backend.is_none() && !record.ciphertext.is_empty());
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-worker-value-1"
+        );
+        eventually("the unused item to be dropped", || {
+            stand_in.items.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_reload_while_a_worker_is_written_starts_the_write_over() {
+        let first = fixture();
+        let second = fixture();
+        let (store, stand_in) = stand_in_store(&first).await;
+        let store = std::sync::Arc::new(store);
+        let reload = || store.apply_config(second.paths.clone(), None);
+
+        // A set.
+        let mut set = None;
+        let gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            set = Some(tokio::spawn(async move {
+                store
+                    .set("A", &"x-reloaded-value-1".into(), None, None)
+                    .await
+            }));
+        })
+        .await;
+        assert!(reload().await);
+        gate.notify_one();
+        set.unwrap().await.unwrap().unwrap();
+
+        // A compare-and-set that creates.
+        store
+            .apply_config(first.paths.clone(), Some(keeper("vault-keeper")))
+            .await;
+        let mut swap = None;
+        let gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            swap = Some(tokio::spawn(async move {
+                store
+                    .compare_and_set(
+                        "B",
+                        None,
+                        &"x-reloaded-value-2".into(),
+                        Some(vec!["w".into()]),
+                        Some("w"),
+                        Instant::now(),
+                    )
+                    .await
+            }));
+        })
+        .await;
+        assert!(reload().await);
+        gate.notify_one();
+        assert!(swap.unwrap().await.unwrap().unwrap().is_some());
+
+        // Both are in the new vault, sealed there as it says; the old vault
+        // has neither, and the worker keeps nothing.
+        let vault = store.state.lock().await.vault().unwrap().clone();
+        for name in ["A", "B"] {
+            let record = &vault.secrets[name];
+            assert!(record.backend.is_none() && !record.ciphertext.is_empty());
+        }
+        assert!(
+            Store::new(first.paths.clone(), EnvKey::default())
+                .list()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        eventually("the unused items to be dropped", || {
+            stand_in.items.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_write_whose_worker_keeps_changing_gives_up() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        let store = std::sync::Arc::new(store);
+        let mut set = None;
+        let mut gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            set = Some(tokio::spawn(async move {
+                store.set("A", &VALUE.into(), None, None).await
+            }));
+        })
+        .await;
+        // Each time it has asked a worker, new secrets go to another one.
+        for attempt in 0..ATTEMPTS {
+            let worker = ["other-keeper", "vault-keeper"][attempt % 2];
+            store.set_backend(Some(keeper(worker))).await;
+            if attempt + 1 < ATTEMPTS {
+                let previous = gate;
+                gate = held(&stand_in, "put", async move {
+                    previous.notify_one();
+                })
+                .await;
+            }
+        }
+        gate.notify_one();
+        let error = set.unwrap().await.unwrap().unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE);
+        assert!(error.message.contains("kept changing"), "{error}");
+        assert_eq!(timeouts(&stand_in, "put").len(), ATTEMPTS);
+        assert!(store.get("A").await.unwrap().is_none());
+        eventually("the unused items to be dropped", || {
+            stand_in.items.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_its_error_when_the_vault_stays_busy() {
+        let fx = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        let mut swap = None;
+        let gate = held(&stand_in, "get", async {
+            swap = Some(spawn_swap(&store, VALUE, "x-swapped-value-1"));
+        })
+        .await;
+        *stand_in.fail_with.lock().unwrap() =
+            Some(serde_json::json!({ "code": "BACKEND_AUTH_FAILED" }));
+        // The read fails while the lock is taken past the deadline.
+        let guard = store.state.lock().await;
+        gate.notify_one();
+        let error = before_the_caller_gives_up(swap.unwrap())
+            .await
+            .unwrap()
+            .unwrap_err();
+        drop(guard);
+        assert_eq!(error.code, codes::BACKEND_AUTH_FAILED, "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_its_error_across_a_reload() {
+        let fx = fixture();
+        let other = fixture();
+        let (store, stand_in) = hurried_store(&fx).await;
+        let mut swap = None;
+        let gate = held(&stand_in, "get", async {
+            swap = Some(spawn_swap(&store, VALUE, "x-swapped-value-1"));
+        })
+        .await;
+        // The read fails after a reload to a vault without `A`: that says
+        // nothing about the record read, so it is no lost swap.
+        *stand_in.fail_with.lock().unwrap() =
+            Some(serde_json::json!({ "code": "BACKEND_AUTH_FAILED" }));
+        assert!(store.apply_config(other.paths.clone(), None).await);
+        gate.notify_one();
+        let error = swap.unwrap().await.unwrap().unwrap_err();
+        assert_eq!(error.code, codes::BACKEND_AUTH_FAILED, "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_lost_swap_drops_no_item_a_record_points_at() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let taken = reference_of(&store, "A").await;
+        let store = std::sync::Arc::new(store);
+        // A backend that hands a swap A's id.
+        *stand_in.answer.lock().unwrap() = Some(serde_json::json!({ "reference": taken }));
+        let mut swap = None;
+        let gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            swap = Some(tokio::spawn(async move {
+                store
+                    .compare_and_set(
+                        "B",
+                        None,
+                        &"x-other-value-1".into(),
+                        Some(vec!["w".into()]),
+                        Some("w"),
+                        Instant::now(),
+                    )
+                    .await
+            }));
+        })
+        .await;
+        // B is made in the vault meanwhile: the swap is lost.
+        store.set_backend(None).await;
+        store
+            .set("B", &"x-vault-value-1".into(), None, None)
+            .await
+            .unwrap();
+        gate.notify_one();
+        assert!(swap.unwrap().await.unwrap().unwrap().is_none());
+        *stand_in.answer.lock().unwrap() = None;
+        // The drops run on this test's thread while it sleeps.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !stand_in
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.ends_with("::delete"))
+        );
+        assert_eq!(stand_in.value(&taken).as_deref(), Some(VALUE));
+        assert_eq!(store.resolve("A", Some("w")).await.unwrap().expose(), VALUE);
     }
 }

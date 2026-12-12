@@ -209,6 +209,9 @@ async fn compare_and_set(
     ctx: Arc<Ctx>,
     request: CompareAndSetRequest,
 ) -> Result<CompareAndSetResponse, SecretsError> {
+    // A worker-backed swap's budget counts from here, the caller lookup
+    // included.
+    let started = std::time::Instant::now();
     let caller = ctx
         .callers
         .name_of(request.caller_worker_id.as_deref())
@@ -221,6 +224,7 @@ async fn compare_and_set(
             &request.value,
             request.consumers,
             caller.as_deref(),
+            started,
         )
         .await?;
     if let Some(event) = &event {

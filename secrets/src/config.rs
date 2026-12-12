@@ -27,6 +27,12 @@ pub struct SecretsConfig {
     /// e.g. `.env.staging` for one environment or namespace. Relative paths
     /// resolve against the Compose project directory (III_COMPOSE_DIR).
     pub env_file: String,
+    /// Where new vault secrets keep their values: absent or `provider: file`
+    /// encrypts them in vault.json; `provider: worker` with `worker` keeps
+    /// them in that worker (`<worker>::secrets::put`, `get`, `delete`). A
+    /// secret stays where it was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<crate::backend::BackendConfig>,
 }
 
 impl Default for SecretsConfig {
@@ -35,6 +41,7 @@ impl Default for SecretsConfig {
             data_dir: iii_worker_paths::default_path(DEFAULT_DATA_DIR),
             key_file: None,
             env_file: DEFAULT_ENV_FILE.to_owned(),
+            backend: None,
         }
     }
 }
@@ -57,7 +64,18 @@ impl SecretsConfig {
             .key_file
             .map(|path| path.trim().to_owned())
             .filter(|path| !path.is_empty());
+        if let Some(backend) = &config.backend {
+            backend.target()?;
+        }
         Ok(config)
+    }
+
+    /// The worker new vault secrets keep their values in, `None` for the
+    /// vault. `from_json` has already refused an invalid `backend`.
+    pub fn backend_target(&self) -> Option<crate::backend::Target> {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.target().ok().flatten())
     }
 
     pub fn to_json(&self) -> Value {
@@ -94,6 +112,41 @@ mod tests {
         assert_eq!(config.key_file.as_deref(), Some("/keys/v.key"));
         assert_eq!(config.data_dir, DEFAULT_DATA_DIR);
         assert!(SecretsConfig::from_json(&json!({"data_dir": 3})).is_err());
+    }
+
+    #[test]
+    fn backend_is_optional_and_checked() {
+        let config = SecretsConfig::from_json(&json!({})).unwrap();
+        assert_eq!(
+            (config.backend.clone(), config.backend_target()),
+            (None, None)
+        );
+        assert!(
+            config.to_json().get("backend").is_none(),
+            "stock entries are unchanged"
+        );
+        let config = SecretsConfig::from_json(&json!({"backend": {"provider": "file"}})).unwrap();
+        assert_eq!(config.backend_target(), None);
+        let config = SecretsConfig::from_json(
+            &json!({"backend": {"provider": "worker", "worker": "vault-keeper", "timeout_ms": 2000}}),
+        )
+        .unwrap();
+        assert_eq!(
+            config.backend_target(),
+            Some(crate::backend::Target {
+                worker: "vault-keeper".into(),
+                timeout_ms: 2000
+            })
+        );
+        for bad in [
+            json!({"backend": {"provider": "worker", "worker": "a::b"}}),
+            json!({"backend": {"provider": "worker"}}),
+            json!({"backend": {"provider": "worker", "worker": "w", "timeout_ms": 10}}),
+            json!({"backend": {"provider": "cloud"}}),
+            json!({"backend": {"provider": "file", "worker": "w"}}),
+        ] {
+            assert!(SecretsConfig::from_json(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
