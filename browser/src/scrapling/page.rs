@@ -8,10 +8,15 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::scrapling::{dom, markdown, ops::extract::apply_selectors};
+use crate::scrapling::{
+    crawl::normalize_link, dom, markdown, ops::extract::apply_selectors, text::normalize_space,
+};
 
 pub const SAFE_BODY_BUDGET: usize = 65_536;
 const TRUNCATION_MARKER: &str = "[truncated; narrow with css_selector/selectors or fetch one URL]";
+const METADATA_STRING_MAX: usize = 2_048;
+const OG_MAX_KEYS: usize = 64;
+const OG_KEY_MAX_BYTES: usize = 64;
 
 /// What a fetch tier produces, independent of how it fetched.
 ///
@@ -227,6 +232,90 @@ pub fn include_html(payload: &Value) -> bool {
         .get("include_html")
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+/// `title`, `description`, `language`, `canonical_url` and `og` of the page as
+/// fetched; every string is cut to `METADATA_STRING_MAX` bytes in every mode.
+pub fn page_metadata(doc: &dom::Doc, base: &str) -> Value {
+    let text = |value: &str| Some(normalize_space(value)).filter(|value| !value.is_empty());
+    let title = doc
+        .first_by_tag("head")
+        .and_then(|head| {
+            dom::descendant_elements(head)
+                .into_iter()
+                .find(|element| element.name() == "title")
+        })
+        .and_then(|title| text(&dom::get_all_text(title, "", false, &[], false)));
+    let language = doc
+        .first_by_tag("html")
+        .and_then(|html| html.attr("lang"))
+        .and_then(text);
+    let (mut description, mut canonical_url, mut og) = (None, None, Map::new());
+    for element in dom::descendant_elements(doc.root()) {
+        let content = || element.attr("content").and_then(text);
+        match element.name() {
+            "meta" => {
+                if description.is_none()
+                    && element
+                        .attr("name")
+                        .is_some_and(|name| name.trim().eq_ignore_ascii_case("description"))
+                {
+                    description = content();
+                }
+                let name = element
+                    .attr("property")
+                    .or_else(|| element.attr("name"))
+                    .unwrap_or("")
+                    .trim();
+                if let Some(key) = name
+                    .get(..3)
+                    .filter(|prefix| prefix.eq_ignore_ascii_case("og:"))
+                    .map(|_| name[3..].to_ascii_lowercase())
+                    && !key.is_empty()
+                    && key.len() <= OG_KEY_MAX_BYTES
+                    && !og.contains_key(&key)
+                    && og.len() < OG_MAX_KEYS
+                    && let Some(value) = content()
+                {
+                    og.insert(key, Value::String(value));
+                }
+            }
+            "link"
+                if canonical_url.is_none()
+                    && element.attr("rel").is_some_and(|rel| {
+                        rel.split_ascii_whitespace()
+                            .any(|token| token.eq_ignore_ascii_case("canonical"))
+                    }) =>
+            {
+                canonical_url = element
+                    .attr("href")
+                    .and_then(|href| normalize_link(base, href));
+            }
+            _ => {}
+        }
+    }
+    let title = title.or_else(|| og.get("title").and_then(Value::as_str).map(str::to_owned));
+    let mut metadata = json!({
+        "title": title,
+        "description": description,
+        "language": language,
+        "canonical_url": canonical_url,
+        "og": og,
+    });
+    // Each string gets its own allowance, so one long value never empties the rest.
+    for value in metadata
+        .as_object_mut()
+        .expect("built as an object")
+        .values_mut()
+    {
+        match value {
+            Value::Object(og) => og
+                .values_mut()
+                .for_each(|value| budget_value(value, &mut { METADATA_STRING_MAX })),
+            value => budget_value(value, &mut { METADATA_STRING_MAX }),
+        }
+    }
+    metadata
 }
 
 /// The bulk `urls` form: one entry per URL, in request order, where a failed
@@ -563,5 +652,83 @@ mod tests {
         ]);
         assert_eq!(out["results"][0]["status"], json!(200));
         assert_eq!(out["results"][1], json!({"url": "b", "error": "boom"}));
+    }
+
+    const META_PAGE: &str = r#"<html lang=" en-GB "><head><title>  Hello
+  World </title><base href="/docs/"><meta name="Description" content=" A  page "><link rel="alternate Canonical" href="guide#top"><meta property="og:title" content="OG T"><meta property="OG:Image" content="/i.png"><meta property="og:image" content="/second.png"><meta name="og:site_name" content="Site"><meta property="og:" content="no key"></head><body><nav><a href="intro">Intro</a></nav><main><p>Main</p><a href="other#x">again</a><a href=" #top">top</a><a href="">self</a><a href="mailto:a@b.c">m</a><a href="javascript:void(0)">j</a><a href="https://o.com/x">o</a></main></body></html>"#;
+
+    fn meta_page_metadata() -> Value {
+        json!({"title": "Hello World", "description": "A page", "language": "en-GB", "canonical_url": "https://example.com/docs/guide",
+               "og": {"title": "OG T", "image": "/i.png", "site_name": "Site"}})
+    }
+
+    fn no_metadata() -> Value {
+        json!({"title": null, "description": null, "language": null, "canonical_url": null, "og": {}})
+    }
+
+    #[test]
+    fn page_metadata_reads_head_tags_and_og() {
+        let doc = dom::parse(META_PAGE);
+        let base = crate::scrapling::crawl::document_base(&doc, "https://example.com/start");
+        assert_eq!(base, "https://example.com/docs/");
+        let meta = page_metadata(&doc, &base);
+        assert_eq!(meta, meta_page_metadata());
+        assert_eq!(
+            meta.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["title", "description", "language", "canonical_url", "og"]
+        );
+    }
+
+    #[test]
+    fn page_metadata_falls_back_to_og_title_and_ignores_body_titles() {
+        let doc = dom::parse(
+            r#"<html lang="  "><head><title> </title><meta property="og:title" content="From OG"><link rel="canonical" href="ftp://x/"></head><body></body></html>"#,
+        );
+        assert_eq!(
+            page_metadata(&doc, "https://example.com/"),
+            json!({"title": "From OG", "description": null, "language": null, "canonical_url": null, "og": {"title": "From OG"}})
+        );
+        let doc =
+            dom::parse("<html><head></head><body><svg><title>icon</title></svg></body></html>");
+        assert_eq!(page_metadata(&doc, "https://example.com/"), no_metadata());
+    }
+
+    #[test]
+    fn page_metadata_of_non_html_is_all_null() {
+        for body in ["", r#"{"a":1}"#] {
+            let doc = dom::parse(body);
+            assert_eq!(
+                page_metadata(&doc, "https://example.com/"),
+                no_metadata(),
+                "{body}"
+            );
+            assert!(
+                crate::scrapling::crawl::doc_links(&doc, "https://example.com/").is_empty(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn page_metadata_bounds_og_and_long_values() {
+        let tags: String = (0..200)
+            .map(|i| format!(r#"<meta property="og:k{i:03}" content="v">"#))
+            .collect();
+        let html = format!(
+            r#"<head><meta name="description" content="{}"><meta property="og:{}" content="x">{tags}</head>"#,
+            "d".repeat(10_000),
+            "a".repeat(65)
+        );
+        let meta = page_metadata(&dom::parse(&html), "https://example.com/");
+        let description = meta["description"].as_str().unwrap();
+        assert_eq!(
+            (description.len(), description.ends_with(TRUNCATION_MARKER)),
+            (2_048, true)
+        );
+        let keys: Vec<&String> = meta["og"].as_object().unwrap().keys().collect();
+        assert_eq!(
+            (keys.len(), keys[0].as_str(), keys[63].as_str()),
+            (64, "k000", "k063")
+        );
     }
 }
