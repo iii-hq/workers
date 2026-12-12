@@ -611,13 +611,13 @@ mod tests {
     async fn warnings_arrive_on_the_final_message() {
         let url = stub(HAPPY).await;
         let mut a = args(url);
-        a.warnings = vec!["response_format ignored".into()];
+        a.warnings = vec!["a test warning".into()];
         let events = drain(spawn_upstream(reqwest::Client::new(), a)).await;
         match events.last() {
             Some(AssistantMessageEvent::Done { message }) => {
                 assert_eq!(
                     message.warnings.as_deref(),
-                    Some(&["response_format ignored".to_string()][..])
+                    Some(&["a test warning".to_string()][..])
                 );
             }
             other => panic!("want done, got {other:?}"),

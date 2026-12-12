@@ -11,6 +11,7 @@ use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::types::events::ErrorKind;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
+use llm_router::types::router::ResponseFormat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ use crate::errors::classify_bus_error;
 use crate::request::{build_headers, drop_trailing_prefill};
 use crate::state;
 use crate::wire::cache::build_system_field;
+use crate::wire::format::output_format;
 use crate::wire::messages::to_wire_messages;
 use crate::wire::tools::functions_to_wire;
 
@@ -52,6 +54,11 @@ pub struct CountTokensRequest {
     /// Wire agent messages, the same shape `provider::anthropic::stream`
     /// accepts. Must be non-empty.
     pub messages: Vec<AgentMessage>,
+    /// The turn's response format: a schema is counted as the
+    /// `output_config.format` the send carries (structured outputs add a
+    /// system prompt the turn bills).
+    #[serde(default)]
+    pub response_format: Option<ResponseFormat>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -83,14 +90,15 @@ fn count_messages(messages: &[AgentMessage]) -> Result<Vec<Value>, Error> {
     Ok(wire_messages)
 }
 
-/// The count body: `{model, system?, tools?, messages}` — no `max_tokens`,
-/// no `stream`, and no cache markers (`cache_enabled=false`), because a count
-/// must never write a cache entry.
+/// The count body: `{model, system?, tools?, messages, output_config?}` — no
+/// `max_tokens`, no `stream`, and no cache markers (`cache_enabled=false`),
+/// because a count must never write a cache entry.
 fn build_count_body(
     model: &str,
     system_prompt: &str,
     tools: &[AgentFunction],
     messages: Vec<Value>,
+    response_format: Option<&ResponseFormat>,
 ) -> Value {
     let mut body = json!({
         "model": model,
@@ -103,6 +111,9 @@ fn build_count_body(
     if let Some(system) = build_system_field(system_prompt, false) {
         body["system"] = system;
     }
+    if let Some(format) = response_format.and_then(output_format) {
+        body["output_config"] = json!({ "format": format });
+    }
     body
 }
 
@@ -113,6 +124,7 @@ pub async fn handle(
     req: CountTokensRequest,
 ) -> Result<CountTokensResponse, Error> {
     let messages = count_messages(&req.messages)?;
+    crate::wire::format::refuse_unsendable(req.response_format.as_ref())?;
 
     // Token + resolve are cached (ScaffoldCache): zero engine round trips
     // on the hot path within the TTL. An auth-classified resolve failure
@@ -144,6 +156,7 @@ pub async fn handle(
         req.system_prompt.as_deref().unwrap_or(""),
         req.tools.as_deref().unwrap_or(&[]),
         messages,
+        req.response_format.as_ref(),
     );
     let mut request = http
         .post(count_tokens_url(&cfg.api_url))
@@ -191,6 +204,36 @@ mod tests {
         })
     }
 
+    /// A `response_format` structured outputs cannot serve is refused by the
+    /// handler itself, before credentials are resolved or anything is sent.
+    #[tokio::test]
+    async fn an_unsendable_response_format_is_refused_before_any_request() {
+        let iii = iii_sdk::register_worker("ws://127.0.0.1:0", iii_sdk::InitOptions::default());
+        for format in [
+            json!({ "type": "json" }),
+            json!({ "type": "json", "schema": { "type": "object" } }),
+        ] {
+            let req: CountTokensRequest = serde_json::from_value(json!({
+                "model": "claude-haiku-4-5",
+                "messages": [user("hi")],
+                "response_format": format,
+            }))
+            .unwrap();
+            // Bounded: without the refusal the handler would go on to resolve
+            // credentials against an engine that is not there.
+            let answer = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                handle(&iii, &reqwest::Client::new(), &ScaffoldCache::new(), req),
+            )
+            .await
+            .expect("refused before any request, not left waiting");
+            match answer {
+                Err(Error::Remote { code, .. }) => assert_eq!(code, "provider/invalid_request"),
+                other => panic!("{format}: expected provider/invalid_request, got {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn count_tokens_url_is_the_messages_sibling() {
         assert_eq!(
@@ -210,6 +253,7 @@ mod tests {
             "be brief",
             &[],
             count_messages(&[user("hi")]).unwrap(),
+            None,
         );
         assert_eq!(body["model"], "claude-sonnet-4-6");
         assert_eq!(body["system"], "be brief");
@@ -228,9 +272,58 @@ mod tests {
             label: None,
             execution_mode: None,
         }];
-        let body = build_count_body("m", "", &tools, count_messages(&[user("hi")]).unwrap());
+        let body = build_count_body(
+            "m",
+            "",
+            &tools,
+            count_messages(&[user("hi")]).unwrap(),
+            None,
+        );
         assert!(body.get("system").is_none());
         assert_eq!(body["tools"][0]["name"], "agent__call");
+        assert!(body.get("output_config").is_none());
+    }
+
+    #[test]
+    fn a_response_format_schema_is_counted_as_the_send_carries_it() {
+        let messages = || count_messages(&[user("hi")]).unwrap();
+        let with_schema = ResponseFormat {
+            r#type: "json".into(),
+            schema: Some(json!({ "type": "object", "properties": { "a": { "type": "string" } } })),
+        };
+        let body = build_count_body("m", "", &[], messages(), Some(&with_schema));
+        assert_eq!(
+            body["output_config"],
+            json!({ "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": { "a": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            }})
+        );
+        // no schema: nothing is sent, so nothing is counted
+        let without = ResponseFormat {
+            r#type: "json".into(),
+            schema: None,
+        };
+        let body = build_count_body("m", "", &[], messages(), Some(&without));
+        assert!(body.get("output_config").is_none(), "{body}");
+    }
+
+    #[test]
+    fn the_request_takes_the_routers_response_format() {
+        let req: CountTokensRequest = serde_json::from_value(json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 1}],
+            "response_format": {"type": "json", "schema": {"type": "object"}},
+        }))
+        .unwrap();
+        assert_eq!(
+            req.response_format.and_then(|f| f.schema),
+            Some(json!({"type": "object"}))
+        );
     }
 
     fn partial(text: &str) -> AgentMessage {

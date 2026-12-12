@@ -97,9 +97,9 @@ fn model_from_live(row: &Value) -> Option<Model> {
         supports_tools: Some(true), // uniform across the Messages API
         supports_vision: cap_supported(row, &["image_input"]),
         supports_cache: Some(true),
-        // The provider has no response_format implementation, regardless of
-        // what the model itself supports.
-        supports_structured_output: Some(false),
+        // response_format goes out as `output_config.format` (wire::format),
+        // so the model's own structured-outputs support is the provider's.
+        supports_structured_output: cap_supported(row, &["structured_outputs"]),
         thinking_budgets: None,
         pricing: pricing_for(id),
         speeds: crate::curated::speed_tiers(id),
@@ -372,9 +372,25 @@ mod tests {
         assert_eq!(m.supports_thinking, Some(true));
         assert_eq!(m.supports_xhigh, Some(true));
         assert_eq!(m.supports_vision, Some(true));
-        // provider-local truth, not the model's: no response_format support
-        assert_eq!(m.supports_structured_output, Some(false));
+        assert_eq!(m.supports_structured_output, Some(true));
         assert_eq!(m.pricing.as_ref().unwrap().input, Some(5.0));
+    }
+
+    #[test]
+    fn structured_output_follows_the_live_capability() {
+        let json = serde_json::json!({
+            "data": [
+                { "id": "claude-a", "capabilities": { "structured_outputs": { "supported": true } } },
+                { "id": "claude-b", "capabilities": { "structured_outputs": { "supported": false } } },
+                { "id": "claude-c", "capabilities": {} },
+            ]
+        });
+        let flags: Vec<Option<bool>> = parse_live_models(&json)
+            .iter()
+            .map(|m| m.supports_structured_output)
+            .collect();
+        // absent stays unknown, which the router's gate treats as unsupported
+        assert_eq!(flags, [Some(true), Some(false), None]);
     }
 
     #[test]

@@ -3829,12 +3829,88 @@ async fn step_one_under_json(deps: Deps) -> Result<TurnStepResult, HarnessError>
         .await
         .unwrap()
         .unwrap();
+    // Native JSON needs a schema; a schema-less contract always goes through submit_result.
+    record.options.output = crate::types::OutputContract::Json {
+        schema: Some(json!({
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+        })),
+    };
+    record.options.provider = Some("fake".into());
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+async fn step_one_under_schema_less_json(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
     record.options.output = crate::types::OutputContract::Json { schema: None };
     record.options.provider = Some("fake".into());
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
         .await
         .unwrap();
     step_one(deps).await
+}
+
+/// What a JSON turn's generation asked `router::chat` for: its
+/// `response_format`, and whether `submit_result` was among its tools.
+fn json_mechanisms(calls: &[(String, Value)]) -> (Value, bool) {
+    let chat = calls
+        .iter()
+        .find(|(function, _)| function == "router::chat")
+        .map(|(_, data)| data.clone())
+        .expect("a generation");
+    let submit = chat["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|tool| tool["name"] == crate::policy::SUBMIT_RESULT_NAME);
+    (chat["response_format"].clone(), submit)
+}
+
+/// On a model that supports structured output, a JSON turn reaches the
+/// router with exactly one way to return JSON: native output only with a
+/// schema, `submit_result` without one. A schema-less `response_format`
+/// would reach a provider with no schema-less JSON mode (Anthropic) and come
+/// back as plain text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_json_turn_reaches_the_router_with_exactly_one_json_mechanism() {
+    let native_model = json!({"router::models::supports": {"supported": true}});
+
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        native_model.clone(),
+        step_one_under_schema_less_json,
+    )
+    .await;
+    let (format, submit) = json_mechanisms(&calls);
+    assert!(format.is_null(), "no schema-less response_format: {format}");
+    assert!(submit, "submit_result offered");
+
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        native_model,
+        step_one_under_json,
+    )
+    .await;
+    let (format, submit) = json_mechanisms(&calls);
+    assert_eq!(
+        format,
+        json!({"type": "json", "schema": {
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+        }})
+    );
+    assert!(!submit, "no submit_result beside native output");
 }
 
 /// Provider-native JSON parses this step's text; under the submit_result
