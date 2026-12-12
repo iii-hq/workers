@@ -20,8 +20,9 @@
     its worker with `retry: true` and no message, on the failed turn's inputs and a newly
     resolved account; nothing is appended. A turn refused before its worker ran (an
     account it could not use, or metadata that could not be read), or one its worker did
-    not take, is retried with the message it never handed over instead; after such a
-    refusal the later queued messages stay queued until that retry's turn ends.
+    not take, or that its worker reports `undelivered`, is retried with the message it never
+    handed over instead; after such a refusal, or a worker's `undelivered` end with a
+    `failure`, the later queued messages stay queued until that retry's turn ends.
     `busy` while a turn runs, `nothing_to_retry`
     when the last turn did not fail; a harness without `retry` still answers
     `unsupported_by_harness`.

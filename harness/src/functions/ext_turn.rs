@@ -1215,15 +1215,17 @@ async fn settle(
     Ok(Some((done, queued)))
 }
 
-/// A turn refused before its worker ran (an account it could not use) keeps
-/// the session's later queued messages queued when its harness retries: the
-/// retry hands the refused message over first, and that turn's end starts
-/// the rest in order. Started now, the next one would take the record and,
-/// with it, the only reference to the refused message. A start the worker
-/// did not take goes on with the queue, as before: the Chat offers a retry
-/// only on the account cards.
+/// A turn that failed with a classified failure (an account it could not
+/// use, refused by the harness before its worker ran or reported by the
+/// worker) before its message was handed over keeps the session's later
+/// queued messages queued when its harness retries: the retry hands the
+/// refused message over first, and that turn's end starts the rest in order.
+/// Started now, the next one would take the record and, with it, the only
+/// reference to the refused message. A failure with no class (a start the
+/// worker did not take, say) goes on with the queue, as before: the Chat
+/// offers a retry only on the cards it draws for a failure's code.
 fn holds_queue(end: &TurnEnd, done: &ExtTurnRecord) -> bool {
-    end.phase.is_some() && done.retry && done.undelivered_entry_id.is_some()
+    end.undelivered && end.failure.is_some() && done.retry && done.undelivered_entry_id.is_some()
 }
 
 /// The harness's error notice for a turn it ended. A failure it decided

@@ -2904,6 +2904,12 @@ async fn a_failure_the_worker_reports_undelivered_is_retried_with_its_message() 
         .as_str()
         .unwrap()
         .to_string();
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "second" })),
+    )
+    .await
+    .unwrap();
     let ack = report(
         &stack.deps,
         serde_json::from_value(json!({
@@ -2919,6 +2925,15 @@ async fn a_failure_the_worker_reports_undelivered_is_retried_with_its_message() 
     assert_eq!(
         stack.record("s1").await.undelivered_entry_id.as_deref(),
         Some(user_entry.as_str())
+    );
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+    assert_eq!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the next message waits for the retry"
     );
 
     crate::accounts::retry(
