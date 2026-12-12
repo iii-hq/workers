@@ -25,6 +25,7 @@
     `failure`, the later queued messages stay queued until that retry's turn ends, and a
     send or notification that arrives meanwhile is queued behind it while the harness starts
     that retry itself (once per new message; refused again, the new message stays queued).
+    A send from the harness's own worker (work its agent already runs) starts at once.
     `busy` while a turn runs, `nothing_to_retry`
     when the last turn did not fail; a harness without `retry` still answers
     `unsupported_by_harness`.

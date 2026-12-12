@@ -1530,7 +1530,9 @@ ends, so they reach the worker in order. A send or a notification that
 arrives meanwhile is queued behind it as behind a running turn (the send
 answers `queued`), and the harness starts that retry itself, once per new
 message: refused again, the queue stays held and the new message stays
-queued. Any other harness answers `unsupported_by_harness`.
+queued. A send from the harness's own worker (a prompt typed in its
+terminal, output its agent started by itself) starts at once, since the
+agent already runs it. Any other harness answers `unsupported_by_harness`.
 
 **Claude Code accounts in another harness.** A harness that declares
 `capabilities.accounts` (provider-claude-code's `claude-code`, the Claude

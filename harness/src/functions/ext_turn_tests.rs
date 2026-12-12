@@ -3081,6 +3081,54 @@ async fn a_send_after_a_held_refusal_waits_behind_its_redelivery() {
     assert!(queued_entries(&stack).await.is_empty());
 }
 
+// Prevents: a refused message typed into a Claude Code session that is busy
+// with a prompt typed in its terminal (or output it started by itself),
+// and that output shown in the Chat after the refused message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_from_the_harness_worker_starts_at_once_while_a_refusal_holds() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    send_text(&stack, "first").await;
+    assert!(holds_queue(&stack.record("s1").await));
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    let caller = iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "i".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("provider-claude-code".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+
+    let typed = iii_sdk::scope(
+        caller,
+        handle(
+            &stack.deps,
+            request(
+                json!({ "session_id": "s1", "message": "typed in the terminal",
+                "idempotency_key": "cc_typed" }),
+            ),
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert_ne!(typed.queued, Some(true));
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1, "no redelivery of the refused message");
+    assert_eq!(
+        turns[0]["user_entry_id"],
+        crate::ids::idem_user_entry_id("cc_typed").as_str()
+    );
+    let record = stack.record("s1").await;
+    assert_eq!(record.turn_id, typed.turn_id);
+    assert_eq!(record.status, TurnStatus::Running);
+}
+
 // Prevents: a redelivery refused again that lets the new message run, or
 // one that restarts the refused message again and again within one send.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

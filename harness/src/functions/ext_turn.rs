@@ -1260,8 +1260,9 @@ fn holds_queue(record: &ExtTurnRecord) -> bool {
 /// the queue once more and the new work stays queued behind it. Started
 /// once per call: a refusal never starts another one here. `None`: the new
 /// work starts now (no turn to wait for, the refused message is gone from
-/// the transcript, or a start the worker did not take let the queue go on).
-/// `last` is the session's record, kept current for the caller.
+/// the transcript, a start the worker did not take let the queue go on, or
+/// the harness's own worker sent it, see [`from_own_worker`]). `last` is the
+/// session's record, kept current for the caller.
 async fn wait_behind(
     deps: &Deps,
     target: &ForeignTarget,
@@ -1274,7 +1275,7 @@ async fn wait_behind(
     if record.status == TurnStatus::Running {
         return Ok(Some(record.turn_id));
     }
-    if !holds_queue(&record) {
+    if !holds_queue(&record) || from_own_worker(target) {
         return Ok(None);
     }
     let Some(message) = undelivered_message(deps, session_id, &record).await? else {
@@ -1286,6 +1287,19 @@ async fn wait_behind(
         .as_ref()
         .filter(|r| r.status == TurnStatus::Running || holds_queue(r))
         .map(|r| r.turn_id.clone()))
+}
+
+/// A send from the harness's own worker reports work its agent already runs
+/// (a prompt typed in its terminal, output it started by itself): it starts
+/// at once, as it always did. Held behind the refused message, that message
+/// would be typed into a busy agent and the Chat would show the two out of
+/// the agent's order. The held message then stays in the transcript with its
+/// error, not handed over again by itself.
+fn from_own_worker(target: &ForeignTarget) -> bool {
+    iii_sdk::current_invocation()
+        .and_then(|ctx| ctx.caller)
+        .and_then(|caller| caller.worker_name)
+        .is_some_and(|name| name == target.worker)
 }
 
 /// The person's message a failed turn never handed over, with its entry id,
