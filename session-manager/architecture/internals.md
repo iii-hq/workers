@@ -188,7 +188,7 @@ Record per line, discriminated by `type`:
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed.
 - **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
-  replayed on first access (read one line at a time, never whole), then kept
+  replayed on first transcript access (read one line at a time, never whole), then kept
   in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
   last record of each entry plus the current meta, so a large draft counts;
   superseded revisions and metas do not) the least recently
@@ -207,10 +207,11 @@ Record per line, discriminated by `type`:
 - **Crash tolerance.** A truncated trailing line (crash mid-append) and any
   malformed line are warn-and-skipped on replay; one corrupt row never takes
   down the session or `list_metas`.
-- `list_metas` = read dir; a cached session answers from the cache, any
-  other from its file's last meta-bearing record, read backwards from the
-  end. It neither replays nor caches sessions, so listing is cheap and does
-  not fill the cache.
+- `get_meta` and `list_metas` return metadata from resident sessions or a
+  separate, size-bounded index. A cold lookup scans backwards to the last
+  valid metadata record. The index checks the file stamp before reuse, and
+  listings enumerate the directory to discover new or removed sessions.
+  Metadata reads do not load or evict transcript entries.
 - **Attachment index.** `attachment_owners` (lookup by attachment id alone,
   for `session::read-attachment` and the `@attachment` mention) answers from
   `attachment id -> sessions`, built by one walk of
