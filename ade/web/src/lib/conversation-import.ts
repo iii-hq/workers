@@ -401,7 +401,7 @@ export async function listAgentSessions(
 
 export type AgentSessionPreview =
   | { status: 'ok'; messages: PreviewMessage[]; truncated: boolean }
-  | { status: 'unsupported' | 'failed'; message: string }
+  | { status: 'unsupported' | 'continued' | 'failed'; message: string }
 
 // The worker's 60 s load, the agent's stop, and room to spare.
 const PREVIEW_TIMEOUT_MS = 75_000
@@ -430,7 +430,9 @@ export async function previewAgentSession(
       answer?.status === 'ok'
         ? Array.isArray(answer.messages) &&
           typeof answer.truncated === 'boolean'
-        : (answer?.status === 'unsupported' || answer?.status === 'failed') &&
+        : (answer?.status === 'unsupported' ||
+            answer?.status === 'continued' ||
+            answer?.status === 'failed') &&
           typeof answer.message === 'string'
     if (known) return answer as AgentSessionPreview
     return {

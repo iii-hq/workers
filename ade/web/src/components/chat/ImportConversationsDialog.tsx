@@ -1322,7 +1322,7 @@ export function ImportConversationsDialog({
     listedAgent.worker === 'acp-client'
   // The person opened a row since the list last started: the dialog's own pick of the first row asks no agent.
   const [previewOpened, setPreviewOpened] = useState(false)
-  // `ok` answers under previewKey(harness, id), `unsupported` under the harness alone.
+  // `ok` and `continued` answers under previewKey(harness, id), `unsupported` under the harness alone.
   const previewCache = useRef(new Map<string, AgentSessionPreview>())
   // The last answer that landed (the only home of a failed one); setting it re-renders after a cache write.
   const [shownPreview, setShownPreview] = useState<{
@@ -1496,8 +1496,8 @@ export function ImportConversationsDialog({
   // A chat already continues it, so the agent would refuse the replay.
   const previewContinued =
     previewedId !== null && status[previewedId] === 'done'
-  // An agent that stops replaying has no preview step, and its fixed section has no way back.
-  const layoutStep = listedAgent && !previewable ? 'list' : step
+  // With nothing previewed (an agent that stops replaying, a search that hides the opened row) the preview step has no way back.
+  const layoutStep = listedAgent && previewedId === null ? 'list' : step
   const previewedSession =
     sessions?.status === 'ok'
       ? (sessions.sessions.find((s) => s.agent_session_id === previewedId) ??
@@ -1547,7 +1547,8 @@ export function ImportConversationsDialog({
           return
         const answer = await previewAgentSession(harness, session)
         if (generation !== previewGeneration.current) return
-        if (answer.status === 'ok') previewCache.current.set(key, answer)
+        if (answer.status === 'ok' || answer.status === 'continued')
+          previewCache.current.set(key, answer)
         if (answer.status === 'unsupported')
           previewCache.current.set(harness, answer)
         previewLanded.current = key
@@ -2048,7 +2049,7 @@ export function ImportConversationsDialog({
                 ref={paneRef}
                 tabIndex={-1}
                 data-step={layoutStep}
-                className="flex min-h-0 flex-col pb-3 data-[step=list]:hidden @2xl:data-[step=list]:flex"
+                className="flex min-h-0 flex-col pb-3 outline-none data-[step=list]:hidden @2xl:data-[step=list]:flex"
               >
                 {listedAgent && previewable ? (
                   <PreviewPane
@@ -2087,7 +2088,9 @@ export function ImportConversationsDialog({
                       !busy &&
                       !previewContinued
                     }
-                    continued={previewContinued}
+                    continued={
+                      previewContinued || previewAnswer?.status === 'continued'
+                    }
                     selected={previewedId !== null && selected.has(previewedId)}
                     busy={busy}
                     continuing

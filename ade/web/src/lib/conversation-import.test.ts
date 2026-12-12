@@ -324,6 +324,11 @@ it("asks acp-client for a listed session's preview, past the agent's own budget,
       message: "OpenCode does not replay a session's messages.",
     },
     { status: 'failed', message: 'session/load failed: session gone' },
+    {
+      status: 'continued',
+      message:
+        'A chat already continues this OpenCode session: its messages are in that chat.',
+    },
   ]) {
     call.mockResolvedValueOnce(known)
     expect(await previewAgentSession('acp-opencode', session)).toEqual(known)
@@ -343,6 +348,7 @@ it('says a preview in no shape it knows as failed', async () => {
     { status: 'ok', messages: [] },
     { status: 'later', message: 'x' },
     { status: 'failed' },
+    { status: 'continued' },
     null,
   ]) {
     call.mockResolvedValueOnce(bad)

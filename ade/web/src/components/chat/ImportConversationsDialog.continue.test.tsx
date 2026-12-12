@@ -995,6 +995,42 @@ it('asks nothing while a continue runs, and asks again once it ends for a row it
   expect(body()).toContain('Continued in a chat')
 })
 
+it('says a session a chat already continues quietly, and does not ask for it again', async () => {
+  withAgents(list(), undefined, (payload) =>
+    (payload as { agent_session_id: string }).agent_session_id === 'ses_1'
+      ? {
+          status: 'continued',
+          message:
+            'A chat already continues this OpenCode session: its messages are in that chat.',
+        }
+      : replay('Some words.'),
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(body()).toContain('Continued in a chat')
+  expect(body()).toContain('This session’s messages are in that chat.')
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+  expect(body()).not.toContain('Try again')
+  await click(rowButton('ses_2'))
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toEqual([ask('ses_1'), ask('ses_2')])
+  expect(body()).toContain('Continued in a chat')
+})
+
+it('goes back to the list on a narrow dialog when a search hides the opened row', async () => {
+  withAgents(list(), undefined, () => replay('Some words.'))
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(dataStep()).toBe('preview')
+  await typeInto(
+    document.querySelector('input[name="import-search"]') as HTMLInputElement,
+    'docs',
+  )
+  expect(dataStep()).toBe('list')
+})
+
 it('goes back to the list on a narrow dialog when the agent stops replaying', async () => {
   withAgents(list(), undefined, () => replay('Some words.'))
   await openDialog()
