@@ -875,6 +875,11 @@ pub struct TurnReportRequest {
     /// account?}`). The worker still writes the failure's message itself.
     #[serde(default)]
     pub failure: Option<TurnFailure>,
+    /// For a `failed` end: the worker failed before it handed the turn's
+    /// message to its agent, so `harness::retry` hands that message over
+    /// again instead of `retry: true` (chat-harnesses H23).
+    #[serde(default)]
+    pub undelivered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -952,7 +957,7 @@ pub async fn report(
                 failure: req.failure.filter(|_| status == TurnStatus::Failed),
                 phase: None,
                 detail: None,
-                undelivered: false,
+                undelivered: req.undelivered,
             };
             if !finalize_locked(deps, session_id, &req.turn_id, end).await? {
                 return Ok(TurnReportResponse::stale(None));

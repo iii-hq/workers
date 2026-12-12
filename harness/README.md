@@ -1768,10 +1768,12 @@ call the agent's `adopt`).
 These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
-  result_error?, error_kind?, context?, failure? }`: `progress` keeps the
-  context window, `completed` ends the turn once and starts the next queued
-  message. A failed end's `failure { code, retryable, details? }` is what
-  `harness::status` answers as the turn's `failure`.
+  result_error?, error_kind?, context?, failure?, undelivered? }`: `progress`
+  keeps the context window, `completed` ends the turn once and starts the
+  next queued message. A failed end's `failure { code, retryable, details? }`
+  is what `harness::status` answers as the turn's `failure`; `undelivered:
+  true` says the worker failed before it handed the message to its agent, so
+  `harness::retry` hands it over again.
   A turn that is not the session's running one answers
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.

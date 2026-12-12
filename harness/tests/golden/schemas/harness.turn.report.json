@@ -191,6 +191,11 @@
       },
       "turn_id": {
         "type": "string"
+      },
+      "undelivered": {
+        "default": false,
+        "description": "For a `failed` end: the worker failed before it handed the turn's message to its agent, so `harness::retry` hands that message over again instead of `retry: true` (chat-harnesses H23).",
+        "type": "boolean"
       }
     },
     "required": [

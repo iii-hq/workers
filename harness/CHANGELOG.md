@@ -27,7 +27,8 @@
     `unsupported_by_harness`.
   - `harness::turn::report` takes `failure {code, retryable, details?}` for a failed end
     (a Claude Code usage limit is `llm.usage_limit` with its window, reset and account),
-    which `harness::status` answers as the turn's `failure`.
+    which `harness::status` answers as the turn's `failure`, and `undelivered: true` when
+    the worker failed before it handed the message to its agent (the retry hands it over).
 - Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
   that ends a conversation's background session, the list of its terminals), whatever a
   policy says, as for `acp-client::*`; fp and code-runner refuse them too.

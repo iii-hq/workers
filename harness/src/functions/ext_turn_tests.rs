@@ -2889,6 +2889,54 @@ async fn a_refused_queued_message_holds_the_queue_until_its_retry() {
     );
 }
 
+// Prevents: a retry that types "continue" after the worker failed before it
+// typed the person's message (no proxy for a pinned account, say).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failure_the_worker_reports_undelivered_is_retried_with_its_message() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    let user_entry = stack.appended("s1")[0]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ack = report(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "s1", "turn_id": first.turn_id, "kind": "completed",
+            "status": "failed", "reason": "no proxy", "undelivered": true,
+            "failure": {"code":"harness.accounts_unavailable","retryable":true}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+    assert_eq!(
+        stack.record("s1").await.undelivered_entry_id.as_deref(),
+        Some(user_entry.as_str())
+    );
+
+    crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], user_entry.as_str());
+    assert!(turns[1].get("retry").is_none(), "{}", turns[1]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_foreign_retry_needs_a_failed_last_turn() {
     let stack = claude_harness(json!({}), tmux_accounts()).await;
