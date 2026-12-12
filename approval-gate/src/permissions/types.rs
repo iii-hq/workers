@@ -12,9 +12,6 @@ pub enum Action {
 pub enum Decision {
     Allow {
         rule_id: String,
-        /// The rule that allowed it constrains arguments: a call with other
-        /// arguments may not match it.
-        on_arguments: bool,
     },
     Deny {
         rule_id: String,

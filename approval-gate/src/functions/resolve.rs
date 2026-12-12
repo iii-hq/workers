@@ -192,15 +192,25 @@ async fn resolve_record(
         .and_then(serde_json::Value::as_bool);
     // A floor refusal claims the record with no compare-and-set, so of two
     // allows that both met the floor, the one whose delivery the harness
-    // found already settled (`resolved: false` there) reports it. The
-    // cleanup below still runs: a record left by an earlier refusal whose
-    // delete failed is removed now, and the delete hands the record to one
-    // caller only, so the event still goes out once.
+    // found already settled (`resolved: false` there) reports it.
     let acknowledged = floor.is_none()
         || reply
             .get("resolved")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true);
+    if !acknowledged {
+        // A resolve that settled the call itself cleans up and reports the
+        // real outcome once its own harness call returns: give it a head
+        // start, so this one normally collects only what a failed delete
+        // left. A settling call slower than the grace loses its event to
+        // `aborted`.
+        tokio::time::sleep(SETTLE_GRACE).await;
+        settle_leftover(deps, req, &record).await;
+        return Ok(ResolveResponse {
+            resolved: false,
+            turn_resumed,
+        });
+    }
 
     // Executing an approved call can synchronously hit another hold, most
     // notably the filesystem-access post-call hook. That follow-up replaces
@@ -219,7 +229,7 @@ async fn resolve_record(
                 "pending record verification failed after resolve; preserving it for retry or purge"
             );
             return Ok(ResolveResponse {
-                resolved: acknowledged,
+                resolved: true,
                 turn_resumed,
             });
         }
@@ -242,18 +252,14 @@ async fn resolve_record(
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
-                        // When the harness had already settled the call, this
-                        // decision did not settle it: how it ended is unknown.
-                        outcome: match (acknowledged, req.decision, &floor) {
-                            (false, ..) => ResolvedOutcome::Aborted,
-                            (true, ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
+                        outcome: match (req.decision, &floor) {
+                            (ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
                             _ => ResolvedOutcome::Deny,
                         },
-                        reason: match (acknowledged, req.decision, &floor) {
-                            (false, ..) => None,
-                            (true, _, Some(envelope)) => Some(envelope.reason.clone()),
-                            (true, ResolveDecision::Deny, None) => req.reason.clone(),
-                            (true, ResolveDecision::Allow, None) => None,
+                        reason: match (req.decision, &floor) {
+                            (_, Some(envelope)) => Some(envelope.reason.clone()),
+                            (ResolveDecision::Deny, None) => req.reason.clone(),
+                            (ResolveDecision::Allow, None) => None,
                         },
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
@@ -277,9 +283,77 @@ async fn resolve_record(
     }
 
     Ok(ResolveResponse {
-        resolved: acknowledged,
+        resolved: true,
         turn_resumed,
     })
+}
+
+/// How long a floor-refused allow the harness found settled waits before it
+/// collects what is left of the hold.
+const SETTLE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// After a floor-refused allow the harness had already settled: remove a
+/// record still left from that hold, so a retry after a failed delete is not
+/// stuck, and emit its event once, with outcome `aborted` (the call ended
+/// some other way, which this decision cannot know; when it races the
+/// resolve that settled the call and wins, the one event says `aborted`
+/// where that resolve would have said how). The removal is one
+/// compare-and-set from the value read to `null`, so a record written in
+/// between (a new hold under the same key) stays, and a record another
+/// resolve has marked approved is left to that resolve. The `null` stays: a
+/// later delete could remove a record written after it. Readers skip it, and
+/// no purge reaches it (`state::list` returns no keys): the one exception to
+/// every record having a deletion path, one per such settled refusal.
+async fn settle_leftover(deps: &Deps, req: &ResolveRequest, record: &PendingApprovalRecord) {
+    let iii = deps.iii.as_ref();
+    let current = match pending::read(iii, &req.session_id, &req.function_call_id).await {
+        Ok(Some(current)) => current,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(
+                session_id = %req.session_id,
+                function_call_id = %req.function_call_id,
+                error = %e,
+                "pending record read failed after a settled refusal; a retry or purge will collect it"
+            );
+            return;
+        }
+    };
+    let (current, stored) = current;
+    if current.approved || !same_hold(&current, record) {
+        return;
+    }
+    match pending::swap(
+        iii,
+        &req.session_id,
+        &req.function_call_id,
+        &stored,
+        Value::Null,
+    )
+    .await
+    {
+        Ok(true) => {
+            deps.sink
+                .pending_resolved(&PendingResolvedEvent {
+                    session_id: current.session_id,
+                    turn_id: current.turn_id,
+                    function_call_id: current.function_call_id,
+                    function_id: current.function_id,
+                    outcome: ResolvedOutcome::Aborted,
+                    reason: None,
+                    session_metadata: current.session_metadata,
+                    resolved_at: now_ms(),
+                })
+                .await;
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            error = %e,
+            "pending record removal failed after a settled refusal; a retry or purge will collect it"
+        ),
+    }
 }
 
 /// Whether `current` is the hold `record` describes, whether or not either
@@ -748,6 +822,45 @@ mod tests {
                 assert!(!again.resolved);
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 assert_eq!(log_snapshot(&stack.resolved).len(), 1);
+            },
+        )
+        .await;
+    }
+
+    /// A record another resolve has marked approved belongs to that resolve:
+    /// a floor-refused allow the harness found settled leaves it and says
+    /// nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_settled_refusal_leaves_a_record_another_resolve_marked() {
+        with_stack(
+            BootOpts::needs_approval().settled_function_resolve(),
+            |stack| async move {
+                seed_record(&stack.iii).await;
+                let mut marked = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+                marked["approved"] = json!(true);
+                *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                    never: vec!["shell::*".into()],
+                    ..crate::config::WorkerConfig::default()
+                });
+                // Another resolve marks the record while this one waits out
+                // its grace, after its first read found it unmarked.
+                let iii = stack.iii.clone();
+                let mark = marked.clone();
+                let marking = tokio::spawn(async move {
+                    tokio::time::sleep(SETTLE_GRACE / 3).await;
+                    state_set(&iii, PENDING_SCOPE, "s_1/c_1", mark).await;
+                });
+                let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                    .await
+                    .unwrap();
+                marking.await.unwrap();
+                assert!(!res.resolved);
+                assert_eq!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                    marked
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                assert!(log_snapshot(&stack.resolved).is_empty());
             },
         )
         .await;

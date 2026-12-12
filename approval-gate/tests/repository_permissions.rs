@@ -582,8 +582,7 @@ fn page_written_rules_compile_allow_reads_and_hold_writes() {
             assert_eq!(
                 permissions.check(id, &json!({}), mode),
                 Decision::Allow {
-                    rule_id: format!("mcp-client:{id}"),
-                    on_arguments: false,
+                    rule_id: format!("mcp-client:{id}")
                 },
                 "{id} should be allowed in {mode:?}"
             );

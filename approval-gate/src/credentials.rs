@@ -213,6 +213,29 @@ fn withhold_all(args: &Value) -> Value {
     }
 }
 
+/// `text` with its `%XX` escapes decoded, as a URI fragment is; `None` when
+/// an escape is malformed or the bytes are not UTF-8.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = bytes.get(at + 1..at + 3)?;
+            // Two hex digits exactly: `from_str_radix` alone would take `+1`.
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Whether `writeOnly: true` may apply anywhere in `schema`: it appears,
 /// data included, or a reference leaves the document (where the walk cannot
 /// look, so it gives up there).
@@ -287,6 +310,8 @@ fn uses_unfollowed_marks(schema: &Value, steps: &mut usize) -> Result<bool, Gave
             return Ok(());
         };
         for (key, child) in fields {
+            // Every field counts, a scalar one included.
+            step(steps)?;
             // A nested `$id` starts another document, which `$ref`s resolved
             // against the root would not reach.
             if nested && key == "$id" {
@@ -519,13 +544,23 @@ impl<'a> Walk<'a> {
         if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
             // A reference the walk cannot resolve might hide a mark; a long
             // one costs as much as it is long, so past a cap it gives up too.
-            if reference.len() > MAX_REF_LEN || points_off_schemas(reference) {
+            if reference.len() > MAX_REF_LEN {
+                return Err(GaveUp);
+            }
+            // A fragment is URI-encoded: `#/$defs/Secret%20Value` names
+            // `Secret Value`. One that does not decode cannot be followed.
+            let decoded = reference
+                .strip_prefix('#')
+                .and_then(percent_decoded)
+                .map(|pointer| format!("#{pointer}"))
+                .ok_or(GaveUp)?;
+            if points_off_schemas(&decoded) {
                 return Err(GaveUp);
             }
             let target = match self.refs.get(reference) {
                 Some(target) => *target,
                 None => {
-                    let target = reference
+                    let target = decoded
                         .strip_prefix('#')
                         .and_then(|pointer| self.root.pointer(pointer))
                         .ok_or(GaveUp)?;
@@ -613,6 +648,54 @@ mod tests {
             .collect();
         let contract = Contract::Read(Some(json!({ "type": "object", "properties": properties })));
         let (sent, withheld) = for_policy(&json!({ "to": "a" }), &contract);
+        assert_eq!(sent, json!({ "to": "<redacted>" }));
+        assert!(withheld.covers("anything"));
+    }
+
+    /// A `$ref` fragment is URI-encoded: `%20` names a space, so the marked
+    /// `Secret Value` is reached, and a literal `Secret%20Value` is not.
+    #[test]
+    fn a_ref_fragment_is_percent_decoded() {
+        let contract = Contract::Read(Some(json!({
+            "properties": { "value": { "$ref": "#/$defs/Secret%20Value" } },
+            "$defs": {
+                "Secret Value": { "type": "string", "writeOnly": true },
+                "Secret%20Value": { "type": "string" },
+            },
+        })));
+        let (sent, _) = for_policy(&json!({ "value": "s3cret-marker" }), &contract);
+        assert_eq!(sent, json!({ "value": "<redacted>" }));
+        // A malformed escape cannot be followed: every value is withheld.
+        let broken = Contract::Read(Some(json!({
+            "properties": { "value": { "$ref": "#/$defs/Bad%2" } },
+            "$defs": { "x": { "writeOnly": true } },
+        })));
+        let (sent, withheld) = for_policy(&json!({ "value": "a", "other": "b" }), &broken);
+        assert_eq!(
+            sent,
+            json!({ "value": "<redacted>", "other": "<redacted>" })
+        );
+        assert!(withheld.covers("anything"));
+        assert_eq!(percent_decoded("a%2Fb"), Some("a/b".into()));
+        assert_eq!(percent_decoded("%ZZ"), None);
+        assert_eq!(percent_decoded("a%+1"), None);
+        assert_eq!(percent_decoded("%c3%A9"), Some("é".into()));
+    }
+
+    /// The second scan charges every field it reads, scalar ones too: an
+    /// early mark ends the first scan, and many scalar fields after it still
+    /// run out the budget, which withholds every value.
+    #[test]
+    fn scalar_fields_count_against_the_budget() {
+        let mut schema = serde_json::Map::new();
+        schema.insert("$defs".into(), json!({ "a": { "writeOnly": true } }));
+        for n in 0..=MAX_STEPS {
+            schema.insert(format!("x-{n}"), json!(1));
+        }
+        let (sent, withheld) = for_policy(
+            &json!({ "to": "a" }),
+            &Contract::Read(Some(Value::Object(schema))),
+        );
         assert_eq!(sent, json!({ "to": "<redacted>" }));
         assert!(withheld.covers("anything"));
     }

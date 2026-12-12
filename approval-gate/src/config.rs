@@ -109,8 +109,12 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
         "items": {
             "type": "string",
             "minLength": 1,
+            // No whitespace anywhere (`shell::exec ` would match nothing):
+            // exactly the set the gate refuses (Unicode White_Space and the
+            // BOM), listed outright, since validators read `\s` differently.
+            "pattern": r"^[^\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+$",
             "not": { "pattern": FLOOR_PATTERN_REFUSED },
-            "description": "Function id or glob, as in `rules` but without `!`. Prefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace. Not allowed: `!`, a glob in the namespace (`*/x`), a leading or doubled `/`, and the old `hub::` / `peer::` prefixes."
+            "description": "Function id or glob, as in `rules` but without `!`. Prefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace. Not allowed: `!`, a glob in the namespace (`*/x`), a leading or doubled `/`, the old `hub::` / `peer::` prefixes, and whitespace anywhere."
         },
         "default": [],
     }))
@@ -774,6 +778,52 @@ mod tests {
                 "{field}"
             );
             assert_eq!(list["default"], json!([]), "{field}");
+        }
+    }
+
+    /// Whitespace anywhere in a floor pattern is refused by the schema and
+    /// by the gate alike, Unicode whitespace included.
+    #[test]
+    fn the_floor_schema_refuses_padded_patterns_as_the_gate_does() {
+        let schema = WorkerConfig::json_schema();
+        let unpadded = regex::Regex::new(
+            schema["properties"]["never"]["items"]["pattern"]
+                .as_str()
+                .expect("a whitespace pattern"),
+        )
+        .unwrap();
+        for padded in [
+            "shell::exec ",
+            " shell::exec",
+            "shell::exec\t",
+            "shell::\nexec",
+            "shell::exec\u{85}",
+            "\u{feff}shell::exec",
+            "shell::\u{2003}exec",
+            "shell::exec\u{202F}",
+            "shell::exec\u{3000}",
+            "shell::exec\u{1680}",
+            "shell::\u{2028}exec",
+        ] {
+            assert!(!unpadded.is_match(padded), "{padded:?}");
+            assert!(
+                PatternList::compile(&[padded.to_string()]).is_err(),
+                "{padded:?}"
+            );
+        }
+        for good in ["x", "shell::exec", "laptop/shell::*"] {
+            assert!(unpadded.is_match(good), "{good:?}");
+        }
+        // The listed set is exactly what the gate refuses, character for
+        // character, so no validator's reading of `\s` can let one through.
+        for c in (0..=0x10_FFFFu32).filter_map(char::from_u32) {
+            let refused_by_gate = c.is_whitespace() || c == '\u{feff}';
+            assert_eq!(
+                !unpadded.is_match(&c.to_string()),
+                refused_by_gate,
+                "{:?}",
+                c
+            );
         }
     }
 

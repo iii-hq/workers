@@ -174,7 +174,7 @@ the gate hold/deny.
   later binding of the gate does not ask the policy again, so a policy that
   would now deny it does not stop it; `never`, the configuration-write
   guard and a matching inline deny still do. Patterns use
-  the `rules` grammar without `!`. A list with a bad pattern is refused whole:
+  the `rules` grammar without `!` or whitespace. A list with a bad pattern is refused whole:
   boot fails on a stored value with one (a `--config` seed with one fails to
   load, which stops a first boot), a reload keeps the last good
   configuration (a `null` entry included), and the schema refuses the common mistakes at the form.

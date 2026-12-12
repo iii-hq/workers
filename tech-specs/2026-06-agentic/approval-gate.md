@@ -302,6 +302,11 @@ deployment backs `state` with Redis, the file adapter, or anything else). Instea
 > **Every record this worker writes has an explicit deletion path, and a periodic sweep is the GC
 > backstop for any path a crash interrupts.**
 
+One exception: a floor-refused `allow` that the harness had already settled clears a leftover
+`approval_pending` record to `null` with a compare-and-set and leaves that `null` in place, since a
+later delete could remove a hold written after it. Readers skip it and no purge reaches it
+(`state::list` returns no keys); it happens once per such refusal.
+
 ```mermaid
 flowchart TD
   hook["approval::gate decides hold"] --> write["write approval_pending record (sync, in-hook)"]
@@ -422,7 +427,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `rules` | `(string \| object)[]` | Inline permission rules, first match wins: a bare id or glob allows, `!` denies; objects add `modes` and argument constraints. An allow rule scoped to `"modes": ["auto"]` seeds the auto-mode `always_allow` list of a session with no stored record. A call no rule matched goes to `policy`, else holds. Default `["!approval::*"]`. |
 | `grant_reask_limit` | `integer` | How many times `approval::filesystem-access-watch` holds the same call again for a filesystem-access rejection before it lets the error reach the model. Default `3`. |
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
-| `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` (globs, the `<namespace>/` qualifier). Default `[]`. |
+| `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
 
 A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
@@ -848,8 +853,9 @@ own, so it still ends at that deadline, dropping its waiting reply, after the ga
 
 `approval::evaluate` runs the same ladder, with two differences, both from the same cause: a
 policy `allow` reports `needs_approval`, and an `always_ask` call with an `approved_always` grant
-reports a hold rather than `allow` while a policy applies (the gate lets the real call through
-unless the policy denies it). A probe's arguments are a placeholder or an observer's binding, not those of the
+reports a hold rather than `allow` while a policy applies or a `rules` line for the function
+constrains arguments (the real call may meet the policy's deny, or a deny the probe's arguments
+missed). A probe's arguments are a placeholder or an observer's binding, not those of the
 call that will run, and a policy may judge arguments, so its `allow` cannot authorize anything that
 runs unattended; that is also what the gate without a policy answers for an unmatched probe.
 

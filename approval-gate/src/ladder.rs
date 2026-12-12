@@ -306,17 +306,19 @@ async fn floor(
                 }
             }
         }
-        // An allow that turns on the arguments matched the probe's, not
-        // necessarily the call's: a call that misses it goes to the policy,
-        // which may deny it, so the probe cannot promise an allow.
-        Decision::Allow {
-            on_arguments: true, ..
-        } if asker == Asker::Probe && cfg.policy.is_some() => {
-            probe_hold = Some(HoldCause::AlwaysAsk {
-                pattern: pattern.clone(),
-            });
-        }
         Decision::Allow { .. } => {}
+    }
+    // A rule that turns on the arguments judged the probe's, not the call's:
+    // the call may meet a deny the probe missed, or miss an allow and meet
+    // the policy, so the probe cannot promise an allow.
+    if asker == Asker::Probe
+        && rules
+            .as_ref()
+            .is_some_and(|rules| rules.turns_on_arguments(ns, implicit, id, settings.mode))
+    {
+        probe_hold.get_or_insert(HoldCause::AlwaysAsk {
+            pattern: pattern.clone(),
+        });
     }
     if rules.is_none() {
         return Some(Outcome::Hold(HoldCause::AlwaysAsk { pattern }));
@@ -1076,12 +1078,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// On the `always_ask` path a probe whose arguments match an allow that
-    /// turns on arguments holds under a policy: the real call may miss that
-    /// allow, and the policy may deny it. An allow on the function alone
-    /// covers any call, so the grant still makes the probe an allow.
+    /// On the `always_ask` path a probe holds whenever a rule for the function
+    /// turns on arguments: the real call may miss an allow the probe matched
+    /// and meet the policy, or meet a deny the probe missed. When only rules
+    /// on the function alone apply, the grant still makes the probe an allow.
     #[tokio::test]
-    async fn an_allow_on_the_probe_s_arguments_does_not_make_a_granted_probe_an_allow() {
+    async fn a_rule_on_the_probe_s_arguments_does_not_make_a_granted_probe_an_allow() {
         let p = FakePolicy::replying(json!({ "decision": "deny" }));
         let settings = settings(PermissionMode::Manual, &["compose::add"]);
         let probe_args = json!({ "workers": "x" });
@@ -1106,6 +1108,24 @@ pub(crate) mod tests {
         // The real call with those arguments matches the allow and the grant lets it through.
         assert_eq!(
             decide(&on_arguments, &settings, &call, &p, Asker::Gate).await,
+            Outcome::Allow
+        );
+        // A deny that turns on arguments ahead of a function-only allow: the
+        // probe misses it, the real call may not, with or without a policy.
+        let mut deny_first = config(
+            vec![
+                json!({ "function": "compose::add", "action": "deny", "args": { "workers": { "equals": "evil" } } }),
+                json!("compose::add"),
+            ],
+            None,
+        );
+        deny_first.always_ask = vec!["compose::add".into()];
+        assert!(matches!(
+            decide(&deny_first, &settings, &call, &p, Asker::Probe).await,
+            Outcome::Hold(HoldCause::AlwaysAsk { .. })
+        ));
+        assert_eq!(
+            decide(&deny_first, &settings, &call, &p, Asker::Gate).await,
             Outcome::Allow
         );
         let mut on_function = config(vec![json!("compose::add")], Some("p::check"));

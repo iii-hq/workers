@@ -209,7 +209,7 @@ call `always_ask` covers is still denied when the first inline rule to match
 it is a `deny` (a `deny` an earlier `allow` shadows does not count), or, when
 no inline rule matches it, when the `policy` denies it or cannot answer: a
 grant does not lift those. Their
-patterns use the `rules` grammar without `!` (globs, the `<namespace>/`
+patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/`
 qualifier, the same compile errors), and a qualified pattern also covers a
 call that names no namespace. A list with an invalid pattern is refused as a
 whole: dropping it the way a bad `rules` list is dropped would lift the
@@ -259,9 +259,10 @@ it, clear the session's settings (`approval::clear-settings`).
 | `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
-(below), which holds the call; an `approval::evaluate` probe of such a call
-reports a hold while a policy applies, since the policy has not judged the
-real arguments.
+(below), which holds the call. An `approval::evaluate` probe of such a call
+reports a hold while a policy applies, or while a `rules` line for the
+function constrains arguments: the probe's arguments are not the call's,
+which may meet a deny or the policy the probe did not.
 
 A call both `always_ask` and a `rules` `deny` cover is denied in every mode,
 and so is an `always_ask` call no `rules` entry matches that the `policy`

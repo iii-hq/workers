@@ -114,7 +114,6 @@ impl Permissions {
             return match rule.action {
                 Action::Allow => Decision::Allow {
                     rule_id: rule.rule_id.clone(),
-                    on_arguments: !rule.constraints.is_empty(),
                 },
                 Action::Deny => Decision::Deny {
                     rule_id: rule.rule_id.clone(),
@@ -123,6 +122,36 @@ impl Permissions {
             };
         }
         Decision::NeedsApproval
+    }
+
+    /// Whether a rule that could apply to a call of `function_id` in `mode`
+    /// constrains its arguments: then what the rules decide depends on the
+    /// arguments, and a probe's arguments cannot stand for the call's.
+    /// The old mesh spelling of a call in another namespace counts too, as
+    /// [`Self::check_call`] counts its denies.
+    pub fn turns_on_arguments(
+        &self,
+        namespace: Option<&str>,
+        implicit: Option<&str>,
+        function_id: &str,
+        mode: PermissionMode,
+    ) -> bool {
+        let old_spelling = namespace
+            .filter(|ns| Some(*ns) != implicit)
+            .map(|ns| format!("{ns}::{function_id}"));
+        self.rules.iter().any(|rule| {
+            !rule.constraints.is_empty()
+                && rule_applies_in_mode(rule, mode)
+                && (match (rule.namespace.as_deref(), namespace) {
+                    (None, _) | (Some(_), None) => true,
+                    (Some(rule_ns), Some(ns)) => rule_ns == ns,
+                } && match_function_id(rule, function_id)
+                    || rule.action == Action::Deny
+                        && rule.namespace.is_none()
+                        && old_spelling
+                            .as_deref()
+                            .is_some_and(|old| match_function_id(rule, old)))
+        })
     }
 
     /// [`Self::check_in`] for a call whose implicit namespace is `implicit`,
@@ -180,6 +209,17 @@ impl PatternList {
         let mut rules = Vec::with_capacity(patterns.len());
         for (index, pattern) in patterns.iter().enumerate() {
             // By place, never content: a pattern may hold an expanded secret.
+            // A pattern with whitespace in it would match nothing, so the
+            // floor would quietly not apply. The BOM counts, as the schema
+            // counts it.
+            if pattern
+                .chars()
+                .any(|c| c.is_whitespace() || c == '\u{feff}')
+            {
+                return Err(format!(
+                    "pattern {index} holds whitespace; write the function id alone"
+                ));
+            }
             if pattern.starts_with('!') {
                 return Err(format!(
                     "pattern {index} takes no `!`; list the function the pattern covers"
@@ -343,8 +383,7 @@ mod tests {
         assert_eq!(
             d,
             Decision::Allow {
-                rule_id: "shell::fs::ls".into(),
-                on_arguments: false
+                rule_id: "shell::fs::ls".into()
             }
         );
     }
@@ -363,8 +402,7 @@ mod tests {
         assert_eq!(
             d,
             Decision::Allow {
-                rule_id: "*".into(),
-                on_arguments: false
+                rule_id: "*".into()
             }
         );
     }
@@ -562,8 +600,7 @@ mod tests {
         assert_eq!(
             p.check_in(Some("laptop"), "shell::exec", &json!({}), m),
             Decision::Allow {
-                rule_id: "laptop/shell::*".into(),
-                on_arguments: false
+                rule_id: "laptop/shell::*".into()
             }
         );
         assert_eq!(
@@ -738,6 +775,34 @@ mod tests {
         assert_eq!(m(None, "shell::exec"), Some("laptop/shell::*".into()));
     }
 
+    /// What the rules decide turns on the arguments when a constrained line
+    /// could apply, in the call's own spelling or, for a deny, the old mesh
+    /// spelling of a call in another namespace; not when only lines on the
+    /// function alone apply.
+    #[test]
+    fn rules_turn_on_arguments_in_either_spelling() {
+        let rules = |list: serde_json::Value| {
+            Permissions::compile(&parse_rules_from_config(&list)).unwrap()
+        };
+        let mode = PermissionMode::Manual;
+        let constrained = rules(json!([
+            { "function": "compose::add", "action": "deny", "args": { "w": { "equals": "x" } } }
+        ]));
+        assert!(constrained.turns_on_arguments(None, None, "compose::add", mode));
+        let old_spelling = rules(json!([
+            { "function": "laptop::compose::add", "action": "deny", "args": { "w": { "equals": "x" } } }
+        ]));
+        assert!(old_spelling.turns_on_arguments(
+            Some("laptop"),
+            Some("default"),
+            "compose::add",
+            mode
+        ));
+        assert!(!old_spelling.turns_on_arguments(None, None, "compose::add", mode));
+        let plain = rules(json!(["compose::add", "!compose::remove"]));
+        assert!(!plain.turns_on_arguments(None, None, "compose::add", mode));
+    }
+
     #[test]
     fn a_pattern_list_refuses_what_a_rule_list_refuses_and_a_bang() {
         // Named by place with a fixed explanation, never quoted: a pattern
@@ -750,6 +815,8 @@ mod tests {
             ("", "is not a function id or glob"),
             ("laptop/", "is not a function id or glob"),
             ("!shell::*", "takes no `!`"),
+            ("shell::exec ", "holds whitespace"),
+            (" shell::exec", "holds whitespace"),
         ] {
             let err = patterns(&["state::get", bad]).unwrap_err();
             assert!(err.starts_with("pattern 1 "), "{bad:?}: {err}");

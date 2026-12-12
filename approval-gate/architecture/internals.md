@@ -68,7 +68,9 @@ adapt to).
    has. `approval::evaluate` runs the same ladder but reports a policy
    `allow` as `needs_approval` (a probe's arguments are not the call's), and
    an `always_ask` call an `approved_always` grant covers as a hold while a
-   policy applies (the policy has not judged the real arguments), and
+   policy applies or a `rules` line for the function constrains arguments
+   (`Permissions::turns_on_arguments`: neither has judged the real
+   arguments), and
    `approval::resolve` checks the floor before it releases a held call: a
    function put in `never` while it waited gets the floor's denial, not
    `execute`.
@@ -83,7 +85,7 @@ adapt to).
    gate stricter), or an `approved_always` grant covers that exact call
    (`decision::approved_always_hit`), which continues while the `rules` list
    is valid as a whole (a probe of it still reports a hold while a policy
-   applies). Such a grant is
+   applies or a `rules` line for the function constrains arguments). Such a grant is
    honoured whenever it was made, including before the function joined
    `always_ask`; only `approval::approve-always` writes one. `never` wins. Both lists compile through the rule
    compiler (`permissions::PatternList`, each pattern a deny rule, so a
@@ -182,10 +184,16 @@ then emit. An `allow` the floor refuses asks the harness to deny the call;
 when the harness answers `resolved: false` (it no longer holds the call),
 resolve answers `resolved: false` too, and still removes a record that
 describes that hold and emits its event with outcome `aborted` (the call
-ended some other way, which this decision cannot know), exactly once: the delete hands
-the record to one caller only, so of two refused allows one emits, and a
-retry after a failed delete cleans up. A replacement record under the same
-key stays. The approval mark is a `state::compare-and-set` that writes the
+ended some other way, which this decision cannot know), exactly once
+(`resolve::settle_leftover`), after waiting `SETTLE_GRACE` (1 s) so the
+resolve that settled the call, which says how it ended, normally cleans up
+first; a settling call slower than that has its event reported as
+`aborted`. The removal is one `state::compare-and-set`
+from the value read to `null`, so a record written in between (a new hold
+under the same key) stays, of two refused allows only one removes and
+emits, and a retry after a failed delete cleans up. A record another resolve
+has marked approved is left to that resolve. The `null` stays: a later
+delete could remove a record written after it, and readers skip it. The approval mark is a `state::compare-and-set` that writes the
 value as read with `approved: true`, so unknown fields survive; when the
 key no longer holds the value read (another resolve settled it, or a new
 hold replaced it), resolve writes nothing, emits nothing and answers
