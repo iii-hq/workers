@@ -61,7 +61,8 @@ installed together through `iii-directory` (see [Kits](iii-directory/README.md#k
 Current kits: [`deepwork`](kits/deepwork/), dynamic multi-agent workflows on the
 kanban board, the [`workflow` kit](kits/workflow/), the same ticket strategy
 with every wave run by the `workflow` worker, and [`app-skills`](kits/app-skills/),
-Claude Code skills that bring an agent's work to the iii app.
+Claude Code skills for building lean backends on iii and for bringing an agent's work
+to the iii app.
 
 ## Modules
 

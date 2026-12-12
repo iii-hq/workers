@@ -444,7 +444,7 @@ adds the `serveNativeUi` call, after its functions):
   "private": true,
   "type": "module",
   "scripts": { "start": "node worker.mjs" },
-  "dependencies": { "iii-sdk": "0.27.0" }
+  "dependencies": { "iii-sdk": "0.28.0" }
 }
 ```
 
@@ -487,8 +487,13 @@ serveNativeUi(iii, {
 })
 ```
 
-Pin `iii-sdk` to the engine's version: `0.27.0` for an engine 0.27 (`iii --version` prints the CLI's, which is
-usually the engine's).
+Pin `iii-sdk` to the engine's version: `0.28.0` for an engine 0.28, `0.27.0` for an engine 0.27 (`iii --version`
+prints the CLI's, which is usually the engine's).
+
+The demo keeps its notes in memory to stay small. A real worker stores them through the engine's `database` worker
+(never a driver of its own), registers its change event with `private: true` so that only it can announce a change,
+and calls the event after the write is committed, with the id and a revision: the `iii-backend` skill covers that
+design.
 
 **A worker in another language** registers the same function with its own iii SDK: the id `<ns>::native-ui`;
 metadata `{"internal": true, "native_ui": {"v": 1, "app": {"title", "icon", "blurb"}, "bundle": {"path":

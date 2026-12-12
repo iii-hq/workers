@@ -15,6 +15,9 @@ You upload a file there with a signed upload link, check it arrived whole, and g
 Every command below works in bash (3.2 or later) and zsh, on Linux and macOS. Copy each block whole and change only
 the lines at its top that say so, keeping each value in single quotes (a `'` inside a value is written `'\''`).
 
+This skill hands the user a file. For a backend whose users upload and download their own files (signed URLs handed
+out by a domain function, never the bytes through the engine), use the `iii-backend` skill.
+
 ## What you need
 
 ```bash

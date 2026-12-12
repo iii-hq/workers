@@ -2,6 +2,17 @@
 
 ## 0.1.0
 
+- **`iii-backend`**: how to design and build a lean backend on iii 0.28. Every infrastructure need goes to a registry
+  worker (`database`, `storage`, `state`, `http`, `queue`, `cron`, `secrets`, `rbac-proxy`…) added with
+  `compose::add`, never a driver, ORM or SDK in project code; one domain worker per business context owns its
+  tables and announces changes through a `private` `x::on-changed { id, revision }` after the commit. Live updates
+  use observable functions (not the deprecated `iii-stream` and `pubsub`), with `iii-browser-sdk` through
+  `rbac-proxy`: an authentication function, a middleware and an observer hook that take the tenant from the session,
+  and clients that observe first, read, apply by revision and read again on reconnect. It weighs Rust for domain
+  workers (its skeleton is checked against `iii-sdk` 0.28.0) and the options for native mobile apps. A design guide:
+  it runs no command.
+- The other three skills point to `iii-backend` where design questions start, and `iii-native-ui`'s example pins
+  `iii-sdk` 0.28.0.
 - **`iii-storage`**, the first app skill. A Claude Code agent on the engine's machine uploads a file to the engine's
   storage and gives the user the key, a signed download link (24 hours) and an `iii://storage/<bucket>/<key>` link that
   opens the file in the iii app's Storage. It finds the engine by itself (the one the user names, iii's default

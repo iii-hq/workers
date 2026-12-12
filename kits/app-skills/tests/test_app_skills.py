@@ -16,7 +16,9 @@ import unittest
 
 KIT = Path(__file__).resolve().parents[1]
 SKILLS = KIT / "skills" / "claude-code"   # one Claude Code skill per folder (SHARED-SKILLS §1)
-SKILL_NAMES = ["iii-storage", "iii-database", "iii-native-ui"]
+SKILL_NAMES = ["iii-backend", "iii-storage", "iii-database", "iii-native-ui"]
+# The skills that work with a running engine, and so find it first. iii-backend is a design guide: it runs nothing.
+ENGINE_SKILLS = ["iii-storage", "iii-database", "iii-native-ui"]
 SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
 HAVE_TOOLS = all(shutil.which(tool) for tool in ("jq", "curl", "git"))
 
@@ -162,6 +164,16 @@ class SkillFileTests(unittest.TestCase):
                 self.assertIn(path.parts[1], SKILL_NAMES)
                 self.assertGreater(len(path.parts), 2)
 
+    def test_backend_description_triggers_on_building_a_backend(self):
+        description = frontmatter((SKILLS / "iii-backend" / "SKILL.md").read_text())["description"]
+        for word in ("backend", "registry's workers", "instead of libraries", "database driver", "ORM",
+                     "WebSocket server", "live updates", "browser", "mobile app", "Rust"):
+            self.assertIn(word, description)
+
+    def test_backend_runs_no_command(self):
+        # A design guide: no block for the agent to run, so nothing for the discovery and shell checks to cover.
+        self.assertEqual(blocks("iii-backend"), {})
+
     def test_storage_description_triggers_on_handing_over_a_file(self):
         description = frontmatter((SKILLS / "iii-storage" / "SKILL.md").read_text())["description"]
         for word in ("send", "share", "upload", "hand over", "iii://storage/", "iii app", "terminal", "chat"):
@@ -205,11 +217,11 @@ class SkillFileTests(unittest.TestCase):
                     self.assertEqual([arm for arm in arms if arm != "esac" and not arm.startswith("(")], [])
 
     def test_discovery_is_the_same_in_every_skill(self):
-        # Every skill finds the engine the same way; only the function it probes (NEED) differs.
+        # Every skill that works with an engine finds it the same way; only the function it probes (NEED) differs.
         found = [re.sub(r"^NEED=.*$", "NEED=", body, flags=re.M)
-                 for skill in SKILL_NAMES for title, body in blocks(skill).items()
+                 for skill in ENGINE_SKILLS for title, body in blocks(skill).items()
                  if title.startswith("Find the engine that runs the ")]
-        self.assertEqual(len(found), len(SKILL_NAMES))
+        self.assertEqual(len(found), len(ENGINE_SKILLS))
         self.assertEqual(len({re.sub(r"^# .*\n", "", body) for body in found}), 1)
 
 

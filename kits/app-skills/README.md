@@ -1,17 +1,20 @@
 # app-skills
 
-Claude Code skills that bring an agent's work to the **iii app**. Each skill teaches a Claude Code agent running on
-the engine's machine how to put what it made where the app shows it.
+Claude Code skills for building on iii and for bringing an agent's work to the **iii app**. `iii-backend` teaches a
+Claude Code agent how to build a backend from the registry's workers; the other three teach an agent running on the
+engine's machine how to put what it made where the app shows it.
 
 | Skill | What the agent does with it |
 |---|---|
+| [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, one domain worker per business context, live updates through observable functions and `iii-browser-sdk`, and Rust where performance and memory matter. |
 | [`iii-storage`](skills/claude-code/iii-storage/SKILL.md) | Uploads a file to the engine's storage and gives the user an `iii://storage/<bucket>/<key>` link, which opens the file in the app's Storage when tapped in the app's terminal or chat, and a signed download link valid for 24 hours. |
 | [`iii-database`](skills/claude-code/iii-database/SKILL.md) | Reads and changes the engine's databases through its `database` worker, so writes show up in the app's Database (an open table says "Table changed", the connection's Logs list each query), and saves queries as `.sql` files in the connection's queries folder, which the app lists under Queries. |
 | [`iii-native-ui`](skills/claude-code/iii-native-ui/SKILL.md) | Gives a worker its own native screen in the app: the app (TSX with the iii native UI SDK) and its tests, the `<ns>::native-ui` function that serves it, hot reload, and a check of the descriptor and the bundle exactly as the app reads them. |
 
 The skills are plain Markdown: the exact `iii`, `jq`, `curl`, `git` and `pnpm` commands to run, and for
-`iii-native-ui` the files to write; no scripts. They are written once for every engine, so two engines on one
-machine install the same files.
+`iii-native-ui` the files to write; no scripts. `iii-backend` is a design guide: it runs nothing and points to the
+official docs and each worker's registry page for the details. They are written once for every engine, so two
+engines on one machine install the same files.
 
 Each folder under [`skills/claude-code/`](skills/claude-code/) is one Claude Code skill (`SKILL.md`, frontmatter
 `name` equal to the folder, plus that skill's other `.md` files). An iii-directory with the Claude Code target installs
@@ -24,14 +27,17 @@ engine's machine), and also as an iii skill, like any kit skill. An older iii-di
   later and `git` for `iii-native-ui`. The skills check for them and tell the user how to install what is missing.
   They call `iii trigger`, which every CLI from 0.25 on knows (0.26 renamed it `iii call` and kept `trigger` as its
   alias).
-- The worker each skill uses, already running on the engine: `storage`, with at least one bucket, for
+- `iii-backend` needs nothing: it guides the design and the code, and the project adds the workers it chooses with
+  `compose::add`.
+- The worker each other skill uses, already running on the engine: `storage`, with at least one bucket, for
   `iii-storage`; `database`, with a connection the user set up, for `iii-database`. `iii-native-ui` needs none: the
   worker is the user's own. The kit installs **no worker** (`workers: {}`): installing it never changes a project's
   compose file. When the worker is missing, the skill says so and stops.
 
 ## How a skill finds the engine
 
-Nothing is configured. In this order:
+`iii-storage`, `iii-database` and `iii-native-ui` work with a running engine. Nothing is configured: each finds it
+in this order:
 
 1. the engine the user names;
 2. iii's default address, `ws://127.0.0.1:49134`, when the needed worker answers there (for `iii-native-ui`, when
@@ -42,6 +48,24 @@ Nothing is configured. In this order:
    the agent says so and asks for the address.
 
 `III_URL` is not used: the iii app's terminal (the `tmux` worker) removes every `III_*` variable from its panes.
+
+## `iii-backend` in short
+
+- **Target:** iii 0.28 (engine, CLI and SDKs on one minor version); for another version, the changelog first.
+- **Workers, not libraries:** each infrastructure need maps to a registry worker added with `compose::add`. Project
+  code keeps business rules, pure logic and the iii SDK; anything that opens a socket, a pool, a file or a process
+  belongs in a worker, an adapter worker of its own when the registry has none.
+- **Domain workers:** one per business context, owning its tables, with closed schemas, reads, commands and a
+  `private` change event `x::on-changed { id, revision }` announced after the commit. Migrations are plain SQL
+  applied through `database::transaction`.
+- **Communication:** `call` for an answer, `queue` for what must not be lost, `observe` to react, a stream for large
+  or continuous data of one operation.
+- **Live updates:** observable functions, not the deprecated `iii-stream` and `pubsub`. Clients connect through
+  `rbac-proxy` (authentication, middleware, an observer hook that pins filters to the session's tenant, a minimal
+  allowlist), observe first, read, apply by revision and read again on reconnect. Native mobile apps have no
+  official SDK: a minimal client of the protocol, a Rust core over FFI, or a WebView.
+- **Rust:** the registry's infrastructure workers already are; domain workers in Rust by default in production,
+  TypeScript for the browser and prototypes, ported per worker without touching callers.
 
 ## `iii-storage` in short
 
@@ -113,14 +137,14 @@ in Agents → Kits, where updates and removal work as for any kit.
 python3 -m pytest kits/app-skills/tests -v
 ```
 
-They check the manifest and the skill files (frontmatter, Markdown only, nothing specific to one machine or person)
-and run the skills' own command blocks, under bash and zsh, against a stand-in `iii` that answers like the engine
-(as 0.26 and as 0.27 print): engine discovery, bucket choice, key names and collisions, refused secrets, the size
-check and the `iii://` links (checked against the app's link table in `tests/storage-links-format.tsv`); the
-database blocks (connections, schema, reads and repeated column names, writes, the confirmation gate on a set of
-destructive statements, failures with and without a statement, a write that timed out, saved query files and a
-dangling link); the native UI blocks (the pinned SDK copy with a stand-in `git`, the namespace check, the
-descriptor rules as the host applies them, icons, and the bundle check), that the app templates parse, and that no
-block assigns a zsh or bash special parameter. CI runs them on Linux (bash
-5, zsh, GNU tools); they also pass on macOS (bash 3.2, zsh, BSD tools), which CI does not run. Building the app
-templates needs the network (`pnpm install`), so the tests do not; the skill's proof did.
+They check the manifest and the skill files (frontmatter, Markdown only, nothing specific to one machine or person,
+`iii-backend` without command blocks) and run the other skills' own command blocks, under bash and zsh, against a
+stand-in `iii` that answers like the engine (as 0.26 and as 0.27 print): engine discovery, bucket choice, key names
+and collisions, refused secrets, the size check and the `iii://` links (checked against the app's link table in
+`tests/storage-links-format.tsv`); the database blocks (connections, schema, reads and repeated column names,
+writes, the confirmation gate on a set of destructive statements, failures with and without a statement, a write
+that timed out, saved query files and a dangling link); the native UI blocks (the pinned SDK copy with a stand-in
+`git`, the namespace check, the descriptor rules as the host applies them, icons, and the bundle check), that the
+app templates parse, and that no block assigns a zsh or bash special parameter. CI runs them on Linux (bash 5, zsh,
+GNU tools); they also pass on macOS (bash 3.2, zsh, BSD tools), which CI does not run. Building the app templates
+needs the network (`pnpm install`), so the tests do not; the skill's proof did.

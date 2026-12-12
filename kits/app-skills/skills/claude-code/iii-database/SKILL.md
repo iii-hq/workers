@@ -21,6 +21,9 @@ the lines at its top that say so; values go in single quotes (a `'` inside is wr
 is between the `<<'END_OF_SQL'` line and the `END_OF_SQL` line (`read` takes it whole: quotes, `$` and backslashes
 included).
 
+This skill works with the data by hand. To design how a project's backend keeps its data (tables owned by one
+worker, migrations, change events for live screens), use the `iii-backend` skill.
+
 ## What you need
 
 ```bash
