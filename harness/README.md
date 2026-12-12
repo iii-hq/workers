@@ -1517,7 +1517,32 @@ whose parent still exists and already heard it end, gets a new once report on
 the parent before the retried turn is seeded, so the parent wakes again when
 it ends; `report_to_parent: false` skips it, and an unfired report already on
 the child reports the retried end itself. Refusals: `nothing_to_retry` (no
-turn, or the last one did not fail) and `busy` (a turn is running).
+turn, or the last one did not fail) and `busy` (a turn is running). A
+conversation in another harness is retried by its worker when the harness
+declares `retry`: a new turn with `retry: true` and no message, on the failed
+turn's model, provider, effort and folder and a newly resolved account,
+with nothing appended. A turn the harness refused before its worker ran (an
+account it could not use) is retried with the message it never handed over
+instead. Any other harness answers `unsupported_by_harness`.
+
+**Claude Code accounts in another harness.** A harness that declares
+`capabilities.accounts` (provider-claude-code's `claude-code`, the Claude
+Code CLI in background sessions) runs on the same accounts. Each of its
+turns, when it starts, resolves its account as above (the conversation's
+`claude_account`, its project's pin, else the global; a foreign session is
+never a sub-agent or a side chat here), and `<namespace>::harness::turn`
+gets it as `account {id, source}`; with no tmux running accounts it gets
+none. A pin to an account tmux no longer has fails the turn before the
+worker runs, with the error notice the iii loop writes
+(`harness.unknown_account`, `details {account}`); accounts that tmux or the
+projects cannot answer for, asked twice 500 ms apart, fail it with
+`harness.accounts_unavailable` (retryable). The turn record keeps the
+account, `harness::status` shows it when verbose and `harness::on-turn-started`
+carries it. The worker reports a usage limit with `harness::turn::report`
+`failure {code: "llm.usage_limit", retryable: false, details {usage_limit,
+window?, resets_at_ms?, account?}}`, which `harness::status` answers as the
+turn's `failure`, and writes the same `error` notice as the iii loop, which
+the Chat's limit card reads.
 
 **The ledger.** `claude-code` turns have no price, so each model response's
 tokens (`input`, `output`, `cache_read`, `cache_write`) are added to the
@@ -1629,7 +1654,8 @@ answers the harnesses a conversation can run in:
       "description": "Built in: any model, this engine’s functions, profiles",
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "compact": true, "stop": true,
-                        "switch_from": false, "switch_to": false }
+                        "switch_from": false, "switch_to": false,
+                        "accounts": true, "retry": true }
     }
   ]
 }
@@ -1646,8 +1672,12 @@ reads as `soon`); only `ready` can start a conversation. `capabilities` lists
 what the harness supports: the composer controls `model` (the model picker),
 `effort`, `profiles`, `attachments`, `compact` and `stop`, and `switch_from`
 and `switch_to`, whether a chat can leave or enter it with `harness::switch`
-(iii sets neither yet). A capability it does not name is one it does not
-support. The others come ready first, then
+(iii sets neither yet). `accounts` says each of its turns runs on a tmux
+Claude Code account: the harness resolves it as it does for an iii
+`claude-code` turn and passes it to `<namespace>::harness::turn` as
+`account {id, source}` (see Claude Code accounts in another harness, below).
+`retry` says it takes `harness::retry`. A capability it does not name is one
+it does not support. The others come ready first, then
 `sign_in`, `install` and `soon`, each by name.
 
 The model list belongs to the harness. `harness::harnesses::models { harness? }`
@@ -1721,8 +1751,9 @@ A send is refused before anything is written, `harness/rejected` with a
   `metadata.agent`). Its message says the chat's harness can be switched
   from the harness selector (`harness::switch`), or, for an iii chat, to
   start a new chat.
-- `unsupported_by_harness` `{ harness, what }`: `harness::retry` or
-  `harness::compact` (`/compact`) on a session another harness runs.
+- `unsupported_by_harness` `{ harness, what }`: `harness::compact`
+  (`/compact`) on a session another harness runs, or `harness::retry` on one
+  whose harness does not declare `retry`.
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
@@ -1735,8 +1766,10 @@ call the agent's `adopt`).
 These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
-  result_error?, error_kind?, context? }`: `progress` keeps the context
-  window, `completed` ends the turn once and starts the next queued message.
+  result_error?, error_kind?, context?, failure? }`: `progress` keeps the
+  context window, `completed` ends the turn once and starts the next queued
+  message. A failed end's `failure { code, retryable, details? }` is what
+  `harness::status` answers as the turn's `failure`.
   A turn that is not the session's running one answers
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.

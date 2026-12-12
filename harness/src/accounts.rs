@@ -289,7 +289,7 @@ async fn tmux_accounts(deps: &Deps) -> Result<Tmux, String> {
 
 /// What resolution decided for one turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Resolved {
+pub(crate) enum Resolved {
     /// No account: no tmux to run on one.
     None,
     Account(TurnAccount),
@@ -574,6 +574,32 @@ pub async fn resolve_turn(
     }
 }
 
+// ── foreign harnesses (chat-harnesses H22) ──
+
+/// Pause before tmux (or the projects) is asked once more for a foreign
+/// turn's account.
+const FOREIGN_RETRY_MS: u64 = 500;
+
+/// The account of a turn in another harness that declares `accounts`
+/// (chat-harnesses H22): resolved as a conversation of its own resolves
+/// (D139), from the session's metadata, every time one of its turns starts.
+/// Sub-agents and side chats are iii's: a foreign session is a plain
+/// conversation. tmux, or the projects, that cannot answer are asked once
+/// more before the turn fails with [`ACCOUNTS_UNAVAILABLE_CODE`].
+pub(crate) async fn resolve_foreign(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Resolved, HarnessError> {
+    let session = deps.session().await;
+    let metadata = session_metadata(&session, session_id).await?;
+    let first = resolve_session(deps, &metadata).await;
+    if !matches!(first, Resolved::Unavailable(_)) {
+        return Ok(first);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(FOREIGN_RETRY_MS)).await;
+    Ok(resolve_session(deps, &metadata).await)
+}
+
 // ── compaction (chat-projects phase 3, D161) ──
 
 /// The account a compaction outside a turn runs on (`/compact`,
@@ -666,7 +692,9 @@ pub const RETRY_DESC: &str = "Re-run a session's last turn, which must have fail
      Code account's usage limit), from its transcript: no new user message, the failed turn's \
      options and a newly resolved Claude Code account (chat-projects D142). When the failed turn left \
      partial output, the turn resumes from it. For a sub-agent whose parent already heard it fail, \
-     the parent wakes again when the retried turn ends (`report_to_parent`, default true). Refused \
+     the parent wakes again when the retried turn ends (`report_to_parent`, default true). A \
+     conversation in another harness is retried by its worker when that harness declares `retry` \
+     (a turn with `retry: true` and no message), else refused with `unsupported_by_harness`. Refused \
      with `nothing_to_retry` when the last turn did not fail, and `busy` while a turn runs. Returns \
      the new turn's id.";
 
@@ -685,7 +713,7 @@ pub struct RetryResponse {
     pub turn_id: String,
 }
 
-fn nothing_to_retry(session_id: &str) -> HarnessError {
+pub(crate) fn nothing_to_retry(session_id: &str) -> HarnessError {
     HarnessError::rejected(
         "nothing_to_retry",
         "There is nothing to retry: the conversation's last turn did not fail.",
@@ -693,7 +721,7 @@ fn nothing_to_retry(session_id: &str) -> HarnessError {
     )
 }
 
-fn busy(session_id: &str) -> HarnessError {
+pub(crate) fn busy(session_id: &str) -> HarnessError {
     HarnessError::rejected(
         "busy",
         "The conversation is still working. Try again when it stops.",
@@ -721,7 +749,11 @@ fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), Harne
 /// options and lineage. Its first step resolves the account anew.
 pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, HarnessError> {
     let session_id = req.session_id.as_str();
-    crate::functions::ext_turn::refuse_unsupported(deps, session_id, "retry").await?;
+    // Another harness's session: its worker continues the conversation
+    // when the harness declares `retry`, else the retry is refused.
+    if let Some(turn_id) = crate::functions::ext_turn::retry(deps, session_id).await? {
+        return Ok(RetryResponse { turn_id });
+    }
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
     let cfg = deps.cfg().await;
     let session = deps.session().await;

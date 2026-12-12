@@ -396,7 +396,8 @@ failed its probe and whose file has not changed (for Claude Code through
 //                                                                    refused where the harness dispatches the agent's call
 
 // harness::stop, harness::status: answer a foreign turn from its record (§8)
-// harness::retry, harness::compact: harness/rejected {"code":"unsupported_by_harness","harness","what"}
+// harness::compact, and harness::retry on a harness without `retry` (H23):
+//   harness/rejected {"code":"unsupported_by_harness","harness","what"}
 ```
 
 A foreign send uses `session_id`, `message`, `model`, `provider`,
@@ -414,12 +415,16 @@ describe function:
 ```typescript
 // <ns>::harness::turn: start one turn; answers within 10 s, runs the turn in the background
 { session_id, turn_id, harness,
-  message,            // the user AgentMessage the harness appended
-  user_entry_id,
+  message?,           // the user AgentMessage the harness appended; absent on a retry
+  user_entry_id?,     // absent on a retry
+  retry?: true,       // harness::retry (H23): no new message, continue the conversation
   model?, provider?,  // a row of the harness's own model list, as the send named them
   thinking_level?,
   cwd?,               // options.metadata.fs_scope.root of the send, else the session's metadata.fs_scope.root,
                       // else the harness's default_filesystem_root; a session the send creates stores it
+  account?: { id, source: "session" | "project" | "global" },
+                      // a harness with `accounts` (H22): the tmux Claude Code account the turn runs on;
+                      // absent when no tmux runs accounts
 } -> { accepted: true }
 // Answered once the worker has recorded the turn, before the agent starts. An error, a timeout or an
 // answer without accepted: true means the turn did not start: the harness ends it as failed.
@@ -446,6 +451,8 @@ describe function:
   reason?, result_error?,
   error_kind?: "auth_required" | "agent_exited" | "agent_stalled" | "worker_restarted",
   context?: { used: number, size: number },        // tokens in the window, the window
+  failure?: { code, retryable, details? },         // status failed: what harness::status answers as the
+                                                   // turn's failure (H22); the worker still writes its message
 } -> { ok: true } | { ok: false, stale: true, live_turn_id?: string }
 // progress keeps the context window; completed ends the turn once (below).
 // A turn that is not the session's running one, or a session that is gone, answers stale.
@@ -484,7 +491,10 @@ compare-and-set:
   stopping: boolean, started_at, last_report_at?,
   context?: { used, size },
   model?, provider?, thinking_level?, cwd?,   // the turn's inputs
-  reason?, result_error? }
+  reason?, result_error?,
+  accounts?, retry?,           // the harness declared them when the turn started (H22, H23)
+  account?: { id, source, project_id? },      // the turn's Claude Code account, or the pinned one that is gone
+  failure?: { code, retryable, details? } }   // a failed turn's failure: decided by the harness, or reported
 ```
 
 The last turn's row stays after it ends, so `harness::status` answers between
@@ -514,8 +524,9 @@ deadline, by a failed start, or by the liveness check.
   turn; `terminal: true` when none are.
 
 `harness::status` answers from the record: `turn_id`, `status` (a turn being
-stopped reads `running`), `open_asks`, `result_error`, `stop_reason`, and
-when verbose `queued` and a context snapshot with `total = used`,
+stopped reads `running`), `open_asks`, `result_error`, `stop_reason`,
+`failure` on a failed turn that has one, and when verbose `queued`, the
+`account {id, source}` and a context snapshot with `total = used`,
 `usable = size`, `free = size - used`. `harness::stop` reads the record first,
 sets `stopping`, calls `<ns>::harness::cancel` without waiting, and arms the
 Stop deadline. Queued messages run after a stop, as in iii.
@@ -544,6 +555,24 @@ id must be the namespace, H14), keeps writing its assistant
 transcript, stops appending the user prompt (`session-writer.ts:119`; the
 harness now does) and calls `harness::turn::report` at the end. It gets
 idempotency, the queue, status, events and stop from the harness.
+
+## Part 3: Claude Code accounts in another harness (the harness release after 1.16.2)
+
+The tmux worker holds the person's Claude Code accounts, and iii's loop runs
+a `claude-code` turn on one of them (chat-projects phase 4): the
+conversation's `metadata.claude_account`, else its project's pinned account,
+else the account tmux makes global (D139). The Chat's account row, its usage
+limit card and "Continue in" (`harness::retry`) are drawn for those
+conversations. A worker that runs Claude Code itself as a harness
+(provider-claude-code's `claude-code`, the interactive CLI in background
+sessions) spends the same accounts, so it declares two more capabilities.
+
+| # | Decision | Why |
+|---|---|---|
+| H22 | A harness that declares `capabilities.accounts` gets each turn's account in `<ns>::harness::turn` as `account {id, source}`, resolved by the harness exactly as D139 resolves a conversation's (sub-agents and side chats are iii's, so a foreign session is a plain conversation), on every turn that starts: a send, a queued message, a notification, a retry. With no tmux running accounts there is no `account`. A pin to an account tmux no longer has fails the turn before the worker is called, with the error notice `harness.unknown_account` (`details {account}`, not retryable, phase `pre_turn`); accounts tmux or the projects cannot answer for (asked twice, 500 ms apart) fail it with `harness.accounts_unavailable` (retryable). Both notices take the iii loop's shape. The record keeps the account, `harness::status` shows it (verbose) and `harness::on-turn-started` carries it. A worker that ends a turn on the account's usage limit reports `failure {code: "llm.usage_limit", details {usage_limit, window?, resets_at_ms?, account?}}` and writes the same error notice the iii loop writes, so the limit card reads it. | One resolution for every runner of Claude Code: the account controls the Chat already has apply to the new harness, and a pin never runs on another account's quota. |
+| H23 | A harness that declares `capabilities.retry` takes `harness::retry`: when the session's last foreign turn failed, the harness starts a new turn with `retry: true`, no `message` and no `user_entry_id`, the failed turn's model, provider, thinking level and folder, and a newly resolved account (H22); nothing is appended to the transcript, since the worker continues the conversation itself. A turn the harness refused before its worker ran (H22) never handed over the person's message: its retry hands that message over instead (`message` and `user_entry_id` of the entry already in the transcript, no `retry`), so the worker never continues a conversation that has not heard it. A running turn is `busy`; a last turn that did not fail, or none, is `nothing_to_retry`. Any other foreign harness still answers `unsupported_by_harness`. | "Continue in" after a usage limit moves the conversation to another account without a message the person did not write. |
+
+iii's own entry in the catalogue declares both.
 
 ## Milestones
 

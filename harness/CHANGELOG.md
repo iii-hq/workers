@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added
+
+- Claude Code accounts in another harness (tech-specs/2026-12-chat-harnesses H22, H23).
+  A harness can declare `capabilities.accounts` and `capabilities.retry` in its
+  `<namespace>::harness::describe` (both `false` when absent; iii declares both).
+  - `accounts`: every turn that starts in it (a send, a queued message, a notification, a
+    retry) is resolved to a tmux Claude Code account as an iii `claude-code` turn is
+    (D139: the conversation's `claude_account`, its project's pin, else the global), and
+    `<namespace>::harness::turn` gets `account {id, source}`; no tmux, no `account`. A pin
+    to a removed account fails the turn before the worker runs, with the iii loop's error
+    notice (`harness.unknown_account`, `details {account}`); accounts that cannot be read
+    (asked twice) fail it with `harness.accounts_unavailable`, retryable. The turn record
+    keeps the account; `harness::status` shows it (verbose) and
+    `harness::on-turn-started` carries it.
+  - `retry`: `harness::retry` on the conversation's failed last turn starts a new turn in
+    its worker with `retry: true` and no message, on the failed turn's inputs and a newly
+    resolved account; nothing is appended. A turn refused before its worker ran (an
+    account it could not use) is retried with the message it never handed over instead.
+    `busy` while a turn runs, `nothing_to_retry`
+    when the last turn did not fail; a harness without `retry` still answers
+    `unsupported_by_harness`.
+  - `harness::turn::report` takes `failure {code, retryable, details?}` for a failed end
+    (a Claude Code usage limit is `llm.usage_limit` with its window, reset and account),
+    which `harness::status` answers as the turn's `failure`.
+
 ### Fixed
 
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
