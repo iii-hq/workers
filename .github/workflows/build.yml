@@ -56,7 +56,7 @@ concurrency:
 
 jobs:
   resolve:
-    runs-on: workers-release-linux-8core
+    runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'workers-release-linux-8core' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -142,6 +142,8 @@ jobs:
 
       - name: Export descriptor
         id: descriptor
+        env:
+          RELEASE_LINUX_BUILD_RUNNER: ${{ vars.RELEASE_LINUX_BUILD_RUNNER }}
         run: |
           set -euo pipefail
           {
@@ -192,7 +194,7 @@ jobs:
 
   assemble:
     needs: [resolve, build]
-    runs-on: workers-release-linux-8core
+    runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'workers-release-linux-8core' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -377,7 +379,7 @@ jobs:
 
   upload:
     needs: [resolve, assemble]
-    runs-on: workers-release-linux-8core
+    runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'workers-release-linux-8core' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -611,7 +613,7 @@ jobs:
 
   manifest:
     needs: [resolve, assemble, upload]
-    runs-on: workers-release-linux-8core
+    runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'workers-release-linux-8core' }}
     timeout-minutes: 20
     permissions:
       actions: read
