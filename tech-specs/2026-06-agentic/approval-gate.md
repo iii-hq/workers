@@ -134,9 +134,9 @@ flowchart TD
   guard -->|no| ask{"matches always_ask?"}
   ask -->|yes| askRule{"first matching inline rule is a deny?"}
   askRule -->|yes| deny2
-  askRule -->|no| askPolicy{"policy configured, rules compile, no inline rule matched, and the policy denies or cannot answer?"}
+  askRule -->|no| askPolicy{"policy configured, no inline rule matched, and the policy denies or cannot answer?"}
   askPolicy -->|yes| denyP["deny (policy / gate_unavailable)"]
-  askPolicy -->|no| askGrant{"function_id in approved_always?"}
+  askPolicy -->|no| askGrant{"function_id in approved_always, and the rules valid as a whole?"}
   askGrant -->|yes| allow
   askGrant -->|no| hold
   ask -->|no| full{"mode full?"}
@@ -148,10 +148,11 @@ flowchart TD
   autoAllow -->|no| rules{"configuration rules, first match"}
   rules -->|allow| allow
   rules -->|deny| deny2["deny (permissions envelope reason)"]
-  rules -->|no match| hasPolicy{"policy configured, and the rules compile?"}
+  rules -->|no match| hasPolicy{"policy configured, and the rules valid as a whole?"}
   hasPolicy -->|no| hold["write pending record, hold (no hook time left: deny)"]
   hasPolicy -->|yes| yaml["policy function (policy.timeout_ms, default 2s)"]
-  yaml -->|allow| allow
+  yaml -->|"allow, values seen"| allow
+  yaml -->|"allow, every value withheld"| hold
   yaml -->|deny| deny2
   yaml -->|"needs_approval / no valid decision"| hold
   yaml -->|"error / timeout"| deny3["deny (gate_unavailable)"]
@@ -162,8 +163,9 @@ again without walking the ladder, so a redelivered step does not ask the policy 
 time; two copies of the same step running at once may both ask it. The floor's denials (`never`,
 the configuration-write guard) run before that check, so a call added to `never` after it was held
 is denied, not held again; they run again at `approval::resolve`, so a person's allow of such a
-call delivers the floor's denial instead of running it. A pending record that cannot be read denies
-the call (`gate_unavailable`) rather than ask the policy again. Without a policy the ladder runs
+call delivers the floor's denial instead of running it. A stored value that does not parse as a
+record holds the call too, without asking the policy; a read that fails denies the call
+(`gate_unavailable`) rather than ask the policy again. Without a policy the ladder runs
 again, as it always has. The configuration
 `rules` are the operator's explicit lines and win; the policy function decides only what no rule
 matched (see [Yaml policy dependency](#yaml-policy-dependency)). The floor comes before both, and
@@ -441,9 +443,10 @@ iii.registerTrigger({
 });
 ```
 
-Soft dependency: without the `configuration` worker the gate runs on built-in defaults
-(`{ default_mode: "manual", always_allow_seed: [], pending_timeout_ms: 1_800_000 }`) — fail-safe,
-never fail-open. Per the configuration worker's boundaries: the entry holds **deployment**
+Required boot dependency: the gate registers its entry with the `configuration` worker and reads
+it at boot, and a failed register or read stops the boot. With nothing stored yet, the `--config`
+seed is stored and used, or the built-in defaults when there is none — fail-safe, never
+fail-open. Per the configuration worker's boundaries: the entry holds **deployment**
 defaults only (schema-validated, operator-editable); per-session data lives in `state`, and
 `configuration::set` replaces the whole value — clients read-merge-write to edit one field.
 
@@ -839,8 +842,10 @@ stays in the gate's log, and the model reads only that the policy did not answer
 `timeout_ms` and no longer; the policy call carries the same deadline and runs as a task of its
 own, so it still ends at that deadline, dropping its waiting reply, after the gate stopped waiting.
 
-`approval::evaluate` runs the same ladder, with one difference: a policy `allow` reports
-`needs_approval`. A probe's arguments are a placeholder or an observer's binding, not those of the
+`approval::evaluate` runs the same ladder, with two differences, both from the same cause: a
+policy `allow` reports `needs_approval`, and an `always_ask` call with an `approved_always` grant
+reports a hold rather than `allow` while a policy applies (the gate lets the real call through
+unless the policy denies it). A probe's arguments are a placeholder or an observer's binding, not those of the
 call that will run, and a policy may judge arguments, so its `allow` cannot authorize anything that
 runs unattended; that is also what the gate without a policy answers for an unmatched probe.
 

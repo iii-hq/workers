@@ -338,6 +338,9 @@ pub struct BootOpts {
     pub function_resolve_replacement: Option<Value>,
     /// When true, the fake `harness::function::resolve` fails every call.
     pub function_resolve_fails: bool,
+    /// When true, the fake `harness::function::resolve` answers
+    /// `resolved: false`, as the harness does for a call already settled.
+    pub function_resolve_settled: bool,
 }
 
 impl Default for BootOpts {
@@ -354,6 +357,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -364,6 +368,7 @@ impl BootOpts {
             real_harness: true,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -374,6 +379,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -384,6 +390,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -394,6 +401,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -404,6 +412,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -414,6 +423,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -425,6 +435,12 @@ impl BootOpts {
     /// The fake `harness::function::resolve` fails every call.
     pub fn failing_function_resolve(mut self) -> Self {
         self.function_resolve_fails = true;
+        self
+    }
+
+    /// The fake `harness::function::resolve` answers `resolved: false`.
+    pub fn settled_function_resolve(mut self) -> Self {
+        self.function_resolve_settled = true;
         self
     }
 }
@@ -549,6 +565,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         let iii_for_resolve = iii.clone();
         let replacement = opts.function_resolve_replacement.clone();
         let fails = opts.function_resolve_fails;
+        let settled = opts.function_resolve_settled;
         iii.register_function(
             "harness::function::resolve",
             RegisterFunction::new_async(move |req: Value| {
@@ -583,8 +600,8 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                         .await;
                     }
                     Ok::<_, iii_sdk::errors::Error>(json!({
-                        "resolved": true,
-                        "turn_resumed": !has_replacement,
+                        "resolved": !settled,
+                        "turn_resumed": !has_replacement && !settled,
                     }))
                 }
             }),

@@ -92,12 +92,18 @@ impl Withheld {
             .collect();
         let together: String = words.concat();
         let whole = field.trim().to_lowercase();
+        // The same path with a quoted bracket part (`args["card number"]`)
+        // written as a dotted one.
+        let dotted = unquoted(&whole);
         // A marked key may come with a path before it (`args.card number`).
         let ends_in_key = self.keys.iter().any(|key| {
-            whole == *key
-                || whole
-                    .strip_suffix(key.as_str())
-                    .is_some_and(|before| before.ends_with(['.', '/', '[', '"', '\'', ' ']))
+            let key = unquoted(key);
+            [&whole, &dotted].into_iter().any(|path| {
+                *path == key
+                    || path
+                        .strip_suffix(key.as_str())
+                        .is_some_and(|before| before.ends_with(['.', '/', '[', '"', '\'', ' ']))
+            })
         });
         ends_in_key
             || is_credential_key(&together)
@@ -106,6 +112,32 @@ impl Withheld {
                 .iter()
                 .any(|word| is_credential_key(word) || self.keys.contains(&word.to_lowercase()))
     }
+}
+
+/// A path with its bracket parts written as dotted ones, quotes and the
+/// spaces inside brackets dropped (`args[ "card number" ]` as
+/// `args.card number`).
+fn unquoted(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '[' => {
+                out.push('.');
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+            }
+            ']' => {
+                while out.ends_with(char::is_whitespace) {
+                    out.pop();
+                }
+            }
+            '"' | '\'' => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// `args` as the policy may see them, and what was withheld by contract.
@@ -245,7 +277,7 @@ fn uses_unfollowed_marks(schema: &Value) -> bool {
                 // Maps of name to schema: the names are not keywords.
                 (
                     "properties" | "patternProperties" | "definitions" | "$defs"
-                    | "dependentSchemas",
+                    | "dependentSchemas" | "dependencies",
                     Value::Object(named),
                 ) => {
                     named
@@ -270,16 +302,32 @@ fn uses_unfollowed_marks(schema: &Value) -> bool {
 /// walk would read data or names as keywords.
 fn points_off_schemas(reference: &str) -> bool {
     const DATA: [&str; 4] = ["const", "default", "enum", "examples"];
-    const NAME_MAPS: [&str; 5] = [
+    const NAME_MAPS: [&str; 6] = [
         "properties",
         "patternProperties",
         "definitions",
         "$defs",
         "dependentSchemas",
+        "dependencies",
     ];
-    let segments: Vec<&str> = reference.trim_start_matches('#').split('/').collect();
-    segments.iter().any(|segment| DATA.contains(segment))
-        || segments.last().is_some_and(|last| NAME_MAPS.contains(last))
+    // A segment right after a map of names is a name (`#/definitions/default`
+    // names a schema), not a keyword; an empty one too (`#/definitions//x`
+    // names the schema called ``).
+    let mut after_names = false;
+    let mut last_is_names = false;
+    for segment in reference.trim_start_matches('#').split('/').skip(1) {
+        if after_names {
+            after_names = false;
+            last_is_names = false;
+            continue;
+        }
+        if DATA.contains(&segment) {
+            return true;
+        }
+        after_names = NAME_MAPS.contains(&segment);
+        last_is_names = after_names;
+    }
+    last_is_names
 }
 
 /// The walk gave up: too many steps, too deep, or a `$ref` it cannot resolve.
@@ -717,6 +765,8 @@ mod tests {
         );
         assert!(withheld.covers("card number") && withheld.covers("Card Number"));
         assert!(withheld.covers("args.card number") && withheld.covers("/args/card number"));
+        assert!(withheld.covers("args[\"card number\"]") && withheld.covers("args['card number']"));
+        assert!(withheld.covers("args[ \"card number\" ]"));
     }
 
     #[test]
@@ -738,6 +788,51 @@ mod tests {
         // A credential in a key, under a value of switches.
         assert!(holds_values(&json!({ "revoke": { "ghp_live_abc": true } })));
         assert!(holds_values(&json!({ "list": [] })));
+    }
+
+    /// A draft-07 `dependencies` map is a map of names: a dependency keyed by
+    /// a property called `default` is read as a schema, and its mark counts.
+    #[test]
+    fn a_mark_in_a_dependency_named_like_a_keyword_counts() {
+        let contract = json!({
+            "properties": { "value": { "type": "string" }, "default": { "type": "string" } },
+            "dependencies": { "default": { "properties": { "value": { "writeOnly": true } } } },
+        });
+        let (sent, withheld) = for_policy(
+            &json!({ "default": "x", "value": "v-marker" }),
+            &Contract::Read(Some(contract)),
+        );
+        assert!(!sent.to_string().contains("v-marker"), "{sent}");
+        assert!(withheld.is_everything());
+    }
+
+    /// A definition named like a keyword is still a definition.
+    #[test]
+    fn a_definition_named_default_is_followed() {
+        let contract = json!({
+            "properties": { "value": { "$ref": "#/definitions/default" }, "name": { "type": "string" } },
+            "definitions": { "default": { "type": "string", "writeOnly": true } },
+        });
+        let (sent, withheld) = for_policy(
+            &json!({ "name": "n", "value": "v-marker" }),
+            &Contract::Read(Some(contract)),
+        );
+        assert_eq!(sent, json!({ "name": "n", "value": "<redacted>" }));
+        assert!(!withheld.is_everything());
+    }
+
+    /// An empty name after a map of names is a name too: what follows it is
+    /// read by its own position.
+    #[test]
+    fn an_empty_name_in_a_ref_keeps_positions() {
+        for reference in ["#/definitions//default", "#/properties//properties"] {
+            let contract = json!({
+                "properties": { "v": { "$ref": reference }, "m": { "writeOnly": true } },
+                "definitions": { "": { "default": { "writeOnly": true } } },
+            });
+            let (_, withheld) = for_policy(&json!({ "v": "x" }), &Contract::Read(Some(contract)));
+            assert!(withheld.is_everything(), "{reference}");
+        }
     }
 
     /// A `$ref` into data or at a map of names gives up.

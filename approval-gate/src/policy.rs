@@ -317,7 +317,9 @@ pub async fn consult(
         };
     }
     let asked = detached(client.ask(&policy.function_id, payload, left));
-    match tokio::time::timeout(Duration::from_millis(left), asked).await {
+    // The deadline is the original one: `timeout_ms` from the start.
+    let deadline = started + Duration::from_millis(policy.timeout_ms);
+    match tokio::time::timeout_at(deadline, asked).await {
         Ok(Ok(reply)) => {
             match parse_reply_withholding(reply, &policy.function_id, &withheld) {
                 // Judged on keys alone (the contract unread, or not walked

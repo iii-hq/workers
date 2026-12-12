@@ -190,6 +190,23 @@ async fn resolve_record(
     let turn_resumed = reply
         .get("turn_resumed")
         .and_then(serde_json::Value::as_bool);
+    // A floor refusal claims the record with no compare-and-set, so of two
+    // allows that both met the floor, the one whose delivery the harness
+    // found already settled (`resolved: false` there) reports it.
+    let acknowledged = floor.is_none()
+        || reply
+            .get("resolved")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+    if !acknowledged {
+        // The harness had nothing pending for it: another decision settled
+        // it first (and cleaned up and emitted), or its turn is gone, which
+        // the purges clear.
+        return Ok(ResolveResponse {
+            resolved: false,
+            turn_resumed,
+        });
+    }
 
     // Executing an approved call can synchronously hit another hold, most
     // notably the filesystem-access post-call hook. That follow-up replaces
@@ -692,6 +709,36 @@ mod tests {
                     .is_null()
             );
         })
+        .await;
+    }
+
+    /// An allow the floor refuses, whose delivery the harness finds already
+    /// settled (another decision got there first), reports `resolved: false`
+    /// and neither deletes the record nor emits: the decision that settled it
+    /// did both.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_allow_the_harness_found_settled_does_nothing_more() {
+        with_stack(
+            BootOpts::needs_approval().settled_function_resolve(),
+            |stack| async move {
+                seed_record(&stack.iii).await;
+                *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                    never: vec!["shell::*".into()],
+                    ..crate::config::WorkerConfig::default()
+                });
+                let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                    .await
+                    .unwrap();
+                assert!(!res.resolved);
+                assert!(
+                    !state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                        .await
+                        .is_null()
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                assert!(log_snapshot(&stack.resolved).is_empty());
+            },
+        )
         .await;
     }
 

@@ -73,22 +73,12 @@ impl Permissions {
         for (idx, spec) in specs.iter().enumerate() {
             let rule = compile_rule(spec, idx)?;
             if !seen.insert(rule.rule_id.clone()) {
-                warn!(rule_id = %rule.rule_id, "duplicate rule_id in approval-gate rules");
+                // By place: a shorthand's id is its pattern, which is not logged.
+                warn!(rule = idx, "duplicate rule_id in approval-gate rules");
             }
             rules.push(rule);
         }
         Ok(Self { rules })
-    }
-
-    /// Tolerant compile: skip invalid entries; return empty on total failure.
-    pub fn compile_tolerant(specs: &[RuleSpec]) -> Self {
-        match Self::compile(specs) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(error = %e, "failed to compile permission rules; using empty policy");
-                Self::empty()
-            }
-        }
     }
 
     pub fn check(&self, function_id: &str, args: &Value, mode: PermissionMode) -> Decision {
@@ -233,39 +223,49 @@ pub fn parse_rule_spec(value: &Value) -> Option<RuleSpec> {
         return Some(RuleSpec::Shorthand(s.to_string()));
     }
     let obj = value.as_object()?;
+    // A key it does not know drops the entry, as a misspelled `args` would
+    // otherwise leave an unconstrained rule.
+    const KEYS: [&str; 5] = ["function", "action", "rule_id", "modes", "args"];
+    if obj.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return None;
+    }
     let function = obj.get("function")?.as_str()?.to_string();
     let action = match obj.get("action")?.as_str()? {
         "allow" => Action::Allow,
         "deny" => Action::Deny,
         _ => return None,
     };
-    let rule_id = obj
-        .get("rule_id")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let modes = obj.get("modes").and_then(|v| {
-        v.as_array().map(|items| {
+    let rule_id = match obj.get("rule_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => Some(id.clone()),
+        Some(_) => return None,
+    };
+    // Strict: a part that does not read (an unknown mode, `modes` that is
+    // not a list, a constraint of an unknown kind) drops the whole entry,
+    // which makes the list invalid, rather than changing what it means.
+    let modes = match obj.get("modes") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => Some(
             items
                 .iter()
-                .filter_map(Value::as_str)
-                .filter_map(|s| match s {
+                .map(|item| match item.as_str()? {
                     "manual" => Some(PermissionMode::Manual),
                     "auto" => Some(PermissionMode::Auto),
                     "full" => Some(PermissionMode::Full),
                     _ => None,
                 })
-                .collect::<Vec<_>>()
-        })
-    });
-    let args = obj
-        .get("args")
-        .and_then(Value::as_object)
-        .map(|map| {
-            map.iter()
-                .filter_map(|(field, c)| parse_constraint(c).map(|spec| (field.clone(), spec)))
-                .collect()
-        })
-        .unwrap_or_default();
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        Some(_) => return None,
+    };
+    let args = match obj.get("args") {
+        None | Some(Value::Null) => Default::default(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(field, c)| parse_constraint(c).map(|spec| (field.clone(), spec)))
+            .collect::<Option<_>>()?,
+        Some(_) => return None,
+    };
     Some(RuleSpec::Structured {
         rule_id,
         function,
@@ -276,7 +276,11 @@ pub fn parse_rule_spec(value: &Value) -> Option<RuleSpec> {
 }
 
 fn parse_constraint(value: &Value) -> Option<ConstraintSpec> {
+    // Exactly one kind, and nothing else beside it.
     let obj = value.as_object()?;
+    if obj.len() != 1 {
+        return None;
+    }
     if let Some(v) = obj.get("equals") {
         return Some(ConstraintSpec::Equals(v.clone()));
     }

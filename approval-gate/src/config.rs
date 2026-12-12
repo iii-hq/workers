@@ -69,7 +69,7 @@ pub struct PolicyConfig {
 fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     serde_json::from_value(json!({
         "type": ["object", "null"],
-        "description": "Optional policy function the gate asks about a call no inline rule matched (the spec's policy step). Inline `rules` are the operator's explicit lines and still win; the policy decides the rest.\n\nThe gate calls `function_id` with { function_id, namespace?, session_id, args } (args whole, credential-keyed values replaced) and expects { decision: \"allow\" | \"deny\" | \"needs_approval\", reason?, rule_id?, matched_constraint? }. A reply without a valid `decision` holds the call; a failed or timed-out call denies it (gate_unavailable). Absent or null: no match holds, as before.",
+        "description": "Optional policy function the gate asks about a call no inline rule matched (the spec's policy step). Inline `rules` are the operator's explicit lines and still win; the policy decides the rest.\n\nThe gate calls `function_id` with { function_id, namespace?, session_id, args } (args whole, credentials replaced: values under credential-named keys and properties the called function's schema marks writeOnly; every value, with args_withheld: true, when that schema cannot be read or walked through, and an allow then holds the call) and expects { decision: \"allow\" | \"deny\" | \"needs_approval\", reason?, rule_id?, matched_constraint? }. A reply without a valid `decision` holds the call; a failed or timed-out call denies it (gate_unavailable). Absent or null: no match holds, as before.",
         "additionalProperties": false,
         "required": ["function_id"],
         "properties": {
@@ -270,8 +270,8 @@ impl WorkerConfig {
     /// Checks serde cannot express. A refused value fails boot, and on hot
     /// reload keeps the last good snapshot (see [`crate::configuration`]).
     ///
-    /// The floor lists fail closed by refusal: dropping a bad `never` list the
-    /// way a bad `rules` list is dropped (to an empty matcher) would lift the
+    /// The floor lists fail closed by refusal: running a bad `never` list the
+    /// way a bad `rules` list runs (its deny lines only) would lift the
     /// floor, so a list with one bad pattern is refused as a whole instead.
     fn validated(self) -> Result<Self, String> {
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
@@ -315,18 +315,64 @@ impl WorkerConfig {
     }
 
     /// Compile the configured `rules` into the inline permission matcher.
-    /// Tolerant: invalid entries are skipped and an empty list yields a
-    /// matcher that holds every call (fail-closed, never fail-open).
+    /// A list that is not valid as a whole ([`Self::rules_if_valid`]: an
+    /// entry the parser drops, or a list that does not compile) yields only
+    /// its readable deny lines ([`Self::denies_only`]), so it allows nothing
+    /// (fail-closed, never fail-open) while a typo never loosens a deny.
     pub fn permissions(&self) -> Permissions {
-        let specs = parse_rules_from_config(&Value::Array(self.rules.clone()));
-        Permissions::compile_tolerant(&specs)
+        self.rules_check().unwrap_or_else(|why| {
+            tracing::warn!(error = %why, "approval-gate rules are not valid as a whole: only their readable deny lines run, and the list allows nothing until they are fixed");
+            self.denies_only()
+        })
     }
 
-    /// The compiled `rules`, or `None` when they do not compile and the gate
-    /// runs on none of them (`compile_tolerant`'s empty list).
+    /// What still runs of a list that is not valid as a whole: its readable
+    /// `deny` lines, each that compiles, so a typo elsewhere never loosens a
+    /// deny that works. Nothing allows.
+    pub fn denies_only(&self) -> Permissions {
+        let denies: Vec<RuleSpec> = self
+            .rules
+            .iter()
+            .filter_map(crate::permissions::parse_rule_spec)
+            .filter(|spec| match spec {
+                RuleSpec::Shorthand(pattern) => pattern.starts_with('!'),
+                RuleSpec::Structured { action, .. } => *action == crate::permissions::Action::Deny,
+            })
+            .filter(|spec| Permissions::compile(std::slice::from_ref(spec)).is_ok())
+            .collect();
+        Permissions::compile(&denies).unwrap_or_else(|_| Permissions::empty())
+    }
+
+    /// The compiled `rules`, or `None` when they are not valid as a whole
+    /// ([`Self::rules_check`] says why) and only their deny lines run.
     pub fn rules_if_valid(&self) -> Option<Permissions> {
-        let specs = parse_rules_from_config(&Value::Array(self.rules.clone()));
-        Permissions::compile(&specs).ok()
+        self.rules_check().ok()
+    }
+
+    /// The compiled `rules`, or why they are not valid as a whole: an entry
+    /// the parser drops (anything in it it cannot read: an unknown `action`,
+    /// mode, key or constraint), or a list that does not compile. What a
+    /// dropped line was meant to deny must not be left to the lines around it
+    /// or to the policy.
+    pub fn rules_check(&self) -> Result<Permissions, String> {
+        let mut specs = Vec::with_capacity(self.rules.len());
+        for (index, entry) in self.rules.iter().enumerate() {
+            specs.push(
+                // The entry itself is not quoted: it may hold an expanded secret.
+                crate::permissions::parse_rule_spec(entry).ok_or_else(|| {
+                    format!("rule {index} cannot be read (neither a pattern string nor an object of `function`, `action`, `rule_id`, `modes` and `args` the gate knows)")
+                })?,
+            );
+        }
+        // A compile error quotes the pattern, which may hold an expanded
+        // secret: name the first rule that does not compile by its place.
+        Permissions::compile(&specs).map_err(|_| {
+            let index = specs
+                .iter()
+                .position(|spec| Permissions::compile(std::slice::from_ref(spec)).is_err())
+                .map_or_else(|| "the list".to_string(), |index| format!("rule {index}"));
+            format!("{index} does not compile")
+        })
     }
 
     /// The compiled `never` list.
@@ -345,7 +391,11 @@ impl WorkerConfig {
     }
 
     /// Auto-mode trust globs derived from allow rules scoped to `auto`.
+    /// None from a list that is not valid as a whole, which allows nothing.
     pub fn auto_allow_seed(&self) -> Vec<String> {
+        if self.rules_check().is_err() {
+            return Vec::new();
+        }
         crate::permissions::auto_allow_seed_from_specs(&self.rule_specs())
     }
 
@@ -414,6 +464,32 @@ fn expand_env(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Why a list is not valid names the rule by its place, never its
+    /// content: a pattern may hold an expanded secret.
+    #[test]
+    fn why_a_list_is_not_valid_names_a_place_not_content() {
+        let cfg = WorkerConfig {
+            rules: vec![
+                json!("!secrets::*"),
+                json!({ "function": "net::get", "action": "allow",
+                        "args": { "host": { "matches": "^sk_live_marker(" } } }),
+            ],
+            ..WorkerConfig::default()
+        };
+        let Err(why) = cfg.rules_check() else {
+            panic!("the list does not compile");
+        };
+        assert_eq!(why, "rule 1 does not compile");
+        let unreadable = WorkerConfig {
+            rules: vec![json!({ "function": "x", "action": "allow", "token": "sk_live_marker" })],
+            ..WorkerConfig::default()
+        };
+        let Err(why) = unreadable.rules_check() else {
+            panic!("the entry cannot be read");
+        };
+        assert!(!why.contains("sk_live_marker"), "{why}");
+    }
 
     #[test]
     fn defaults_match_the_spec_wiring() {
@@ -679,8 +755,8 @@ mod tests {
 
     #[test]
     fn a_bad_rules_list_is_still_tolerated() {
-        // `rules` keeps its tolerant reading: an empty matcher holds every
-        // call, which is already closed.
+        // `rules` keeps its tolerant reading: a list that is not valid runs
+        // only its deny lines (none here), which is already closed.
         let cfg = WorkerConfig::from_json(&json!({ "rules": ["*/shell::exec"] })).unwrap();
         assert_eq!(cfg.permissions().rule_count(), 0);
     }

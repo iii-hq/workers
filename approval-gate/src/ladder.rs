@@ -13,12 +13,14 @@
 //!      policy denies it or cannot answer (it stays denied: the floor only
 //!      ever makes the gate stricter), or an approved_always grant covers this
 //!      exact call (written only by `approval::approve-always`, whenever it
-//!      was made);
+//!      was made) while the `rules` list is valid as a whole; a probe of such
+//!      a call holds while a policy applies;
 //!      `always_allow`, allow rules and the policy do not lift it
 //!   4. mode full → allow
 //!   5. approved_always hit → allow
 //!   6. mode auto AND always_allow hit → allow
-//!   7. configuration `rules`, first match: allow → allow, deny → deny
+//!   7. configuration `rules`, first match: allow → allow, deny → deny; a
+//!      list not valid as a whole runs only its deny lines
 //!   8. no rule matched: the configured policy function decides
 //!      (allow / deny / needs_approval → hold; unparseable → hold;
 //!      failure or timeout → deny, `gate_unavailable`); without one → hold.
@@ -135,9 +137,10 @@ pub async fn decide(
     ) {
         return Outcome::Allow;
     }
-    // A `rules` list that does not compile is dropped whole (every call then
-    // holds, as it always has). Its denies are dropped with it, so the policy
-    // is not asked either: it would decide calls the operator's lines deny.
+    // A `rules` list that is not valid as a whole (it does not compile, or
+    // the parser could not read an entry) runs only its readable deny lines:
+    // any other call that gets this far holds. The policy is not asked either: it would
+    // decide calls the operator's unreadable lines meant to deny.
     let (permissions, rules_valid) = match cfg.rules_if_valid() {
         Some(permissions) => (permissions, true),
         None => (cfg.permissions(), false),
@@ -271,14 +274,17 @@ async fn floor(
     // earlier `allow` shadows does not count: the call holds. When no inline
     // rule matched, the policy is asked as it would have been, and its deny
     // (or its fail-closed deny) stands too, before any grant.
+    // A list that is not valid as a whole runs only its deny lines (as on
+    // the main path), and a grant does not lift it either: the call holds.
     let rules = cfg.rules_if_valid();
-    let first = rules.as_ref().unwrap_or(&cfg.permissions()).check_call(
-        ns,
-        implicit,
-        id,
-        call.arguments,
-        settings.mode,
-    );
+    let mut probe_hold = None;
+    let first = match &rules {
+        Some(rules) => rules.check_call(ns, implicit, id, call.arguments, settings.mode),
+        // Only its readable deny lines run (`WorkerConfig::permissions`).
+        None => cfg
+            .permissions()
+            .check_call(ns, implicit, id, call.arguments, settings.mode),
+    };
     match first {
         Decision::Deny {
             rule_id,
@@ -290,17 +296,25 @@ async fn floor(
             }));
         }
         Decision::NeedsApproval => {
-            if let (Some(policy_cfg), Some(_)) = (&cfg.policy, &rules)
-                && let Outcome::Deny(denial) =
-                    ask_policy(policy_cfg, call, policy_client, asker).await
-            {
-                return Some(Outcome::Deny(denial));
+            // Here the policy can only make the call stricter (its deny
+            // stands over a grant), so it is asked whatever the list.
+            if let Some(policy_cfg) = &cfg.policy {
+                match ask_policy(policy_cfg, call, policy_client, asker).await {
+                    Outcome::Deny(denial) => return Some(Outcome::Deny(denial)),
+                    Outcome::Hold(cause) if asker == Asker::Probe => probe_hold = Some(cause),
+                    _ => {}
+                }
             }
         }
         Decision::Allow { .. } => {}
     }
+    if rules.is_none() {
+        return Some(Outcome::Hold(HoldCause::AlwaysAsk { pattern }));
+    }
     if decision::approved_always_hit(settings, ns, implicit, id) {
-        return Some(Outcome::Allow);
+        // A probe's arguments are not the call's: the policy has not judged
+        // the real ones, so a grant does not turn the probe into an allow.
+        return Some(probe_hold.map_or(Outcome::Allow, Outcome::Hold));
     }
     Some(Outcome::Hold(HoldCause::AlwaysAsk { pattern }))
 }
@@ -682,19 +696,21 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(out, Outcome::Allow);
+        let asked = p.asked();
+        assert_eq!(asked.len(), 1);
+        let (function_id, payload, timeout_ms) = &asked[0];
+        assert_eq!(function_id, "p::check");
         assert_eq!(
-            p.asked(),
-            vec![(
-                "p::check".to_string(),
-                json!({
-                    "function_id": "mail::send",
-                    "namespace": "laptop",
-                    "session_id": "s_1",
-                    "args": { "account": "work", "token": "<redacted>", "body": [[["deep"]]] }
-                }),
-                1_234
-            )]
+            payload,
+            &json!({
+                "function_id": "mail::send",
+                "namespace": "laptop",
+                "session_id": "s_1",
+                "args": { "account": "work", "token": "<redacted>", "body": [[["deep"]]] }
+            })
         );
+        // What is left of the budget once the contract was read.
+        assert!(*timeout_ms > 0 && *timeout_ms <= 1_234, "{timeout_ms}");
     }
 
     #[tokio::test]
@@ -852,19 +868,202 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A `rules` list that does not compile is dropped whole, its denies
-    /// with it: the policy is not asked then, or it would decide calls the
-    /// operator's lines deny. The call holds, as it does with no policy.
+    /// A `rules` list that does not compile runs only its readable deny
+    /// lines, each that compiles: the policy is not asked then, or it would
+    /// decide calls the operator's broken lines meant to deny. Any other call
+    /// holds, as it does with no policy.
     #[tokio::test]
     async fn a_broken_rule_list_holds_without_asking_the_policy() {
         let p = FakePolicy::replying(json!({ "decision": "allow" }));
         let cfg = config(vec![json!("!shell::*"), json!("*/x")], Some("p::check"));
+        assert!(cfg.rules_if_valid().is_none());
+        assert!(matches!(
+            run(&cfg, &manual(), "shell::exec", &p).await,
+            Outcome::Deny(Denial::Rule { .. })
+        ));
+        assert_eq!(
+            run(&cfg, &manual(), "mail::send", &p).await,
+            Outcome::Hold(HoldCause::NoRule)
+        );
+        assert!(p.asked().is_empty());
+    }
+
+    /// A rule the parser drops (an unknown `action`) makes the list invalid:
+    /// the call holds without asking the policy, which would otherwise decide
+    /// a call the operator meant to deny.
+    #[tokio::test]
+    async fn a_rule_with_an_unknown_action_holds_without_asking_the_policy() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        let cfg = config(
+            vec![json!({ "function": "shell::*", "action": "dney" })],
+            Some("p::check"),
+        );
         assert!(cfg.rules_if_valid().is_none());
         assert_eq!(
             run(&cfg, &manual(), "shell::exec", &p).await,
             Outcome::Hold(HoldCause::NoRule)
         );
         assert!(p.asked().is_empty());
+    }
+
+    /// A list with any entry the parser drops holds every call, even one a
+    /// later line would allow: the lines around a broken one do not run
+    /// without it. An unknown mode or a constraint of an unknown kind drops
+    /// its entry too.
+    #[tokio::test]
+    async fn a_dropped_entry_holds_every_call_even_one_a_later_line_allows() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        for broken in [
+            json!({ "function": "shell::exec", "action": "dney" }),
+            json!({ "function": "shell::exec", "action": "deny", "modes": ["Manual"] }),
+            json!({ "function": "shell::exec", "action": "deny", "modes": "manual" }),
+            json!({ "function": "shell::exec", "action": "allow", "args": { "cmd": { "regex": "^ls" } } }),
+        ] {
+            let cfg = config(vec![broken.clone(), json!("shell::*")], None);
+            assert!(cfg.rules_if_valid().is_none(), "{broken}");
+            assert_eq!(
+                run(&cfg, &manual(), "shell::exec", &p).await,
+                Outcome::Hold(HoldCause::NoRule),
+                "{broken}"
+            );
+        }
+        // A valid list mixing shorthand and structured rules stays valid.
+        let cfg = config(
+            vec![
+                json!("!shell::rm"),
+                json!({ "function": "shell::*", "action": "allow", "modes": ["auto", "full"], "args": { "cmd": { "matches": "^ls" } } }),
+            ],
+            None,
+        );
+        assert!(cfg.rules_if_valid().is_some());
+    }
+
+    /// On the `always_ask` path the policy can only make a call stricter, so
+    /// it is asked even when the rule list is not valid: its deny stands
+    /// over a grant.
+    #[tokio::test]
+    async fn an_invalid_list_does_not_skip_the_policy_s_deny_of_a_granted_always_ask_call() {
+        let deny = FakePolicy::replying(json!({ "decision": "deny", "rule_id": "no_rm" }));
+        let mut cfg = config(
+            vec![json!({ "function": "x", "action": "dney" })],
+            Some("p::check"),
+        );
+        cfg.always_ask = vec!["shell::exec".into()];
+        let granted = settings(PermissionMode::Manual, &["shell::exec"]);
+        assert!(cfg.rules_if_valid().is_none());
+        assert!(matches!(
+            run(&cfg, &granted, "shell::exec", &deny).await,
+            Outcome::Deny(Denial::Policy { .. })
+        ));
+    }
+
+    /// Anything in a structured rule the parser cannot read drops the entry:
+    /// a key it does not know, a `rule_id` that is not a string, a
+    /// constraint with two kinds.
+    #[test]
+    fn a_rule_with_anything_unreadable_makes_the_list_invalid() {
+        for broken in [
+            json!({ "function": "shell::exec", "action": "allow", "arg": { "cmd": { "matches": "^ls" } } }),
+            json!({ "function": "shell::exec", "action": "allow", "mode": ["auto"] }),
+            json!({ "function": "shell::exec", "action": "deny", "args": { "cmd": { "matches": "rm", "equals": "x" } } }),
+            json!({ "function": "shell::exec", "action": "deny", "rule_id": 7 }),
+        ] {
+            // Beside a valid auto-mode allow, which would seed on its own.
+            let cfg = config(
+                vec![
+                    json!({ "function": "fs::read", "action": "allow", "modes": ["auto"] }),
+                    broken.clone(),
+                ],
+                None,
+            );
+            assert!(cfg.rules_if_valid().is_none(), "{broken}");
+            assert!(cfg.auto_allow_seed().is_empty(), "{broken}");
+        }
+        let valid = config(
+            vec![
+                json!({ "function": "shell::exec", "action": "deny", "rule_id": "no_exec", "args": { "cmd": { "equals": "rm" } } }),
+            ],
+            None,
+        );
+        assert!(valid.rules_if_valid().is_some());
+    }
+
+    /// An invalid list on the `always_ask` path allows nothing and a grant
+    /// does not lift it: the call holds.
+    #[tokio::test]
+    async fn an_invalid_list_holds_a_granted_always_ask_call() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        let mut cfg = config(
+            vec![json!({ "function": "shell::exec", "action": "deny", "modes": ["Manual"] })],
+            None,
+        );
+        cfg.always_ask = vec!["shell::exec".into()];
+        let granted = settings(PermissionMode::Manual, &["shell::exec"]);
+        assert!(matches!(
+            run(&cfg, &granted, "shell::exec", &p).await,
+            Outcome::Hold(HoldCause::AlwaysAsk { .. })
+        ));
+    }
+
+    /// A list that is not valid as a whole still runs its readable deny
+    /// lines, on both paths: a typo in one line never loosens another's deny.
+    #[tokio::test]
+    async fn an_invalid_list_still_denies_with_its_readable_deny_lines() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        let mut cfg = config(
+            vec![
+                json!("!secrets::get"),
+                json!({ "function": "fs::read", "action": "allow", "modes": ["Manual"] }),
+                json!("fs::*"),
+            ],
+            Some("p::check"),
+        );
+        cfg.always_ask = vec!["secrets::get".into()];
+        assert!(cfg.rules_if_valid().is_none());
+        let granted = settings(PermissionMode::Manual, &["secrets::get"]);
+        // The floor path, granted or not.
+        assert!(matches!(
+            run(&cfg, &granted, "secrets::get", &p).await,
+            Outcome::Deny(Denial::Rule { .. })
+        ));
+        // The main path: the deny line denies, the allow line does not allow.
+        let mut cfg = cfg.clone();
+        cfg.always_ask = Vec::new();
+        assert!(matches!(
+            run(&cfg, &manual(), "secrets::get", &p).await,
+            Outcome::Deny(Denial::Rule { .. })
+        ));
+        assert_eq!(
+            run(&cfg, &manual(), "fs::write", &p).await,
+            Outcome::Hold(HoldCause::NoRule)
+        );
+        assert!(p.asked().is_empty());
+    }
+
+    /// A probe of an `always_ask` function with an exact grant does not come
+    /// back `Allow` while a policy applies: the policy judged the probe's
+    /// arguments, not the call's.
+    #[tokio::test]
+    async fn a_grant_does_not_make_a_probe_of_always_ask_an_allow_under_a_policy() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        let mut cfg = config(vec![], Some("p::check"));
+        cfg.always_ask = vec!["compose::add".into()];
+        let settings = settings(PermissionMode::Manual, &["compose::add"]);
+        let call = CallView {
+            session_id: "s_1",
+            function_id: "compose::add",
+            namespace: None,
+            implicit_namespace: None,
+            arguments: &json!({}),
+        };
+        assert!(matches!(
+            decide(&cfg, &settings, &call, &p, Asker::Probe).await,
+            Outcome::Hold(HoldCause::PolicyAllowedProbe)
+        ));
+        assert_eq!(
+            decide(&cfg, &settings, &call, &p, Asker::Gate).await,
+            Outcome::Allow
+        );
     }
 
     /// `approval::evaluate` probes with placeholder or binding arguments: a

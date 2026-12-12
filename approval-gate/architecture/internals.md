@@ -67,6 +67,8 @@ adapt to).
    the policy again. Without a policy the ladder runs again, as it always
    has. `approval::evaluate` runs the same ladder but reports a policy
    `allow` as `needs_approval` (a probe's arguments are not the call's), and
+   an `always_ask` call an `approved_always` grant covers as a hold while a
+   policy applies (the policy has not judged the real arguments), and
    `approval::resolve` checks the floor before it releases a held call: a
    function put in `never` while it waited gets the floor's denial, not
    `execute`.
@@ -79,7 +81,9 @@ adapt to).
    first inline rule to match the call is a `deny`, or no inline rule matches
    and the policy denies it or cannot answer (deny: the floor only makes the
    gate stricter), or an `approved_always` grant covers that exact call
-   (`decision::approved_always_hit`), which continues. Such a grant is
+   (`decision::approved_always_hit`), which continues while the `rules` list
+   is valid as a whole (a probe of it still reports a hold while a policy
+   applies). Such a grant is
    honoured whenever it was made, including before the function joined
    `always_ask`; only `approval::approve-always` writes one. `never` wins. Both lists compile through the rule
    compiler (`permissions::PatternList`, each pattern a deny rule, so a
@@ -93,8 +97,17 @@ adapt to).
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
    envelope reason.
 6. No rule matched: without `policy` configured, or with a `rules` list
-   that does not compile (its denies are gone, so the policy is not asked),
-   → **hold**. With one, call
+   that is not valid as a whole (`WorkerConfig::rules_check`: it does not
+   compile, or the parser could not read an entry: an unknown key, `action`
+   or mode, `modes` that is not a list, a `rule_id` that is not a string, a
+   constraint of an unknown kind or with two kinds), → **hold**. Such a list
+   runs only its readable `deny` lines (`WorkerConfig::denies_only`, each
+   that compiles; logged by the broken entry's place, not its content), so a
+   typo never loosens a deny that works, seeds no auto-mode trust, and on
+   the `always_ask` path no grant lifts it, so neither an `allow` nor a grant
+   lets through what a broken `deny` was meant to stop; the policy is not
+   asked about an unmatched call, though on the `always_ask` path its deny
+   still stands. With one, call
    `policy.function_id` with `{ function_id, namespace?, session_id, args }`
    (args whole but for credentials, `credentials::for_policy`: credential-keyed
    values, values the called function's request schema marks `writeOnly`,
@@ -165,7 +178,10 @@ live value and double-emit.
 
 Resolve order: read the record, then the approval mark (an `allow` on a
 `function` record only), then `harness::function::resolve`, then delete,
-then emit. The approval mark is a `state::compare-and-set` that writes the
+then emit. The exception is an `allow` the floor refuses: it asks the
+harness to deny the call, and when the harness answers `resolved: false`
+(it no longer holds the call) resolve deletes and emits nothing, so such a
+record stays until a `deny`, a purge or its expiry sweep. The approval mark is a `state::compare-and-set` that writes the
 value as read with `approved: true`, so unknown fields survive; when the
 key no longer holds the value read (another resolve settled it, or a new
 hold replaced it), resolve writes nothing, emits nothing and answers

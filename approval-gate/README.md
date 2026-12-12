@@ -101,7 +101,8 @@ implementation):
    inline rule to match the call is a `deny`, or no inline rule matches and
    the `policy` denies it or cannot answer (it stays denied, over any grant:
    the floor only ever makes the gate stricter), or an `approved_always`
-   grant covers that exact function (see below for who can make one);
+   grant covers that exact function (see below for who can make one) and
+   the `rules` list is valid as a whole;
    `always_allow`, `allow` rules and a policy `allow` do not lift it
 4. mode `full` → allow
 5. `approved_always` hit → allow (**every** mode — remembered human decisions)
@@ -183,8 +184,15 @@ placeholder, an observer's binding) are not those of the call that will run,
 and a policy may judge arguments. With a policy configured, a redelivered
 step for a call that is already held finds its pending record and holds
 again without asking the policy a second time; two copies of the same step
-running at once may both ask it. If that record cannot be read, the call is
-denied (`gate_unavailable`) rather than put to the policy again. A call that
+running at once may both ask it. A stored value that does not parse as a
+record counts as held too: the call holds and the policy is not asked. No
+one can clear such a value through the gate: the inbox does not show it,
+`approval::resolve` does not find it and the purges skip it, so the call
+waits until the harness's expiry ends it, and the value stays in state. If the read itself fails,
+the call is denied (`gate_unavailable`) rather than put to the policy again.
+A held call a person allowed, reaching a later binding of the gate in the
+same turn, is not put to the policy again either; `never`, the
+configuration-write guard and an inline deny still deny it. A call that
 `never` (or the configuration-write guard below) denies by then is denied
 instead: the floor's denials run before that check, and they run again when
 a person allows a held call through `approval::resolve`, which then delivers
@@ -229,7 +237,8 @@ configuration writes at all.
 
 What lifts `always_ask` is an `approved_always` grant for that exact function
 and namespace in the session, whenever it was made: a grant from before the
-function was added to `always_ask` lifts it too. Grants are written by
+function was added to `always_ask` lifts it too. A `rules` list that is not
+valid as a whole (below) lifts nothing: the call holds, grant or not. Grants are written by
 `approval::approve-always`, which a console calls when a person picks
 "approve always" on a prompt. The gate denies that function to agents
 (human-only), but any caller outside the agent's turn that can reach it, and
@@ -242,9 +251,14 @@ it, clear the session's settings (`approval::clear-settings`).
 
 | Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
 |---|---|---|---|---|---|---|---|---|
-| `manual` | deny | hold | allow | allow | allow | dormant | deny | policy / hold |
-| `auto` | deny | hold | allow | allow | allow | allow | deny | policy / hold |
-| `full` | deny | hold | allow | allow | allow | allow | allow | allow |
+| `manual` | deny | hold | allow¹ | allow | allow | dormant | deny | policy / hold |
+| `auto` | deny | hold | allow¹ | allow | allow | allow | deny | policy / hold |
+| `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
+
+¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
+(below), which holds the call; an `approval::evaluate` probe of such a call
+reports a hold while a policy applies, since the policy has not judged the
+real arguments.
 
 A call both `always_ask` and a `rules` `deny` cover is denied in every mode,
 and so is an `always_ask` call no `rules` entry matches that the `policy`
@@ -257,10 +271,20 @@ worker seeds/backfills the stored entry so `rules` are editable in the console.
 Rule patterns may name an engine namespace: prefix `<namespace>/` to match
 one namespace (`laptop/shell::*`); a bare pattern matches every namespace.
 The qualifier must be a plain, non-empty namespace: `*/shell::exec` or
-`/shell::exec` is a compile error, as is a doubled slash (`laptop//shell::exec`), and the whole rule list is then dropped
-(an empty policy): every deny becomes a hold a person can approve, and nothing
-becomes an automatic allow. The `policy` function is not asked then either:
-it would decide calls the dropped lines deny.
+`/shell::exec` is a compile error, as is a doubled slash (`laptop//shell::exec`), and the list is then not valid as a whole. Nor is a list with an entry
+the gate cannot read (an unknown key, `action`, mode or constraint kind, a
+`rule_id` that is not a string). Such a list runs only its readable `deny`
+lines (each that compiles), so a typo in one line never loosens another's
+deny; the list itself allows nothing (a call a deny line matches is denied,
+even one an earlier `allow` shadowed; any other holds), a
+grant does not lift `always_ask`, and nothing is seeded into auto mode; mode
+`full`, grants and auto-mode trust already stored still apply as they do
+before any list, while a session first stored during that time starts with
+no auto-mode trust and keeps none after the list is fixed. The gate logs which entry broke it by its place in the
+list, never its content. The
+`policy` function is not asked about an unmatched call then (it would decide
+calls the broken lines meant to deny); on the `always_ask` path, where it
+can only deny, it still is.
 For a call that names no namespace (an older harness), a qualified `deny`
 still matches and a qualified `allow` does not, so it fails closed.
 A pattern whose id starts with `hub::` or `peer::` uses a mesh id prefix that
