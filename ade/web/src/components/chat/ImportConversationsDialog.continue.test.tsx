@@ -928,30 +928,56 @@ it('forgets the previews when the dialog closes', async () => {
   expect(previewCalls()).toHaveLength(2)
 })
 
-it('previews the highlighted row when the search hides the opened one', async () => {
+it('previews only the opened row: a search that hides it asks nothing, and clearing it shows the kept answer', async () => {
   withAgents(list(), undefined, () => replay('Some words.'))
   await openDialog()
   await pickSource('OpenCode')
   await click(rowButton('ses_1'))
   expect(previewCalls()).toHaveLength(1)
-  await typeInto(
-    document.querySelector('input[name="import-search"]') as HTMLInputElement,
-    'docs',
-  )
-  expect(previewCalls()).toHaveLength(2)
-  expect(previewCalls()[1]).toEqual(ask('ses_2'))
+  const search = document.querySelector(
+    'input[name="import-search"]',
+  ) as HTMLInputElement
+  await typeInto(search, 'docs')
+  expect(previewCalls()).toHaveLength(1)
+  expect(body()).toContain('Choose a session to read the end of it here.')
+  expect(body()).not.toContain('Some words.')
+  await typeInto(search, '')
+  expect(previewCalls()).toHaveLength(1)
+  expect(body()).toContain('Some words.')
 })
 
-it('asks nothing while a continue runs, and asks again once it ends', async () => {
-  let finish: (answer: unknown) => void = () => {}
+function continueLater() {
+  const run = { finish: (_answer: unknown) => {} }
   withAgents(
     list(),
     () =>
       new Promise((resolve) => {
-        finish = resolve
+        run.finish = resolve
       }),
     () => replay('Some words.'),
   )
+  return run
+}
+
+it('does not ask again for the session it just continued, and says where its messages are', async () => {
+  const run = continueLater()
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(1)
+  await click(selectBox('ses_1'))
+  await click(button('Continue in OpenCode'))
+  await act(async () => run.finish({ session_id: 'chat-1' }))
+  await flush()
+  expect(previewCalls()).toHaveLength(1)
+  expect(body()).toContain('Continued in a chat')
+  expect(body()).toContain('This session’s messages are in that chat.')
+  expect(body()).not.toContain('could not replay')
+  expect(body()).not.toContain('Try again')
+})
+
+it('asks nothing while a continue runs, and asks again once it ends for a row it did not continue', async () => {
+  const run = continueLater()
   await openDialog()
   await pickSource('OpenCode')
   await click(rowButton('ses_1'))
@@ -960,12 +986,66 @@ it('asks nothing while a continue runs, and asks again once it ends', async () =
   await click(button('Continue in OpenCode'))
   await click(rowButton('ses_2'))
   expect(previewCalls()).toHaveLength(1)
-  await act(async () => finish({ session_id: 'chat-1' }))
+  await act(async () => run.finish({ session_id: 'chat-1' }))
   await flush()
   expect(previewCalls()).toHaveLength(2)
   expect(previewCalls()[1]).toEqual(ask('ses_2'))
   await click(rowButton('ses_1'))
-  expect(previewCalls()).toHaveLength(3)
+  expect(previewCalls()).toHaveLength(2)
+  expect(body()).toContain('Continued in a chat')
+})
+
+it('goes back to the list on a narrow dialog when the agent stops replaying', async () => {
+  withAgents(list(), undefined, () => replay('Some words.'))
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(dataStep()).toBe('preview')
+  await act(async () =>
+    setChatCapabilitiesForTests({
+      harnesses: true,
+      adoptHarnesses: ['acp-claude', 'acp-grok', 'acp-opencode'],
+      sessionHarnesses: ['acp-claude', 'acp-grok', 'acp-opencode'],
+    }),
+  )
+  await flush()
+  expect(dataStep()).toBe('list')
+})
+
+it('keeps keyboard focus in the dialog after Try again', async () => {
+  const answers: unknown[] = [
+    { status: 'failed', message: 'session/load failed: session gone' },
+    replay('Back again.'),
+  ]
+  withAgents(list(), undefined, () => answers.shift())
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  const retry = button('Try again')
+  retry.focus()
+  await click(retry)
+  expect(document.activeElement).not.toBe(document.body)
+  expect(
+    document.querySelector('[role="dialog"]')?.contains(document.activeElement),
+  ).toBe(true)
+})
+
+it('throws away a replay that answers after the dialog closed', async () => {
+  const kit = deferred()
+  withAgents(list(), undefined, kit.preview)
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(1)
+  await openDialog(vi.fn(), false)
+  await kit.resolve(replay('Late words.'))
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(rowButton('ses_1'))
+  expect(previewCalls()).toHaveLength(2)
+  await kit.resolve(replay('Fresh words.'))
+  expect(body()).toContain('Fresh words.')
+  expect(body()).not.toContain('Late words.')
 })
 
 it("keeps two agents' previews apart when their sessions share an id", async () => {

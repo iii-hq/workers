@@ -208,12 +208,12 @@ export function callSummary(
     const kind = functionId.slice('agent::'.length)
     const path = firstString(args, ['path'])
     const title = firstString(args, ['title'])
-    const command = firstString(args, ['command'])
+    const command = commandLine(firstString(args, ['command']))
     const detail = path ? basename(path) : title
     switch (kind) {
       case 'execute':
         return command
-          ? { kind: 'run', verb: 'Ran', detail: commandLine(command) }
+          ? { kind: 'run', verb: 'Ran', detail: command }
           : { kind: 'run', verb: 'Ran a command', detail }
       case 'read':
         return { kind: 'read', verb: 'Read', detail }
@@ -740,6 +740,7 @@ export function PreviewPane({
   onBack,
   listed,
   unsupported,
+  continued,
   onRetry,
 }: {
   /** Who speaks: `conversationSources[source]`, or the agent's name. */
@@ -758,6 +759,8 @@ export function PreviewPane({
   listed?: boolean
   /** listed: the agent's sentence when it does not replay sessions. */
   unsupported?: string
+  /** listed: the session was continued in a chat by this dialog's run. */
+  continued?: boolean
   /** listed: asks the agent again after a failed replay. */
   onRetry?: () => void
 }) {
@@ -860,6 +863,10 @@ export function PreviewPane({
             {listed
               ? 'Choose a session to read the end of it here.'
               : 'Choose a chat to read the end of it here.'}
+          </Placeholder>
+        ) : listed && continued ? (
+          <Placeholder icon={MessagesSquare} title="Continued in a chat">
+            This session’s messages are in that chat.
           </Placeholder>
         ) : listed && unsupported ? (
           <Placeholder role="status" icon={MessagesSquare} title="No preview">
@@ -1280,6 +1287,8 @@ export function ImportConversationsDialog({
   const [openId, setOpenId] = useState<string | null>(null)
   // Below @2xl the preview is a step of its own; wider, both show.
   const [step, setStep] = useState<'list' | 'preview'>('list')
+  // The preview column, focused when Try again unmounts itself and the list is out of sight.
+  const paneRef = useRef<HTMLDivElement>(null)
   const [preview, setPreview] = useState<ConversationPreview | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -1479,7 +1488,16 @@ export function ImportConversationsDialog({
     listedAgent && !conversations.some((c) => c.id === openId)
       ? (conversations[0]?.id ?? null)
       : openId
-  const previewedId = previewable && previewOpened ? rowOpenId : null
+  // Only the row the person opened is replayed, never one a search brings to the top.
+  const previewedId =
+    previewable && previewOpened && conversations.some((c) => c.id === openId)
+      ? openId
+      : null
+  // A chat already continues it, so the agent would refuse the replay.
+  const previewContinued =
+    previewedId !== null && status[previewedId] === 'done'
+  // An agent that stops replaying has no preview step, and its fixed section has no way back.
+  const layoutStep = listedAgent && !previewable ? 'list' : step
   const previewedSession =
     sessions?.status === 'ok'
       ? (sessions.sessions.find((s) => s.agent_session_id === previewedId) ??
@@ -1501,7 +1519,12 @@ export function ImportConversationsDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: previewRetry asks a failed preview again.
   useEffect(() => {
     const key =
-      open && previewable && listedAgentId && previewedSession && !busy
+      open &&
+      previewable &&
+      listedAgentId &&
+      previewedSession &&
+      !busy &&
+      !previewContinued
         ? previewKey(listedAgentId, previewedSession.agent_session_id)
         : null
     previewWanted.current = key
@@ -1531,7 +1554,15 @@ export function ImportConversationsDialog({
         setShownPreview({ key, answer })
       })
       .catch(() => {})
-  }, [open, previewable, listedAgentId, previewedSession, previewRetry, busy])
+  }, [
+    open,
+    previewable,
+    listedAgentId,
+    previewedSession,
+    previewRetry,
+    busy,
+    previewContinued,
+  ])
 
   function switchSource(next: string) {
     if (busy || next === (listedAgentId ?? source)) return
@@ -1866,7 +1897,7 @@ export function ImportConversationsDialog({
           ) : (
             <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-4 @2xl:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
               <div
-                data-step={step}
+                data-step={layoutStep}
                 className="flex min-h-0 flex-col data-[step=preview]:hidden @2xl:data-[step=preview]:flex"
               >
                 {/* The select-all box sits on the rows' own checkbox column. */}
@@ -2014,7 +2045,9 @@ export function ImportConversationsDialog({
                 ) : null}
               </div>
               <div
-                data-step={step}
+                ref={paneRef}
+                tabIndex={-1}
+                data-step={layoutStep}
                 className="flex min-h-0 flex-col pb-3 data-[step=list]:hidden @2xl:data-[step=list]:flex"
               >
                 {listedAgent && previewable ? (
@@ -2051,8 +2084,10 @@ export function ImportConversationsDialog({
                     loading={
                       previewedSession !== null &&
                       previewAnswer === undefined &&
-                      !busy
+                      !busy &&
+                      !previewContinued
                     }
+                    continued={previewContinued}
                     selected={previewedId !== null && selected.has(previewedId)}
                     busy={busy}
                     continuing
@@ -2063,6 +2098,15 @@ export function ImportConversationsDialog({
                     onRetry={() => {
                       setShownPreview(null)
                       setPreviewRetry((n) => n + 1)
+                      // Try again unmounts itself: focus the previewed row, or the pane when the list is hidden (a hidden row takes no focus).
+                      const row = previewedId
+                        ? listRef.current?.querySelector<HTMLButtonElement>(
+                            `[data-import-row="${CSS.escape(previewedId)}"] [data-row-button]`,
+                          )
+                        : null
+                      row?.focus()
+                      if (!row || document.activeElement !== row)
+                        paneRef.current?.focus()
                     }}
                   />
                 ) : listedAgent ? (

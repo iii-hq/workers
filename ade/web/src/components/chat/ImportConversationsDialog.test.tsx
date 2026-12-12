@@ -151,6 +151,13 @@ describe('row copy', () => {
       callSummary('agent::execute', { title: 'Run tests', kind: 'execute' }),
     ).toEqual({ kind: 'run', verb: 'Ran a command', detail: 'Run tests' })
     expect(
+      callSummary('agent::execute', {
+        title: 'Enter the app',
+        kind: 'execute',
+        command: 'cd /work/app && ',
+      }),
+    ).toEqual({ kind: 'run', verb: 'Ran a command', detail: 'Enter the app' })
+    expect(
       callSummary('agent::read', {
         title: 'read',
         kind: 'read',
