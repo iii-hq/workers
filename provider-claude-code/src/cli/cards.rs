@@ -84,6 +84,19 @@ impl Worker {
         })
     }
 
+    /// Removes the waiter for the card `question`; false when it was gone
+    /// (an answer took it, or the turn ended or the conversation went away
+    /// and answered it).
+    fn take_waiter(&self, id: &str, question: &str) -> bool {
+        self.with(id, |s| {
+            let at = s.asks.iter().position(|(q, _)| q == question)?;
+            s.asks.remove(at);
+            Some(())
+        })
+        .flatten()
+        .is_some()
+    }
+
     /// Hands an answer to the card `question`, once.
     fn settle(&self, id: &str, question: &str, answer: Option<CardAnswer>) -> bool {
         let tx = self
@@ -216,8 +229,15 @@ impl Worker {
                 Ok(details) => details,
                 Err(error) => {
                     tracing::warn!(%error, "harness::ask::open failed");
-                    self.with(id, |s| s.asks.retain(|(q, _)| q != question));
-                    return None;
+                    // The open may still have reached the harness and the
+                    // card been answered (`on_answer` took the waiter and
+                    // said delivered): that answer goes to the hook, and
+                    // Claude Code goes on in the turn that asked. A waiter
+                    // still here had no answer.
+                    if self.take_waiter(id, question) {
+                        return None;
+                    }
+                    return rx.await.ok().flatten();
                 }
             };
             // After the stream's entries, so the card follows the call that asked.
@@ -269,8 +289,14 @@ impl Worker {
         else {
             return;
         };
-        let text = self.prompt_for(id, message).await;
-        let answers = Value::Array(crate::cli::ask::answers_from_message(&request, &text));
+        // Picks read from the person's words; what was attached (or could
+        // not be) reaches Claude Code in the free text, and the person in a notice.
+        let text = self.message_text(id, message).await;
+        let answers = Value::Array(crate::cli::ask::answers_with_attachments(
+            &request,
+            &text.words,
+            &text.attached,
+        ));
         let sent = self
             .call(
                 "harness::ask::answer",
@@ -301,7 +327,7 @@ impl Worker {
                 &question,
                 Some(CardAnswer {
                     answers,
-                    answer_text: Some(text),
+                    answer_text: Some(text.prompt),
                     ..Default::default()
                 }),
             );

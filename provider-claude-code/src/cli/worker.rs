@@ -223,7 +223,10 @@ impl Worker {
                 .children
                 .iter()
                 .filter_map(|(agent, cid)| {
-                    w.sessions.get(cid).map(|c| SavedChild {
+                    // Only children the Chat confirmed: a restored child is
+                    // ready and skips its transcript, and one still being
+                    // created is opened again by the next boot's scan.
+                    w.sessions.get(cid).filter(|c| c.ready).map(|c| SavedChild {
                         agent_id: agent.clone(),
                         session_id: cid.clone(),
                         title: c.title.clone(),
@@ -794,6 +797,30 @@ mod tests {
         let mut ids: Vec<String> = saved.sessions.into_iter().map(|s| s.session_id).collect();
         ids.sort();
         ids
+    }
+
+    #[tokio::test]
+    async fn only_confirmed_children_are_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        add(&w, "main", None);
+        for (agent, ready) in [("confirmed", true), ("pending", false)] {
+            let cid = format!("main_{agent}");
+            let mut c = Sess::new(&cid, "/tmp");
+            c.parent = Some("main".into());
+            c.ready = ready;
+            let mut world = w.world();
+            world.sessions.insert(cid.clone(), c);
+            let main = world.sessions.get_mut("main").unwrap();
+            main.children.push((agent.into(), cid));
+        }
+        let saved = w.snapshot();
+        let children: Vec<&str> = saved.sessions[0]
+            .children
+            .iter()
+            .map(|c| c.agent_id.as_str())
+            .collect();
+        assert_eq!(children, ["confirmed"]);
     }
 
     // Sessions start their write chain on the runtime.

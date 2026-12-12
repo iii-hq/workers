@@ -56,11 +56,12 @@ fn unique_labels<'a>(labels: impl Iterator<Item = Option<&'a Value>>) -> Vec<Str
     out
 }
 
-/// A header on one line, at most 40 characters and not one of `taken`: the
-/// Android and Apple apps answer one `Header: answer` line per question, so
-/// two questions with one header would read as one in `answers_from_message`.
+/// A header on one line, at most 40 characters, without a colon and not one
+/// of `taken`: the Android and Apple apps answer one `Header: answer` line
+/// per question, so two questions with one header would read as one in
+/// `answers_from_message`, and a colon would end the header early there.
 fn unique_header(raw: &str, taken: &[String]) -> String {
-    let mut base = one_line(raw, MAX_HEADER);
+    let mut base = one_line(&raw.replace(':', " "), MAX_HEADER);
     if base.is_empty() {
         base = "Question".into();
     }
@@ -358,6 +359,29 @@ pub fn answers_from_message(request: &Value, text: &str) -> Vec<Value> {
         .collect()
 }
 
+/// [`answers_from_message`] for a message that may also attach files
+/// (`attached`: how the prompt names them). The picks come from the person's
+/// words alone, so the note does not spoil an option named exactly
+/// ("Allow"); it joins the last free-text answer, so Claude Code still learns
+/// of the files (a pick takes no free text beside it). A message with only
+/// attachments answers with the note.
+pub fn answers_with_attachments(request: &Value, words: &str, attached: &str) -> Vec<Value> {
+    if attached.is_empty() || js::trim(words).is_empty() {
+        let text = if attached.is_empty() { words } else { attached };
+        return answers_from_message(request, text);
+    }
+    let mut answers = answers_from_message(request, words);
+    if let Some(Value::String(other)) = answers
+        .iter_mut()
+        .rev()
+        .find_map(|a| a.get_mut("other").filter(|o| o.is_string()))
+    {
+        other.push_str("\n\n");
+        other.push_str(attached);
+    }
+    answers
+}
+
 pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
 
@@ -621,6 +645,70 @@ mod tests {
                 &json!({ "answers": answers })
             )),
             json!({ "Mode for the API?": "Fast", "Mode for the UI?": "Safe" })
+        );
+
+        // A colon in a header would end it early in its `Header:` line.
+        let colons = json!([
+            { "question": "Mode for the API?", "header": "API: v2", "options": opts(&["Fast", "Safe"]) },
+            { "question": "Mode for the UI?", "header": "UI", "options": opts(&["Fast", "Safe"]) },
+            { "question": "Which one?", "header": " : ", "options": opts(&["a", "b"]) },
+        ]);
+        let card = question_card(&colons).unwrap();
+        let headers: Vec<&str> = card.request["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| q["header"].as_str().unwrap())
+            .collect();
+        assert_eq!(headers, ["API v2", "UI", "Question"]);
+        let answers = answers_from_message(&card.request, "API v2: Fast\nUI: Safe\nQuestion: b");
+        assert_eq!(
+            Value::Object(claude_answers(
+                &colons,
+                &card,
+                &json!({ "answers": answers })
+            )),
+            json!({ "Mode for the API?": "Fast", "Mode for the UI?": "Safe", "Which one?": "b" })
+        );
+    }
+
+    #[test]
+    fn an_attachment_note_leaves_the_picks_alone() {
+        let note = "Attachments sent from the Chat that could not be delivered (the person was told to send them again):\n- a.pdf";
+        let permission = permission_card("Running ls", "Bash");
+        assert_eq!(
+            permission_choice(
+                &json!({ "answers": answers_with_attachments(&permission, "Allow", note) })
+            ),
+            PermissionChoice::Allow
+        );
+        // Free text carries the note to Claude Code.
+        assert_eq!(
+            answers_with_attachments(&permission, "only this once", note),
+            vec![json!({ "header": "Permission", "other": format!("only this once\n\n{note}") })]
+        );
+        // Picks stay picks; the note joins the last free text.
+        let request = question_card(&three()).unwrap().request;
+        assert_eq!(
+            answers_with_attachments(
+                &request,
+                "Database: SQLite\nTests: Unit, see the file\nDeploy: Yes",
+                note
+            ),
+            vec![
+                json!({ "header": "Database", "choice": "SQLite" }),
+                json!({ "header": "Tests", "choices": ["Unit"], "other": format!("see the file\n\n{note}") }),
+                json!({ "header": "Deploy", "choice": "Yes" }),
+            ]
+        );
+        // Only attachments: the note answers; no attachment: the words do.
+        assert_eq!(
+            answers_with_attachments(&permission, " ", note),
+            answers_from_message(&permission, note)
+        );
+        assert_eq!(
+            answers_with_attachments(&request, "Deploy: No", ""),
+            answers_from_message(&request, "Deploy: No")
         );
     }
 

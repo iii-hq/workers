@@ -73,7 +73,8 @@ impl Worker {
     /// bytes before the offset are not the ones last read, the file is read
     /// again from the start, and entries handled before (by uuid, else older
     /// than the last one) are skipped. False when another read was running
-    /// (it may have taken the file's size before the newest lines).
+    /// (it may have taken the file's size before the newest lines), or when
+    /// the transcript could not be read: a read is then still due.
     pub async fn poll_session(self: &Arc<Self>, id: &str) -> bool {
         let claimed = self.with(id, |s| {
             if s.busy || !s.started {
@@ -85,24 +86,26 @@ impl Worker {
         if claimed != Some(true) {
             return false;
         }
-        self.poll_inner(id).await;
+        let read = self.poll_inner(id).await;
         self.with(id, |s| s.busy = false);
-        true
+        read
     }
 
-    async fn poll_inner(self: &Arc<Self>, id: &str) {
+    /// One read of the transcript; false when reading it failed (a missing
+    /// transcript has nothing to read).
+    async fn poll_inner(self: &Arc<Self>, id: &str) -> bool {
         let Some(file) = self.jsonl_path(id) else {
-            return;
+            return true;
         };
         let Ok(meta) = std::fs::metadata(&file) else {
-            return;
+            return false;
         };
         let size = meta.len();
         let Some((offset, tail)) = self.with(id, |s| (s.offset, s.tail_bytes.clone())) else {
-            return;
+            return true;
         };
         if size == offset {
-            return;
+            return true;
         }
         let mut rewritten = size < offset;
         if !rewritten
@@ -125,7 +128,7 @@ impl Worker {
             offset
         };
         let Ok(chunk) = read_at(&file, offset, size - offset) else {
-            return;
+            return false;
         };
         let new_offset = offset + chunk.len() as u64;
         let tail = read_at(
@@ -151,7 +154,7 @@ impl Worker {
             }
         });
         let Some(Some(lines)) = lines else {
-            return;
+            return true;
         };
         for line in lines.split('\n') {
             if line.trim().is_empty() {
@@ -189,6 +192,7 @@ impl Worker {
             }
         }
         self.save_state();
+        true
     }
 
     async fn handle_entry(self: &Arc<Self>, id: &str, entry: &Value) {
@@ -266,18 +270,24 @@ impl Worker {
                             entry_id: format!("cc_{msg_id}"),
                             content: Vec::new(),
                             appended: false,
+                            append_failed: false,
                         },
                     );
                 }
                 let msg = s.messages.get_mut(&msg_id)?;
                 msg.content.extend(blocks);
-                Some((!msg.appended, msg.entry_id.clone(), msg.content.clone()))
+                Some((
+                    !msg.appended,
+                    msg.append_failed,
+                    msg.entry_id.clone(),
+                    msg.content.clone(),
+                ))
             })
             .flatten()
         else {
             return;
         };
-        let (first, entry_id, content) = plan;
+        let (first, retry, entry_id, content) = plan;
         if first {
             let mut payload = json!({
                 "session_id": id, "entry_id": entry_id,
@@ -294,24 +304,29 @@ impl Worker {
             // Appended only once the Chat has the entry: `update-message`
             // refuses a missing one, so the next line appends all of it again.
             // (One transcript reader at a time: no other line races this one.)
-            if self.write("session::append", payload).await.is_some() {
-                self.with(id, |s| {
-                    if let Some(msg) = s.messages.get_mut(&msg_id) {
-                        msg.appended = true;
-                    }
-                });
-            }
-        } else {
-            let mut payload = json!({
-                "session_id": id, "entry_id": entry_id, "content": content, "stop_reason": stop,
-                "timestamp": now_ms(),
+            let appended = self.write("session::append", payload).await.is_some();
+            self.with(id, |s| {
+                if let Some(msg) = s.messages.get_mut(&msg_id) {
+                    msg.appended = appended;
+                    msg.append_failed |= !appended;
+                }
             });
-            let origin = self.origin_of(id);
-            if !origin.is_null() {
-                payload["origin"] = origin;
+            if !(appended && retry) {
+                return;
             }
-            self.write("session::update-message", payload).await;
+            // The failed append may have made the entry after all, with the
+            // lines it had: this append then changed nothing, so the content
+            // so far follows as an update.
         }
+        let mut payload = json!({
+            "session_id": id, "entry_id": entry_id, "content": content, "stop_reason": stop,
+            "timestamp": now_ms(),
+        });
+        let origin = self.origin_of(id);
+        if !origin.is_null() {
+            payload["origin"] = origin;
+        }
+        self.write("session::update-message", payload).await;
     }
 
     pub async fn on_tool_results(self: &Arc<Self>, id: &str, content: &Value) {

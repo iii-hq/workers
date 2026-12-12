@@ -75,6 +75,9 @@ pub struct Msg {
     pub entry_id: String,
     pub content: Vec<Value>,
     pub appended: bool,
+    /// An append of it failed, and may have reached the Chat anyway: a later
+    /// append is then a no-op on that entry, and the content follows in an update.
+    pub append_failed: bool,
 }
 
 /// What a card's answer brings back.

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::cli::chat::{child_session_id, user_text};
 use crate::cli::config::NS;
 use crate::cli::sess::Sess;
-use crate::cli::util::now_ms;
+use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
 /// How the Chat draws a sub-agent of each Claude Code type (`subagent_display`).
@@ -76,6 +76,33 @@ impl Worker {
         if let Some(p) = w.sessions.get_mut(parent) {
             p.children.retain(|(a, _)| a != agent_id);
         }
+    }
+
+    /// `session::ensure` for the child conversation `child`, tried a few
+    /// times. The session manager keeps no record of a deletion: a try made
+    /// after the person deleted a child an earlier try created (its reply
+    /// lost) would create it again. So a child no longer followed (`forget`)
+    /// is not asked for, and one forgotten while a try ran is deleted again.
+    async fn ensure_child(&self, child: &str, payload: Value) -> Option<Value> {
+        let followed = || self.with(child, |_| ()).is_some();
+        for attempt in 1..=5 {
+            if !followed() {
+                return None;
+            }
+            match self.call("session::ensure", payload.clone(), 10_000).await {
+                Ok(_) if !followed() => {
+                    tracing::info!(%child, "sub-agent conversation deleted while it was created; deleting it again");
+                    self.call_void("session::delete", json!({ "session_id": child }));
+                    return None;
+                }
+                Ok(created) => return Some(created),
+                Err(error) if attempt == 5 => {
+                    tracing::warn!(%error, %child, "creating a sub-agent's conversation failed")
+                }
+                Err(_) => sleep_ms(300).await,
+            }
+        }
+        None
     }
 
     /// The child conversation of `agent_id`, when it belongs to `parent` and still runs.
@@ -178,8 +205,8 @@ impl Worker {
                     if let Some(chain) = chain {
                         let ok = ensured.clone();
                         let done = chain.push(Box::pin(async move {
-                            let created = me.write(
-                                "session::ensure",
+                            let created = me.ensure_child(
+                                &child,
                                 json!({
                                     "session_id": child,
                                     "title": title,
@@ -207,9 +234,12 @@ impl Worker {
                         let _ = done.await;
                     }
                     // Without the conversation, its entries would go nowhere:
-                    // a later scan asks for it again (`session::ensure` is idempotent).
+                    // a later scan asks for it again (`session::ensure` is
+                    // idempotent), unless the person deleted it meanwhile.
                     if !ensured.load(Ordering::SeqCst) {
-                        tracing::warn!(agent = %agent_id, child = %cid, "the sub-agent's child conversation was not created; trying again later");
+                        if self.with(&cid, |_| ()).is_some() {
+                            tracing::warn!(agent = %agent_id, child = %cid, "the sub-agent's child conversation was not created; trying again later");
+                        }
                         self.drop_child(id, &agent_id, &cid);
                         continue;
                     }
@@ -225,7 +255,8 @@ impl Worker {
             if meta["finished"] == true {
                 // A read already running may have taken the file's size before
                 // the last lines: the child is done only after a read that
-                // started now. Else the next scan tries again (it is still polled).
+                // started now and read the file. Else the next scan tries
+                // again (it is still polled).
                 if !self.poll_session(&cid).await {
                     continue;
                 }

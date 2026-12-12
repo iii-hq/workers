@@ -91,6 +91,16 @@ fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> Strin
     text
 }
 
+/// A Chat message as text.
+pub struct MessageText {
+    /// The person's own words: the message's text blocks.
+    pub words: String,
+    /// What the message attached, as the prompt names it (empty without attachments).
+    pub attached: String,
+    /// The text to paste: the words, then what was attached.
+    pub prompt: String,
+}
+
 struct Attachment<'a> {
     data: Option<&'a str>,
     mime: Option<&'a str>,
@@ -189,6 +199,12 @@ impl Worker {
 
     /// The text to paste for a Chat message: its words, then the paths of what it attached.
     pub async fn prompt_for(self: &Arc<Self>, id: &str, message: &Value) -> String {
+        self.message_text(id, message).await.prompt
+    }
+
+    /// A Chat message as text, its attachments saved (and the person told
+    /// about the ones that could not be).
+    pub async fn message_text(self: &Arc<Self>, id: &str, message: &Value) -> MessageText {
         let content: Vec<Value> = match message {
             Value::String(s) => vec![json!({ "type": "text", "text": s })],
             _ => match &message["content"] {
@@ -241,7 +257,11 @@ impl Worker {
             );
             self.notice(id, &not_delivered_notice(&missing)).await;
         }
-        prompt_text(&words, &files, &missing)
+        MessageText {
+            words: words.join("\n"),
+            attached: prompt_text(&[], &files, &missing),
+            prompt: prompt_text(&words, &files, &missing),
+        }
     }
 }
 
