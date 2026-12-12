@@ -32,7 +32,9 @@ PDF or Office files (pass `format`); \
 its `urls` input fetches concurrently. Do not refetch successful entries, and \
 cite returned URLs. Escalate to `browser::dynamic-fetch` only for \
 JavaScript-rendered pages, or `browser::stealthy-fetch` only for \
-anti-bot/Cloudflare pages after cheaper tiers fail. Use \
+anti-bot/Cloudflare pages after cheaper tiers fail. For one page that may \
+need JavaScript, `browser::auto-fetch` tries HTTP and switches to Chromium \
+itself; `tier` says which ran. Use \
 `browser::screenshot-url` to capture a URL; `browser::screenshot` captures an \
 existing interactive session. Use `browser::session-fetch` only for an \
 already-open session whose cookies/state must be reused; \
@@ -147,6 +149,7 @@ mod tests {
             "fetch",
             "dynamic-fetch",
             "stealthy-fetch",
+            "auto-fetch",
             "screenshot-url",
             "session-open",
             "session-fetch",

@@ -370,7 +370,7 @@ available.
 ## Scraping and HTML parsing (`browser::*`)
 
 The worker also ships a native Rust port of the [Scrapling](https://github.com/D4Vinci/Scrapling)
-surface: 20 functions covering HTTP and browser fetching, screenshots,
+surface: 21 functions covering HTTP and browser fetching, screenshots,
 persistent sessions, crawling, and — the part that needs no browser at all —
 parsing HTML you already have.
 
@@ -413,7 +413,7 @@ worker's hardcoded cap.
 
 ### Fetching, sessions and crawl
 
-Ten more functions go out to the network (plus `browser::crawl::items`,
+Eleven more functions go out to the network (plus `browser::crawl::items`,
 which reads back what a crawl retained). They share one response envelope —
 `{status, url, headers, cookies, encoding}` plus, on request, `extracted`
 (from `selectors`), `content`+`format` (`markdown`/`text`), `html`, `metadata`
@@ -454,6 +454,19 @@ All three take a single `url` or a bulk `urls` list (bulk returns
 `{results: [...]}`, where a failed URL contributes `{url, error}` instead of
 sinking the batch). `dynamic-fetch` and `stealthy-fetch` additionally accept
 `wait_selector` (+ `wait_selector_state`), `network_idle`, and `wait`.
+
+`browser::auto-fetch` takes one `url` and picks the tier itself. It fetches
+over HTTP and loads the page in Chromium, as `dynamic-fetch` would, only when
+the answer is an HTML page that is a JavaScript shell (a script and almost no
+text) or was refused (status 403 or 503, or a Cloudflare challenge page).
+`tier` says which produced the result: `http` or `dynamic`. With `format` set,
+a PDF or Office answer on the HTTP tier comes back as markdown, as on `fetch`.
+When Chromium fails or its page is no better, you get the HTTP page and a
+`warnings` entry saying why. It takes only `url` and the output options
+`fetch` takes; any other key is ignored, so each tier uses its own timeout and
+no cookies or headers are sent. HTTP errors and timeouts come back as errors,
+as on `fetch`. A call takes at most about 2 minutes: 90 s for HTTP, then one
+30 s Chromium load.
 
 `browser::screenshot-url` captures a page as image content blocks the console renders
 inline — downscaled to 1024px wide and split into at most six 1536px tiles,
@@ -536,7 +549,7 @@ loopback, link-local (including cloud metadata), CGNAT, multicast and reserved
 ranges. Set `browser.scrapling.allow_loopback: true` to scrape a local dev
 server; every other private range stays blocked. Compat mode intentionally
 reproduces the Python wrapper's unrestricted network behavior and should be
-enabled only for trusted calls. All ten functions remain at the
+enabled only for trusted calls. All eleven functions remain at the
 `needs_approval` default in `iii-permissions.yaml`, unlike the ten parse
 functions. The crawl's `robots.txt` request always uses the checked HTTP
 engine, in compat mode too; a host the policy refuses gets no robots rules,

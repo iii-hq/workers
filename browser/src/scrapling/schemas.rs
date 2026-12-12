@@ -368,6 +368,25 @@ fn fetch_response() -> Value {
     })
 }
 
+// One page, never bulk or XHR capture, plus the tier that produced it (spec 06 rule 14).
+fn auto_fetch_response() -> Value {
+    let mut response = fetch_response();
+    let props = response["properties"].as_object_mut().expect("properties");
+    // shift_remove keeps the order; remove is swap_remove under preserve_order
+    for key in ["captured_xhr", "results", "error"] {
+        props.shift_remove(key);
+    }
+    props.insert(
+        "tier".into(),
+        json!({"type": "string", "enum": ["http", "dynamic"], "description": "which tier produced the page"}),
+    );
+    props.insert(
+        "warnings".into(),
+        json!({"type": "array", "items": {"type": "string"}, "description": "present when the page needed Chromium but the HTTP page was kept, saying why"}),
+    );
+    response
+}
+
 fn fetch_request() -> Value {
     let mut props = bulk_target_props();
     props.extend([
@@ -734,6 +753,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
             description: "Scrape a JS-rendered URL with Playwright/Chromium: waits, XHR capture, CDP.",
             request: dynamic_fetch_request(),
             response: fetch_response(),
+        },
+        FunctionSpec {
+            function_id: "browser::auto-fetch",
+            description: "Scrape one URL over HTTP, switching to Chromium only for a JavaScript shell or a refused request; `tier` says which ran.",
+            request: auto_fetch_request(),
+            response: auto_fetch_response(),
         },
         FunctionSpec {
             function_id: "browser::screenshot-url",

@@ -47,8 +47,8 @@ on navigation; re-snapshot before acting after any page change.
 
 - Do not start a browser session just to read a page once. One-shot fetching
   is `browser::fetch` (no browser) or `browser::dynamic-fetch`
-  (Chromium, when the page needs JS). Sessions are for flows that need state
-  between steps.
+  (Chromium, when the page needs JS); `browser::auto-fetch` chooses between
+  the two for one url. Sessions are for flows that need state between steps.
 - Parsing HTML you already have needs neither a session nor a fetch: use the
   `browser::*` parse function below. Starting Chromium to run a
   CSS selector over a string you are already holding is pure waste.
@@ -174,6 +174,10 @@ or a bulk `urls` list.
 - `browser::dynamic-fetch` — real Chromium over CDP, for pages that
   need JavaScript. Supports `wait_selector` (+ `wait_selector_state`),
   `network_idle`, and a plain `wait`.
+- `browser::auto-fetch` — one `url`: HTTP first, Chromium only for a
+  JavaScript shell or a refused page (403, 503, Cloudflare challenge). `tier`
+  says which ran; `warnings` says why the HTTP page was kept. Takes only `url`
+  and the output options.
 - `browser::stealthy-fetch` — same, plus masking of the automation
   tells a page can read. Escalate here only when `dynamic-fetch` is detected.
 - `browser::screenshot-url` — page as image tiles (≤1024px wide, ≤6

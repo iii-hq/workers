@@ -4,6 +4,7 @@ use std::future::Future;
 
 use serde_json::{Value, json};
 
+use crate::scrapling::documents;
 use crate::scrapling::dom::{self, Doc};
 use crate::scrapling::markdown;
 use crate::scrapling::page::{self, PageData};
@@ -141,6 +142,16 @@ where
         tier: "http",
         warning: Some(warning),
     })
+}
+
+/// Spec rule 14: a kept HTTP document is converted as `browser::fetch` converts it, only with `format`.
+pub fn converts_document(fetched: &AutoPage, request: &Value) -> bool {
+    fetched.tier == "http"
+        && matches!(
+            request.get("format").and_then(Value::as_str),
+            Some("markdown" | "text")
+        )
+        && documents::is_document(&fetched.page)
 }
 
 /// Spec rule 14: the one-URL fetch envelope, then `tier`, then `warnings` when present.
@@ -508,6 +519,43 @@ mod tests {
             out.warning,
             Some(fallback_warning(Escalation::Refused, None))
         );
+    }
+
+    #[test]
+    fn only_an_http_document_with_format_is_converted() {
+        let pdf = PageData {
+            status: Some(200),
+            url: "https://e.com/q3.pdf".into(),
+            raw: Some(b"%PDF-1.7\n".to_vec()),
+            headers: [("content-type".to_string(), json!("application/pdf"))]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let http = AutoPage {
+            page: pdf,
+            tier: "http",
+            warning: None,
+        };
+        for format in ["markdown", "text"] {
+            assert!(
+                converts_document(&http, &json!({"format": format})),
+                "{format}"
+            );
+        }
+        assert!(!converts_document(&http, &json!({})));
+        assert!(!converts_document(&http, &json!({"format": "html"})));
+        let plain = AutoPage {
+            page: html_page(200, "<html><body><p>Hi</p></body></html>"),
+            tier: "http",
+            warning: None,
+        };
+        assert!(!converts_document(&plain, &json!({"format": "markdown"})));
+        let dynamic = AutoPage {
+            tier: "dynamic",
+            ..http
+        };
+        assert!(!converts_document(&dynamic, &json!({"format": "markdown"})));
     }
 
     #[test]

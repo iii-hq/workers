@@ -1,4 +1,4 @@
-//! The eleven stateful `browser::*` functions: the fetch tiers,
+//! The twelve stateful `browser::*` functions: the fetch tiers,
 //! screenshot, persistent sessions, crawl and its retained-items read.
 //!
 //! Unlike the ten parse ops (sync, stateless, `fn(&Value) -> Result<Value>`),
@@ -12,6 +12,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 
 use crate::config::{SecurityMode, SharedConfig, WorkerConfig};
+use crate::scrapling::auto_fetch;
 use crate::scrapling::crawl::{self, CrawlOpts, CrawlOutcome};
 use crate::scrapling::crawl_feed::{self, CrawlFeedHub, FeedSummary, IiiFeedSink};
 use crate::scrapling::documents;
@@ -163,7 +164,41 @@ async fn raw_browser_targets(ctx: &Ctx, payload: &Value, stealth: bool) -> Resul
     Ok(page::bulk_results(output))
 }
 
-// ---- the ten handlers ----------------------------------------------------
+/// Spec 06 rule 10: one Chromium attempt that waits for network idle, under the timeout ceiling.
+fn auto_browser_options(
+    config: &WorkerConfig,
+    request: &Value,
+) -> Result<RawBrowserOptions, String> {
+    let mut options = RawBrowserOptions::from_payload(request)?;
+    options.clamp_durations(config.max_timeout_ms);
+    options.network_idle = true;
+    options.retries = 1;
+    Ok(options)
+}
+
+/// Spec 06 rules 1, 4, 10 and 13: the HTTP page, then one fresh Chromium when
+/// it is a shell or refused. Both tiers' options are read before any request.
+async fn auto_page(
+    config: &WorkerConfig,
+    mode: HttpMode,
+    policy: &SsrfPolicy,
+    request: &Value,
+) -> Result<auto_fetch::AutoPage, String> {
+    let url = request
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty())
+        .ok_or("provide `url`")?;
+    let http = HttpOptions::from_payload_for_mode(request, mode)?;
+    let options = auto_browser_options(config, request)?;
+    auto_fetch::run(fetch::fetch_page(url, &http, policy), || async {
+        let browser = RawBrowser::start(config, &options, false, false).await?;
+        browser.fetch(url, &options, false).await
+    })
+    .await
+}
+
+// ---- the eleven handlers -------------------------------------------------
 
 pub async fn op_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let config = ctx.config.load_full();
@@ -195,6 +230,19 @@ pub async fn op_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
 
 pub async fn op_dynamic_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     raw_browser_targets(ctx, payload, false).await
+}
+
+pub async fn op_auto_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
+    let config = ctx.config.load_full();
+    // The filter runs first, so the config defaults (compat: the default proxy) still apply.
+    let request = one_shot_payload(&config, &auto_fetch::request(payload), true);
+    let mut fetched = auto_page(&config, http_mode(ctx), &ctx.policy(), &request).await?;
+    if auto_fetch::converts_document(&fetched, &request) {
+        documents::convert(&ctx.iii, &mut fetched.page, config.max_timeout_ms).await?;
+    }
+    let body_budget =
+        (config.scrapling.security_mode == SecurityMode::Safe).then_some(page::SAFE_BODY_BUDGET);
+    auto_fetch::serialize(&fetched, &request, body_budget)
 }
 
 pub async fn op_stealthy_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
@@ -552,13 +600,14 @@ fn crawl_group_id(payload: &Value) -> (Value, String) {
     (json!(id), id)
 }
 
-/// Route one of the eleven async function ids to its handler. The ten sync
+/// Route one of the twelve async function ids to its handler. The ten sync
 /// parse ops go through `super::op_for` instead; `super::register_all` picks
 /// the path per catalog entry.
 pub async fn dispatch(ctx: &Ctx, function_id: &str, payload: &Value) -> Result<Value, String> {
     match function_id {
         "browser::fetch" => op_fetch(ctx, payload).await,
         "browser::dynamic-fetch" => op_dynamic_fetch(ctx, payload).await,
+        "browser::auto-fetch" => op_auto_fetch(ctx, payload).await,
         "browser::stealthy-fetch" => op_stealthy_fetch(ctx, payload).await,
         "browser::screenshot-url" => op_screenshot(ctx, payload).await,
         "browser::session-open" => op_session_open(ctx, payload).await,
@@ -578,6 +627,7 @@ pub const NET_IDS: &[&str] = &[
     "browser::fetch",
     "browser::stealthy-fetch",
     "browser::dynamic-fetch",
+    "browser::auto-fetch",
     "browser::screenshot-url",
     "browser::session-open",
     "browser::session-fetch",
@@ -592,7 +642,136 @@ pub const NET_IDS: &[&str] = &[
 mod tests {
     use std::time::Duration;
 
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::*;
+
+    /// A loopback HTML server for `connections` requests; returns its URL.
+    async fn serve_html(body: &'static str, connections: usize) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..connections {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                // One task per socket: a browser's idle preconnect must not block the next request.
+                tokio::spawn(async move {
+                    let mut request = [0; 4096];
+                    let _ = socket.read(&mut request).await;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    fn loopback_config(chromium: &str) -> WorkerConfig {
+        let mut config = WorkerConfig::default();
+        config.scrapling.allow_loopback = true;
+        config.scrapling.chromium_executable = chromium.to_string();
+        config
+    }
+
+    #[test]
+    fn auto_browser_options_wait_for_network_idle_under_the_ceiling() {
+        let config = WorkerConfig {
+            max_timeout_ms: 5_000,
+            ..Default::default()
+        };
+        let options = auto_browser_options(
+            &config,
+            &json!({"url": "https://e.com/", "network_idle": false, "retries": 5}),
+        )
+        .unwrap();
+        assert!(options.network_idle);
+        assert_eq!(
+            (options.timeout, options.retries),
+            (Duration::from_millis(5_000), 1)
+        );
+    }
+
+    #[test]
+    fn auto_request_drops_a_caller_proxy_and_keeps_the_compat_default() {
+        let caller =
+            auto_fetch::request(&json!({"url": "https://e.com/", "proxy": "http://caller:1"}));
+        let mut config = WorkerConfig::default();
+        config.scrapling.defaults.proxy = "http://default:1".into();
+        assert!(
+            one_shot_payload(&config, &caller, true)
+                .get("proxy")
+                .is_none()
+        );
+        config.scrapling.security_mode = SecurityMode::Compat;
+        assert_eq!(
+            one_shot_payload(&config, &caller, true)["proxy"],
+            "http://default:1"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_page_keeps_the_http_page_when_chromium_is_missing() {
+        let url = serve_html(
+            r#"<html><body><div id="root"></div><script src="/app.js"></script></body></html>"#,
+            1,
+        )
+        .await;
+        let (config, policy) = (
+            loopback_config("/nonexistent/chromium"),
+            SsrfPolicy {
+                allow_loopback: true,
+            },
+        );
+        let out = auto_page(&config, HttpMode::Safe, &policy, &json!({"url": url}))
+            .await
+            .unwrap();
+        assert_eq!((out.tier, out.page.status), ("http", Some(200)));
+        assert!(out.warning.unwrap().starts_with("the HTTP page looks like a JavaScript shell, but Chromium failed: configured browser.scrapling.chromium_executable is not a file"));
+        for bad in [
+            json!({"url": ""}),
+            json!({}),
+            json!({"urls": ["http://x/"]}),
+            json!({"url": 5}),
+        ] {
+            assert_eq!(
+                auto_page(&config, HttpMode::Safe, &policy, &bad)
+                    .await
+                    .unwrap_err(),
+                "provide `url`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_page_renders_a_shell_in_chromium() {
+        // Needs a real Chromium; CI sets this variable (browser-scrapling-e2e.yml:150-154).
+        let Some(executable) = std::env::var_os("SCRAPLING_CHROMIUM_EXECUTABLE") else {
+            return;
+        };
+        let url = serve_html(
+            r#"<html><body><div id="out"></div><script>document.getElementById('out').textContent = 'rendered by chromium '.repeat(5)</script></body></html>"#,
+            8,
+        )
+        .await;
+        let config = loopback_config(&executable.to_string_lossy());
+        let (policy, request) = (
+            SsrfPolicy {
+                allow_loopback: true,
+            },
+            json!({"url": url}),
+        );
+        let page = auto_page(&config, HttpMode::Safe, &policy, &request);
+        let out = tokio::time::timeout(Duration::from_secs(90), page)
+            .await
+            .expect("auto_page timed out")
+            .unwrap();
+        assert_eq!(out.tier, "dynamic", "{:?}", out.warning);
+        assert!(out.page.html.contains("rendered by chromium"));
+    }
 
     #[test]
     fn map_options_budget_and_result_order() {
