@@ -118,9 +118,6 @@ impl PolicyClient for IIIClient {
     }
 }
 
-/// What kind of failure an SDK error is, without its text: the failure the
-/// gate logs and acts on, since a remote error's message can carry the policy
-/// function's own words.
 /// The remote error codes the gate names in its log, as the engine sends
 /// them; any other code is logged as `other`.
 const REMOTE_CODES: &[&str] = &[
@@ -133,6 +130,9 @@ const REMOTE_CODES: &[&str] = &[
     "not_connected",
 ];
 
+/// What kind of failure an SDK error is, without its text: the failure the
+/// gate logs and acts on, since a remote error's message can carry the policy
+/// function's own words.
 pub(crate) fn error_kind(error: &iii_sdk::errors::Error) -> String {
     use iii_sdk::errors::Error;
     match error {
@@ -911,9 +911,6 @@ mod tests {
         );
     }
 
-    /// A policy that names a credential in `matched_constraint.field` never
-    /// gets its value into the model's message: not under a credential name,
-    /// and not under a key the called function's contract marks.
     /// A deny keeps its place whatever shape its optional fields take: a
     /// positional `matched_constraint` is dropped, and a configured id long
     /// enough to need it is clipped like a reply's own `rule_id`.
@@ -938,6 +935,9 @@ mod tests {
         assert!(rule_id.starts_with("p::x"));
     }
 
+    /// A policy that names a credential in `matched_constraint.field` never
+    /// gets its value into the model's message: not under a credential name,
+    /// and not under a key the called function's contract marks.
     #[test]
     fn a_constraint_on_a_credential_field_drops_its_value() {
         let reply = json!({

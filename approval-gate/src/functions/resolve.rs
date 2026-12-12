@@ -242,14 +242,18 @@ async fn resolve_record(
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
-                        outcome: match (req.decision, &floor) {
-                            (ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
+                        // When the harness had already settled the call, this
+                        // decision did not settle it: how it ended is unknown.
+                        outcome: match (acknowledged, req.decision, &floor) {
+                            (false, ..) => ResolvedOutcome::Aborted,
+                            (true, ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
                             _ => ResolvedOutcome::Deny,
                         },
-                        reason: match (req.decision, &floor) {
-                            (_, Some(envelope)) => Some(envelope.reason.clone()),
-                            (ResolveDecision::Deny, None) => req.reason.clone(),
-                            (ResolveDecision::Allow, None) => None,
+                        reason: match (acknowledged, req.decision, &floor) {
+                            (false, ..) => None,
+                            (true, _, Some(envelope)) => Some(envelope.reason.clone()),
+                            (true, ResolveDecision::Deny, None) => req.reason.clone(),
+                            (true, ResolveDecision::Allow, None) => None,
                         },
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
@@ -707,9 +711,9 @@ mod tests {
     }
 
     /// An allow the floor refuses, whose delivery the harness finds already
-    /// settled (another decision got there first), reports `resolved: false`
-    /// and neither deletes the record nor emits: the decision that settled it
-    /// did both.
+    /// settled, reports `resolved: false` and still removes the record of that
+    /// hold, emitting once with outcome `aborted`: the call ended some other
+    /// way, which this decision cannot know.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refused_allow_the_harness_found_settled_answers_false_and_still_cleans_up() {
         with_stack(
@@ -733,7 +737,10 @@ mod tests {
                 );
                 let emitted = wait_for(2000, || log_snapshot(&stack.resolved).len() == 1).await;
                 assert!(emitted, "{:?}", log_snapshot(&stack.resolved));
-                assert_eq!(log_snapshot(&stack.resolved)[0]["outcome"], json!("deny"));
+                assert_eq!(
+                    log_snapshot(&stack.resolved)[0]["outcome"],
+                    json!("aborted")
+                );
                 // A second refused allow finds nothing more to clean or say.
                 let again = handle(&stack.deps, req(ResolveDecision::Allow, None))
                     .await

@@ -181,7 +181,8 @@ Resolve order: read the record, then the approval mark (an `allow` on a
 then emit. An `allow` the floor refuses asks the harness to deny the call;
 when the harness answers `resolved: false` (it no longer holds the call),
 resolve answers `resolved: false` too, and still removes a record that
-describes that hold and emits its event, exactly once: the delete hands
+describes that hold and emits its event with outcome `aborted` (the call
+ended some other way, which this decision cannot know), exactly once: the delete hands
 the record to one caller only, so of two refused allows one emits, and a
 retry after a failed delete cleans up. A replacement record under the same
 key stays. The approval mark is a `state::compare-and-set` that writes the
