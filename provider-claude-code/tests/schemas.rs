@@ -1,4 +1,6 @@
-//! Wire-schema snapshots for the `provider::claude-code::*` functions.
+//! Wire-schema snapshots for the `provider::claude-code::*` functions, and
+//! (on Linux and macOS) the Chat harness's `claude-code::*` ones
+//! (`provider_claude_code::cli::surface::catalog()`).
 //!
 //! `provider_claude_code::surface::catalog()` is the single source of truth for
 //! each function's id, registration description, and schemars-derived
@@ -14,6 +16,15 @@
 mod support;
 
 use provider_claude_code::surface::{FunctionSpec, catalog};
+
+/// Every function the worker registers: the provider's, then the harness's.
+fn all() -> Vec<FunctionSpec> {
+    #[allow(unused_mut)]
+    let mut specs = catalog();
+    #[cfg(unix)]
+    specs.extend(provider_claude_code::cli::surface::catalog());
+    specs
+}
 
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
@@ -48,12 +59,36 @@ fn catalog_lists_all_functions_in_registration_order() {
     );
 }
 
+/// The harness's functions, in registration order (kept in lockstep with
+/// `cli::worker`'s registration).
+#[cfg(unix)]
+#[test]
+fn the_harness_catalog_lists_its_functions_in_registration_order() {
+    let ids: Vec<&str> = provider_claude_code::cli::surface::catalog()
+        .iter()
+        .map(|s| s.function_id)
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "claude-code::harness::describe",
+            "claude-code::harness::turn",
+            "claude-code::harness::cancel",
+            "claude-code::harness::answer",
+            "claude-code::harness::models",
+            "claude-code::harness::commands",
+            "claude-code::on-session-deleted",
+            "claude-code::sessions::list",
+        ]
+    );
+}
+
 /// Every catalog entry matches its committed golden. Mismatches are collected
 /// across ALL functions before failing so one run shows the full drift.
 #[test]
 fn wire_schema_snapshots_match_goldens() {
     let mut failures = Vec::new();
-    for spec in catalog() {
+    for spec in all() {
         let rel = golden_file_name(spec.function_id);
         let actual = spec_to_pretty_json(&spec);
         if let Err(msg) = support::check_golden(&rel, &actual) {
@@ -72,7 +107,7 @@ fn wire_schema_snapshots_match_goldens() {
 /// "unknown" request/response schema this convention exists to prevent.
 #[test]
 fn every_function_has_typed_request_and_response_schemas() {
-    for spec in catalog() {
+    for spec in all() {
         support::assert_typed_schema(
             &format!("{} request_schema", spec.function_id),
             &spec.request_schema,
@@ -89,7 +124,7 @@ fn every_function_has_typed_request_and_response_schemas() {
 #[test]
 fn no_orphan_schema_goldens() {
     let dir = support::golden_root().join("schemas");
-    let expected: Vec<String> = catalog()
+    let expected: Vec<String> = all()
         .iter()
         .map(|s| format!("{}.json", s.function_id.replace("::", ".")))
         .collect();
@@ -99,6 +134,10 @@ fn no_orphan_schema_goldens() {
     };
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
+        // The harness's goldens, where it is not built.
+        if cfg!(not(unix)) && name.starts_with("claude-code.") {
+            continue;
+        }
         assert!(
             expected.iter().any(|e| e == &name),
             "orphan golden tests/golden/schemas/{name}: no catalog entry \

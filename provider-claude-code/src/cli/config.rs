@@ -1,0 +1,265 @@
+//! Where things are, and the switches of the `harness` block of the
+//! worker's `config.yaml`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+/// The harness's namespace, which is also its harness id (harness rule H14).
+pub const NS: &str = "claude-code";
+/// The name the Chat shows for this harness.
+pub const NAME: &str = "Claude Code";
+/// The provider the Chat files these models and replies under: the
+/// provider's own id, so the Chat's Claude Code account controls (the
+/// account row, the usage footer, the limit card) apply to them.
+pub const PROVIDER: &str = crate::PROVIDER_ID;
+/// This worker's name, as the catalogue entry's `worker` reports it.
+pub const WORKER: &str = "provider-claude-code";
+/// The stream proxy's default port.
+pub const DEFAULT_PROXY_PORT: u16 = 47392;
+
+/// The `harness` block of `config.yaml`. Every key is optional; an unknown
+/// one (a typo) makes the file unreadable, which turns the harness off
+/// rather than running it with the defaults.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HarnessFile {
+    /// Off: the worker is only the llm-router provider.
+    pub enabled: Option<bool>,
+    /// The `claude` the harness runs (default `~/.local/bin/claude`).
+    pub claude: Option<String>,
+    /// More arguments for every `claude --bg`.
+    pub claude_args: Option<Vec<String>>,
+    /// Claude Code's configuration folder (default `~/.claude`); when set,
+    /// `claude` runs with `CLAUDE_CONFIG_DIR` naming it.
+    pub config_dir: Option<String>,
+    /// The harness's own folder: conversations, hook socket, settings,
+    /// certificates (default `~/.local/state/provider-claude-code`).
+    pub state_dir: Option<String>,
+    /// Replies token by token, through the stream proxy (default on). Off,
+    /// the Chat gets whole blocks and no account other than the global one
+    /// can run a conversation.
+    pub stream: Option<bool>,
+    pub proxy_port: Option<u16>,
+    /// Whether the Chat's own `/compact` reaches the harness.
+    pub compact: Option<bool>,
+    /// Logs every API request the proxy sees (no header, body or token).
+    pub debug: Option<bool>,
+}
+
+/// The parts of `config.yaml` this worker reads.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FileConfig {
+    #[serde(default)]
+    pub harness: Option<HarnessFile>,
+    /// Anything else, which the worker ignores (and warns about).
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+impl FileConfig {
+    /// `config.yaml`'s contents; empty or comment-only contents are no keys.
+    pub fn parse(contents: &str) -> Result<Self> {
+        let value: Option<serde_json::Value> =
+            serde_yaml_ng::from_str(contents).context("config.yaml is not YAML")?;
+        match value {
+            None | Some(serde_json::Value::Null) => Ok(Self::default()),
+            Some(value) => serde_json::from_value(value).context("config.yaml"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The `claude` the worker runs.
+    pub claude_bin: PathBuf,
+    /// More arguments for every `claude --bg`.
+    pub claude_args: Vec<String>,
+    /// Claude Code's configuration folder (transcripts, settings, login).
+    pub config_dir: PathBuf,
+    /// `CLAUDE_CONFIG_DIR` for `claude`, when the configuration names a folder.
+    pub config_dir_env: Option<PathBuf>,
+    /// The worker's own folder: sessions, hook socket, settings, certificates.
+    pub state_dir: PathBuf,
+    /// Whether the Chat gets replies token by token (the stream proxy).
+    pub stream: bool,
+    pub proxy_port: u16,
+    /// Whether the Chat's own `/compact` reaches this worker (`capabilities.compact`).
+    pub compact: bool,
+    pub debug: bool,
+}
+
+/// `~/…` against `home`; anything else as it is.
+fn expand(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if path == "~" => home.to_path_buf(),
+        None => PathBuf::from(path),
+    }
+}
+
+impl Config {
+    /// The harness's configuration, or `None` when the block turns it off.
+    pub fn from_file(file: &HarnessFile) -> Result<Option<Self>> {
+        if file.enabled == Some(false) {
+            return Ok(None);
+        }
+        let home = home_dir().context("HOME is not set")?;
+        let path = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| expand(v, &home))
+        };
+        let config_dir_env = path(&file.config_dir);
+        Ok(Some(Self {
+            claude_bin: path(&file.claude).unwrap_or_else(|| home.join(".local/bin/claude")),
+            claude_args: file.claude_args.clone().unwrap_or_default(),
+            config_dir: config_dir_env
+                .clone()
+                .unwrap_or_else(|| home.join(".claude")),
+            config_dir_env,
+            state_dir: path(&file.state_dir)
+                .unwrap_or_else(|| home.join(".local/state/provider-claude-code")),
+            stream: file.stream != Some(false),
+            proxy_port: file.proxy_port.unwrap_or(DEFAULT_PROXY_PORT),
+            compact: file.compact == Some(true),
+            debug: file.debug == Some(true),
+        }))
+    }
+
+    pub fn state_file(&self) -> PathBuf {
+        self.state_dir.join("sessions.json")
+    }
+    pub fn hook_socket(&self) -> PathBuf {
+        self.state_dir.join("hook.sock")
+    }
+    pub fn settings_file(&self) -> PathBuf {
+        self.state_dir.join("claude-settings.json")
+    }
+    pub fn attach_dir(&self) -> PathBuf {
+        self.state_dir.join("attachments")
+    }
+    pub fn tls_dir(&self) -> PathBuf {
+        self.state_dir.join("tls")
+    }
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The environment `claude` commands get: the person's, without any variable
+/// an Agent SDK session set (a `claude` that inherits CLAUDE_CODE_ENTRYPOINT
+/// and the like runs as an SDK session itself).
+pub fn clean_env(config: &Config) -> Vec<(String, String)> {
+    const KEEP: &[&str] = &[
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "SSH_AUTH_SOCK",
+    ];
+    let mut env: Vec<(String, String)> = KEEP
+        .iter()
+        .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+        .collect();
+    let local_bin = home_dir()
+        .map(|h| h.join(".local/bin").to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
+    let mut parts = vec![local_bin.clone()];
+    parts.extend(
+        path.split(':')
+            .filter(|p| !p.is_empty() && *p != local_bin)
+            .map(str::to_string),
+    );
+    env.push(("PATH".into(), parts.join(":")));
+    env.push(("TERM".into(), "xterm-256color".into()));
+    env.push(("COLORTERM".into(), "truecolor".into()));
+    if let Some(dir) = &config.config_dir_env {
+        env.push((
+            "CLAUDE_CONFIG_DIR".into(),
+            dir.to_string_lossy().into_owned(),
+        ));
+    }
+    env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_file_runs_the_harness_with_its_defaults() {
+        let file = FileConfig::parse("# nothing here\n").unwrap();
+        assert!(file.other.is_empty());
+        let config = Config::from_file(&file.harness.unwrap_or_default())
+            .unwrap()
+            .unwrap();
+        assert!(config.stream);
+        assert!(!config.compact);
+        assert_eq!(config.proxy_port, DEFAULT_PROXY_PORT);
+        assert!(config.config_dir.ends_with(".claude"));
+        assert!(config.config_dir_env.is_none());
+        assert!(
+            config
+                .state_dir
+                .ends_with(".local/state/provider-claude-code")
+        );
+    }
+
+    #[test]
+    fn the_harness_block_sets_its_keys_and_other_keys_are_kept_apart() {
+        let file = FileConfig::parse(
+            "api_url: https://example.com\nharness:\n  claude: ~/bin/claude\n  claude_args: [\"--permission-mode\", \"manual\"]\n  state_dir: /tmp/cc\n  proxy_port: 47400\n  stream: false\n  compact: true\n",
+        )
+        .unwrap();
+        assert!(file.other.contains_key("api_url"));
+        let config = Config::from_file(file.harness.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(config.claude_bin.ends_with("bin/claude"));
+        assert!(!config.claude_bin.starts_with("~"));
+        assert_eq!(config.claude_args, ["--permission-mode", "manual"]);
+        assert_eq!(config.state_dir, PathBuf::from("/tmp/cc"));
+        assert_eq!(config.proxy_port, 47400);
+        assert!(!config.stream);
+        assert!(config.compact);
+    }
+
+    #[test]
+    fn the_shipped_config_runs_the_harness_with_no_other_keys() {
+        let file = FileConfig::parse(include_str!("../../config.yaml")).unwrap();
+        assert!(file.other.is_empty());
+        assert_eq!(file.harness.as_ref().unwrap().enabled, Some(true));
+        assert!(Config::from_file(&file.harness.unwrap()).unwrap().is_some());
+    }
+
+    #[test]
+    fn enabled_false_turns_the_harness_off_and_unknown_keys_are_refused() {
+        let file = FileConfig::parse("harness:\n  enabled: false\n").unwrap();
+        assert!(
+            Config::from_file(file.harness.as_ref().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert!(FileConfig::parse("harness:\n  colour: blue\n").is_err());
+    }
+}

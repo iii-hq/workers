@@ -11,6 +11,11 @@
       "HarnessCapabilities": {
         "description": "What a harness supports: the composer controls, and whether a chat can leave or enter it. A capability it does not name is one it does not support, so a new one never shows on an older harness.",
         "properties": {
+          "accounts": {
+            "default": false,
+            "description": "Each turn runs on a Claude Code account (tmux's): the harness resolves it as it does for iii's `claude-code` turns (D139) and hands it to the worker as the turn's `account`, so the Chat's account controls, usage limit card and \"Continue in\" apply to the conversation.",
+            "type": "boolean"
+          },
           "attachments": {
             "default": false,
             "description": "Images and files attached to a message.",
@@ -34,6 +39,11 @@
           "profiles": {
             "default": false,
             "description": "Agent profiles and kits (iii-directory).",
+            "type": "boolean"
+          },
+          "retry": {
+            "default": false,
+            "description": "`harness::retry` re-runs the conversation's failed last turn: the worker is handed a turn with `retry: true` and no message, and continues the conversation on a newly resolved account.",
             "type": "boolean"
           },
           "stop": {

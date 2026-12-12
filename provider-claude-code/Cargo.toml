@@ -6,7 +6,7 @@ version = "0.3.3"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "Claude Code (Pro/Max subscription) Messages API provider worker behind llm-router."
+description = "Claude Code (Pro/Max subscription) for iii: the Messages API provider behind llm-router, and a Chat harness that runs the Claude Code CLI itself in background sessions."
 
 [[bin]]
 name = "provider-claude-code"
@@ -25,12 +25,43 @@ serde_json = "1"
 # Must stay on the same schemars major as iii-sdk so the derived
 # request/response schemas match what the SDK emits at registration.
 schemars = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "process", "io-util", "net", "fs"] }
 futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+# The Chat harness (src/cli): the Claude Code CLI in background sessions.
+# Linux and macOS only (Unix sockets, PTYs); elsewhere the worker is the
+# provider alone.
+[target.'cfg(unix)'.dependencies]
+serde_yaml_ng = "0.10"
+anyhow = "1"
+base64 = "0.22"
+libc = "0.2"
+portable-pty = "0.9.0"
+regex = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+vt100 = "0.16"
+# The harness's stream proxy: a local HTTPS proxy that reads the API's events
+# for the sessions it runs and signs their requests in to the conversation's
+# Claude Code account (src/cli/proxy.rs).
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+time = "0.3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "1"
+
+[target.'cfg(unix)'.dev-dependencies]
+http-body-util = { version = "0.1", features = ["channel"] }
+tempfile = "3"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

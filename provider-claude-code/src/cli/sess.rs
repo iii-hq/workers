@@ -1,0 +1,307 @@
+//! What the worker keeps for each Chat conversation it runs, and for each
+//! sub-agent (a child conversation of its own).
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::cli::hooks::futures_lite::BoxFuture;
+use crate::cli::util::{BoundedMap, BoundedSet};
+
+/// Bumped when the way `claude` starts changes: a session started otherwise
+/// restarts at its next Chat turn.
+pub const LAUNCH_VERSION: u32 = 1;
+
+/// How the background session was started.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Launch {
+    pub version: u32,
+    pub hooks: bool,
+    pub stream: bool,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// What a Chat turn wants `claude` to run with.
+#[derive(Debug, Clone, Default)]
+pub struct Want {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Turn {
+    pub id: String,
+    /// The prompt for this turn reached the transcript (or there is none to wait for).
+    pub prompt_seen: bool,
+    /// The turn is a slash command.
+    pub slash: bool,
+    pub command_seen: bool,
+    /// Opened for output Claude Code started by itself.
+    pub wake: bool,
+    pub started_at: u64,
+    pub idle_since: Option<u64>,
+    /// The Chat stopped the turn: nothing more is typed for it.
+    pub stopping: bool,
+    /// The turn types the person's message and has not yet: a failure now
+    /// reports it `undelivered`, so the harness's retry hands it over again
+    /// (chat-harnesses H23).
+    pub untyped: bool,
+}
+
+impl Turn {
+    pub fn new(id: &str, now: u64) -> Self {
+        Self {
+            id: id.to_string(),
+            prompt_seen: false,
+            slash: false,
+            command_seen: false,
+            wake: false,
+            started_at: now,
+            idle_since: None,
+            stopping: false,
+            untyped: false,
+        }
+    }
+}
+
+/// An assistant message being mirrored from the transcript (blocks may come
+/// in several lines with the same message id).
+#[derive(Debug, Clone)]
+pub struct Msg {
+    pub entry_id: String,
+    pub content: Vec<Value>,
+    pub appended: bool,
+}
+
+/// What a card's answer brings back.
+#[derive(Debug, Clone, Default)]
+pub struct CardAnswer {
+    pub answers: Value,
+    pub answer_text: Option<String>,
+    pub dismissed: bool,
+    /// The turn ended (or the conversation went away) before the answer.
+    pub cancelled: bool,
+}
+
+pub struct Pending {
+    pub request: Value,
+    pub tx: Option<oneshot::Sender<Option<CardAnswer>>>,
+}
+
+/// Runs a session's Chat writes one after another, in order.
+#[derive(Clone)]
+pub struct Chain(mpsc::UnboundedSender<BoxFuture<()>>);
+
+impl Chain {
+    pub fn new() -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<BoxFuture<()>>();
+        tokio::spawn(async move {
+            while let Some(task) = rx.recv().await {
+                task.await;
+            }
+        });
+        Self(tx)
+    }
+
+    /// Queues `task` after the earlier ones; the receiver resolves when it ran.
+    pub fn push(&self, task: BoxFuture<()>) -> oneshot::Receiver<()> {
+        let (done_tx, done_rx) = oneshot::channel();
+        let _ = self.0.send(Box::pin(async move {
+            task.await;
+            let _ = done_tx.send(());
+        }));
+        done_rx
+    }
+}
+
+impl Default for Chain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct LastEnd {
+    pub at: u64,
+    pub wake: bool,
+}
+
+pub struct Sess {
+    pub session_id: String,
+    pub cwd: String,
+    /// The background session's short id (`claude attach <bg>`), once started.
+    pub bg: Option<String>,
+    /// Claude Code's session UUID (its transcript's name).
+    pub claude_session_id: Option<String>,
+    pub offset: u64,
+    pub started: bool,
+    pub launch: Option<Launch>,
+    /// The Claude Code account the harness named for the last turn
+    /// (`accounts.rs`); none runs as Claude Code's own sign-in.
+    pub account: Option<crate::cli::accounts::SessAccount>,
+    // Runtime only.
+    /// Why the running turn fails, noticed before it ends.
+    pub failure: Option<crate::cli::accounts::Failure>,
+    pub partial: Vec<u8>,
+    pub busy: bool,
+    pub turn: Option<Turn>,
+    /// The message of the last turn the worker types, until it is typed: a
+    /// retry (H23) of a turn that failed before handing it over types it
+    /// rather than `continue`.
+    pub unsent: Option<Value>,
+    /// Chat turns on the way for something that already runs in Claude Code
+    /// (a prompt typed in the terminal, a wake): idempotency keys, oldest first.
+    pub external: VecDeque<String>,
+    pub messages: BoundedMap<String, Msg>,
+    /// Tool call id -> the function id the Chat shows.
+    pub calls: BoundedMap<String, String>,
+    /// Model messages the stream proxy wrote; the transcript fills in only what it missed.
+    pub streamed: BoundedSet<String>,
+    pub chain: Chain,
+    /// Question cards waiting for the person, oldest first.
+    pub asks: Vec<(String, Pending)>,
+    pub waking: bool,
+    /// What the last wake said in the Chat.
+    pub woke_for: Option<String>,
+    /// Claude Code finished (turn_duration) before the Chat's turn for it started.
+    pub ended_without_turn: bool,
+    pub last_activity: u64,
+    pub last_child_scan: u64,
+    pub last_end: Option<LastEnd>,
+    pub quiet_until: u64,
+    pub compacted_at: u64,
+    /// Following a transcript Claude Code also rewrites in place (it shortens
+    /// old lines): the last bytes read, to notice a rewrite, and what was
+    /// handled, so a reread repeats nothing.
+    pub tail_bytes: Option<Vec<u8>>,
+    pub seen: BoundedSet<String>,
+    pub last_ts: Option<String>,
+    /// While set, entries not newer than this timestamp were handled
+    /// already: a reread of a rewritten transcript, or a copy of the session
+    /// (another model) whose transcript starts with the conversation so far,
+    /// and may be written over several reads. Cleared by the first newer entry.
+    pub floor: Option<String>,
+    /// Agent id -> the child conversation's session id.
+    pub children: Vec<(String, String)>,
+    /// Agent ids of the sub-agents whose child conversation the person
+    /// deleted: Claude Code keeps their files, and a scan must not open
+    /// them again.
+    pub deleted_children: Vec<String>,
+    // Sub-agents only.
+    pub parent: Option<String>,
+    pub agent_id: Option<String>,
+    pub file: Option<PathBuf>,
+    pub seeded: bool,
+    pub done: bool,
+    pub done_at: u64,
+    pub title: Option<String>,
+    pub ready: bool,
+}
+
+impl Sess {
+    pub fn new(session_id: &str, cwd: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            cwd: cwd.to_string(),
+            bg: None,
+            claude_session_id: None,
+            offset: 0,
+            started: false,
+            launch: None,
+            account: None,
+            failure: None,
+            partial: Vec::new(),
+            busy: false,
+            turn: None,
+            unsent: None,
+            external: VecDeque::new(),
+            messages: BoundedMap::new(200),
+            calls: BoundedMap::new(2_000),
+            streamed: BoundedSet::new(500),
+            chain: Chain::new(),
+            asks: Vec::new(),
+            waking: false,
+            woke_for: None,
+            ended_without_turn: false,
+            last_activity: 0,
+            last_child_scan: 0,
+            last_end: None,
+            quiet_until: 0,
+            compacted_at: 0,
+            tail_bytes: None,
+            seen: BoundedSet::new(20_000),
+            last_ts: None,
+            floor: None,
+            children: Vec::new(),
+            deleted_children: Vec::new(),
+            parent: None,
+            agent_id: None,
+            file: None,
+            seeded: false,
+            done: false,
+            done_at: 0,
+            title: None,
+            ready: false,
+        }
+    }
+
+    /// The name used in logs.
+    pub fn label(&self) -> String {
+        match (&self.parent, &self.agent_id, &self.bg) {
+            (Some(_), Some(agent), _) => format!("sub-agent {agent}"),
+            (_, _, Some(bg)) => format!("bg {bg}"),
+            _ => format!("conversation {}", self.session_id),
+        }
+    }
+
+    pub fn turn_id(&self) -> Option<String> {
+        self.turn.as_ref().map(|t| t.id.clone())
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct SavedState {
+    #[serde(default)]
+    pub sessions: Vec<SavedSession>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SavedSession {
+    pub session_id: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub bg: Option<String>,
+    #[serde(default)]
+    pub claude_session_id: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default)]
+    pub started: bool,
+    #[serde(default)]
+    pub calls: Vec<(String, String)>,
+    #[serde(default)]
+    pub launch: Option<Launch>,
+    #[serde(default)]
+    pub last_ts: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::cli::accounts::SessAccount>,
+    #[serde(default)]
+    pub children: Vec<SavedChild>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_children: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SavedChild {
+    pub agent_id: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub last_ts: Option<String>,
+}

@@ -1,0 +1,298 @@
+//! Files attached in the Chat: saved where Claude Code reads them without
+//! asking, and named in the prompt.
+
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
+
+use base64::Engine as _;
+use regex::Regex;
+use serde_json::{Value, json};
+
+use crate::cli::util::{now_ms, random_hex};
+use crate::cli::worker::{Worker, slug_for};
+
+/// The extension a saved attachment gets, from its type.
+fn extension_for(mime: Option<&str>) -> &'static str {
+    match mime.map(|m| m.to_ascii_lowercase()).as_deref() {
+        Some("image/png") => ".png",
+        Some("image/jpeg") => ".jpg",
+        Some("image/webp") => ".webp",
+        Some("image/gif") => ".gif",
+        Some("application/pdf") => ".pdf",
+        Some("text/plain") => ".txt",
+        Some("text/markdown") => ".md",
+        Some("application/json") => ".json",
+        Some("text/csv") => ".csv",
+        _ => "",
+    }
+}
+
+/// A file name the Chat gave, safe for the disk (letters, digits, `.`, `_`, `-`).
+fn safe_name(name: &str) -> String {
+    static UNSAFE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}._-]+").unwrap());
+    let cleaned = UNSAFE.replace_all(name, "-");
+    cleaned.trim_matches('-').chars().take(80).collect()
+}
+
+/// How an attachment is named in the prompt and in the Chat: its name on one
+/// line, else what it is.
+fn shown_name(name: Option<&str>, what: &str) -> String {
+    let line = name
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.is_empty() {
+        what.to_string()
+    } else {
+        line.chars().take(80).collect()
+    }
+}
+
+/// The Chat's notice for attachments that could not be saved.
+fn not_delivered_notice(missing: &[String]) -> String {
+    let (what, again) = if missing.len() == 1 {
+        ("this attachment", "it")
+    } else {
+        ("these attachments", "them")
+    };
+    format!(
+        "Claude Code could not get {what}: {}. Send {again} again.",
+        missing.join(", ")
+    )
+}
+
+/// The text to paste: the words, the paths of the saved attachments, and the
+/// attachments that could not be saved, so Claude Code does not answer as if
+/// it had read them.
+fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> String {
+    let mut text = words.join("\n");
+    let mut section = |title: &str, items: Vec<String>| {
+        if items.is_empty() {
+            return;
+        }
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(title);
+        for item in items {
+            text.push_str("\n- ");
+            text.push_str(&item);
+        }
+    };
+    section(
+        "Attachments sent from the Chat (open them with Read):",
+        files.iter().map(|f| f.display().to_string()).collect(),
+    );
+    section(
+        "Attachments sent from the Chat that could not be delivered (the person was told to send them again):",
+        missing.to_vec(),
+    );
+    text
+}
+
+struct Attachment<'a> {
+    data: Option<&'a str>,
+    mime: Option<&'a str>,
+    attachment_id: Option<&'a str>,
+    name: Option<&'a str>,
+}
+
+impl Worker {
+    /// The session's scratchpad, the folder Claude Code reads and writes
+    /// without asking (`/tmp/claude-<uid>/<folder>/<session>/scratchpad`). A
+    /// folder outside the project would make it ask for permission.
+    fn scratchpad_dir(&self, id: &str) -> Option<PathBuf> {
+        let (cwd, claude) = self.with(id, |s| (s.cwd.clone(), s.claude_session_id.clone()))?;
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        Some(
+            PathBuf::from(format!("/tmp/claude-{uid}"))
+                .join(slug_for(&cwd))
+                .join(claude?)
+                .join("scratchpad"),
+        )
+    }
+
+    /// Saves a file attached in the Chat where `claude` reads it without
+    /// asking (the scratchpad, else the worker's state folder) and answers its
+    /// path: an inline image's own bytes, else the stored original
+    /// (`session::get-attachment`).
+    async fn save_attachment(&self, id: &str, a: Attachment<'_>) -> Option<PathBuf> {
+        let mut bytes = a
+            .data
+            .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+            .filter(|b| !b.is_empty());
+        let mut stored: Option<Value> = None;
+        if bytes.is_none() {
+            let attachment_id = a.attachment_id?;
+            let answer = self
+                .call(
+                    "session::get-attachment",
+                    json!({ "session_id": id, "attachment_id": attachment_id }),
+                    30_000,
+                )
+                .await
+                .map_err(|error| tracing::warn!(%error, "fetching an attachment failed"))
+                .ok()?;
+            bytes = answer["data"]
+                .as_str()
+                .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+                .filter(|b| !b.is_empty());
+            stored = Some(answer["attachment"].clone());
+        }
+        let bytes = bytes?;
+        let mime = a.mime.map(str::to_string).or_else(|| {
+            stored
+                .as_ref()
+                .and_then(|s| s["mime"].as_str().map(str::to_string))
+        });
+        let given = a
+            .name
+            .map(str::to_string)
+            .or_else(|| {
+                stored
+                    .as_ref()
+                    .and_then(|s| s["name"].as_str().map(str::to_string))
+            })
+            .map(|n| safe_name(&n))
+            .unwrap_or_default();
+        let base = if given.is_empty() {
+            format!("attachment{}", extension_for(mime.as_deref()))
+        } else {
+            given
+        };
+        let mut dir = self.scratchpad_dir(id).map(|d| d.join("chat-attachments"));
+        if let Some(d) = &dir
+            && create_private_dir(d).is_err()
+        {
+            dir = None;
+        }
+        let dir = match dir {
+            Some(d) => d,
+            None => {
+                let safe: String = id
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                    .collect();
+                let d = self.config.attach_dir().join(safe);
+                create_private_dir(&d).ok()?;
+                d
+            }
+        };
+        let file = dir.join(format!("{}-{}-{}", now_ms(), random_hex(2), base));
+        crate::cli::hooks::write_private(&file, &bytes)
+            .map_err(|error| tracing::warn!(%error, "saving an attachment failed"))
+            .ok()?;
+        Some(file)
+    }
+
+    /// The text to paste for a Chat message: its words, then the paths of what it attached.
+    pub async fn prompt_for(self: &Arc<Self>, id: &str, message: &Value) -> String {
+        let content: Vec<Value> = match message {
+            Value::String(s) => vec![json!({ "type": "text", "text": s })],
+            _ => match &message["content"] {
+                Value::String(s) => vec![json!({ "type": "text", "text": s })],
+                Value::Array(blocks) => blocks.clone(),
+                _ => Vec::new(),
+            },
+        };
+        let mut words = Vec::new();
+        let mut files = Vec::new();
+        let mut missing = Vec::new();
+        for b in &content {
+            match b["type"].as_str() {
+                Some("text") => {
+                    if let Some(t) = b["text"].as_str().filter(|t| !t.is_empty()) {
+                        words.push(t.to_string());
+                    }
+                }
+                Some("image") => {
+                    let a = Attachment {
+                        data: b["data"].as_str(),
+                        mime: b["mime"].as_str().or(b["mime_type"].as_str()),
+                        attachment_id: b["attachment_id"].as_str(),
+                        name: None,
+                    };
+                    match self.save_attachment(id, a).await {
+                        Some(f) => files.push(f),
+                        None => missing.push(shown_name(b["name"].as_str(), "an image")),
+                    }
+                }
+                Some("file") => {
+                    let a = Attachment {
+                        data: None,
+                        mime: b["mime"].as_str(),
+                        attachment_id: b["attachment_id"].as_str(),
+                        name: b["name"].as_str(),
+                    };
+                    match self.save_attachment(id, a).await {
+                        Some(f) => files.push(f),
+                        None => missing.push(shown_name(b["name"].as_str(), "a file")),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !missing.is_empty() {
+            tracing::warn!(
+                count = missing.len(),
+                "attachments not delivered to Claude Code"
+            );
+            self.notice(id, &not_delivered_notice(&missing)).await;
+        }
+        prompt_text(&words, &files, &missing)
+    }
+}
+
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_made_safe() {
+        assert_eq!(safe_name("Blood test (1).pdf"), "Blood-test-1-.pdf");
+        assert_eq!(safe_name("../../etc/passwd"), "..-..-etc-passwd");
+        assert_eq!(extension_for(Some("IMAGE/PNG")), ".png");
+    }
+
+    #[test]
+    fn the_prompt_names_what_was_saved_and_what_was_not() {
+        let words = vec!["Look at these".to_string()];
+        let files = vec![PathBuf::from("/tmp/a.png")];
+        assert_eq!(
+            prompt_text(&words, &files, &[]),
+            "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png"
+        );
+        let missing = vec![
+            shown_name(Some(" Blood\ntest.pdf "), "a file"),
+            shown_name(None, "an image"),
+        ];
+        assert_eq!(missing, ["Blood test.pdf", "an image"]);
+        assert_eq!(
+            prompt_text(&words, &files, &missing),
+            "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png\n\nAttachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf\n- an image"
+        );
+        assert_eq!(
+            prompt_text(&[], &[], &missing[..1]),
+            "Attachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf"
+        );
+        assert_eq!(prompt_text(&words, &[], &[]), "Look at these");
+        assert_eq!(
+            not_delivered_notice(&missing),
+            "Claude Code could not get these attachments: Blood test.pdf, an image. Send them again."
+        );
+        assert_eq!(
+            not_delivered_notice(&missing[..1]),
+            "Claude Code could not get this attachment: Blood test.pdf. Send it again."
+        );
+    }
+}

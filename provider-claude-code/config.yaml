@@ -1,10 +1,19 @@
-# provider-claude-code has no file-based configuration.
+# provider-claude-code's file-based configuration is the Chat harness's only.
 #
-# OAuth credentials come from the auth-credentials vault (or a local
-# ~/.claude/.credentials.json dev fallback); `api_url` and `max_tokens` arrive
-# per request from llm-router's resolve step. The provider block lives in the
-# engine's `llm-router` configuration entry (README § Configuration). The only
-# worker-side knob is the `PROVIDER_CLAUDE_CODE_CACHE` environment variable.
+# The provider itself takes none: OAuth credentials come from the tmux
+# worker's accounts, the auth-credentials vault or ~/.claude; `api_url` and
+# `max_tokens` arrive per request from llm-router's resolve step (README §
+# Credentials). Keys other than `harness` are ignored with a warning.
 #
-# This file exists to satisfy the standard worker layout
-# (docs/sops/new-worker.md §2). Keys placed here are ignored with a warning.
+# The `harness` block: the Chat harness `claude-code`, the Claude Code CLI
+# itself in background sessions (README § The Chat harness). Every key is
+# optional; these are the defaults.
+harness:
+  enabled: true
+  # claude: ~/.local/bin/claude
+  # claude_args: ["--permission-mode", "manual"]
+  # config_dir: ~/.claude
+  # state_dir: ~/.local/state/provider-claude-code
+  # stream: true
+  # proxy_port: 47392
+  # compact: false

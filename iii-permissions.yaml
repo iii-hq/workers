@@ -88,6 +88,11 @@ rules:
   # harness, fp and code-runner refuse these whatever a policy says.
   - '!acp-client::*'
   - '!acp-*::harness::*'
+  # provider-claude-code's Chat harness `claude-code` (the Claude Code CLI in
+  # background sessions): its harness contract (which the harness also
+  # refuses to agents whatever a policy says), its session::on-deleted
+  # observer, and the person's list of its terminals.
+  - '!claude-code::*'
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'

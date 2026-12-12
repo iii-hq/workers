@@ -1,0 +1,656 @@
+//! Following Claude Code's transcript into the Chat.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::{Arc, LazyLock};
+
+use regex::Regex;
+use serde_json::{Value, json};
+
+use crate::cli::chat::{
+    map_assistant_blocks, map_result_content, stop_reason, task_summary, user_text,
+};
+use crate::cli::config::{NS, PROVIDER};
+use crate::cli::labels::LabelCtx;
+use crate::cli::sess::Msg;
+use crate::cli::util::{k_tokens, now_ms};
+use crate::cli::worker::Worker;
+
+/// The last bytes read, compared before each read to notice a rewrite.
+const TAIL_CHECK: u64 = 64;
+
+/// Reads `length` bytes of `file` at `position`.
+fn read_at(file: &Path, position: u64, length: u64) -> std::io::Result<Vec<u8>> {
+    let mut f = std::fs::File::open(file)?;
+    f.seek(SeekFrom::Start(position))?;
+    let mut buf = Vec::with_capacity(length as usize);
+    f.take(length).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+impl Worker {
+    pub fn label_ctx(&self, id: &str) -> LabelCtx {
+        let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
+        LabelCtx {
+            cwd: Some(cwd).filter(|c| !c.is_empty()),
+            home: crate::cli::config::home_dir().map(|h| h.to_string_lossy().into_owned()),
+        }
+    }
+
+    /// Starts following a transcript at its end, knowing the last entry it holds.
+    pub async fn skip_to_end(&self, id: &str) {
+        let Some(file) = self.jsonl_path(id) else {
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(&file) else {
+            return;
+        };
+        let size = meta.len();
+        let tail = if size > 0 {
+            read_at(&file, size.saturating_sub(TAIL_CHECK), size.min(TAIL_CHECK)).ok()
+        } else {
+            None
+        };
+        // The newest timestamp in the last stretch of the file: a later reread skips what is older.
+        let stretch = read_at(&file, size.saturating_sub(256 * 1024), size.min(256 * 1024))
+            .unwrap_or_default();
+        let newest = newest_timestamp(&String::from_utf8_lossy(&stretch));
+        self.with(id, |s| {
+            s.offset = size;
+            s.partial.clear();
+            s.tail_bytes = tail;
+            if let Some(ts) = newest
+                && s.last_ts.as_deref().is_none_or(|last| ts.as_str() > last)
+            {
+                s.last_ts = Some(ts);
+            }
+        });
+    }
+
+    /// Reads what Claude Code added to a transcript since the last read.
+    /// Claude Code also rewrites old lines in place (it shortens
+    /// `api-request-blob` lines), which shifts everything after them: when the
+    /// bytes before the offset are not the ones last read, the file is read
+    /// again from the start, and entries handled before (by uuid, else older
+    /// than the last one) are skipped. False when another read was running
+    /// (it may have taken the file's size before the newest lines).
+    pub async fn poll_session(self: &Arc<Self>, id: &str) -> bool {
+        let claimed = self.with(id, |s| {
+            if s.busy || !s.started {
+                return false;
+            }
+            s.busy = true;
+            true
+        });
+        if claimed != Some(true) {
+            return false;
+        }
+        self.poll_inner(id).await;
+        self.with(id, |s| s.busy = false);
+        true
+    }
+
+    async fn poll_inner(self: &Arc<Self>, id: &str) {
+        let Some(file) = self.jsonl_path(id) else {
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(&file) else {
+            return;
+        };
+        let size = meta.len();
+        let Some((offset, tail)) = self.with(id, |s| (s.offset, s.tail_bytes.clone())) else {
+            return;
+        };
+        if size == offset {
+            return;
+        }
+        let mut rewritten = size < offset;
+        if !rewritten
+            && offset > 0
+            && let Some(tail) = &tail
+        {
+            let before =
+                read_at(&file, offset - tail.len() as u64, tail.len() as u64).unwrap_or_default();
+            rewritten = &before != tail;
+        }
+        let offset = if rewritten {
+            tracing::info!(session = %self.with(id, |s| s.label()).unwrap_or_default(), "transcript rewritten by Claude Code; reading it again");
+            self.with(id, |s| {
+                s.offset = 0;
+                s.partial.clear();
+                s.floor = s.last_ts.clone();
+            });
+            0
+        } else {
+            offset
+        };
+        let Ok(chunk) = read_at(&file, offset, size - offset) else {
+            return;
+        };
+        let new_offset = offset + chunk.len() as u64;
+        let tail = read_at(
+            &file,
+            new_offset.saturating_sub(TAIL_CHECK),
+            new_offset.min(TAIL_CHECK),
+        )
+        .ok();
+        let lines = self.with(id, |s| {
+            s.offset = new_offset;
+            s.tail_bytes = tail;
+            let mut data = std::mem::take(&mut s.partial);
+            data.extend_from_slice(&chunk);
+            match data.iter().rposition(|b| *b == b'\n') {
+                None => {
+                    s.partial = data;
+                    None
+                }
+                Some(end) => {
+                    s.partial = data[end + 1..].to_vec();
+                    Some(String::from_utf8_lossy(&data[..end]).into_owned())
+                }
+            }
+        });
+        let Some(Some(lines)) = lines else {
+            return;
+        };
+        for line in lines.split('\n') {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let fresh = self.with(id, |s| {
+                let uuid = entry["uuid"].as_str();
+                let ts = entry["timestamp"].as_str();
+                if uuid.is_some_and(|u| s.seen.contains(&u.to_string())) {
+                    return false;
+                }
+                // Behind the floor, only what is newer than it is new: the
+                // set of uuids seen lives only as long as the worker.
+                if let Some(floor) = &s.floor {
+                    match ts {
+                        Some(t) if t > floor.as_str() => s.floor = None,
+                        _ => return false,
+                    }
+                }
+                if let Some(u) = uuid {
+                    s.seen.insert(u.to_string());
+                }
+                if let Some(t) = ts
+                    && s.last_ts.as_deref().is_none_or(|last| t > last)
+                {
+                    s.last_ts = Some(t.to_string());
+                }
+                true
+            });
+            if fresh == Some(true) {
+                self.handle_entry(id, &entry).await;
+            }
+        }
+        self.save_state();
+    }
+
+    async fn handle_entry(self: &Arc<Self>, id: &str, entry: &Value) {
+        let Some(is_child) = self.with(id, |s| {
+            s.last_activity = now_ms();
+            s.parent.is_some()
+        }) else {
+            return;
+        };
+        if is_child {
+            return self.handle_child_entry(id, entry).await;
+        }
+        if entry["isSidechain"] == true {
+            return;
+        }
+        match entry["type"].as_str() {
+            Some("assistant") => self.on_assistant(id, entry).await,
+            Some("user") => self.on_user(id, entry).await,
+            Some("system") => self.on_system(id, entry).await,
+            _ => {}
+        }
+    }
+
+    pub async fn on_assistant(self: &Arc<Self>, id: &str, entry: &Value) {
+        let m = &entry["message"];
+        // An API error ("API Error: …", a usage limit): the turn fails with it.
+        if entry["isApiErrorMessage"] == true {
+            let text = assistant_text(&m["content"]);
+            let message = if text.is_empty() {
+                "Claude Code got an API error.".to_string()
+            } else {
+                text
+            };
+            let failure = crate::cli::accounts::Failure::Api { message };
+            self.with(id, |s| {
+                if s.turn.is_some() && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
+                {
+                    s.failure = Some(failure);
+                }
+            });
+            return;
+        }
+        // Claude Code's own filler (`model: "<synthetic>"`, such as "No response requested." on --resume): not a reply.
+        if m["model"] == "<synthetic>" {
+            return;
+        }
+        let ctx = self.label_ctx(id);
+        let (blocks, calls) = map_assistant_blocks(&m["content"], &ctx);
+        if blocks.is_empty() {
+            return;
+        }
+        let msg_id = m["id"]
+            .as_str()
+            .or(entry["uuid"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        if self.needs_wake(id) {
+            self.wake(id, "Claude Code went on by itself in the terminal.")
+                .await;
+        }
+        let stop = stop_reason(m["stop_reason"].as_str());
+        // Already in the Chat, token by token, from the stream proxy.
+        let Some(plan) = self
+            .with(id, |s| {
+                for (call, function) in calls {
+                    s.calls.insert(call, function);
+                }
+                if s.streamed.contains(&msg_id) {
+                    return None;
+                }
+                if s.messages.get(&msg_id).is_none() {
+                    s.messages.insert(
+                        msg_id.clone(),
+                        Msg {
+                            entry_id: format!("cc_{msg_id}"),
+                            content: Vec::new(),
+                            appended: false,
+                        },
+                    );
+                }
+                let msg = s.messages.get_mut(&msg_id)?;
+                msg.content.extend(blocks);
+                Some((!msg.appended, msg.entry_id.clone(), msg.content.clone()))
+            })
+            .flatten()
+        else {
+            return;
+        };
+        let (first, entry_id, content) = plan;
+        if first {
+            let mut payload = json!({
+                "session_id": id, "entry_id": entry_id,
+                "message": {
+                    "role": "assistant", "content": content, "stop_reason": stop,
+                    "agent": NS, "provider": PROVIDER, "model": m["model"].as_str().unwrap_or("claude"),
+                    "timestamp": now_ms(),
+                },
+            });
+            let origin = self.origin_of(id);
+            if !origin.is_null() {
+                payload["origin"] = origin;
+            }
+            // Appended only once the Chat has the entry: `update-message`
+            // refuses a missing one, so the next line appends all of it again.
+            // (One transcript reader at a time: no other line races this one.)
+            if self.write("session::append", payload).await.is_some() {
+                self.with(id, |s| {
+                    if let Some(msg) = s.messages.get_mut(&msg_id) {
+                        msg.appended = true;
+                    }
+                });
+            }
+        } else {
+            let mut payload = json!({
+                "session_id": id, "entry_id": entry_id, "content": content, "stop_reason": stop,
+                "timestamp": now_ms(),
+            });
+            let origin = self.origin_of(id);
+            if !origin.is_null() {
+                payload["origin"] = origin;
+            }
+            self.write("session::update-message", payload).await;
+        }
+    }
+
+    pub async fn on_tool_results(self: &Arc<Self>, id: &str, content: &Value) {
+        for b in content.as_array().into_iter().flatten() {
+            if b["type"] != "tool_result" {
+                continue;
+            }
+            let call = b["tool_use_id"].as_str().unwrap_or_default().to_string();
+            let function = self
+                .with(id, |s| s.calls.get(&call).cloned())
+                .flatten()
+                .unwrap_or_else(|| "claude-code::tool".to_string());
+            self.append(
+                id,
+                format!("cc_r_{call}"),
+                json!({
+                    "role": "function_result",
+                    "function_call_id": call,
+                    "function_id": function,
+                    "content": map_result_content(&b["content"]),
+                    "is_error": b["is_error"] == true,
+                    "timestamp": now_ms(),
+                }),
+            )
+            .await;
+        }
+    }
+
+    async fn on_user(self: &Arc<Self>, id: &str, entry: &Value) {
+        if entry["isMeta"] == true
+            || entry["isCompactSummary"] == true
+            || entry["isVisibleInTranscriptOnly"] == true
+        {
+            return;
+        }
+        let content = &entry["message"]["content"];
+        if content
+            .as_array()
+            .is_some_and(|a| a.iter().any(|b| b["type"] == "tool_result"))
+        {
+            return self.on_tool_results(id, content).await;
+        }
+        let text = user_text(content).trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if text.starts_with("[Request interrupted by user") {
+            return self.end_turn(id, "cancelled", json!({}), false).await;
+        }
+        static COMMAND: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^<command-(name|message)>").unwrap());
+        static OUTPUT: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^<local-command-std(out|err)>").unwrap());
+        // Slash commands and their output (older Claude Code writes them as user entries).
+        if COMMAND.is_match(&text) {
+            return self.on_command(id, &text).await;
+        }
+        if OUTPUT.is_match(&text) {
+            return self.on_command_output(id, &text).await;
+        }
+        // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
+        if text.starts_with("<task-notification") {
+            let summary = task_summary(&text);
+            let (turn, just_woke, said) = self
+                .with(id, |s| {
+                    let just = s
+                        .last_end
+                        .as_ref()
+                        .is_some_and(|e| e.wake && now_ms() - e.at < 10_000);
+                    (
+                        s.turn.is_some(),
+                        just,
+                        s.woke_for.as_deref() == Some(summary.as_str()),
+                    )
+                })
+                .unwrap_or((true, false, false));
+            if turn {
+                return;
+            }
+            // Claude Code writes a sub-agent's notification after the reply it
+            // caused: that turn already ran, and its wake may have said this.
+            if just_woke {
+                if !said {
+                    self.notice(id, &summary).await;
+                }
+            } else {
+                self.wake(id, &summary).await;
+            }
+            return;
+        }
+        // Other notes Claude Code adds are not prompts the person wrote.
+        static NOTES: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^<(local-command|system-reminder|bash-|user-memory)").unwrap()
+        });
+        if NOTES.is_match(&text) {
+            return;
+        }
+        let ours = self.with(id, |s| match &mut s.turn {
+            Some(turn) if !turn.prompt_seen => {
+                // The prompt this worker pasted for the Chat's turn.
+                turn.prompt_seen = true;
+                true
+            }
+            _ => false,
+        });
+        if ours != Some(false) {
+            return;
+        }
+        // Typed straight into the session: make it a Chat message and a turn.
+        let uuid = entry["uuid"].as_str().unwrap_or_default().to_string();
+        self.with(id, |s| {
+            s.external.push_back(uuid.clone());
+            s.ended_without_turn = false;
+        });
+        tracing::info!(session = %id, "prompt typed in the terminal; sending it to the Chat");
+        let sent = self
+            .call(
+                "harness::send",
+                json!({ "harness": NS, "session_id": id, "message": text, "idempotency_key": format!("cc_{uuid}") }),
+                30_000,
+            )
+            .await;
+        if let Err(error) = sent {
+            tracing::warn!(%error, "harness::send of a typed prompt failed");
+            self.with(id, |s| s.external.retain(|u| u != &uuid));
+            self.write(
+                "session::append",
+                json!({
+                    "session_id": id,
+                    "entry_id": format!("cc_u_{uuid}"),
+                    "message": { "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": now_ms() },
+                }),
+            )
+            .await;
+        }
+    }
+
+    /// A slash command Claude Code ran: the Chat's own (its prompt), or one typed in the terminal.
+    async fn on_command(self: &Arc<Self>, id: &str, text: &str) {
+        let handled = self.with(id, |s| {
+            let Some(turn) = &mut s.turn else {
+                return false;
+            };
+            if !turn.prompt_seen {
+                turn.prompt_seen = true;
+                turn.command_seen = true;
+                return true;
+            }
+            if turn.slash {
+                turn.command_seen = true;
+                return true;
+            }
+            false
+        });
+        if handled != Some(false) {
+            return;
+        }
+        static NAME: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?s)<command-name>(.*?)</command-name>").unwrap());
+        static ARGS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?s)<command-args>(.*?)</command-args>").unwrap());
+        let name = NAME.captures(text).map(|c| c[1].trim().to_string());
+        let args = ARGS
+            .captures(text)
+            .map(|c| c[1].trim().to_string())
+            .filter(|a| !a.is_empty());
+        if self.quiet(id) {
+            return;
+        }
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            let line = match args {
+                Some(args) => format!("Command in the terminal: {name} {args}"),
+                None => format!("Command in the terminal: {name}"),
+            };
+            self.notice(id, &line).await;
+        }
+    }
+
+    /// Right after the worker closed a screen, or after a compaction it already told the Chat about.
+    fn quiet(&self, id: &str) -> bool {
+        self.with(id, |s| now_ms() < s.quiet_until).unwrap_or(false)
+    }
+
+    /// What a slash command printed. A Chat turn that was only that command ends here.
+    async fn on_command_output(self: &Arc<Self>, id: &str, text: &str) {
+        static TAGS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"</?local-command-std(out|err)>").unwrap());
+        static COMPACTED: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^\s*Compacted\b").unwrap());
+        let output = TAGS.replace_all(text, "").into_owned();
+        // "Compacted (ctrl+o to see full summary)": the compaction's notice says it already.
+        let recent = self
+            .with(id, |s| now_ms().saturating_sub(s.compacted_at) < 120_000)
+            .unwrap_or(false);
+        let compacted = COMPACTED.is_match(&crate::cli::chat::plain_text(&output)) && recent;
+        if !self.quiet(id) && !compacted {
+            self.command_output(id, &output, false).await;
+        }
+        if self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true) {
+            self.end_turn(id, "completed", json!({}), false).await;
+        }
+    }
+
+    async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
+        let subtype = entry["subtype"].as_str().unwrap_or_default();
+        if subtype == "turn_duration" {
+            let has_turn = self
+                .with(id, |s| {
+                    if s.turn.is_none() {
+                        // The Chat's turn for this (a typed prompt, a wake) has not started yet: it ends as soon as it does.
+                        s.ended_without_turn = true;
+                        return false;
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if has_turn {
+                self.end_turn(id, "completed", json!({}), false).await;
+            }
+            return;
+        }
+        let text = entry["content"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if subtype == "compact_boundary" {
+            // Claude Code compacted the conversation: by /compact, or by itself near the end of its window.
+            let meta = &entry["compactMetadata"];
+            let (pre, post) = (meta["preTokens"].as_u64(), meta["postTokens"].as_u64());
+            let sizes = match (pre, post) {
+                (Some(pre), Some(post)) => {
+                    format!(" (from {} to {} tokens)", k_tokens(pre), k_tokens(post))
+                }
+                _ => String::new(),
+            };
+            let (turn, model) = self
+                .with(id, |s| {
+                    s.compacted_at = now_ms();
+                    (s.turn_id(), s.launch.as_ref().and_then(|l| l.model.clone()))
+                })
+                .unwrap_or((None, None));
+            let line = if meta["trigger"] == "auto" {
+                format!("Claude Code compacted the conversation on its own{sizes}.")
+            } else {
+                format!("Claude Code compacted the conversation{sizes}.")
+            };
+            self.notice(id, &line).await;
+            if let (Some(turn), Some(post)) = (turn, post) {
+                let model = model.unwrap_or_else(|| "claude-opus-5-5".into());
+                let size = crate::cli::catalog::context_window(&self.config.config_dir, &model);
+                self.call_void(
+                    "harness::turn::report",
+                    json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
+                );
+            }
+            return;
+        }
+        if subtype == "local_command" {
+            if text.contains("<command-name>") {
+                return self.on_command(id, &text).await;
+            }
+            if text.contains("<local-command-stdout>") || text.contains("<local-command-stderr>") {
+                return self.on_command_output(id, &text).await;
+            }
+            return;
+        }
+        // "Unknown command: /x", and other warnings Claude Code prints for a command.
+        let slash = self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true);
+        if subtype == "informational" && slash && !text.is_empty() {
+            self.command_output(id, &text, false).await;
+            self.end_turn(id, "completed", json!({}), false).await;
+        }
+    }
+
+    /// Whether Claude Code's transcript ends with a finished turn (it waits for a prompt).
+    pub fn idle_in_transcript(&self, id: &str) -> bool {
+        let Some(file) = self.jsonl_path(id) else {
+            return false;
+        };
+        let Ok(size) = std::fs::metadata(&file).map(|m| m.len()) else {
+            return false;
+        };
+        let length = size.min(256 * 1024);
+        let Ok(bytes) = read_at(&file, size - length, length) else {
+            return false;
+        };
+        for line in String::from_utf8_lossy(&bytes).split('\n').rev() {
+            let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if entry["isSidechain"] == true || entry["isMeta"] == true {
+                continue;
+            }
+            if entry["type"] == "system" && entry["subtype"] == "turn_duration" {
+                return true;
+            }
+            if entry["type"] == "assistant" || entry["type"] == "user" {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+/// The newest `"timestamp":"…"` in a stretch of a transcript.
+pub fn newest_timestamp(text: &str) -> Option<String> {
+    static TS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""timestamp":"([^"]+)""#).unwrap());
+    TS.captures_iter(text).map(|c| c[1].to_string()).max()
+}
+
+/// The text blocks of an assistant message, joined.
+fn assistant_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.trim().to_string(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_timestamp_wins() {
+        let text = r#"{"timestamp":"2026-12-12T14:05:10.000Z"}
+{"timestamp":"2026-12-12T14:07:00.000Z"}
+{"timestamp":"2026-12-12T14:06:00.000Z"}"#;
+        assert_eq!(
+            newest_timestamp(text).as_deref(),
+            Some("2026-12-12T14:07:00.000Z")
+        );
+    }
+}
