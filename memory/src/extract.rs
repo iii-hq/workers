@@ -484,6 +484,19 @@ fn may_correct(old: &str, text: &str) -> bool {
         .any(|w| old.iter().any(|o| same_word(w, o)))
 }
 
+/// Whether rule `item` (its redacted `text`) is a listed learned line
+/// returned unchanged (case and spacing aside) and naming itself, for no
+/// agent: the model matched the turn to a line already in force. No user
+/// line of this turn has to state it ([`stated_by_user`]), because all it
+/// may do is move that line to the newest, in the bank that still holds it.
+/// A line under another's number, or sent to an agent's bank, would change
+/// more than its place, so it restates nothing.
+fn restates(item: &ExtractedItem, text: &str, known: usize, learned: &[(String, bool)]) -> bool {
+    !item.is_agent()
+        && learned_target(known, learned, item.replaces)
+            .is_some_and(|(line, _)| fingerprint(line) == fingerprint(text))
+}
+
 /// The `learned` rule's lines, each with whether the layer holds it: the
 /// bank's own first, like the known memories.
 async fn learned_lines(store: &Store, bank: &str, layer: Option<&str>) -> Vec<(String, bool)> {
@@ -2618,7 +2631,7 @@ async fn execute_run(
         // cap to new and corrected ones.
         let listed: HashSet<String> = learned.iter().map(|(l, _)| fingerprint(l)).collect();
         let mut fresh = 0;
-        let additions: Vec<(&str, String, Option<String>)> = rules
+        let additions: Vec<(&str, String, Option<String>, bool)> = rules
             .iter()
             .filter_map(|(_, r)| {
                 let text = crate::redact::redact(r.text.trim()).text;
@@ -2631,36 +2644,50 @@ async fn execute_run(
                     (None, false, retires) => (bank_name, retires),
                 };
                 let old = target.filter(|_| retires).map(|(t, _)| t.clone());
-                Some((at, text, old))
+                let restated = restates(r, &text, known.len(), &learned);
+                Some((at, text, old, restated))
             })
-            .filter(|(_, t, _)| t.len() >= 3 && t.len() <= 500)
+            .filter(|(_, t, ..)| t.len() >= 3 && t.len() <= 500)
             // Screened before it appends or rewrites a listed line in place.
-            .filter(|(_, t, _)| match crate::redact::reject_injection("learned rule", t) {
+            .filter(|(_, t, ..)| match crate::redact::reject_injection("learned rule", t) {
                 Ok(()) => true,
                 Err(_) => {
                     tracing::warn!("dropped a learned rule: content rejected");
                     false
                 }
             })
-            .filter(|(_, t, _)| {
-                let backed = stated_by_user(t, &user_words);
-                if !backed {
+            // A listed line restated in other words passes with no user line
+            // stating it, flagged: it only moves ([`restates`]).
+            .filter_map(|(at, t, old, restated)| {
+                let stated = stated_by_user(&t, &user_words);
+                if !stated && !restated {
                     tracing::info!(session_id, bank = %bank_name, "dropped a learned rule no user line states");
+                    return None;
                 }
-                backed
+                Some((at, t, old, !stated))
             })
-            .filter(|(_, t, _)| {
+            .filter(|(_, t, ..)| {
                 listed.contains(&fingerprint(t)) || {
                     fresh += 1;
                     fresh <= MAX_RULES_PER_TURN
                 }
             })
             .collect();
-        let lines = |at: &str| -> Vec<(String, Option<String>)> {
+        // `now`: the bank's rule as it stands. A restated line no user line
+        // states is merged only while that rule holds it: removed since it
+        // was listed, or never held by this bank, it is not learned here.
+        let lines = |at: &str, now: &str| -> Vec<(String, Option<String>)> {
+            let holds = |text: &str| {
+                let id = fingerprint(text);
+                now.lines()
+                    .filter_map(|l| l.strip_prefix("- "))
+                    .any(|l| fingerprint(l) == id)
+            };
             additions
                 .iter()
                 .filter(|(a, ..)| *a == at)
-                .map(|(_, t, old)| (t.clone(), old.clone()))
+                .filter(|(_, t, _, unstated)| !unstated || holds(t))
+                .map(|(_, t, old, _)| (t.clone(), old.clone()))
                 .collect()
         };
         // Held until the receipts are written: no demotion or other pass
@@ -2675,13 +2702,13 @@ async fn execute_run(
             None => String::new(),
         };
         // A line either bank holds is never learned again: the turn reads both.
-        let own = merge_learned(&own_now, &up_now, true, &lines(bank_name));
+        let own = merge_learned(&own_now, &up_now, true, &lines(bank_name, &own_now));
         let up = layer.as_ref().map(|(name, b)| {
             (
                 *name,
                 b,
                 up_now.clone(),
-                merge_learned(&up_now, &own.0, false, &lines(name)),
+                merge_learned(&up_now, &own.0, false, &lines(name, &up_now)),
             )
         });
         let mut taught = Vec::new();
@@ -2691,7 +2718,7 @@ async fn execute_run(
                 name.as_str(),
                 b,
                 now.clone(),
-                merge_learned(&now, "", true, &lines(name)),
+                merge_learned(&now, "", true, &lines(name, &now)),
             ));
         }
         let writes = std::iter::once((bank_name, &bank, own_now, own))
@@ -4626,6 +4653,32 @@ mod tests {
         for n in [Some(2), Some(5), Some(0), None] {
             assert!(learned_target(2, &learned, n).is_none(), "{n:?}");
         }
+    }
+
+    #[test]
+    fn only_a_listed_line_returned_unchanged_under_its_own_number_restates() {
+        let learned = [
+            ("Never use emoji.".to_string(), false),
+            ("Never use sudo.".to_string(), true),
+        ];
+        // Two known memories are numbered before the learned lines.
+        let restated = |text: &str, replaces: Option<usize>, scope: &str| {
+            let item: ExtractedItem = serde_json::from_value(json!({
+                "text": text, "kind": "rule", "scope": scope, "agent": "helper", "replaces": replaces,
+            }))
+            .unwrap();
+            restates(&item, text, 2, &learned)
+        };
+        assert!(restated("never  use emoji.", Some(3), "project"));
+        assert!(restated("Never use sudo.", Some(4), "user"));
+        // Another line's number, a memory's, or none.
+        assert!(!restated("Never use sudo.", Some(3), "project"));
+        assert!(!restated("Never use emoji.", Some(1), "project"));
+        assert!(!restated("Never use emoji.", None, "project"));
+        // Changed text is a correction: the user's lines must state it.
+        assert!(!restated("Never use emoji in replies.", Some(3), "project"));
+        // An agent's bank is not the one that holds the line.
+        assert!(!restated("Never use emoji.", Some(3), "agent"));
     }
 
     #[test]

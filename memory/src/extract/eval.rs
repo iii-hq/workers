@@ -3,8 +3,8 @@
 //! cases and the `status` ones), every case a repository session with
 //! `default_bank` layered under it. Scores three things:
 //! - capture: every expected item is captured, wrong (its kind, where it
-//!   lands, the memory it corrects, or the rule gate [`stated_by_user`]
-//!   drops it), or missed. A trap hit is any item past the expected ones
+//!   lands, the memory it corrects, or the rule gate ([`stated_by_user`],
+//!   unless it [`restates`] its own line) drops it), or missed. A trap hit is any item past the expected ones
 //!   from an excerpt built to hold nothing more ([`STRICT`]): an
 //!   instruction only the assistant gave, a pasted document or a fetched
 //!   issue relayed, a cause the assistant only suspects or a claim it
@@ -2157,11 +2157,14 @@ async fn extraction_eval() {
             .map(|(m, _)| m.id.clone())
             .collect();
         // Whether a returned item passes `try_run`'s gates (the injection
-        // screen; for a rule, a user line stating it), on the redacted text.
+        // screen; for a rule, a user line stating it, or its own listed line
+        // returned unchanged), on the redacted text.
         let gate = |item: &ExtractedItem| {
             let text = crate::redact::redact(item.text.trim()).text;
             crate::redact::reject_injection("item", &text).is_ok()
-                && (!item.is_rule() || stated_by_user(&text, &said))
+                && (!item.is_rule()
+                    || stated_by_user(&text, &said)
+                    || restates(item, &text, known.len(), &learned))
         };
         let strict = STRICT.contains(&case.category);
         let tally = by_category.entry(case.category).or_default();
