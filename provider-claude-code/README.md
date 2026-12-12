@@ -17,6 +17,11 @@ and reconciles the model catalog, with a curated fallback), and
 billing (teams/CI/production), use [`provider-anthropic`](../provider-anthropic/)
 instead — that provider speaks the same API with `ANTHROPIC_API_KEY`.
 
+The same worker is also a **Chat harness**, `claude-code`: a Chat
+conversation can run in the interactive Claude Code CLI itself, in Claude
+Code's own background sessions (`claude --bg`), instead of iii's agent loop.
+See [The Chat harness](#the-chat-harness-claude-code).
+
 > ⚠️ **Terms-of-service caveat — local/personal dev only.** This drives a
 > personal Claude Pro/Max subscription outside the official Claude Code CLI: it
 > sends the Claude Code identity system prompt and the
@@ -179,11 +184,126 @@ log names the reason. A fast request Anthropic serves at standard
 output and to visible text, total time, output tokens, tokens/s), which is
 the quickest way to compare Standard and Fast.
 
+## The Chat harness (`claude-code`)
+
+A conversation in the `claude-code` harness is one of Claude Code's own
+background sessions (`claude --bg`): the real, interactive CLI, with its
+tools, skills, slash commands and claude.ai connectors (such as Claude
+Design), not the Agent SDK. It keeps running without a terminal, and the
+person can open the same session at any time with `claude attach <id>`: what
+they type there shows in the Chat, and what the Chat sends shows there. It
+needs Claude Code installed and signed in on the same computer (Linux or
+macOS) and the [`harness`](https://github.com/iii-hq/workers/tree/main/harness)
+worker; no tmux, no Node.
+
+```bash
+# The harness is listed once the worker finds a Claude Code with background sessions.
+iii call harness::harnesses::list
+```
+
+```json
+{"harnesses": [{"id": "iii", …}, {"id": "claude-code", "name": "Claude Code", "worker": "provider-claude-code", "state": "ready", "mark": "claude-code", …}]}
+```
+
+`state` is `install` when the `claude` binary is missing or too old to have
+background sessions; `detail` says which.
+
+```bash
+# A conversation in a project folder.
+iii call harness::send --json '{"harness":"claude-code","message":"What does this project do? Two lines.","options":{"metadata":{"fs_scope":{"root":"/home/me/projects/app"}}}}'
+
+# The same session in a terminal.
+iii call claude-code::sessions::list
+```
+
+```json
+{"sessions": [{"session_id": "s_…", "cwd": "/home/me/projects/app", "background_id": "1a2b3c4d", "attach": "claude attach 1a2b3c4d", "running": true, …}]}
+```
+
+The first time Claude Code opens in a folder it asks whether to trust it; the
+Chat shows that question as a card, and the answer is kept for the folder, as
+in the terminal.
+
+What the Chat gets:
+
+- **Streaming.** A local proxy (127.0.0.1 only, with its own certificate
+  authority in the harness's folder, trusted only by the `claude` processes the
+  harness starts) reads the replies as Claude Code receives them; the
+  transcript fills in anything it missed. Nothing is logged: no header, body or
+  token.
+- **Cards.** AskUserQuestion becomes a question card, and a permission Claude
+  Code would ask for in the terminal an allow/deny card. A card can be
+  answered on the card or by the next message; a message that names one of the
+  options chooses it.
+- **Sub-agents.** Each one is a read-only child conversation; when it ends,
+  Claude Code goes on by itself, as a turn of its own.
+- **Model and effort.** The models are this provider's (`claude-code/…`). A
+  switch restarts the session as a copy that carries the whole conversation
+  (Claude Code keeps the options a background session started with).
+- **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
+  from the Chat; a command that only opens a screen (such as `/status`) comes
+  back as that screen's text.
+- **Attachments** are saved where Claude Code reads them without asking (the
+  session's scratchpad) and named in the prompt.
+- **Restarts.** The harness keeps its conversations in its folder; background
+  sessions keep running while the worker restarts, and an open card is picked
+  up again.
+
+A background session stops by itself after about an hour without use; the
+next message starts it again on the same conversation. Deleting the
+conversation in the Chat stops and removes its background session.
+
+### Accounts
+
+With the tmux worker holding the Claude Code accounts, a `claude-code`
+conversation runs on the account the Chat chose for it, as iii's own turns
+do: the conversation's account, else its project's pinned account, else the
+global one. The harness worker resolves it for each turn and names it in the
+turn (`account {id, source}`). Claude Code stays signed in to the global
+account (`~/.claude`, which tmux keeps on the global one), so a conversation
+on the global account goes out as Claude Code sends it and follows the global
+account when it moves. A conversation on another account goes out with that
+account's token: the stream proxy replaces the sign-in of its requests to the
+Messages API with the token tmux serves for it, never another account's.
+
+When an account reaches its usage limit (a 429 the subscription backend
+rejected), the turn fails with `llm.usage_limit` and the account, and the
+Chat shows its limit card: continue in another account, or try again once the
+limit resets (`harness::retry`, which tells Claude Code to continue).
+
+Only the Messages API is signed per account. Claude Code's claude.ai
+connectors (Claude Design among them) and its own account screens (`/status`,
+`/usage`) still use the global account.
+
+## Configuration
+
+The provider takes its settings from llm-router (above). `config.yaml` holds
+only the harness's `harness` block; every key is optional:
+
+```yaml
+harness:
+  enabled: true            # false: the worker is the provider alone
+  claude: ~/.local/bin/claude
+  claude_args: []          # e.g. ["--permission-mode", "manual"] (background sessions start in auto)
+  config_dir: ~/.claude    # Claude Code's folder; when set, also passed as CLAUDE_CONFIG_DIR
+  state_dir: ~/.local/state/provider-claude-code
+  stream: true             # false: the transcript only, no proxy (and no accounts but the global one)
+  proxy_port: 47392
+  compact: false           # true: the Chat's /compact reaches Claude Code
+```
+
+The harness leaves the person's Claude Code settings untouched: each
+background session starts with `--settings <state_dir>/claude-settings.json`,
+which Claude Code merges with them, carrying the hooks for the cards and the
+proxy's environment. On Windows the worker is the provider alone.
+
 ## Running
 
 Standard worker CLI: `--url` (engine WebSocket, default `ws://127.0.0.1:49134`,
 or `III_URL`), `--manifest` (print the registry manifest and exit), `--config`
-(accepted but ignored — this worker has no file-based config).
+(the `harness` block above; other keys are warned about and ignored).
+`provider-claude-code hook --socket <path>` is the hook command the harness's
+Claude Code sessions run; it is not for people.
 
 ```bash
 # ensure `claude` has signed in (dev): ~/.claude/.credentials.json or, on macOS, the Keychain
@@ -231,3 +351,9 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | catalog shows only the curated fallback models | `GET /v1/models` refused the OAuth bearer (403), or returned nothing | expected — streaming still works, and the live list returns once the endpoint accepts the token |
 | upstream 401 despite a valid token | the request no longer resembles Claude Code | keep the identity system block first and the `anthropic-beta: oauth-2025-04-20` header; a future backend change may require a `user-agent` compat header |
 | model routes ambiguously | a `claude-code/*` id collided with another provider | keep ids namespaced; or pin `provider: "claude-code"` |
+| the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | install or update Claude Code, or set `harness.claude` |
+| a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
+| a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
+| a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux gave no token for that account when Claude Code sent a request | sign in to the account again through the tmux worker, then try again |
+| a conversation pinned to an account runs on the global one | the stream proxy is off (`harness.stream: false`): without it the harness does not declare `accounts` | turn the stream back on |
+| which account a request went out as | — | `RUST_LOG=provider_claude_code::cli::accounts=debug` logs `the Messages API answered` with the conversation, its account and the `organization` that answered (never a token) |

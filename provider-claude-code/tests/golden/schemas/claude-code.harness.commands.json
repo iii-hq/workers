@@ -1,0 +1,50 @@
+{
+  "description": "Internal: the slash commands the Chat can send to Claude Code (its own that work from the Chat, and the person's skills and commands), names without the slash.",
+  "function_id": "claude-code::harness::commands",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "No input.",
+    "title": "NoInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Command": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "input_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The slash commands, names without the slash.",
+    "properties": {
+      "commands": {
+        "items": {
+          "$ref": "#/definitions/Command"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "commands"
+    ],
+    "title": "CommandList",
+    "type": "object"
+  }
+}

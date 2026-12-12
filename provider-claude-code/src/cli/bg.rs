@@ -1,0 +1,406 @@
+//! Claude Code's background sessions, driven through its own commands:
+//! `claude --bg` starts one (or continues one with `--resume`), `claude
+//! agents --json` lists them, `claude stop` and `claude rm` end and forget
+//! one. Claude Code's daemon hosts them, each in a terminal of its own, so
+//! nothing else (tmux, screen) has to be installed.
+//!
+//! What this relies on, checked on Claude Code 2.1.346 (see [`check`]):
+//!
+//! - `--bg` prints `backgrounded · <id>`, where `<id>` is the first eight
+//!   characters of the session's UUID, and ignores `--session-id`.
+//! - `--bg --resume <uuid>` with no other flag continues that session under
+//!   the same id; with flags (another model, say) it starts a copy, with the
+//!   conversation, under a new id, and says so.
+//! - In a folder the person has not trusted yet, `--bg` refuses to start
+//!   ("Workspace not trusted").
+//! - The session's environment is the daemon's (the one of whoever started
+//!   the daemon), so what the worker needs in it comes through `--settings`.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
+use tokio::process::Command;
+
+use crate::cli::config::{Config, clean_env};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRow {
+    pub id: String,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// `idle` or `working`.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// `blocked`, `done`…
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+impl AgentRow {
+    /// Whether the session's process runs. `state` is the job's (`done`
+    /// once a turn finished), not the process's: a session that stopped has
+    /// no pid and no status.
+    pub fn running(&self) -> bool {
+        self.pid.is_some() || self.status.is_some()
+    }
+}
+
+/// How a background session was started.
+#[derive(Debug)]
+pub enum Started {
+    Ok {
+        id: String,
+        session_id: String,
+    },
+    /// The folder is not trusted yet.
+    NotTrusted,
+}
+
+async fn claude(
+    config: &Config,
+    cwd: Option<&Path>,
+    args: &[String],
+    timeout: Duration,
+) -> Result<(bool, String)> {
+    let mut command = Command::new(&config.claude_bin);
+    command
+        .args(args)
+        .env_clear()
+        .envs(clean_env(config))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let output = tokio::time::timeout(timeout, command.output())
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "claude {} took too long",
+                args.first().map(String::as_str).unwrap_or("")
+            )
+        })?
+        .with_context(|| format!("running {}", config.claude_bin.display()))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok((output.status.success(), text))
+}
+
+/// The background sessions the daemon runs (with `all`, also the ended ones).
+pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
+    let mut args = vec!["agents".to_string(), "--json".to_string()];
+    if all {
+        args.push("--all".into());
+    }
+    let mut command = Command::new(&config.claude_bin);
+    command
+        .args(&args)
+        .env_clear()
+        .envs(clean_env(config))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(20), command.output())
+        .await
+        .map_err(|_| anyhow!("claude agents took too long"))??;
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)
+        .context("claude agents --json did not answer a JSON array")?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| serde_json::from_value::<AgentRow>(r).ok())
+        .filter(|r| r.kind.as_deref() != Some("interactive"))
+        .collect())
+}
+
+/// The background session `id`, when the daemon still runs it.
+pub async fn find(config: &Config, id: &str) -> Result<Option<AgentRow>> {
+    Ok(agents(config, false)
+        .await?
+        .into_iter()
+        .find(|r| r.id == id && r.running()))
+}
+
+/// Starts a background session in `cwd`: a new one, or `resume` (a session
+/// UUID) again. `flags` (model, effort, settings…) on a resume start a copy.
+pub async fn start(
+    config: &Config,
+    cwd: &Path,
+    resume: Option<&str>,
+    flags: &[String],
+) -> Result<Started> {
+    let mut args = vec!["--bg".to_string()];
+    if let Some(uuid) = resume {
+        args.extend(["--resume".to_string(), uuid.to_string()]);
+    }
+    args.extend(flags.iter().cloned());
+    let (ok, out) = claude(config, Some(cwd), &args, Duration::from_secs(90)).await?;
+    if out.contains("Workspace not trusted") {
+        return Ok(Started::NotTrusted);
+    }
+    let id = backgrounded_id(&out).ok_or_else(|| {
+        anyhow!(
+            "claude --bg did not start a session{}: {}",
+            if ok { "" } else { " (failed)" },
+            out.trim()
+        )
+    })?;
+    // The daemon lists the session right away, else a moment later.
+    for attempt in 0..10 {
+        if let Some(row) = agents(config, false)
+            .await?
+            .into_iter()
+            .find(|r| r.id == id)
+            && let Some(session_id) = row.session_id
+        {
+            return Ok(Started::Ok { id, session_id });
+        }
+        tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+    }
+    bail!("background session {id} started but claude agents does not list it")
+}
+
+/// `backgrounded · <id>` in what `claude --bg` printed.
+pub fn backgrounded_id(out: &str) -> Option<String> {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"backgrounded · ([0-9a-zA-Z_-]{4,})").unwrap()
+    });
+    RE.captures(out).map(|c| c[1].to_string())
+}
+
+pub async fn stop(config: &Config, id: &str) -> Result<()> {
+    let (ok, out) = claude(
+        config,
+        None,
+        &["stop".into(), id.into()],
+        Duration::from_secs(30),
+    )
+    .await?;
+    if !ok && !out.contains("not running") {
+        bail!("claude stop {id}: {}", out.trim());
+    }
+    Ok(())
+}
+
+/// Removes an ended session from the daemon's list; its conversation stays.
+pub async fn rm(config: &Config, id: &str) -> Result<()> {
+    let (ok, out) = claude(
+        config,
+        None,
+        &["rm".into(), id.into()],
+        Duration::from_secs(30),
+    )
+    .await?;
+    if !ok {
+        bail!("claude rm {id}: {}", out.trim());
+    }
+    Ok(())
+}
+
+pub async fn version(config: &Config) -> Result<String> {
+    let (ok, out) = claude(config, None, &["--version".into()], Duration::from_secs(20)).await?;
+    if !ok {
+        bail!("claude --version failed: {}", out.trim());
+    }
+    Ok(out
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Whether this Claude Code still offers what the worker relies on: the
+/// background flags and commands, and `agents --json`. Answers what is
+/// missing, in English, for the harness catalogue's `detail`.
+pub async fn check(config: &Config) -> Result<()> {
+    let (_, help) = claude(config, None, &["--help".into()], Duration::from_secs(20)).await?;
+    let missing: Vec<&str> = [
+        "--bg",
+        "attach <id",
+        "logs <id",
+        "stop|kill <id",
+        "rm <id",
+        "agents [options]",
+    ]
+    .into_iter()
+    .filter(|needle| !help.contains(needle))
+    .collect();
+    if !missing.is_empty() {
+        bail!(
+            "this Claude Code lacks what background sessions need: {}",
+            missing.join(", ")
+        );
+    }
+    agents(config, false)
+        .await
+        .context("claude agents --json")?;
+    Ok(())
+}
+
+/// Trusts `cwd` the way the person would: runs `claude` there in a terminal,
+/// picks "Yes, I trust this folder" in its safety check, and leaves. Claude
+/// Code records the answer itself. Answers whether the dialog was answered.
+pub async fn trust_folder(config: &Config, cwd: &Path) -> Result<bool> {
+    let config = config.clone();
+    let cwd = cwd.to_path_buf();
+    tokio::task::spawn_blocking(move || trust_blocking(&config, &cwd))
+        .await
+        .map_err(|e| anyhow!("trust task: {e}"))?
+}
+
+fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    let pair = native_pty_system().openpty(PtySize {
+        rows: 40,
+        cols: 160,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
+    let mut command = CommandBuilder::new(&config.claude_bin);
+    command.env_clear();
+    for (k, v) in clean_env(config) {
+        command.env(k, v);
+    }
+    command.cwd(cwd);
+    let mut child = pair.slave.spawn_command(command)?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut writer = pair.master.take_writer()?;
+    let parser = Arc::new(Mutex::new(vt100::Parser::new(40, 160, 0)));
+    {
+        let parser = parser.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut p) = parser.lock() {
+                    p.process(&buf[..n]);
+                }
+            }
+        });
+    }
+    let screen = || -> String {
+        parser
+            .lock()
+            .map(|p| p.screen().rows(0, 160).collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default()
+    };
+    let wait_for = |pred: &dyn Fn(&str) -> bool, within: Duration| -> Option<String> {
+        let until = Instant::now() + within;
+        while Instant::now() < until {
+            let s = screen();
+            if pred(&s) {
+                return Some(s);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        None
+    };
+    let mut answered = false;
+    let asked = wait_for(
+        &|s| {
+            s.contains("trust this folder")
+                || s.contains("for shortcuts")
+                || s.contains("for agents")
+        },
+        Duration::from_secs(40),
+    );
+    if asked
+        .as_deref()
+        .is_some_and(|s| s.contains("trust this folder"))
+    {
+        // Claude Code draws the dialog before it reads keys, and draws it
+        // again from scratch in its first moments: a key sent too soon is
+        // lost, or what it chose is undone. So Down is pressed until "Yes, I
+        // trust this folder" is chosen and stays chosen.
+        let on_yes = |s: &str| {
+            s.lines()
+                .any(|l| l.contains('❯') && l.contains("Yes, I trust this folder"))
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut chosen = false;
+        while Instant::now() < until {
+            if on_yes(&screen()) {
+                std::thread::sleep(Duration::from_millis(500));
+                if on_yes(&screen()) {
+                    chosen = true;
+                    break;
+                }
+                continue;
+            }
+            writer.write_all(b"\x1b[B")?;
+            writer.flush()?;
+            wait_for(&on_yes, Duration::from_millis(700));
+        }
+        if chosen {
+            writer.write_all(b"\r")?;
+            writer.flush()?;
+            // Answered: the dialog went away and Claude Code still runs
+            // (Enter on "No, exit" would have closed it).
+            answered = wait_for(
+                &|s| !s.contains("trust this folder"),
+                Duration::from_secs(20),
+            )
+            .is_some()
+                && child.try_wait().ok().flatten().is_none();
+        } else {
+            tracing::warn!("the folder-trust dialog did not take the choice");
+        }
+    }
+    // Leave Claude Code (twice ctrl+c), then make sure it is gone.
+    for _ in 0..2 {
+        let _ = writer.write_all(b"\x03");
+        let _ = writer.flush();
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        if child.try_wait().ok().flatten().is_some() {
+            return Ok(answered);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(answered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_short_id_comes_from_the_backgrounded_line() {
+        let out = "note: background session af2c552c keeps its own saved options, so the flags you passed started a copy as 00075732. Without flags, the same command continues af2c552c itself.\nbackgrounded · 00075732 (idle — send a prompt to start)\n  claude agents             list sessions\n";
+        assert_eq!(backgrounded_id(out).as_deref(), Some("00075732"));
+        assert_eq!(backgrounded_id("Starting background service…"), None);
+    }
+
+    #[test]
+    fn rows_parse_and_tell_running_from_done() {
+        let rows: Vec<AgentRow> = serde_json::from_str(
+            r#"[{"pid":1,"id":"af2c552c","cwd":"/w","kind":"background","startedAt":1,"sessionId":"af2c552c-6d67","name":"af2c552c","status":"idle","state":"blocked"},
+                {"id":"00075732","cwd":"/w","kind":"background","startedAt":1,"sessionId":"00075732-4efe","state":"done"},
+                {"pid":2,"id":"6577ca04","cwd":"/w","kind":"background","sessionId":"6577ca04-49a2","status":"idle","state":"done"}]"#,
+        )
+        .unwrap();
+        assert!(rows[0].running());
+        assert_eq!(rows[0].session_id.as_deref(), Some("af2c552c-6d67"));
+        assert!(!rows[1].running());
+        // A finished turn, in a session that still runs.
+        assert!(rows[2].running());
+    }
+}
