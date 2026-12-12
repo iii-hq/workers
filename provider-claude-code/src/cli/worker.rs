@@ -59,7 +59,15 @@ pub struct Worker {
     pub stream_on: AtomicBool,
     /// Resolved once the turns the harness still runs are picked up again.
     resumed: tokio::sync::watch::Sender<bool>,
+    /// Set once the boot knows whether the stream proxy runs.
+    proxy_settled: AtomicBool,
+    /// Why the boot could not finish (its settings file): turns that would
+    /// start Claude Code are refused with it.
+    boot_error: std::sync::OnceLock<String>,
     save_pending: AtomicBool,
+    /// Held from the snapshot through the rename: one writer of
+    /// `sessions.json` (and its temporary file) at a time.
+    saving: Mutex<()>,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -172,19 +180,38 @@ impl Worker {
         let me = self.clone();
         tokio::spawn(async move {
             sleep_ms(500).await;
-            me.save_pending.store(false, Ordering::SeqCst);
-            let state = me.snapshot();
-            let Ok(text) = serde_json::to_vec_pretty(&state) else {
-                return;
-            };
-            let file = me.config.state_file();
-            let tmp = file.with_extension("json.tmp");
-            let written =
-                hooks::write_private(&tmp, &text).and_then(|_| Ok(std::fs::rename(&tmp, &file)?));
-            if let Err(error) = written {
-                tracing::warn!(%error, "saving sessions.json failed");
-            }
+            let _ = tokio::task::spawn_blocking(move || me.write_state()).await;
         });
+    }
+
+    /// Writes the save still due, now: the worker stops, and a save waiting
+    /// out its delay would be dropped with the runtime.
+    pub async fn flush_state(self: &Arc<Self>) {
+        let me = self.clone();
+        let _ = tokio::task::spawn_blocking(move || me.write_state()).await;
+    }
+
+    /// Writes `sessions.json` if a save is due. Serialized from the snapshot
+    /// through the rename: a second writer would truncate the temporary file
+    /// the first still writes, and the first would then write into the
+    /// published file. A change after the flag is cleared schedules another
+    /// save, which waits here for this one.
+    fn write_state(&self) {
+        let _writing = self.saving.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.save_pending.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let state = self.snapshot();
+        let Ok(text) = serde_json::to_vec_pretty(&state) else {
+            return;
+        };
+        let file = self.config.state_file();
+        let tmp = file.with_extension("json.tmp");
+        let written =
+            hooks::write_private(&tmp, &text).and_then(|_| Ok(std::fs::rename(&tmp, &file)?));
+        if let Err(error) = written {
+            tracing::warn!(%error, "saving sessions.json failed");
+        }
     }
 
     fn snapshot(&self) -> SavedState {
@@ -251,9 +278,10 @@ impl Worker {
             }
         };
         let state = if detail.is_none() { "ready" } else { "install" };
-        // Accounts need the stream proxy, which signs the requests: until it
-        // is up, what the configuration asks for.
-        let accounts = if *self.resumed.borrow() {
+        // Accounts need the stream proxy, which signs the requests: until the
+        // boot knows whether it runs, what the configuration asks for (a turn
+        // on a pinned account still fails without it, `launch_refusal`).
+        let accounts = if self.proxy_settled.load(Ordering::SeqCst) {
             self.stream_on.load(Ordering::SeqCst)
         } else {
             self.config.stream
@@ -383,20 +411,7 @@ pub fn slug_for(cwd: &str) -> String {
 pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
     std::fs::create_dir_all(&config.state_dir)?;
     std::fs::create_dir_all(config.attach_dir())?;
-    let (resumed, _) = tokio::sync::watch::channel(false);
-    let worker = Arc::new(Worker {
-        iii: iii.clone(),
-        accounts: Arc::new(TmuxAccounts::new(iii)),
-        config,
-        world: Mutex::new(World::default()),
-        panes: Mutex::new(HashMap::new()),
-        hooks_on: AtomicBool::new(false),
-        stream_on: AtomicBool::new(false),
-        resumed,
-        save_pending: AtomicBool::new(false),
-        check: Mutex::new(None),
-        checking: AtomicBool::new(false),
-    });
+    let worker = Worker::new(iii, config);
     register(&worker);
     if let Ok(binary) = std::fs::canonicalize(&worker.config.claude_bin) {
         worker.spawn_check(binary.to_string_lossy().into_owned());
@@ -404,7 +419,10 @@ pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
     let w = worker.clone();
     tokio::spawn(async move {
         if let Err(error) = w.boot().await {
-            tracing::error!(%error, "the Claude Code harness could not start its hooks and settings");
+            tracing::error!(
+                error = format!("{error:#}"),
+                "the Claude Code harness could not write its settings; turns that start Claude Code fail until it restarts"
+            );
         }
         // Answer the Chat even so: a turn then fails with what is missing.
         w.resumed.send_replace(true);
@@ -413,6 +431,27 @@ pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
 }
 
 impl Worker {
+    /// A worker that follows nothing yet: not registered, not booted.
+    fn new(iii: IIIClient, config: Config) -> Arc<Self> {
+        let (resumed, _) = tokio::sync::watch::channel(false);
+        Arc::new(Worker {
+            iii: iii.clone(),
+            accounts: Arc::new(TmuxAccounts::new(iii)),
+            config,
+            world: Mutex::new(World::default()),
+            panes: Mutex::new(HashMap::new()),
+            hooks_on: AtomicBool::new(false),
+            stream_on: AtomicBool::new(false),
+            resumed,
+            proxy_settled: AtomicBool::new(false),
+            boot_error: std::sync::OnceLock::new(),
+            save_pending: AtomicBool::new(false),
+            saving: Mutex::new(()),
+            check: Mutex::new(None),
+            checking: AtomicBool::new(false),
+        })
+    }
+
     async fn boot(self: &Arc<Self>) -> Result<()> {
         let config = self.config.clone();
         self.load_state().await;
@@ -463,23 +502,65 @@ impl Worker {
                 Err(error) => tracing::warn!(%error, "stream proxy off"),
             }
         }
-        let exe = std::env::current_exe()?;
+        self.proxy_settled.store(true, Ordering::SeqCst);
         let socket = self
             .hooks_on
             .load(Ordering::SeqCst)
             .then(|| config.hook_socket());
-        hooks::write_settings(
-            &config.settings_file(),
-            &exe,
-            socket.as_deref(),
-            proxy_env.as_ref(),
-        )?;
+        let settings = std::env::current_exe()
+            .map_err(anyhow::Error::from)
+            .and_then(|exe| {
+                hooks::write_settings(
+                    &config.settings_file(),
+                    &exe,
+                    socket.as_deref(),
+                    proxy_env.as_ref(),
+                )
+            });
+        // Without its settings file a new session would start on stale ones
+        // (another proxy or hook socket, or none): turns that start Claude
+        // Code are refused, while the sessions already running are still
+        // followed and their turns picked up again.
+        if let Err(error) = &settings {
+            let _ = self.boot_error.set(format!(
+                "the harness could not write its Claude Code settings ({error:#})"
+            ));
+        }
 
         self.resume_turns().await;
         self.resumed.send_replace(true);
         self.spawn_loops();
+        settings?;
         tracing::info!(claude = %config.claude_bin.display(), "the Claude Code harness is ready");
         Ok(())
+    }
+
+    /// Why Claude Code must not start (or take a prompt) for the
+    /// conversation `id` now; the turn fails with it. A conversation on an
+    /// account of its own needs the stream proxy, which signs its requests:
+    /// without it they would go out on the global account's quota, so the
+    /// turn fails with that account's failure (recorded on the session).
+    pub fn launch_refusal(&self, id: &str) -> Option<String> {
+        if let Some(error) = self.boot_error.get() {
+            return Some(error.clone());
+        }
+        if self.stream_on.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.with(id, |s| {
+            let account = s.account.as_ref().filter(|a| a.pinned())?.id.clone();
+            let failure = crate::cli::accounts::Failure::Account {
+                message: format!(
+                    "The stream proxy that signs requests for the Claude Code account \"{account}\" is not running (see the provider-claude-code log), so the turn did not start on another account."
+                ),
+                account,
+                unknown: false,
+            };
+            let reason = failure.reason();
+            s.failure = Some(failure);
+            Some(reason)
+        })
+        .flatten()
     }
 
     /// The worker stops: the background sessions keep running; only the
@@ -672,5 +753,143 @@ impl Worker {
 
     pub fn now(&self) -> u64 {
         now_ms()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::accounts::{ACCOUNT_UNAVAILABLE_CODE, Failure, SessAccount};
+
+    /// A worker on `state_dir`, never connected and never booted.
+    fn worker(state_dir: &Path) -> Arc<Worker> {
+        let config = Config {
+            claude_bin: state_dir.join("claude"),
+            claude_args: Vec::new(),
+            config_dir: state_dir.join("claude-config"),
+            config_dir_env: None,
+            state_dir: state_dir.to_path_buf(),
+            stream: true,
+            proxy_port: 0,
+            compact: false,
+            debug: false,
+        };
+        Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
+    }
+
+    fn add(w: &Worker, id: &str, account: Option<(&str, &str)>) {
+        let mut s = Sess::new(id, "/tmp");
+        s.account = account.map(|(id, source)| SessAccount {
+            id: id.into(),
+            source: source.into(),
+        });
+        w.world().sessions.insert(id.into(), s);
+    }
+
+    fn saved_ids(w: &Worker) -> Vec<String> {
+        let raw = std::fs::read(w.config.state_file()).unwrap();
+        let saved: SavedState = serde_json::from_slice(&raw).unwrap();
+        let mut ids: Vec<String> = saved.sessions.into_iter().map(|s| s.session_id).collect();
+        ids.sort();
+        ids
+    }
+
+    // Sessions start their write chain on the runtime.
+    #[tokio::test]
+    async fn a_pinned_account_without_the_stream_proxy_refuses_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        add(&w, "pinned", Some(("work", "session")));
+        add(&w, "global", Some(("default", "global")));
+        add(&w, "none", None);
+
+        let reason = w.launch_refusal("pinned").expect("refused");
+        assert!(reason.contains("\"work\""));
+        let failure = w.with("pinned", |s| s.failure.clone()).flatten().unwrap();
+        assert_eq!(failure.code(), ACCOUNT_UNAVAILABLE_CODE);
+        assert!(
+            matches!(failure, Failure::Account { ref account, unknown: false, .. } if account == "work")
+        );
+        // The global account, or none, runs as Claude Code sends it.
+        assert!(w.launch_refusal("global").is_none());
+        assert!(w.launch_refusal("none").is_none());
+        assert!(w.with("global", |s| s.failure.is_none()).unwrap());
+
+        // With the proxy up, the pinned account is signed.
+        w.with("pinned", |s| s.failure = None);
+        w.stream_on.store(true, Ordering::SeqCst);
+        assert!(w.launch_refusal("pinned").is_none());
+        assert!(w.with("pinned", |s| s.failure.is_none()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_boot_without_settings_refuses_every_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        w.stream_on.store(true, Ordering::SeqCst);
+        add(&w, "global", Some(("default", "global")));
+        w.boot_error.set("no settings".into()).unwrap();
+        assert_eq!(w.launch_refusal("global").as_deref(), Some("no settings"));
+    }
+
+    #[tokio::test]
+    async fn describe_stops_claiming_accounts_once_the_proxy_is_known_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let accounts =
+            async |w: &Arc<Worker>| w.describe().await["capabilities"]["accounts"] == true;
+        // Booting: what the configuration asks for.
+        assert!(accounts(&w).await);
+        w.proxy_settled.store(true, Ordering::SeqCst);
+        assert!(!accounts(&w).await);
+        w.stream_on.store(true, Ordering::SeqCst);
+        assert!(accounts(&w).await);
+    }
+
+    #[tokio::test]
+    async fn one_writer_at_a_time_through_the_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        add(&w, "a", None);
+        w.save_pending.store(true, Ordering::SeqCst);
+        let file = w.config.state_file();
+        let tmp = file.with_extension("json.tmp");
+
+        let writing = w.saving.lock().unwrap();
+        let other = {
+            let w = w.clone();
+            std::thread::spawn(move || w.write_state())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        // The second writer waits: it neither truncates the temporary file
+        // nor publishes anything while the first holds the lock.
+        assert!(!tmp.exists() && !file.exists());
+        // A change while a save waits is still in it (the flag stays set).
+        add(&w, "b", None);
+        drop(writing);
+        other.join().unwrap();
+        assert_eq!(saved_ids(&w), ["a", "b"]);
+        assert!(!tmp.exists());
+        assert!(!w.save_pending.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn stopping_writes_the_save_still_due_and_only_that() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let file = w.config.state_file();
+        // Nothing due: nothing written (a stop during the boot would
+        // otherwise replace the saved conversations with none).
+        add(&w, "a", None);
+        w.flush_state().await;
+        assert!(!file.exists());
+        // A save waiting out its delay is written at once.
+        w.save_state();
+        w.flush_state().await;
+        assert_eq!(saved_ids(&w), ["a"]);
+        // The delayed save then finds nothing due.
+        add(&w, "late", None);
+        sleep_ms(700).await;
+        assert_eq!(saved_ids(&w), ["a"]);
     }
 }

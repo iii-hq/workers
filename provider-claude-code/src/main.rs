@@ -49,22 +49,29 @@ enum Command {
 }
 
 /// The harness's configuration from `config.yaml` (a missing file is the
-/// defaults), or `None` when its block turns it off.
+/// defaults), or `None` when its block turns it off. A file that cannot be
+/// read or parsed turns it off too, never back to the defaults: those would
+/// start a harness its block turned off, or run Claude Code from another
+/// folder (another login) than the one it names.
 #[cfg(unix)]
 fn harness_config(path: &str) -> Option<cli::config::Config> {
-    let file = match std::fs::read_to_string(path) {
-        Ok(contents) => match cli::config::FileConfig::parse(&contents) {
-            Ok(file) => file,
-            Err(error) => {
-                tracing::warn!(
-                    path,
-                    error = format!("{error:#}"),
-                    "config.yaml unreadable; the harness runs with its defaults"
-                );
-                cli::config::FileConfig::default()
-            }
-        },
-        Err(_) => cli::config::FileConfig::default(),
+    let parsed = match std::fs::read_to_string(path) {
+        Ok(contents) => cli::config::FileConfig::parse(&contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(cli::config::FileConfig::default())
+        }
+        Err(error) => Err(error.into()),
+    };
+    let file = match parsed {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(
+                path,
+                error = format!("{error:#}"),
+                "config.yaml unreadable; the Claude Code harness is off"
+            );
+            return None;
+        }
     };
     if !file.other.is_empty() {
         let keys: Vec<&String> = file.other.keys().collect();
@@ -173,10 +180,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(harness) = &harness {
             harness.stop();
+            // A save still waiting out its delay (a new background session's
+            // id, say) would be dropped with the runtime.
+            harness.flush_state().await;
         }
     }
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     iii.shutdown_async().await;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::harness_config;
+
+    #[test]
+    fn a_config_that_cannot_be_read_turns_the_harness_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let path_str = path.to_str().unwrap();
+        // An unknown key next to `enabled: false` does not bring the defaults back.
+        std::fs::write(&path, "harness:\n  enabled: false\n  colour: blue\n").unwrap();
+        assert!(harness_config(path_str).is_none());
+        // Neither does a key that names another folder, when the file is not YAML.
+        std::fs::write(
+            &path,
+            "harness:\n  config_dir: ~/.claude-work\n  stream: [\n",
+        )
+        .unwrap();
+        assert!(harness_config(path_str).is_none());
+        // A folder where the file should be cannot be read either.
+        assert!(harness_config(dir.path().to_str().unwrap()).is_none());
+        // No file at all is the defaults; `enabled: false` alone stays off.
+        assert!(harness_config(dir.path().join("missing.yaml").to_str().unwrap()).is_some());
+        std::fs::write(&path, "harness:\n  enabled: false\n").unwrap();
+        assert!(harness_config(path_str).is_none());
+    }
 }

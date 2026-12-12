@@ -75,6 +75,11 @@ impl Worker {
         id: &str,
         want: &Want,
     ) -> Result<bool, EnsureError> {
+        // Before anything starts or is typed: a pinned account without the
+        // stream proxy, or a boot that wrote no settings (worker.rs).
+        if let Some(reason) = self.launch_refusal(id) {
+            return Err(EnsureError::Failed(reason));
+        }
         let Some((bg_id, claude, started, launch, cwd)) = self.with(id, |s| {
             (
                 s.bg.clone(),

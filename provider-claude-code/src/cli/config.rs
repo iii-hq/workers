@@ -19,7 +19,9 @@ pub const WORKER: &str = "provider-claude-code";
 /// The stream proxy's default port.
 pub const DEFAULT_PROXY_PORT: u16 = 47392;
 
-/// The `harness` block of `config.yaml`. Every key is optional.
+/// The `harness` block of `config.yaml`. Every key is optional; an unknown
+/// one (a typo) makes the file unreadable, which turns the harness off
+/// rather than running it with the defaults.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct HarnessFile {
