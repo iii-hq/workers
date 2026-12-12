@@ -1,0 +1,360 @@
+//! Credentials never pass through a function's input or output.
+//!
+//! - **Answers:** [`withhold`] replaces every credential in an API answer
+//!   (fields named like `key`, `secret`, `clientSecret`, `token`, and any
+//!   string that is a Tailscale key, `tskey-…`) with `"[withheld]"`.
+//! - **Bodies:** [`prepare_body`] refuses, unsent, a body carrying a
+//!   credential as a value. A credential field may hold `secret://NAME` or
+//!   `env://NAME`; the worker resolves it and sends the value.
+//! - **New keys:** [`store`] files a key the API just minted in the `secrets`
+//!   worker under a name the caller picked, created only if absent, and the
+//!   caller gets `secret://NAME` back.
+
+use serde_json::{Map, Value, json};
+
+use super::EngineCall;
+use super::WORKER_NAME;
+
+pub const WITHHELD: &str = "[withheld]";
+
+/// `secret://NAME` / `env://NAME` (scheme in any case) with a valid NAME, normalised.
+pub fn reference(value: &str) -> Option<String> {
+    let (scheme, name) = value.trim().split_once("://")?;
+    let store = if scheme.eq_ignore_ascii_case("secret") {
+        "secret"
+    } else if scheme.eq_ignore_ascii_case("env") {
+        "env"
+    } else {
+        return None;
+    };
+    valid_name(name).then(|| format!("{store}://{name}"))
+}
+
+/// A secret's name, as the `secrets` worker accepts it.
+pub fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= 128
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// The value behind a reference, asked of `secrets::resolve` as this worker.
+pub async fn resolve(engine: &EngineCall, configured: &str) -> Result<String, String> {
+    let reference = reference(configured).ok_or_else(|| {
+        "invalid_reference: a credential must be secret://NAME or env://NAME".to_string()
+    })?;
+    let answer = engine("secrets::resolve".to_string(), json!({ "ref": reference }))
+        .await
+        .map_err(|error| {
+            format!(
+                "secret_unavailable: {reference} could not be resolved ({error}); \
+                 store it in the secrets worker with `tailscale` among its consumers"
+            )
+        })?;
+    answer
+        .get("value")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| {
+            format!("secret_unavailable: secrets::resolve answered {reference} without a value")
+        })
+}
+
+/// Field names that hold a credential, compared lowercased without `_` and `-`.
+const CREDENTIAL_FIELDS: &[&str] = &[
+    "key",
+    "authkey",
+    "apikey",
+    "secret",
+    "clientsecret",
+    "token",
+    "accesstoken",
+    "refreshtoken",
+    "password",
+    "privatekey",
+    "s3secretaccesskey",
+    "gcscredentials",
+];
+
+pub fn is_credential_field(name: &str) -> bool {
+    let folded: String = name
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    CREDENTIAL_FIELDS.contains(&folded.as_str())
+}
+
+/// A string that is itself a Tailscale credential (auth key, API token, OAuth client secret).
+pub fn looks_like_key(value: &str) -> bool {
+    value.trim_start().starts_with("tskey-")
+}
+
+/// `text` with every `tskey-…` run inside it replaced by [`WITHHELD`].
+pub fn scrub(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("tskey-") {
+        out.push_str(&rest[..at]);
+        out.push_str(WITHHELD);
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A withheld credential: where it was, and its value (kept only to be stored).
+pub struct Withheld {
+    pub path: String,
+    pub value: String,
+}
+
+/// `value` with every credential replaced by [`WITHHELD`], and what was taken out.
+pub fn withhold(value: Value) -> (Value, Vec<Withheld>) {
+    let mut taken = Vec::new();
+    let cleaned = walk(value, "", &mut taken);
+    (cleaned, taken)
+}
+
+fn walk(value: Value, path: &str, taken: &mut Vec<Withheld>) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (field, inner) in map {
+                let here = format!("{path}/{field}");
+                let cleaned = match inner {
+                    Value::String(text) if is_credential_field(&field) && !text.is_empty() => {
+                        taken.push(Withheld {
+                            path: here,
+                            value: text,
+                        });
+                        Value::String(WITHHELD.to_string())
+                    }
+                    other => walk(other, &here, taken),
+                };
+                out.insert(field, cleaned);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| walk(item, &format!("{path}/{index}"), taken))
+                .collect(),
+        ),
+        Value::String(text) if looks_like_key(&text) => {
+            taken.push(Withheld {
+                path: path.to_string(),
+                value: text,
+            });
+            Value::String(WITHHELD.to_string())
+        }
+        // A key inside free text (a message, a note) is cut out of it.
+        Value::String(text) if text.contains("tskey-") => Value::String(scrub(&text)),
+        other => other,
+    }
+}
+
+/// The body to send: credential fields holding a reference get its value; a
+/// credential anywhere as a value is refused before anything is sent.
+pub async fn prepare_body(engine: &EngineCall, body: Value) -> Result<Value, String> {
+    let mut references = Vec::new();
+    check(&body, "", &mut references)?;
+    let mut body = body;
+    for (pointer, reference) in references {
+        let value = resolve(engine, &reference).await?;
+        if let Some(slot) = body.pointer_mut(&pointer) {
+            *slot = Value::String(value);
+        }
+    }
+    Ok(body)
+}
+
+fn check(
+    value: &Value,
+    pointer: &str,
+    references: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            for (field, inner) in map {
+                let here = format!("{pointer}/{}", field.replace('~', "~0").replace('/', "~1"));
+                match inner {
+                    Value::String(text) if is_credential_field(field) && !text.is_empty() => {
+                        match reference(text) {
+                            Some(found) => references.push((here, found)),
+                            None => return Err(refusal(&here)),
+                        }
+                    }
+                    other => check(other, &here, references)?,
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, item)| check(item, &format!("{pointer}/{index}"), references)),
+        Value::String(text) if looks_like_key(text) || reference(text).is_some() => {
+            Err(refusal(pointer))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refusal(pointer: &str) -> String {
+    format!(
+        "credential_in_body: `{}` carries a credential; nothing was sent. Give a \
+         credential field as secret://NAME (the worker resolves it), never the value",
+        if pointer.is_empty() { "/" } else { pointer }
+    )
+}
+
+/// Refuse early when `name` is taken, so a key is never minted only to be lost.
+pub async fn ensure_free(engine: &EngineCall, name: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err(format!(
+            "invalid_request: `{name}` is not a valid secret name (^[A-Za-z_][A-Za-z0-9_.-]{{0,127}}$)"
+        ));
+    }
+    match engine("secrets::get".to_string(), json!({ "name": name })).await {
+        Ok(found) if !found.is_null() => Err(format!(
+            "secret_exists: secret://{name} already exists; pick another name (nothing was created)"
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.to_ascii_uppercase().contains("NOT_FOUND") => Ok(()),
+        Err(error) => Err(format!(
+            "secret_unavailable: the secrets worker could not be asked about {name}: {error}"
+        )),
+    }
+}
+
+/// File `value` as `secret://NAME`, readable by this worker and `consumers`.
+pub async fn store(
+    engine: &EngineCall,
+    name: &str,
+    value: &str,
+    consumers: &[String],
+) -> Result<String, String> {
+    let mut readers = vec![WORKER_NAME.to_string()];
+    readers.extend(
+        consumers
+            .iter()
+            .filter(|c| c.as_str() != WORKER_NAME)
+            .cloned(),
+    );
+    let answer = engine(
+        "secrets::compare-and-set".to_string(),
+        json!({
+            "name": name,
+            "expected": null,
+            "value": value,
+            "consumers": readers,
+        }),
+    )
+    .await
+    .map_err(|error| {
+        format!(
+            "secret_unavailable: storing secret://{name} failed ({error}); the new key was not kept"
+        )
+    })?;
+    if answer.get("swapped").and_then(Value::as_bool) != Some(true) {
+        return Err(format!(
+            "secret_exists: secret://{name} appeared while the key was created; the new key was not kept"
+        ));
+    }
+    Ok(format!("secret://{name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn references_are_normalised() {
+        assert_eq!(
+            reference("SECRET://TS_KEY").as_deref(),
+            Some("secret://TS_KEY")
+        );
+        assert_eq!(reference("env://TS_KEY").as_deref(), Some("env://TS_KEY"));
+        assert!(reference("tskey-abc").is_none());
+        assert!(reference("vault://X").is_none());
+        assert!(reference("secret://9bad").is_none());
+    }
+
+    #[test]
+    fn answers_lose_every_credential() {
+        let (clean, taken) = withhold(json!({
+            "id": "k1",
+            "key": "tskey-auth-k1-SECRET",
+            "nested": [{"clientSecret": "s3cr3t", "name": "ok"}],
+            "note": "tskey-client-x",
+            "keyExpiryDisabled": false,
+        }));
+        assert_eq!(clean["key"], WITHHELD);
+        assert_eq!(clean["nested"][0]["clientSecret"], WITHHELD);
+        assert_eq!(clean["nested"][0]["name"], "ok");
+        assert_eq!(clean["note"], WITHHELD);
+        assert_eq!(clean["keyExpiryDisabled"], false);
+        assert_eq!(taken.len(), 3);
+        assert!(!clean.to_string().contains("SECRET"));
+    }
+
+    #[test]
+    fn keys_inside_text_are_cut_out() {
+        assert_eq!(scrub("use tskey-auth-k1-ABC now"), "use [withheld] now");
+        assert_eq!(scrub("a tskey-x, b tskey-y"), "a [withheld], b [withheld]");
+        let (clean, _) = withhold(json!({"message": "key tskey-auth-k1-ABC was revoked"}));
+        assert_eq!(clean["message"], "key [withheld] was revoked");
+    }
+
+    #[test]
+    fn credential_fields_are_matched_loosely() {
+        for name in [
+            "key",
+            "clientSecret",
+            "client_secret",
+            "s3SecretAccessKey",
+            "Token",
+        ] {
+            assert!(is_credential_field(name), "{name}");
+        }
+        for name in [
+            "keyType",
+            "keyExpiryDisabled",
+            "nodeKey",
+            "tokenType",
+            "secrets",
+        ] {
+            assert!(!is_credential_field(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn bodies_with_credentials_are_refused() {
+        let mut refs = Vec::new();
+        assert!(check(&json!({"token": "plain"}), "", &mut refs).is_err());
+        assert!(check(&json!({"name": "tskey-auth-x"}), "", &mut refs).is_err());
+        // A reference outside a credential field could leak a value into a readable field.
+        assert!(check(&json!({"name": "secret://X"}), "", &mut refs).is_err());
+        assert!(refs.is_empty());
+        check(
+            &json!({"token": "secret://LOG_TOKEN", "url": "https://x"}),
+            "",
+            &mut refs,
+        )
+        .unwrap();
+        assert_eq!(
+            refs,
+            vec![("/token".to_string(), "secret://LOG_TOKEN".to_string())]
+        );
+    }
+}

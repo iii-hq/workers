@@ -24,6 +24,8 @@ pub struct WorkerConfig {
     pub allow_funnel: bool,
     /// Maximum time for one Tailscale CLI invocation.
     pub command_timeout_ms: u64,
+    /// The tailnet admin API (`tailscale::devices::*`, `keys::*`, `policy::*`, …).
+    pub api: ApiConfig,
 }
 
 impl Default for WorkerConfig {
@@ -34,8 +36,116 @@ impl Default for WorkerConfig {
             default_https_port: 443,
             allow_funnel: false,
             command_timeout_ms: 20_000,
+            api: ApiConfig::default(),
         }
     }
+}
+
+/// How the worker reaches the tailnet admin API. Credentials are never stored
+/// here as values: the worker asks `auth::get_token` first, and falls back to
+/// an OAuth client or API access token given as `secret://NAME` / `env://NAME`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ApiConfig {
+    /// Admin API origin: `https://api.tailscale.com`. Nothing else, since the worker's token
+    /// and OAuth client secret go there; a loopback stand-in also needs
+    /// `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment.
+    pub base_url: String,
+    /// Tailnet to manage; `-` is the tailnet of the credential.
+    pub tailnet: String,
+    /// Provider key asked of `auth::get_token` for an access token. Empty skips the hook.
+    pub auth_provider: String,
+    /// OAuth client id, used with `oauth_client_secret` when `auth::get_token` has no token.
+    pub oauth_client_id: String,
+    /// OAuth client secret as `secret://NAME` or `env://NAME`; never the value.
+    pub oauth_client_secret: String,
+    /// Space-separated scopes to request for the OAuth client; empty takes all it was granted.
+    pub oauth_scopes: String,
+    /// API access token as `secret://NAME` or `env://NAME`, when no OAuth client is set.
+    pub api_key: String,
+    /// Maximum time for one admin API request.
+    pub timeout_ms: u64,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "https://api.tailscale.com".to_string(),
+            tailnet: "-".to_string(),
+            auth_provider: "tailscale".to_string(),
+            oauth_client_id: String::new(),
+            oauth_client_secret: String::new(),
+            oauth_scopes: String::new(),
+            api_key: String::new(),
+            timeout_ms: 20_000,
+        }
+    }
+}
+
+impl ApiConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_api_base_url(&self.base_url)?;
+        // The tailnet is a path segment of every request: `-`, or a name that is one segment as given.
+        let tailnet_ok = self.tailnet == "-"
+            || crate::api::segment("api.tailnet", &self.tailnet).is_ok_and(|s| s == self.tailnet);
+        if !tailnet_ok {
+            return Err("api.tailnet must be `-` or a tailnet name: letters, digits and `-_.@:`, not `.` or `..`".to_string());
+        }
+        if self.timeout_ms == 0 {
+            return Err("api.timeout_ms must be greater than zero".to_string());
+        }
+        for (field, value) in [
+            ("api.oauth_client_secret", &self.oauth_client_secret),
+            ("api.api_key", &self.api_key),
+        ] {
+            if !value.is_empty() && crate::api::secrets::reference(value).is_none() {
+                return Err(format!(
+                    "{field} must be a reference (secret://NAME or env://NAME), never the value"
+                ));
+            }
+        }
+        if !self.oauth_client_secret.is_empty() && self.oauth_client_id.trim().is_empty() {
+            return Err("api.oauth_client_secret needs api.oauth_client_id".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// The admin API's own origin, or loopback (a local stand-in): the worker sends its token
+/// and OAuth client secret there, so whoever can change the settings must not be able to
+/// point them at another host.
+pub const API_HOST: &str = "api.tailscale.com";
+
+/// Set to `1` in the worker's environment to let `api.base_url` name a loopback
+/// stand-in. Not a setting: whoever can change the settings must not be able to
+/// point the credentials at a listener of their own on this host.
+pub const LOOPBACK_ENV: &str = "III_TAILSCALE_API_LOOPBACK";
+
+pub fn validate_api_base_url(raw: &str) -> Result<(), String> {
+    if raw != raw.trim() {
+        return Err("api.base_url must not have spaces around it".to_string());
+    }
+    let url = Url::parse(raw).map_err(|error| format!("api.base_url is not a URL: {error}"))?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        && std::env::var(LOOPBACK_ENV).is_ok_and(|value| value == "1");
+    match (url.scheme(), url.host_str()) {
+        ("https", Some(API_HOST)) if url.port().is_none() => {}
+        ("http" | "https", _) if loopback => {}
+        _ => {
+            return Err(format!(
+                "api.base_url must be https://{API_HOST} (a loopback stand-in needs {LOOPBACK_ENV}=1 in the worker's environment)"
+            ));
+        }
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("api.base_url must not contain credentials".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() || !matches!(url.path(), "" | "/") {
+        return Err(
+            "api.base_url must be an origin, without a path, query or fragment".to_string(),
+        );
+    }
+    Ok(())
 }
 
 impl WorkerConfig {
@@ -80,7 +190,7 @@ impl WorkerConfig {
         if !self.console_url.is_empty() {
             validate_console_url(&self.console_url)?;
         }
-        Ok(())
+        self.api.validate()
     }
 }
 
@@ -117,6 +227,16 @@ pub fn validate_console_url(raw: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loopback_api_needs_the_environment_opt_in() {
+        // The unit-test process never sets III_TAILSCALE_API_LOOPBACK.
+        if std::env::var(LOOPBACK_ENV).is_err() {
+            assert!(validate_api_base_url("http://127.0.0.1:8080").is_err());
+            assert!(validate_api_base_url("http://localhost:8080").is_err());
+        }
+        assert!(validate_api_base_url("https://api.tailscale.com").is_ok());
+    }
 
     #[test]
     fn defaults_are_safe_and_valid() {

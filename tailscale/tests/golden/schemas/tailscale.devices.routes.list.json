@@ -1,0 +1,53 @@
+{
+  "description": "The subnet routes and exit-node routes (0.0.0.0/0, ::/0) a device advertises, and which of them are enabled.",
+  "function_id": "tailscale::devices::routes::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "device": {
+        "description": "Device id from devices::list.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "device"
+    ],
+    "title": "DeviceInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "advertised_routes": {
+        "description": "Routes the device advertises.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "device": {
+        "description": "Device id.",
+        "type": "string"
+      },
+      "enabled_routes": {
+        "description": "Routes enabled for it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "exit_node_enabled": {
+        "description": "Whether it serves as an exit node now.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "advertised_routes",
+      "device",
+      "enabled_routes",
+      "exit_node_enabled"
+    ],
+    "title": "RoutesOutput",
+    "type": "object"
+  }
+}
