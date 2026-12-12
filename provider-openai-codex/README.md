@@ -114,7 +114,10 @@ provider id `openai`.
   `registration_token` persisted in state (scope `provider-openai-codex`).
 - **Models:** fetches the account-scoped Codex catalog from authenticated
   `GET /backend-api/codex/models?client_version=…` at startup, on explicit
-  refresh, after successful sign-in, after router readiness, and every three minutes. Picker-visible
+  refresh, after successful sign-in, after router readiness, and every three minutes. The backend
+  was observed (2026-12-11) to list and serve a model only to clients at or
+  above that model's minimum version, so a model missing here usually means
+  the pinned Codex CLI version (`CODEX_COMPAT_VERSION`) needs raising. Picker-visible
   results become **namespaced** router ids (`codex/<upstream-id>`). Each
   successful non-empty response replaces the complete provider slice, adding
   new models and removing retired ones. Failed or empty refreshes preserve the
