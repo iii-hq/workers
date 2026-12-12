@@ -15,6 +15,8 @@ use crate::scrapling::{crawl, robots};
 
 /// sitemaps.org's 50 MB per file; also the per-call total (spec rules 8 and 14).
 const MAX_SITEMAP_BYTES: usize = 52_428_800;
+/// Spec rule 9: only this much of a text is parsed, since the tree costs many times the text.
+const MAX_PARSE_BYTES: usize = 8_388_608;
 const DEFAULT_LIMIT: usize = 1000;
 const MAX_LIMIT: usize = 5000;
 const MAX_URL_BYTES: usize = 2048; // sitemaps.org's URL limit
@@ -333,6 +335,17 @@ fn inflate_gzip(raw: &[u8], cap: usize) -> Option<Vec<u8>> {
 /// Spec rule 9. Nesting past 64 elements is a parse error: the parser recurses per level,
 /// and its default of 256 overflows a 2 MiB stack in a debug build.
 fn parse_sitemap(text: &str) -> Option<Sitemap> {
+    let cut;
+    let text = if text.len() > MAX_PARSE_BYTES {
+        // Back to the last `<`, so no entry is read in part. Even with recovery the parser fails
+        // at end of input inside an open element, but takes any end tag for the open one:
+        // 64 of them close every element `max_depth` allows, and the rest are ignored.
+        let head = &text[..text.floor_char_boundary(MAX_PARSE_BYTES)];
+        cut = format!("{}{}", &head[..head.rfind('<')?], "</x>".repeat(64));
+        &cut
+    } else {
+        text
+    };
     // The parser refuses `<?xml` after whitespace, even with recovery.
     let text = text.trim_start_matches('\u{feff}').trim_start();
     if text.contains("<!ENTITY") {
@@ -363,7 +376,11 @@ fn read_sitemap(page: &PageData, parse: fn(&str) -> Option<Sitemap>) -> (usize, 
     let guarded = |text: &str| std::panic::catch_unwind(|| parse(text)).ok().flatten();
     match page.raw.as_deref() {
         Some(raw) if raw.starts_with(&[0x1f, 0x8b]) => match inflate_gzip(raw, MAX_SITEMAP_BYTES) {
-            Some(bytes) => (bytes.len(), guarded(&String::from_utf8_lossy(&bytes))),
+            // Decode only what the parser reads (+4: a character on the boundary stays whole).
+            Some(bytes) => {
+                let head = &bytes[..bytes.len().min(MAX_PARSE_BYTES + 4)];
+                (bytes.len(), guarded(&String::from_utf8_lossy(head)))
+            }
             None => (raw.len(), None),
         },
         _ => (page.html.len(), guarded(&page.html)),
@@ -1027,5 +1044,57 @@ mod tests {
             Some(1024)
         );
         assert_eq!(inflate_gzip(&gz(&[b' '; 1025]), 1024), None);
+    }
+
+    #[test]
+    fn parse_sitemap_reads_only_the_first_8_mib() {
+        let mut xml = String::from("<urlset>");
+        let mut total = 0;
+        while xml.len() < MAX_PARSE_BYTES + 1_000_000 {
+            xml.push_str(&format!("<url><loc>https://e.com/{total}</loc></url>"));
+            total += 1;
+        }
+        xml.push_str("</urlset>");
+        let Some(Sitemap::Urls(urls)) = parse_sitemap(&xml) else {
+            panic!("not a sitemap")
+        };
+        assert!(
+            urls.len() > 100_000 && urls.len() < total,
+            "{} of {total}",
+            urls.len()
+        );
+        // Exactly the first entries, each one whole.
+        assert!(
+            urls.iter()
+                .enumerate()
+                .all(|(i, u)| *u == format!("https://e.com/{i}"))
+        );
+        // An entity declaration past the cut never reaches the parser.
+        let late = format!(
+            "<urlset><url><loc>https://e.com/a</loc></url>{}<!ENTITY x \"y\"></urlset>",
+            " ".repeat(MAX_PARSE_BYTES)
+        );
+        assert_eq!(
+            parse_sitemap(&late),
+            Some(Sitemap::Urls(vec!["https://e.com/a".into()]))
+        );
+        // The whole text still counts toward max_bytes (rule 14).
+        let page = PageData {
+            status: Some(200),
+            url: "https://e.com/s.xml".into(),
+            html: xml.clone(),
+            ..Default::default()
+        };
+        assert_eq!(read_sitemap(&page, parse_sitemap).0, xml.len());
+        // The gzip path decodes only the head and reads what the plain path reads, even when a
+        // byte-order mark and blank lines come first (the cut is made before they are dropped).
+        let bom = format!("\u{feff}\r\n\r\n{xml}");
+        let gz_page = PageData {
+            raw: Some(gz(bom.as_bytes())),
+            ..page
+        };
+        let plain = parse_sitemap(&bom);
+        assert!(matches!(&plain, Some(Sitemap::Urls(u)) if u.len() > 100_000));
+        assert!(read_sitemap(&gz_page, parse_sitemap) == (bom.len(), plain));
     }
 }
