@@ -20,7 +20,8 @@ const READY_TIMEOUT_MS: u64 = 45_000;
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
 const CANCEL_GRACE_MS: u64 = 8_000;
-/// How long apart a turn's end that did not reach the harness is sent again.
+/// How long apart a turn's end that did not reach the harness is sent
+/// again; the last pause repeats until the harness answers.
 const REPORT_RETRY_MS: [u64; 6] = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
 /// A slash command that wrote nothing to the transcript in this long opened a screen.
 const SLASH_GRACE_MS: u64 = 6_000;
@@ -70,9 +71,10 @@ impl Worker {
         flags
     }
 
-    /// The attach client of a running session, attaching one when needed.
+    /// The attach client of a running session, attaching one when needed
+    /// (also in place of a client that left).
     async fn attach(&self, id: &str, bg_id: &str) -> Result<Arc<Pane>, String> {
-        if let Some(pane) = self.pane(id).filter(|p| p.id == bg_id) {
+        if let Some(pane) = self.pane(id).filter(|p| p.id == bg_id && p.alive()) {
             return Ok(pane);
         }
         let pane = Pane::attach(&self.config, bg_id).map_err(|e| e.to_string())?;
@@ -96,6 +98,14 @@ impl Worker {
         if let Some(reason) = self.launch_refusal(id) {
             return Err(EnsureError::Failed(reason));
         }
+        let Some(launching) = self.with(id, |s| s.launching.clone()) else {
+            return Err(EnsureError::Failed("conversation gone".into()));
+        };
+        // One launch at a time: a stopped turn's launch can still run when the
+        // next turn starts, and each would start a session, the last to end
+        // taking the conversation and its pane from the other. The next one
+        // finds what the first started.
+        let _launching = launching.lock().await;
         let Some((bg_id, claude, started, launch, cwd)) = self.with(id, |s| {
             (
                 s.bg.clone(),
@@ -110,7 +120,7 @@ impl Worker {
         let hooks = self.hooks_on.load(std::sync::atomic::Ordering::SeqCst);
         let stream = self.stream_on.load(std::sync::atomic::Ordering::SeqCst);
         let running = match (&bg_id, self.pane(id)) {
-            (Some(bg_id), Some(pane)) if &pane.id == bg_id => true,
+            (Some(bg_id), Some(pane)) if &pane.id == bg_id && pane.alive() => true,
             (Some(bg_id), _) => bg::find(&self.config, bg_id)
                 .await
                 .map_err(|e| EnsureError::Failed(e.to_string()))?
@@ -133,7 +143,11 @@ impl Worker {
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
         if running && fits_flags && fits_setup {
             if let Some(bg_id) = &bg_id {
-                self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
+                let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
+                // A launch that gave up waiting for the prompt left its pane
+                // (and a client attached anew draws nothing yet): what shows
+                // may be a dialog, which the message would answer.
+                wait_ready(&pane).await?;
             }
             return Ok(false);
         }
@@ -240,24 +254,8 @@ impl Worker {
             .attach(id, &new_bg)
             .await
             .map_err(EnsureError::Failed)?;
-        let until = now_ms() + READY_TIMEOUT_MS;
-        while now_ms() < until {
-            if !pane.alive() {
-                return Err(EnsureError::Failed(
-                    "the background session ended as it started".into(),
-                ));
-            }
-            if pane::shows_prompt(&pane.screen()) {
-                return Ok(true);
-            }
-            sleep_ms(300).await;
-        }
-        // A prompt pasted now could land in whatever the terminal shows, and
-        // the turn would wait for a prompt that never reached the transcript.
-        Err(EnsureError::Failed(format!(
-            "Claude Code did not show its prompt within {} s",
-            READY_TIMEOUT_MS / 1000
-        )))
+        wait_ready(&pane).await?;
+        Ok(true)
     }
 
     // -----------------------------------------------------------------------
@@ -347,16 +345,21 @@ impl Worker {
             } else {
                 Plan::Run
             };
-            let message = turn_message(&payload, &plan, &mut s.unsent);
+            let (message, delivers) =
+                turn_message(&payload, &plan, &mut s.unsent, s.typed_entry.as_deref());
             // What a Run types is the person's message unless it is a retry's
-            // "continue".
-            turn.untyped = matches!(plan, Plan::Run) && s.unsent.is_some();
+            // "continue", or the message Claude Code already got.
+            turn.untyped = delivers;
             s.turn = Some(turn);
-            (plan, message)
+            // The entry of that message, recorded once it is typed.
+            let entry = Some(entry_id)
+                .filter(|e| delivers && !e.is_empty())
+                .map(str::to_string);
+            (plan, message, entry)
         });
-        let (plan, message) = match plan {
-            Some((plan, message)) => (Some(plan), message),
-            None => (None, Value::Null),
+        let (plan, message, entry) = match plan {
+            Some((plan, message, entry)) => (Some(plan), message, entry),
+            None => (None, Value::Null, None),
         };
         match plan {
             Some(Plan::Follow { wake, ended }) => {
@@ -393,14 +396,15 @@ impl Worker {
                         .and_then(crate::cli::catalog::effort_for)
                         .map(str::to_string),
                 };
-                tracing::info!(turn = %turn_id, model = ?want.model, effort = ?want.effort, retry = payload["retry"] == true, "turn");
+                let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
+                tracing::info!(turn = %turn_id, model = ?want.model, effort = ?want.effort, retry = payload["retry"] == true, again, "turn");
                 let (me, sid, tid, message) = (
                     self.clone(),
                     session_id.clone(),
                     turn_id.clone(),
                     message.clone(),
                 );
-                tokio::spawn(async move { me.run_turn(&sid, &tid, &message, want).await });
+                tokio::spawn(async move { me.run_turn(&sid, &tid, &message, entry, want).await });
             }
             None => return json!({ "accepted": false }),
         }
@@ -422,8 +426,16 @@ impl Worker {
 
     /// Starts Claude Code when needed and types the message of `turn_id`,
     /// the turn the harness dispatched it with: a turn that started meanwhile
-    /// (after a Stop, say) has a message of its own.
-    async fn run_turn(self: &Arc<Self>, id: &str, turn_id: &str, message: &Value, want: Want) {
+    /// (after a Stop, say) has a message of its own. `entry`: the transcript
+    /// entry of the person's message it types, if it types one.
+    async fn run_turn(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        message: &Value,
+        entry: Option<String>,
+        want: Want,
+    ) {
         let turn_id = match self.ensure_claude(id, &want).await {
             Ok(_) => turn_id.to_string(),
             // The prompt goes in the turn the trust card's answer opened.
@@ -490,10 +502,14 @@ impl Worker {
         };
         match typed {
             Ok(true) => {
-                // Handed over: a retry of this turn continues the conversation.
+                // Handed over: a retry of this turn continues the conversation,
+                // and so does the same message handed over again.
                 self.with(id, |s| {
                     if s.unsent.as_ref() == Some(message) {
                         s.unsent = None;
+                    }
+                    if let Some(entry) = &entry {
+                        s.typed_entry = Some(entry.clone());
                     }
                     if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
                         turn.untyped = false;
@@ -709,25 +725,36 @@ impl Worker {
         }
     }
 
-    /// Sends a turn's end again until the harness answers: until then it
-    /// keeps the turn running (its liveness pass leaves the turns of a worker
-    /// that is still there alone) and refuses a retry as busy. An answer that
-    /// says stale (a later turn runs, or the conversation is gone) ends it too.
+    /// Sends a turn's end again until the harness answers, however long it
+    /// is away: until then it keeps the turn running (its liveness pass
+    /// leaves the turns of a worker that is still there alone) and refuses a
+    /// retry as busy. An answer that says stale (a later turn runs, or the
+    /// conversation is gone) ends it too, as does a moot end ([`report_moot`]).
     async fn report_again(self: Arc<Self>, payload: Value) {
-        for delay in REPORT_RETRY_MS {
-            sleep_ms(delay).await;
+        let session_id = payload["session_id"].as_str().unwrap_or_default();
+        let turn_id = payload["turn_id"].as_str().unwrap_or_default();
+        for attempt in 0.. {
+            sleep_ms(report_delay(attempt)).await;
+            if report_moot(self.with(session_id, |s| s.turn_id()), turn_id) {
+                tracing::info!(turn = %turn_id, "the turn's end is moot now; no longer sent");
+                return;
+            }
             match self
                 .call("harness::turn::report", payload.clone(), 10_000)
                 .await
             {
                 Ok(answer) => {
-                    tracing::info!(turn = %payload["turn_id"], stale = answer["stale"] == true, "turn end reported");
+                    tracing::info!(turn = %turn_id, stale = answer["stale"] == true, "turn end reported");
                     return;
                 }
+                Err(error) if attempt + 1 == REPORT_RETRY_MS.len() => tracing::warn!(
+                    %error, turn = %turn_id,
+                    "the turn's end still does not reach the harness; sending it again every {} s",
+                    report_delay(attempt) / 1000
+                ),
                 Err(error) => tracing::debug!(%error, "harness::turn::report failed again"),
             }
         }
-        tracing::warn!(turn = %payload["turn_id"], "the turn's end never reached the harness");
     }
 
     /// `<ns>::harness::cancel`: Escape in the session, then the turn ends
@@ -922,6 +949,12 @@ impl Worker {
         };
         for (id, turn, asking, last_activity, bg_id) in running {
             if now_ms() - turn.started_at < 5_000 {
+                continue;
+            }
+            // A launch owns the session and its pane until it returns: the
+            // session it stopped to restart is not listed meanwhile, and no
+            // pane shows, which is not Claude Code exiting.
+            if self.with(&id, |s| s.launching.try_lock().is_err()) == Some(true) {
                 continue;
             }
             let pane = match self.pane(&id) {
@@ -1124,6 +1157,31 @@ impl Worker {
     }
 }
 
+/// Waits for Claude Code to draw its prompt in `pane`. A prompt pasted
+/// before could land in whatever the terminal shows (a dialog, a screen
+/// still loading), and the turn would wait for a prompt that never reached
+/// the transcript.
+async fn wait_ready(pane: &Pane) -> Result<(), EnsureError> {
+    let until = now_ms() + READY_TIMEOUT_MS;
+    loop {
+        if !pane.alive() {
+            return Err(EnsureError::Failed(
+                "the background session ended before it showed its prompt".into(),
+            ));
+        }
+        if pane::shows_prompt(&pane.screen()) {
+            return Ok(());
+        }
+        if now_ms() >= until {
+            return Err(EnsureError::Failed(format!(
+                "Claude Code did not show its prompt within {} s",
+                READY_TIMEOUT_MS / 1000
+            )));
+        }
+        sleep_ms(300).await;
+    }
+}
+
 /// A card's answer as the card helpers read it.
 pub fn card_answer_json(a: &crate::cli::sess::CardAnswer) -> Value {
     json!({ "answers": a.answers, "answer_text": a.answer_text, "dismissed": a.dismissed })
@@ -1151,6 +1209,23 @@ fn marker_entry_id(marker: &str) -> String {
     id
 }
 
+/// The pause before the `attempt`th resend of a turn's end: growing, then
+/// capped, so an outage costs one call a while.
+fn report_delay(attempt: usize) -> u64 {
+    REPORT_RETRY_MS[attempt.min(REPORT_RETRY_MS.len() - 1)]
+}
+
+/// Whether a turn's end the harness has not acknowledged is moot, given the
+/// conversation's running turn in this worker (`None`: the conversation is
+/// gone): a later turn reached the worker, which the harness dispatches only
+/// once this one no longer runs there.
+fn report_moot(running: Option<Option<String>>, turn_id: &str) -> bool {
+    match running {
+        None => true,
+        Some(running) => running.is_some_and(|t| t != turn_id),
+    }
+}
+
 /// The `harness::turn::report` that ends `turn` with `status`, and `extra`
 /// (its reason, its failure).
 fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
@@ -1169,28 +1244,49 @@ fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
     payload
 }
 
-/// What a turn types (or answers a card with). `harness::retry` re-runs a
-/// failed turn without a new message: Claude Code goes on from its own
-/// transcript, unless the failed turn's message never reached it (H23),
-/// which is then typed. A message stays `unsent` until it is typed; a prompt
-/// typed in the terminal reached Claude Code after it.
-fn turn_message(payload: &Value, plan: &Plan, unsent: &mut Option<Value>) -> Value {
+/// What a turn types (or answers a card with), and whether that is the
+/// person's message, not typed yet (a failure before it is reports it
+/// undelivered). `harness::retry` re-runs a failed turn without a new
+/// message: Claude Code goes on from its own transcript, unless the failed
+/// turn's message never reached it (H23), which is then typed. A message
+/// stays `unsent` until it is typed; a prompt typed in the terminal reached
+/// Claude Code after it. `typed_entry`: the entry of the last message typed.
+fn turn_message(
+    payload: &Value,
+    plan: &Plan,
+    unsent: &mut Option<Value>,
+    typed_entry: Option<&str>,
+) -> (Value, bool) {
     let retry = payload["retry"] == true;
+    let entry = payload["user_entry_id"].as_str().filter(|e| !e.is_empty());
     match plan {
         Plan::Run if retry => {
             if let Some(message) = unsent {
-                return message.clone();
+                return (message.clone(), true);
             }
         }
-        Plan::Run => *unsent = Some(payload["message"].clone()),
+        // Handed over again although Claude Code got it (the harness's start
+        // call timed out after this worker typed it): it continues from its
+        // transcript, where the message already is, instead of reading it twice.
+        Plan::Run if entry.is_some() && entry == typed_entry => {
+            return (retry_message(), false);
+        }
+        Plan::Run => {
+            *unsent = Some(payload["message"].clone());
+            return (payload["message"].clone(), true);
+        }
         Plan::Follow { wake: false, .. } => *unsent = None,
         _ => {}
     }
     if retry {
-        json!({ "role": "user", "content": [{ "type": "text", "text": RETRY_PROMPT }] })
+        (retry_message(), false)
     } else {
-        payload["message"].clone()
+        (payload["message"].clone(), false)
     }
+}
+
+fn retry_message() -> Value {
+    json!({ "role": "user", "content": [{ "type": "text", "text": RETRY_PROMPT }] })
 }
 
 /// One look at the session sitting idle, for the turn `expected`.
@@ -1268,35 +1364,88 @@ mod tests {
         let message =
             json!({ "role": "user", "content": [{ "type": "text", "text": "fix the test" }] });
         let mut unsent = None;
-        let sent = turn_message(&json!({ "message": message }), &Plan::Run, &mut unsent);
-        assert_eq!(sent, message);
+        let sent = turn_message(
+            &json!({ "message": message }),
+            &Plan::Run,
+            &mut unsent,
+            None,
+        );
+        assert_eq!(sent, (message.clone(), true));
         assert_eq!(unsent.as_ref(), Some(&message));
         // Failed before it was typed: the retry types it, and keeps it until it is.
         let retry = json!({ "retry": true });
-        assert_eq!(turn_message(&retry, &Plan::Run, &mut unsent), message);
+        assert_eq!(
+            turn_message(&retry, &Plan::Run, &mut unsent, None),
+            (message.clone(), true)
+        );
         assert_eq!(unsent.as_ref(), Some(&message));
         // Typed (the worker clears it then): the retry continues.
         unsent = None;
-        assert_eq!(
-            text(&turn_message(&retry, &Plan::Run, &mut unsent)),
-            RETRY_PROMPT
-        );
+        let (cont, delivers) = turn_message(&retry, &Plan::Run, &mut unsent, None);
+        assert_eq!((text(&cont), delivers), (RETRY_PROMPT, false));
         // A prompt typed in the terminal reached Claude Code after the unsent one.
         unsent = Some(message.clone());
         let typed = Plan::Follow {
             wake: false,
             ended: false,
         };
-        turn_message(&json!({ "message": "ls" }), &typed, &mut unsent);
+        turn_message(&json!({ "message": "ls" }), &typed, &mut unsent, None);
         assert_eq!(unsent, None);
         // A card's answer leaves it (the trust card's answer types it next).
         unsent = Some(message.clone());
-        turn_message(&json!({ "message": "Yes" }), &Plan::Answer, &mut unsent);
-        assert_eq!(unsent.as_ref(), Some(&message));
-        assert_eq!(
-            text(&turn_message(&retry, &Plan::Answer, &mut unsent)),
-            RETRY_PROMPT
+        let (_, delivers) = turn_message(
+            &json!({ "message": "Yes" }),
+            &Plan::Answer,
+            &mut unsent,
+            None,
         );
+        assert!(!delivers);
+        assert_eq!(unsent.as_ref(), Some(&message));
+        let (cont, _) = turn_message(&retry, &Plan::Answer, &mut unsent, None);
+        assert_eq!(text(&cont), RETRY_PROMPT);
+    }
+
+    // Prevents: the person's message typed twice when the harness's start
+    // call timed out after this worker typed it, and its retry handed the
+    // same entry over again.
+    #[test]
+    fn a_message_claude_code_already_got_is_not_typed_again() {
+        let message = json!({ "role": "user", "content": [{ "type": "text", "text": "ship it" }] });
+        let again = json!({ "message": message, "user_entry_id": "e_1" });
+        let mut unsent = None;
+        let (cont, delivers) = turn_message(&again, &Plan::Run, &mut unsent, Some("e_1"));
+        assert_eq!((text(&cont), delivers), (RETRY_PROMPT, false));
+        assert_eq!(unsent, None);
+        // An entry never typed is handed over as usual (H23).
+        assert_eq!(
+            turn_message(&again, &Plan::Run, &mut unsent, Some("e_0")),
+            (message.clone(), true)
+        );
+        assert_eq!(unsent.as_ref(), Some(&message));
+        unsent = None;
+        assert_eq!(
+            turn_message(&again, &Plan::Run, &mut unsent, None),
+            (message.clone(), true)
+        );
+        // No entry id to compare: typed.
+        let bare = json!({ "message": message, "user_entry_id": "" });
+        assert_eq!(
+            turn_message(&bare, &Plan::Run, &mut None, Some("")),
+            (message, true)
+        );
+    }
+
+    // Prevents: a turn's end dropped after a few resends, which leaves the
+    // harness's record running (and its retry busy) once it is back.
+    #[test]
+    fn a_turn_end_is_sent_again_until_it_is_moot() {
+        assert_eq!(report_delay(0), 1_000);
+        assert_eq!(report_delay(REPORT_RETRY_MS.len() - 1), 30_000);
+        assert_eq!(report_delay(1_000), 30_000);
+        assert!(!report_moot(Some(None), "t1"));
+        assert!(!report_moot(Some(Some("t1".into())), "t1"));
+        assert!(report_moot(Some(Some("t2".into())), "t1"));
+        assert!(report_moot(None, "t1"));
     }
 
     #[test]

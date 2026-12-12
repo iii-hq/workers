@@ -111,6 +111,16 @@ pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
     let output = tokio::time::timeout(Duration::from_secs(20), command.output())
         .await
         .map_err(|_| anyhow!("claude agents took too long"))??;
+    // A listing that failed says nothing about which sessions run, even when
+    // it printed `[]`: an error lets the callers ask again instead of taking
+    // a running session for ended.
+    if !output.status.success() {
+        bail!(
+            "claude agents --json failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)
         .context("claude agents --json did not answer a JSON array")?;
     Ok(rows
@@ -152,7 +162,7 @@ pub async fn start(
             out.trim()
         )
     })?;
-    match listed(config, &id, &LISTED_DELAYS_MS).await {
+    match listed(config, &id, &LISTED_DELAYS_MS, LISTED_BUDGET).await {
         Ok(session_id) => Ok(Started::Ok { id, session_id }),
         // Without its UUID the worker cannot follow the session, nor stop it
         // later: nobody would own it.
@@ -162,18 +172,26 @@ pub async fn start(
 
 /// How long `start` waits between listings for the session it started.
 const LISTED_DELAYS_MS: [u64; 10] = [300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000];
-/// How long `start` keeps asking when listings fail (each may take 20 s).
+/// How long `start` keeps asking, listings and pauses together (a listing
+/// alone may take 20 s).
 const LISTED_BUDGET: Duration = Duration::from_secs(60);
 
 /// The session UUID of the background session `id`, which the daemon lists
 /// right away, else a moment later. A listing that fails (a timeout, say) is
-/// asked again, as one that does not show it yet.
-async fn listed(config: &Config, id: &str, delays: &[u64]) -> Result<String> {
+/// asked again, as one that does not show it yet. Within `budget` in all:
+/// the Chat turn already runs, and no dispatch timeout ends this wait.
+async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> Result<String> {
     let started = std::time::Instant::now();
     let mut failed = None;
     for delay in delays {
-        match agents(config, false).await {
-            Ok(rows) => {
+        let Some(left) = budget
+            .checked_sub(started.elapsed())
+            .filter(|left| !left.is_zero())
+        else {
+            break;
+        };
+        match tokio::time::timeout(left, agents(config, false)).await {
+            Ok(Ok(rows)) => {
                 if let Some(session_id) = rows
                     .into_iter()
                     .find(|r| r.id == id)
@@ -182,12 +200,11 @@ async fn listed(config: &Config, id: &str, delays: &[u64]) -> Result<String> {
                     return Ok(session_id);
                 }
             }
-            Err(error) => {
-                failed = Some(error);
-                if started.elapsed() >= LISTED_BUDGET {
-                    break;
-                }
-            }
+            Ok(Err(error)) => failed = Some(error),
+            Err(_) => failed = Some(anyhow!("claude agents took too long")),
+        }
+        if started.elapsed() + Duration::from_millis(*delay) >= budget {
+            break;
         }
         tokio::time::sleep(Duration::from_millis(*delay)).await;
     }
@@ -469,12 +486,49 @@ n=$(grep -c agents "$OUT/calls")
 if [ "$n" -le 2 ]; then echo 'not json'; exit 0; fi
 echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"ab12cd34-0000","status":"idle"}]'"#,
         );
-        let session = listed(&config, "ab12cd34", &[10, 10, 10, 10])
+        let session = listed(&config, "ab12cd34", &[10, 10, 10, 10], LISTED_BUDGET)
             .await
             .unwrap();
         assert_eq!(session, "ab12cd34-0000");
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
         assert_eq!(calls.lines().count(), 3);
+    }
+
+    // Prevents: a listing that failed but printed `[]` taken for "no session
+    // runs", which ends a running session's turn as "Claude Code exited."
+    #[tokio::test]
+    async fn a_listing_that_exits_nonzero_is_an_error() {
+        let (_dir, config) = fake_claude(r#"echo '[]'; echo 'daemon busy' >&2; exit 1"#);
+        let error = agents(&config, false).await.unwrap_err().to_string();
+        assert!(error.contains("daemon busy"), "{error}");
+        // An empty list from a listing that succeeded: no session runs.
+        let (_dir, config) = fake_claude(r#"echo '[]'"#);
+        assert!(agents(&config, false).await.unwrap().is_empty());
+    }
+
+    // Prevents: listings that keep answering (slowly, or without the
+    // session) holding the accepted Chat turn far past the budget.
+    #[tokio::test]
+    async fn the_listing_budget_bounds_slow_and_empty_listings() {
+        let (dir, config) = fake_claude(
+            r#"echo "$@" >> "$OUT/calls"
+n=$(grep -c agents "$OUT/calls")
+if [ "$n" -le 1 ]; then echo '[]'; exit 0; fi
+exec sleep 5"#,
+        );
+        let started = std::time::Instant::now();
+        let error = listed(&config, "ab12cd34", &[10; 50], Duration::from_millis(700))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(error.contains("took too long"), "{error}");
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 2);
     }
 
     #[tokio::test]
@@ -483,7 +537,9 @@ echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"ab12cd34-0000",
             r#"echo "$@" >> "$OUT/calls"
 case "$1" in agents) echo 'not json' ;; esac"#,
         );
-        let error = listed(&config, "ab12cd34", &[10, 10]).await.unwrap_err();
+        let error = listed(&config, "ab12cd34", &[10, 10], LISTED_BUDGET)
+            .await
+            .unwrap_err();
         let error = abandon(&config, "ab12cd34", error).await.to_string();
         assert!(error.contains("claude agents failed"), "{error}");
         assert!(!error.contains("stopping it failed"), "{error}");

@@ -152,6 +152,13 @@ pub struct Sess {
     /// retry (H23) of a turn that failed before handing it over types it
     /// rather than `continue`.
     pub unsent: Option<Value>,
+    /// The `user_entry_id` of the last message typed into Claude Code: the
+    /// harness hands it over again when its start call timed out after this
+    /// worker typed it, and Claude Code then continues instead.
+    pub typed_entry: Option<String>,
+    /// Held while Claude Code starts or restarts for the conversation: one
+    /// launch at a time, which owns the background session and its pane.
+    pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// Chat turns on the way for something that already runs in Claude Code
     /// (a prompt typed in the terminal, a wake): idempotency keys, oldest first.
     pub external: VecDeque<String>,
@@ -217,6 +224,8 @@ impl Sess {
             busy: false,
             turn: None,
             unsent: None,
+            typed_entry: None,
+            launching: Default::default(),
             external: VecDeque::new(),
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
