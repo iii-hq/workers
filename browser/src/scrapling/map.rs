@@ -1,15 +1,267 @@
-#![cfg_attr(not(test), allow(dead_code))]
-//! `browser::map`: sitemap files (spec 04).
+//! `browser::map`: a site's URLs from its start page, robots.txt and sitemap files (spec 04).
 
+use std::collections::{HashSet, VecDeque};
+use std::future::Future;
 use std::io::Read;
 
 use flate2::read::MultiGzDecoder;
+use serde_json::Value;
 use xmloxide::parser::{ParseOptions, parse_str_with_options};
 
 use crate::scrapling::page::PageData;
+use crate::scrapling::{crawl, robots};
 
 /// sitemaps.org's 50 MB per file; also the per-call total (spec rules 8 and 14).
 const MAX_SITEMAP_BYTES: usize = 52_428_800;
+const DEFAULT_LIMIT: usize = 1000;
+const MAX_LIMIT: usize = 5000;
+const MAX_URL_BYTES: usize = 2048; // sitemaps.org's URL limit
+const MAX_HOPS: usize = 5;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapOpts {
+    pub url: String,
+    /// ASCII-lowercased; `None` when empty.
+    pub search: Option<String>,
+    pub limit: usize,
+    pub include_subdomains: bool,
+}
+
+impl MapOpts {
+    /// Spec rule 1.
+    pub fn from_payload(payload: &Value) -> Result<Self, String> {
+        let url = payload
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+            .ok_or("provide `url`")?;
+        let search = match payload.get("search") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(search)) => {
+                Some(search.to_ascii_lowercase()).filter(|s| !s.is_empty())
+            }
+            Some(_) => return Err("`search` must be a string".into()),
+        };
+        let limit = match payload.get("limit") {
+            None | Some(Value::Null) => DEFAULT_LIMIT,
+            Some(limit) => limit
+                .as_i64()
+                // Past i64::MAX is still an integer: it clamps to the cap.
+                .or_else(|| limit.as_u64().map(|_| i64::MAX))
+                .ok_or("`limit` must be an integer")?
+                .clamp(1, MAX_LIMIT as i64) as usize,
+        };
+        Ok(Self {
+            url: url.to_string(),
+            search,
+            limit,
+            // As `browser::crawl` reads it.
+            include_subdomains: payload
+                .get("include_subdomains")
+                .filter(|value| !value.is_null())
+                .is_none_or(crawl::json_truthy),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct MapOutcome {
+    pub urls: Vec<String>,
+    pub sitemaps: Vec<String>,
+    /// What ended the walk (spec rule 15).
+    pub stopped: &'static str,
+}
+
+/// Spec rules 3 to 16. `fetch(url, follow_redirects)`: `true` for the start page only.
+pub async fn run<F, Fut>(
+    opts: &MapOpts,
+    body_budget: Option<usize>,
+    fetch: F,
+) -> Result<MapOutcome, String>
+where
+    F: Fn(String, bool) -> Fut,
+    Fut: Future<Output = Result<PageData, String>>,
+{
+    let start = fetch(opts.url.clone(), true).await?;
+    let mut walk = Walk {
+        opts,
+        budget: body_budget,
+        host: crawl::host_of(&start.url).unwrap_or_default(),
+        seen: HashSet::new(),
+        queue: VecDeque::new(),
+        listed: HashSet::new(),
+        used: 1,
+        urls: Vec::new(),
+        sitemaps: Vec::new(),
+    };
+    let stopped = walk.walk(&fetch, start).await;
+    Ok(MapOutcome {
+        urls: walk.urls,
+        sitemaps: walk.sitemaps,
+        stopped,
+    })
+}
+
+/// The state of one call.
+struct Walk<'a> {
+    opts: &'a MapOpts,
+    budget: Option<usize>,
+    /// The site host H; empty matches nothing.
+    host: String,
+    /// Every file URL ever queued or followed (spec rule 7).
+    seen: HashSet<String>,
+    queue: VecDeque<String>,
+    listed: HashSet<String>,
+    /// `serde_json::to_string(&urls).len()` once `urls` holds one.
+    used: usize,
+    urls: Vec<String>,
+    sitemaps: Vec<String>,
+}
+
+impl Walk<'_> {
+    async fn walk<F, Fut>(&mut self, fetch: &F, start: PageData) -> &'static str
+    where
+        F: Fn(String, bool) -> Fut,
+        Fut: Future<Output = Result<PageData, String>>,
+    {
+        let site = start.url;
+        if is_2xx(start.status) {
+            let links = crawl::extract_links(&start.html, &site);
+            for url in crawl::normalize_link(&site, &site).into_iter().chain(links) {
+                if let Some(stop) = self.offer(url) {
+                    return stop;
+                }
+            }
+        }
+        if let Some(url) = crawl::normalize_link(&site, "/robots.txt")
+            && let Some(page) = self.get_file(fetch, url).await
+            && is_2xx(page.status)
+        {
+            for sitemap in robots::parse(&page.html).sitemaps() {
+                self.enqueue(crawl::normalize_link(&page.url, sitemap));
+            }
+        }
+        self.enqueue(crawl::normalize_link(&site, "/sitemap.xml"));
+        while let Some(queued) = self.queue.pop_front() {
+            let Some(page) = self.get_file(fetch, queued.clone()).await else {
+                continue;
+            };
+            if !is_2xx(page.status) {
+                continue;
+            }
+            let base = page.url.clone();
+            // A 50 MiB parse must not stall the runtime.
+            let (_, sitemap) = tokio::task::spawn_blocking(move || read_sitemap(&page))
+                .await
+                .unwrap_or((0, None));
+            match sitemap {
+                Some(Sitemap::Index(locs)) => {
+                    self.sitemaps.push(queued);
+                    for loc in locs {
+                        self.enqueue(crawl::normalize_link(&base, &loc));
+                    }
+                }
+                Some(Sitemap::Urls(locs)) => {
+                    self.sitemaps.push(queued);
+                    for url in locs
+                        .iter()
+                        .filter_map(|loc| crawl::normalize_link(&base, loc))
+                    {
+                        if let Some(stop) = self.offer(url) {
+                            return stop;
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        "done"
+    }
+
+    /// Spec rule 11.
+    fn on_site(&self, url: &str) -> bool {
+        !self.host.is_empty()
+            && crawl::host_of(url).is_some_and(|host| {
+                if self.opts.include_subdomains {
+                    crawl::same_site(&host, &self.host)
+                } else {
+                    crawl::same_host(&host, &self.host)
+                }
+            })
+    }
+
+    /// Spec rule 7, which redirect targets pass too (rule 8); marks `url` as queued.
+    fn admit(&mut self, url: &str) -> bool {
+        url.len() <= MAX_URL_BYTES && self.on_site(url) && self.seen.insert(url.to_string())
+    }
+
+    fn enqueue(&mut self, url: Option<String>) {
+        if let Some(url) = url
+            && self.admit(&url)
+        {
+            self.queue.push_back(url);
+        }
+    }
+
+    /// Spec rule 12: `Some(reason)` ends the walk at once.
+    fn offer(&mut self, url: String) -> Option<&'static str> {
+        let missed = |search: &String| !url.to_ascii_lowercase().contains(search.as_str());
+        if url.len() > MAX_URL_BYTES
+            || !self.on_site(&url)
+            || self.opts.search.as_ref().is_some_and(missed)
+            || self.listed.contains(&url)
+        {
+            return None;
+        }
+        if self.urls.len() == self.opts.limit {
+            return Some("limit");
+        }
+        let json_len = serde_json::to_string(&url).unwrap().len();
+        if self
+            .budget
+            .is_some_and(|budget| self.used + json_len + 1 > budget)
+        {
+            return Some("budget");
+        }
+        self.used += json_len + 1;
+        self.listed.insert(url.clone());
+        self.urls.push(url);
+        None
+    }
+
+    /// Spec rule 8: `None` on a fetch error or a refused hop. A 3xx left after `MAX_HOPS` is
+    /// returned as is, and the caller skips it as non-2xx.
+    async fn get_file<F, Fut>(&mut self, fetch: &F, url: String) -> Option<PageData>
+    where
+        F: Fn(String, bool) -> Fut,
+        Fut: Future<Output = Result<PageData, String>>,
+    {
+        let mut page = fetch(url, false).await.ok()?;
+        for _ in 0..MAX_HOPS {
+            let Some(location) = redirect_location(&page) else {
+                break;
+            };
+            let next =
+                crawl::normalize_link(&page.url, location).filter(|next| self.admit(next))?;
+            page = fetch(next, false).await.ok()?;
+        }
+        Some(page)
+    }
+}
+
+fn is_2xx(status: Option<u16>) -> bool {
+    status.is_some_and(|status| (200..300).contains(&status))
+}
+
+/// The `location` of a 3xx. The compat engine may keep the header name's case.
+fn redirect_location(page: &PageData) -> Option<&str> {
+    page.status.filter(|status| (300..400).contains(status))?;
+    page.headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("location"))?
+        .1
+        .as_str()
+}
 
 /// A sitemap's entries: trimmed `<loc>` texts, not yet resolved (spec rule 9).
 #[derive(Debug, PartialEq)]
@@ -69,6 +321,446 @@ fn read_sitemap(page: &PageData) -> (usize, Option<Sitemap>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    const E: &str = "https://e.com/";
+    const R: &str = "https://e.com/robots.txt";
+    const M: &str = "https://e.com/sitemap.xml";
+
+    fn opts(v: serde_json::Value) -> MapOpts {
+        MapOpts::from_payload(&v).unwrap()
+    }
+
+    fn urlset(locs: &[&str]) -> String {
+        let urls: String = locs
+            .iter()
+            .map(|loc| format!("<url><loc>{loc}</loc></url>"))
+            .collect();
+        format!("<urlset>{urls}</urlset>")
+    }
+
+    fn index(locs: &[&str]) -> String {
+        let maps: String = locs
+            .iter()
+            .map(|loc| format!("<sitemap><loc>{loc}</loc></sitemap>"))
+            .collect();
+        format!("<sitemapindex>{maps}</sitemapindex>")
+    }
+
+    /// (url, status, body); for a 3xx the body is the `location` header. A URL not listed is a
+    /// fetch error "unreachable". Returns the outcome and every URL passed to `fetch`.
+    async fn map_on(
+        o: &MapOpts,
+        budget: Option<usize>,
+        site: &[(&str, u16, &str)],
+    ) -> (Result<MapOutcome, String>, Vec<String>) {
+        let fetched = RefCell::new(Vec::new());
+        let out = run(o, budget, |mut url: String, follow: bool| {
+            fetched.borrow_mut().push(url.clone());
+            let answer = loop {
+                let Some(&(_, status, body)) = site.iter().find(|(u, ..)| *u == url) else {
+                    break Err("unreachable".to_string());
+                };
+                let redirect = (300..400).contains(&status);
+                if redirect && follow {
+                    url = body.to_string();
+                    continue;
+                }
+                break Ok(if redirect {
+                    PageData {
+                        status: Some(status),
+                        url,
+                        headers: [("location".to_string(), json!(body))]
+                            .into_iter()
+                            .collect(),
+                        ..Default::default()
+                    }
+                } else {
+                    PageData {
+                        status: Some(status),
+                        url,
+                        html: body.to_string(),
+                        ..Default::default()
+                    }
+                });
+            };
+            std::future::ready(answer)
+        })
+        .await;
+        (out, fetched.into_inner())
+    }
+
+    #[test]
+    fn from_payload_defaults_clamps_and_errors() {
+        assert_eq!(
+            opts(json!({"url": E})),
+            MapOpts {
+                url: E.into(),
+                search: None,
+                limit: 1000,
+                include_subdomains: true
+            }
+        );
+        for (limit, want) in [
+            (json!(0), 1),
+            (json!(-5), 1),
+            (json!(99999), 5000),
+            (json!(null), 1000),
+            (json!(u64::MAX), 5000),
+        ] {
+            assert_eq!(
+                opts(json!({"url": E, "limit": limit})).limit,
+                want,
+                "{limit}"
+            );
+        }
+        for (search, want) in [
+            (json!(""), None),
+            (json!(null), None),
+            (json!("BLOG"), Some("blog")),
+        ] {
+            assert_eq!(
+                opts(json!({"url": E, "search": search})).search.as_deref(),
+                want
+            );
+        }
+        for (value, want) in [
+            (json!(null), true),
+            (json!(false), false),
+            (json!(0), false),
+            (json!("false"), true),
+        ] {
+            assert_eq!(
+                opts(json!({"url": E, "include_subdomains": value})).include_subdomains,
+                want,
+                "{value}"
+            );
+        }
+        for (payload, err) in [
+            (json!({}), "provide `url`"),
+            (json!({"url": ""}), "provide `url`"),
+            (json!({"url": 3}), "provide `url`"),
+            (
+                json!({"url": "u", "search": 1}),
+                "`search` must be a string",
+            ),
+            (
+                json!({"url": "u", "limit": "10"}),
+                "`limit` must be an integer",
+            ),
+            (
+                json!({"url": "u", "limit": 2.5}),
+                "`limit` must be an integer",
+            ),
+        ] {
+            assert_eq!(
+                MapOpts::from_payload(&payload),
+                Err(err.to_string()),
+                "{payload}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_the_start_page_then_sitemaps_in_order_once() {
+        let idx = index(&["/s2.xml", "https://www.e.com/index.xml"]);
+        let s2 = urlset(&[
+            "https://www.e.com/b",
+            "https://e.com/c",
+            "https://www.e.com/feed.xml",
+        ]);
+        let site = [
+            (E, 301, "https://www.e.com/"),
+            (
+                "https://www.e.com/",
+                200,
+                r#"<a href="/a">a</a><a href="/b#top">b</a><a href="/a">a</a><a href="https://other.com/x">x</a><a href="mailto:m@e.com">m</a>"#,
+            ),
+            (
+                "https://www.e.com/robots.txt",
+                200,
+                "User-agent: *\nDisallow: /b\nSitemap: https://www.e.com/index.xml\n",
+            ),
+            ("https://www.e.com/index.xml", 200, &idx),
+            ("https://www.e.com/s2.xml", 200, &s2),
+        ];
+        let (out, fetched) = map_on(&opts(json!({"url": E})), None, &site).await;
+        let out = out.unwrap();
+        // `/b` is listed despite `Disallow` (spec rule 16); the `.xml` page is never fetched.
+        assert_eq!(
+            out.urls,
+            [
+                "https://www.e.com/",
+                "https://www.e.com/a",
+                "https://www.e.com/b",
+                "https://e.com/c",
+                "https://www.e.com/feed.xml"
+            ]
+        );
+        assert_eq!(
+            out.sitemaps,
+            ["https://www.e.com/index.xml", "https://www.e.com/s2.xml"]
+        );
+        assert_eq!(out.stopped, "done");
+        assert_eq!(
+            fetched,
+            [
+                E,
+                "https://www.e.com/robots.txt",
+                "https://www.e.com/index.xml",
+                "https://www.e.com/sitemap.xml",
+                "https://www.e.com/s2.xml"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_page_fails_the_call_and_a_404_one_still_reads_sitemaps() {
+        let (out, _) = map_on(&opts(json!({"url": E})), None, &[]).await;
+        assert_eq!(out.unwrap_err(), "unreachable");
+        let c = urlset(&["https://e.com/c"]);
+        let site = [
+            ("https://e.com/x", 404, "<a href=\"/a\">a</a>"),
+            (M, 200, &c),
+        ];
+        let (out, _) = map_on(&opts(json!({"url": "https://e.com/x"})), None, &site).await;
+        let out = out.unwrap();
+        assert_eq!(out.urls, ["https://e.com/c"]);
+        assert_eq!(out.sitemaps, [M]);
+        assert_eq!(out.stopped, "done");
+    }
+
+    #[tokio::test]
+    async fn nothing_found_is_done_and_empty() {
+        let site = [(E, 404, "<a href=\"/a\">a</a>"), (R, 404, ""), (M, 404, "")];
+        let (out, fetched) = map_on(&opts(json!({"url": E})), None, &site).await;
+        let out = out.unwrap();
+        assert!(out.urls.is_empty());
+        assert!(out.sitemaps.is_empty());
+        assert_eq!(out.stopped, "done");
+        assert_eq!(fetched, [E, R, M]);
+    }
+
+    #[tokio::test]
+    async fn off_site_sitemaps_and_redirects_are_never_read() {
+        let leak = urlset(&["https://e.com/leak"]);
+        let cdn = urlset(&["https://cdn.e.com/p"]);
+        let site = [
+            (E, 200, ""),
+            (
+                R,
+                200,
+                "Sitemap: https://evil.com/s.xml\nSitemap: https://cdn.e.com/s.xml\nSitemap: https://e.com:8443/s.xml\nSitemap: https://e.com/moved.xml\n",
+            ),
+            ("https://e.com/moved.xml", 302, "https://evil.com/moved.xml"),
+            ("https://evil.com/moved.xml", 200, &leak),
+            ("https://cdn.e.com/s.xml", 200, &cdn),
+        ];
+        let (out, fetched) = map_on(&opts(json!({"url": E})), None, &site).await;
+        let out = out.unwrap();
+        assert_eq!(
+            fetched,
+            [
+                E,
+                R,
+                "https://cdn.e.com/s.xml",
+                "https://e.com/moved.xml",
+                M
+            ]
+        );
+        assert_eq!(out.urls, [E, "https://cdn.e.com/p"]);
+        assert_eq!(out.sitemaps, ["https://cdn.e.com/s.xml"]);
+        let all = [fetched];
+
+        let o = opts(json!({"url": E, "include_subdomains": false}));
+        let (out, fetched) = map_on(&o, None, &site).await;
+        let out = out.unwrap();
+        assert_eq!(fetched, [E, R, "https://e.com/moved.xml", M]);
+        assert_eq!(out.urls, [E]);
+        assert!(out.sitemaps.is_empty());
+        let all = [&all[..], &[fetched]].concat();
+
+        let site = [
+            (E, 200, ""),
+            (R, 302, "https://evil.com/robots.txt"),
+            (
+                "https://evil.com/robots.txt",
+                200,
+                "Sitemap: https://e.com/s9.xml\n",
+            ),
+        ];
+        let (_, fetched) = map_on(&opts(json!({"url": E})), None, &site).await;
+        assert_eq!(fetched, [E, R, M]);
+        for url in all.iter().flatten().chain(&fetched) {
+            assert!(!url.contains("evil.com"), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn on_site_redirects_are_followed_by_hand() {
+        let o = opts(json!({"url": "http://e.com/"}));
+        let c = urlset(&["https://e.com/c"]);
+        let mut site = vec![
+            ("http://e.com/", 200, ""),
+            ("http://e.com/sitemap.xml", 301, "https://e.com/sitemap.xml"),
+            ("https://e.com/sitemap.xml", 301, "/sitemap_index.xml"),
+            ("https://e.com/sitemap_index.xml", 200, c.as_str()),
+        ];
+        let (out, fetched) = map_on(&o, None, &site).await;
+        let out = out.unwrap();
+        assert_eq!(
+            fetched,
+            [
+                "http://e.com/",
+                "http://e.com/robots.txt",
+                "http://e.com/sitemap.xml",
+                "https://e.com/sitemap.xml",
+                "https://e.com/sitemap_index.xml"
+            ]
+        );
+        assert_eq!(out.urls, ["http://e.com/", "https://e.com/c"]);
+        assert_eq!(out.sitemaps, ["http://e.com/sitemap.xml"]);
+
+        site.push((
+            "http://e.com/robots.txt",
+            200,
+            "Sitemap: https://e.com/sitemap_index.xml\n",
+        ));
+        let (out, fetched) = map_on(&o, None, &site).await;
+        let out = out.unwrap();
+        // The last hop's target was queued already, so it is refused.
+        assert_eq!(
+            fetched,
+            [
+                "http://e.com/",
+                "http://e.com/robots.txt",
+                "https://e.com/sitemap_index.xml",
+                "http://e.com/sitemap.xml",
+                "https://e.com/sitemap.xml"
+            ]
+        );
+        assert_eq!(out.sitemaps, ["https://e.com/sitemap_index.xml"]);
+        assert_eq!(out.urls, ["http://e.com/", "https://e.com/c"]);
+
+        let z = urlset(&["http://e.com/z"]);
+        let site = [
+            ("http://e.com/", 200, ""),
+            ("http://e.com/sitemap.xml", 302, "/h1"),
+            ("http://e.com/h1", 302, "/h2"),
+            ("http://e.com/h2", 302, "/h3"),
+            ("http://e.com/h3", 302, "/h4"),
+            ("http://e.com/h4", 302, "/h5"),
+            ("http://e.com/h5", 302, "/h6"),
+            ("http://e.com/h6", 200, &z),
+        ];
+        let (out, fetched) = map_on(&o, None, &site).await;
+        let out = out.unwrap();
+        assert_eq!(fetched.len(), 8);
+        assert_eq!(fetched.last().unwrap(), "http://e.com/h5");
+        assert!(out.sitemaps.is_empty());
+        assert_eq!(out.urls, ["http://e.com/"]);
+    }
+
+    #[tokio::test]
+    async fn search_limit_and_subdomains_filter_the_result() {
+        let site = [(
+            "https://www.e.com/",
+            200,
+            r#"<a href="/Blog/One"></a><a href="/about"></a><a href="https://docs.e.com/blog/x"></a><a href="https://e.com/blog/two"></a>"#,
+        )];
+        let o = opts(
+            json!({"url": "https://www.e.com/", "search": "BLOG", "include_subdomains": false}),
+        );
+        let out = map_on(&o, None, &site).await.0.unwrap();
+        assert_eq!(
+            out.urls,
+            ["https://www.e.com/Blog/One", "https://e.com/blog/two"]
+        );
+        assert_eq!(out.stopped, "done");
+
+        let o = opts(json!({"url": "https://www.e.com/", "search": "BLOG"}));
+        let out = map_on(&o, None, &site).await.0.unwrap();
+        assert_eq!(
+            out.urls,
+            [
+                "https://www.e.com/Blog/One",
+                "https://docs.e.com/blog/x",
+                "https://e.com/blog/two"
+            ]
+        );
+
+        let o = opts(
+            json!({"url": "https://www.e.com/", "search": "blog", "include_subdomains": false, "limit": 1}),
+        );
+        let (out, fetched) = map_on(&o, None, &site).await;
+        let out = out.unwrap();
+        assert_eq!(out.urls, ["https://www.e.com/Blog/One"]);
+        assert_eq!(out.stopped, "limit");
+        assert_eq!(fetched, ["https://www.e.com/"]);
+    }
+
+    #[tokio::test]
+    async fn parent_domain_is_on_site_and_siblings_are_not() {
+        let set = urlset(&[
+            "https://e.com/x",
+            "https://a.blog.e.com/x",
+            "https://docs.e.com/x",
+        ]);
+        let site = [
+            ("https://blog.e.com/", 200, ""),
+            ("https://blog.e.com/sitemap.xml", 200, &set),
+        ];
+        let out = map_on(&opts(json!({"url": "https://blog.e.com/"})), None, &site)
+            .await
+            .0
+            .unwrap();
+        assert_eq!(
+            out.urls,
+            [
+                "https://blog.e.com/",
+                "https://e.com/x",
+                "https://a.blog.e.com/x"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn overlong_urls_are_dropped_quietly() {
+        let long = format!("https://e.com/{}", "a".repeat(3000));
+        let robots = format!("Sitemap: {long}.xml\n");
+        let set = urlset(&[&long, "https://e.com/ok"]);
+        let site = [(E, 200, ""), (R, 200, &robots), (M, 200, &set)];
+        let budget = Some(crate::scrapling::page::SAFE_BODY_BUDGET);
+        let (out, fetched) = map_on(&opts(json!({"url": E})), budget, &site).await;
+        let out = out.unwrap();
+        assert_eq!(out.urls, [E, "https://e.com/ok"]);
+        assert_eq!(out.stopped, "done");
+        assert_eq!(fetched, [E, R, M]);
+    }
+
+    #[tokio::test]
+    async fn safe_budget_caps_the_serialized_urls() {
+        let pages: Vec<String> = (0..3000)
+            .map(|i| format!("https://e.com/page/{i:05}"))
+            .collect();
+        let set = urlset(&pages.iter().map(String::as_str).collect::<Vec<_>>());
+        let site = [(E, 200, ""), (M, 200, set.as_str())];
+        let o = opts(json!({"url": E, "limit": 5000}));
+
+        let budget = Some(crate::scrapling::page::SAFE_BODY_BUDGET);
+        let out = map_on(&o, budget, &site).await.0.unwrap();
+        assert_eq!(out.stopped, "budget");
+        // Recorded before its entries.
+        assert_eq!(out.sitemaps, [M]);
+        assert_eq!(out.urls[0], E);
+        let n = serde_json::to_string(&out.urls).unwrap().len();
+        assert!(n <= 65_536 && n > 65_536 - 64, "{n}");
+
+        let out = map_on(&o, None, &site).await.0.unwrap();
+        assert_eq!(out.urls.len(), 3001);
+        assert_eq!(out.stopped, "done");
+    }
 
     fn gz(bytes: &[u8]) -> Vec<u8> {
         use std::io::Write;
