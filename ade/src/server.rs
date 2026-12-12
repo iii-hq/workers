@@ -273,10 +273,11 @@ pub async fn serve(
 
 /// Bind the initial listener and spawn its server task.
 pub async fn start(http_port: u16, state: AppState) -> anyhow::Result<ServerHandle> {
-    let listener = bind_listener(http_port).await?;
+    let listener = bind_listener_in_range(http_port).await?;
     let local_addr = listener
         .local_addr()
         .with_context(|| "reading bound listener local_addr")?;
+    record_bound_port(local_addr.port());
     let control = spawn_server(listener, state);
     Ok(ServerHandle {
         local_addr,
@@ -300,6 +301,96 @@ pub fn bind_host() -> std::net::IpAddr {
         .get()
         .copied()
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+/// Highest port tried when the requested `http_port` is in use
+/// (`http_port_up_to`). Set at boot and on configuration changes.
+static PORT_UP_TO: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(DEFAULT_HTTP_PORT_UP_TO);
+
+/// The port the live listener is actually bound to (it differs from the
+/// configured `http_port` after a fallback, or for an ephemeral port 0).
+/// `0` until the first listener binds.
+static BOUND_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// Record the port the live listener is bound to.
+pub fn record_bound_port(port: u16) {
+    BOUND_PORT.store(port, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The port the live listener is bound to, once one has bound.
+pub fn bound_port() -> Option<u16> {
+    match BOUND_PORT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        port => Some(port),
+    }
+}
+
+/// Default upper bound of the port fallback range.
+pub const DEFAULT_HTTP_PORT_UP_TO: u16 = 3999;
+
+/// The seed file's `http_port_up_to`, used whenever the stored entry has none.
+static SEED_PORT_UP_TO: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(DEFAULT_HTTP_PORT_UP_TO);
+
+/// Record the seed `http_port_up_to` (boot only).
+pub fn set_seed_port_up_to(up_to: u16) {
+    SEED_PORT_UP_TO.store(up_to, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The seed `http_port_up_to` (3999 unless the seed file sets one).
+pub fn seed_port_up_to() -> u16 {
+    SEED_PORT_UP_TO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set the fallback range upper bound used by the next bind.
+pub fn set_port_up_to(up_to: u16) {
+    PORT_UP_TO.store(up_to, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The fallback range upper bound (3999 unless configured).
+pub fn port_up_to() -> u16 {
+    PORT_UP_TO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The ports tried for a request: `http_port..=http_port_up_to`, or just
+/// `http_port` when it is `0` (ephemeral) or already at/above the bound.
+pub fn candidate_ports(http_port: u16, up_to: u16) -> std::ops::RangeInclusive<u16> {
+    if http_port == 0 {
+        0..=0
+    } else {
+        http_port..=up_to.max(http_port)
+    }
+}
+
+/// Bind the first free port from `http_port` up to [`port_up_to`].
+pub async fn bind_listener_in_range(http_port: u16) -> anyhow::Result<TcpListener> {
+    let mut last_error = None;
+    for candidate in candidate_ports(http_port, port_up_to()) {
+        match bind_listener(candidate).await {
+            Ok(listener) => {
+                if candidate != http_port {
+                    tracing::warn!(
+                        requested = http_port,
+                        bound = candidate,
+                        "ADE http_port in use; bound the next free port"
+                    );
+                }
+                return Ok(listener);
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let range = candidate_ports(http_port, port_up_to());
+    let error = last_error.unwrap_or_else(|| anyhow::anyhow!("no port to bind"));
+    if range.start() == range.end() {
+        return Err(error);
+    }
+    Err(error.context(format!(
+        "no free ADE port in {}..={} (http_port..=http_port_up_to)",
+        range.start(),
+        range.end()
+    )))
 }
 
 /// Bind `<bind_host>:<http_port>` without changing any live server state.
@@ -614,5 +705,18 @@ mod bind_host_tests {
             super::bind_host(),
             "second pin never flips the host"
         );
+    }
+}
+
+#[cfg(test)]
+mod port_range_tests {
+    use super::candidate_ports;
+
+    #[test]
+    fn candidate_ports_walk_up_to_the_bound() {
+        assert_eq!(candidate_ports(3113, 3999).count(), 887);
+        assert_eq!(candidate_ports(3113, 3999).last(), Some(3999));
+        assert_eq!(candidate_ports(0, 3999).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(candidate_ports(5000, 3999).collect::<Vec<_>>(), vec![5000]);
     }
 }

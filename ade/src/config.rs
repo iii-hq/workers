@@ -7,6 +7,8 @@
 //! - `http_port` — first-registration seed/fallback for the TCP port serving
 //!   `/`, `/assets/*`, and `/ws`. Defaults to `3113`; after registration the
 //!   central `console.http_port` value is authoritative and hot-reloads.
+//! - `http_port_up_to` — when `http_port` is in use, the ADE tries each next
+//!   port in order up to this one. Defaults to `3999`.
 //! - `injectable_ui` — kill switch for runtime-injected worker UI
 //!   (the `ade::ui::asset` and `ade::ui::on-assets-changed`
 //!   functions, the `/ui` + `/vendor` routes, and the SPA loader). Defaults
@@ -53,6 +55,10 @@ pub struct ConsoleConfig {
     pub http_host: String,
     #[serde(default = "default_http_port")]
     pub http_port: u16,
+    /// Highest port tried when `http_port` is already in use: the ADE binds
+    /// the first free port in `http_port..=http_port_up_to`. Defaults to 3999.
+    #[serde(default = "default_http_port_up_to")]
+    pub http_port_up_to: u16,
     #[serde(default = "default_injectable_ui")]
     pub injectable_ui: bool,
     /// Directory for ephemeral per-instance state (`workspace.json`).
@@ -69,6 +75,10 @@ fn default_http_port() -> u16 {
     3113
 }
 
+fn default_http_port_up_to() -> u16 {
+    crate::server::DEFAULT_HTTP_PORT_UP_TO
+}
+
 fn default_injectable_ui() -> bool {
     true
 }
@@ -82,6 +92,7 @@ impl Default for ConsoleConfig {
         Self {
             http_host: default_http_host(),
             http_port: default_http_port(),
+            http_port_up_to: default_http_port_up_to(),
             injectable_ui: default_injectable_ui(),
             data_dir: default_data_dir(),
         }
@@ -113,6 +124,7 @@ mod tests {
         let cfg: ConsoleConfig = serde_yaml_ng::from_str("{}").unwrap();
         assert_eq!(cfg.http_host, "127.0.0.1");
         assert_eq!(cfg.http_port, 3113);
+        assert_eq!(cfg.http_port_up_to, 3999);
         assert!(cfg.injectable_ui);
         assert_eq!(cfg.data_dir, "data/ade");
     }

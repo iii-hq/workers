@@ -297,6 +297,92 @@ impl<'a> Service<IncomingStream<'a, TcpListener>> for MakeHotRouterService {
     }
 }
 
+/// The ports tried for `port`: `port..=up_to`, or just `port` when it is 0
+/// (ephemeral) or already at/above `up_to`.
+pub fn candidate_ports(port: u16, up_to: u16) -> std::ops::RangeInclusive<u16> {
+    if port == 0 {
+        0..=0
+    } else {
+        port..=up_to.max(port)
+    }
+}
+
+/// Ports the normal listener never falls back onto: the webhook listener's
+/// default (3112) and the ADE's (3113). A `port` set to one of them
+/// explicitly is still honoured; only the fallback skips them.
+pub const RESERVED_FALLBACK_PORTS: [u16; 2] = [3112, 3113];
+
+/// What the normal listener's fallback must skip for `cfg`: the reserved
+/// ports plus the configured webhook listener's port.
+pub fn fallback_skips(cfg: &RestApiConfig) -> Vec<u16> {
+    let mut skip = RESERVED_FALLBACK_PORTS.to_vec();
+    if let Some(webhook) = &cfg.webhook_listener {
+        skip.push(webhook.port);
+    }
+    skip
+}
+
+/// Bind `host` on the first free port from `port` up to `up_to`, in order,
+/// never falling back onto a port in `skip` (the requested `port` itself is
+/// always tried). A bracketed IPv6 host (`[::1]`) binds its bare literal.
+/// Returns the last bind error when every candidate is taken.
+pub async fn bind_in_range(
+    host: &str,
+    port: u16,
+    up_to: u16,
+    skip: &[u16],
+) -> std::io::Result<TcpListener> {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|bare| bare.strip_suffix(']'))
+        .unwrap_or(host);
+    // Resolve once for the whole sweep: a resolution failure is not
+    // port-specific, so it is returned at once instead of per candidate.
+    let ips: Vec<std::net::IpAddr> = tokio::net::lookup_host((host, 0))
+        .await?
+        .map(|addr| addr.ip())
+        .collect();
+    if ips.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            format!("{host} resolved to no address"),
+        ));
+    }
+    let mut last_error = None;
+    for candidate in candidate_ports(port, up_to) {
+        if candidate != port && skip.contains(&candidate) {
+            continue;
+        }
+        let addrs: Vec<SocketAddr> = ips
+            .iter()
+            .map(|ip| SocketAddr::new(*ip, candidate))
+            .collect();
+        match TcpListener::bind(&addrs[..]).await {
+            Ok(listener) => {
+                if candidate != port {
+                    tracing::warn!(
+                        requested = port,
+                        bound = candidate,
+                        "http port in use; bound the next free port"
+                    );
+                }
+                return Ok(listener);
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let range = candidate_ports(port, up_to);
+    let last = last_error.unwrap_or_else(|| std::io::Error::other("no port to bind"));
+    Err(std::io::Error::new(
+        last.kind(),
+        format!(
+            "no free port on {host} in {}..={} (port..=port_up_to): {last}",
+            range.start(),
+            range.end()
+        ),
+    ))
+}
+
 /// Bind on `config.host:config.port` (port 0 → OS-assigned ephemeral), assemble
 /// the [`HotRouter`], and spawn the serving task. Returns the resolved local
 /// address (so callers can reach an ephemeral port), the swappable router cell,
@@ -316,8 +402,13 @@ pub async fn serve(
 ) -> anyhow::Result<ServerHandle> {
     let snapshot: Arc<RestApiConfig> = config.read().await.clone();
 
-    let addr = format!("{}:{}", snapshot.host, snapshot.port);
-    let listener = TcpListener::bind(&addr).await?;
+    let listener = bind_in_range(
+        &snapshot.host,
+        snapshot.port,
+        snapshot.port_up_to,
+        &fallback_skips(&snapshot),
+    )
+    .await?;
     let local_addr = listener.local_addr()?;
 
     // Bind both before spawning either: a failed webhook bind must not leak
@@ -426,4 +517,77 @@ pub async fn stop_server(control: ServerControl) {
 /// Compatibility wrapper for callers that do not need to wait for draining.
 pub fn stop_old_server(old: ServerControl) {
     tokio::spawn(stop_server(old));
+}
+
+#[cfg(test)]
+mod port_range_tests {
+    use super::{bind_in_range, candidate_ports};
+
+    #[test]
+    fn candidate_ports_walk_up_to_the_bound() {
+        assert_eq!(candidate_ports(3111, 3999).count(), 889);
+        assert_eq!(candidate_ports(0, 3999).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(candidate_ports(5000, 3999).collect::<Vec<_>>(), vec![5000]);
+    }
+
+    #[tokio::test]
+    async fn an_occupied_port_falls_through_to_the_next() {
+        let taken = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let up_to = port.saturating_add(20);
+        let listener = bind_in_range("127.0.0.1", port, up_to, &[]).await.unwrap();
+        let bound = listener.local_addr().unwrap().port();
+        assert!(bound > port && bound <= up_to);
+    }
+
+    #[tokio::test]
+    async fn the_fallback_skips_reserved_ports_but_honours_a_requested_one() {
+        let taken = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let up_to = port.saturating_add(3);
+        let skip = [port + 1, port + 2];
+        let listener = bind_in_range("127.0.0.1", port, up_to, &skip).await;
+        // Only port + 3 may be chosen (when free).
+        if let Ok(listener) = listener {
+            assert_eq!(listener.local_addr().unwrap().port(), port + 3);
+        }
+        drop(taken);
+        // The requested port is tried even when it is in `skip`.
+        let listener = bind_in_range("127.0.0.1", port, port, &[port])
+            .await
+            .unwrap();
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_host_fails_once_without_sweeping() {
+        let started = std::time::Instant::now();
+        let error = bind_in_range("no-such-host.invalid", 3111, 3999, &[])
+            .await
+            .unwrap_err();
+        assert!(!error.to_string().contains("no free port"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn a_bracketed_ipv6_host_binds_its_bare_literal() {
+        if tokio::net::TcpListener::bind(("::1", 0)).await.is_err() {
+            return; // no IPv6 loopback on this host
+        }
+        let listener = bind_in_range("[::1]", 0, 0, &[]).await.unwrap();
+        assert!(listener.local_addr().unwrap().is_ipv6());
+    }
+
+    #[test]
+    fn fallback_skips_reserved_ports_and_the_webhook_port() {
+        let mut cfg = crate::config::RestApiConfig::default();
+        assert_eq!(super::fallback_skips(&cfg), vec![3112, 3113]);
+        cfg.webhook_listener = Some(crate::config::WebhookListenerConfig::default());
+        let webhook_port = cfg.webhook_listener.as_ref().unwrap().port;
+        assert!(super::fallback_skips(&cfg).contains(&webhook_port));
+    }
 }

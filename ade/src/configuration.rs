@@ -48,6 +48,8 @@ pub struct RuntimeConfig {
     /// Directory for ephemeral per-instance state, as configured (NOT yet
     /// resolved — see [`RuntimeConfig::resolved_data_dir`]).
     pub data_dir: String,
+    /// The stored `http_port_up_to`, when set; the seed file's value otherwise.
+    pub http_port_up_to: Option<u16>,
     disabled_workers: HashSet<String>,
 }
 
@@ -57,6 +59,7 @@ impl RuntimeConfig {
             http_port,
             http_host: None,
             data_dir: data_dir.to_string(),
+            http_port_up_to: None,
             disabled_workers: HashSet::new(),
         }
     }
@@ -110,6 +113,13 @@ fn schema() -> Value {
                 "maximum": 65535,
                 "default": 3113,
                 "description": "TCP port for the ADE UI, injected assets, and /ws proxy. Changes rebind the listener live."
+            },
+            "http_port_up_to": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535,
+                "default": 3999,
+                "description": "Highest port tried when http_port is in use: the ADE binds the first free port from http_port up to this one, in order."
             },
             "http_host": {
                 "type": "string",
@@ -363,10 +373,29 @@ fn runtime_config_from(
         Some(_) => return Err("stored `console.data_dir` must be a non-empty path".to_string()),
     };
 
+    let http_port_up_to = match value.and_then(|value| value.get("http_port_up_to")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(
+            number
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .ok_or_else(|| {
+                    "stored `console.http_port_up_to` must be an integer from 0 to 65535"
+                        .to_string()
+                })?,
+        ),
+        Some(_) => {
+            return Err(
+                "stored `console.http_port_up_to` must be an integer from 0 to 65535".to_string(),
+            );
+        }
+    };
+
     Ok(RuntimeConfig {
         http_port,
         http_host,
         data_dir,
+        http_port_up_to,
         disabled_workers: value.map(disabled_workers_from).unwrap_or_default(),
     })
 }
@@ -503,6 +532,12 @@ pub async fn apply_current_config(
         }
     };
 
+    // An absent stored bound falls back to the seed, exactly as at startup.
+    server::set_port_up_to(
+        candidate
+            .http_port_up_to
+            .unwrap_or_else(server::seed_port_up_to),
+    );
     if candidate.http_port != current_port {
         if let Err(error) = rebind(port, state, server_control, candidate.http_port).await {
             tracing::error!(
@@ -540,7 +575,14 @@ async fn rebind(
     control: &ServerControlCell,
     new_port: u16,
 ) -> anyhow::Result<()> {
-    let listener = server::bind_listener(new_port).await?;
+    // The live listener already holds the requested port (it fell back onto
+    // it earlier): keep it. Binding again would fall back past it.
+    if new_port != 0 && server::bound_port() == Some(new_port) && control.lock().await.is_some() {
+        *port.write().await = new_port;
+        return Ok(());
+    }
+    let listener = server::bind_listener_in_range(new_port).await?;
+    let bound_port = listener.local_addr().map(|addr| addr.port()).ok();
     let new_control = server::spawn_server(listener, state.clone());
 
     let old = {
@@ -550,7 +592,12 @@ async fn rebind(
             anyhow::bail!("ADE server is already shut down");
         }
 
+        // The snapshot keeps the requested port for configuration
+        // comparisons; status reads the bound one.
         *port.write().await = new_port;
+        if let Some(bound) = bound_port {
+            server::record_bound_port(bound);
+        }
         current.replace(new_control)
     };
 
@@ -736,6 +783,25 @@ mod tests {
                 .is_err()
         );
         assert_eq!(schema()["properties"]["http_host"]["default"], "127.0.0.1");
+    }
+
+    #[test]
+    fn stored_http_port_up_to_is_read_and_validated() {
+        let parsed =
+            runtime_config_from(Some(&json!({ "http_port_up_to": 3200 })), 3113, "data/ade")
+                .unwrap();
+        assert_eq!(parsed.http_port_up_to, Some(3200));
+        assert_eq!(
+            runtime_config_from(None, 3113, "data/ade")
+                .unwrap()
+                .http_port_up_to,
+            None
+        );
+        assert!(
+            runtime_config_from(Some(&json!({ "http_port_up_to": "x" })), 3113, "data/ade")
+                .is_err()
+        );
+        assert_eq!(schema()["properties"]["http_port_up_to"]["default"], 3999);
     }
 
     #[test]
