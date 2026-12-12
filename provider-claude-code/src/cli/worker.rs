@@ -144,6 +144,7 @@ impl Worker {
             s.launch = saved.launch;
             s.last_ts = saved.last_ts;
             s.account = saved.account;
+            s.deleted_children = saved.deleted_children;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -248,6 +249,7 @@ impl Worker {
                 last_ts: s.last_ts.clone(),
                 account: s.account.clone(),
                 children,
+                deleted_children: s.deleted_children.clone(),
             });
         }
         SavedState { sessions }

@@ -5,6 +5,7 @@
 //! beside each (`agentType`, `description`, `finished`).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
@@ -64,6 +65,19 @@ impl Worker {
         Some(child_id.to_string())
     }
 
+    /// Undoes `new_child` for a child whose conversation the Chat did not
+    /// confirm: a later scan opens it again.
+    fn drop_child(&self, parent: &str, agent_id: &str, child_id: &str) {
+        let mut w = self.world();
+        w.sessions.remove(child_id);
+        if w.by_agent.get(agent_id).map(String::as_str) == Some(child_id) {
+            w.by_agent.remove(agent_id);
+        }
+        if let Some(p) = w.sessions.get_mut(parent) {
+            p.children.retain(|(a, _)| a != agent_id);
+        }
+    }
+
     /// The child conversation of `agent_id`, when it belongs to `parent` and still runs.
     pub fn known_child(&self, parent: &str, agent_id: &str) -> Option<String> {
         let w = self.world();
@@ -120,9 +134,15 @@ impl Worker {
             let cid = match existing {
                 Some(cid) => cid,
                 None => {
-                    let Some(sid) = self.with(id, |s| s.session_id.clone()) else {
+                    let Some((sid, deleted)) = self.with(id, |s| {
+                        (s.session_id.clone(), s.deleted_children.contains(&agent_id))
+                    }) else {
                         return;
                     };
+                    // The person deleted its conversation; its `.meta.json` stays.
+                    if deleted {
+                        continue;
+                    }
                     let Some(cid) =
                         self.new_child(id, &agent_id, &child_session_id(&sid, &agent_id))
                     else {
@@ -154,9 +174,11 @@ impl Worker {
                         agent_type.map(str::to_string),
                     );
                     let chain = self.with(&cid, |c| c.chain.clone());
+                    let ensured = Arc::new(AtomicBool::new(false));
                     if let Some(chain) = chain {
+                        let ok = ensured.clone();
                         let done = chain.push(Box::pin(async move {
-                            me.write(
+                            let created = me.write(
                                 "session::ensure",
                                 json!({
                                     "session_id": child,
@@ -176,9 +198,20 @@ impl Worker {
                                 }),
                             )
                             .await;
+                            if created.is_none() {
+                                return;
+                            }
+                            ok.store(true, Ordering::SeqCst);
                             me.write("session::set-status", json!({ "session_id": child, "status": "working" })).await;
                         }));
                         let _ = done.await;
+                    }
+                    // Without the conversation, its entries would go nowhere:
+                    // a later scan asks for it again (`session::ensure` is idempotent).
+                    if !ensured.load(Ordering::SeqCst) {
+                        tracing::warn!(agent = %agent_id, child = %cid, "the sub-agent's child conversation was not created; trying again later");
+                        self.drop_child(id, &agent_id, &cid);
+                        continue;
                     }
                     self.with(&cid, |c| c.ready = true);
                     self.save_state();
@@ -190,7 +223,12 @@ impl Worker {
                 continue;
             }
             if meta["finished"] == true {
-                self.poll_session(&cid).await;
+                // A read already running may have taken the file's size before
+                // the last lines: the child is done only after a read that
+                // started now. Else the next scan tries again (it is still polled).
+                if !self.poll_session(&cid).await {
+                    continue;
+                }
                 self.with(&cid, |c| {
                     c.done = true;
                     c.done_at = now_ms();

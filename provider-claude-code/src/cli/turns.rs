@@ -932,6 +932,8 @@ impl Worker {
             if let Some(parent) = s.parent.clone() {
                 if let Some(p) = w.sessions.get_mut(&parent) {
                     p.children.retain(|(_, c)| c != id);
+                    // Claude Code keeps the sub-agent's files: not opened again.
+                    p.deleted_children.extend(s.agent_id.clone());
                 }
                 None
             } else {

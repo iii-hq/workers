@@ -28,6 +28,13 @@ fn card_id(prefix: &str, id: Option<&str>) -> String {
     format!("{prefix}_{clean}")
 }
 
+/// Whether `harness::ask::answer` handed the answer to this worker's hook.
+/// The harness closes the card either way: when `<ns>::harness::answer`
+/// failed or timed out, the entry it answers says `not_delivered`.
+fn delivered(entry: &Value) -> bool {
+    entry["outcome"] != "not_delivered"
+}
+
 impl Worker {
     pub fn withdraw_card(&self, id: &str, question: &str) {
         self.call_void(
@@ -55,6 +62,26 @@ impl Worker {
                 self.withdraw_card(id, question);
             }
         }
+    }
+
+    /// Registers `tx` for the answer to the card `question`, in place of an older waiter.
+    fn await_card(
+        &self,
+        id: &str,
+        question: &str,
+        request: &Value,
+        tx: oneshot::Sender<Option<CardAnswer>>,
+    ) -> Option<()> {
+        self.with(id, |s| {
+            s.asks.retain(|(q, _)| q != question);
+            s.asks.push((
+                question.to_string(),
+                Pending {
+                    request: request.clone(),
+                    tx: Some(tx),
+                },
+            ));
+        })
     }
 
     /// Hands an answer to the card `question`, once.
@@ -159,7 +186,9 @@ impl Worker {
         abort: Abort,
     ) -> Option<CardAnswer> {
         let mut asking_turn: Option<String> = None;
+        let (tx, rx) = oneshot::channel();
         if let Some(open) = self.card_still_open(id, question).await {
+            self.await_card(id, question, &request, tx)?;
             tracing::info!(%question, "question card picked up again");
             // Its turn may still run (a worker from before this one kept it running).
             let current = self.with(id, |s| s.turn_id()).flatten();
@@ -171,6 +200,11 @@ impl Worker {
             if abort.aborted() {
                 return None;
             }
+            // Waiting before the card opens: other surfaces (the harness's
+            // `on-ask`) show it at once, and an answer that finds no waiter
+            // closes the card as not delivered, with the hook still waiting.
+            // Not before `turn_for_card`: a waiting card holds back its wake.
+            self.await_card(id, question, &request, tx)?;
             let details = match self
                 .call(
                     "harness::ask::open",
@@ -182,6 +216,7 @@ impl Worker {
                 Ok(details) => details,
                 Err(error) => {
                     tracing::warn!(%error, "harness::ask::open failed");
+                    self.with(id, |s| s.asks.retain(|(q, _)| q != question));
                     return None;
                 }
             };
@@ -202,17 +237,6 @@ impl Worker {
             tracing::info!(%question, "question card open");
             asking_turn = Some(turn);
         }
-        let (tx, rx) = oneshot::channel();
-        self.with(id, |s| {
-            s.asks.retain(|(q, _)| q != question);
-            s.asks.push((
-                question.to_string(),
-                Pending {
-                    request: request.clone(),
-                    tx: Some(tx),
-                },
-            ));
-        })?;
         // The Android and Apple apps send a card's answer as the person's next
         // message, and show the card answered once the conversation's turn
         // moves past the one that asked. So the asking turn ends here (Claude
@@ -257,9 +281,21 @@ impl Worker {
                 10_000,
             )
             .await;
-        if let Err(error) = sent {
-            tracing::warn!(%error, "harness::ask::answer failed; answering the hook directly");
-            self.withdraw_card(id, &question);
+        let delivered = match sent {
+            Ok(entry) if !delivered(&entry) => {
+                tracing::warn!(%question, "the card's answer was not delivered; answering the hook directly");
+                false
+            }
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, "harness::ask::answer failed; answering the hook directly");
+                self.withdraw_card(id, &question);
+                false
+            }
+        };
+        // `settle` finds the hook only while it still waits, so an answer the
+        // callback did hand over is not given twice.
+        if !delivered {
             self.settle(
                 id,
                 &question,
@@ -428,5 +464,15 @@ mod tests {
     fn card_ids_keep_only_safe_characters() {
         assert_eq!(card_id("cc_q", Some("toolu_01:AB/c")), "cc_q_toolu_01ABc");
         assert!(card_id("cc_p", None).starts_with("cc_p_"));
+    }
+
+    #[test]
+    fn an_answer_the_harness_could_not_hand_over_is_not_delivered() {
+        assert!(delivered(
+            &json!({ "state": "answered", "outcome": "answered" })
+        ));
+        assert!(!delivered(
+            &json!({ "state": "answered", "outcome": "not_delivered" })
+        ));
     }
 }

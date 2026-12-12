@@ -16,6 +16,7 @@ use crate::cli::js;
 const MAX_QUESTIONS: usize = 4;
 const MAX_OPTIONS: usize = 4;
 const MAX_LABEL: usize = 80;
+const MAX_HEADER: usize = 40;
 
 /// A question card and, per question, each label it shows with the label Claude wrote.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +56,23 @@ fn unique_labels<'a>(labels: impl Iterator<Item = Option<&'a Value>>) -> Vec<Str
     out
 }
 
+/// A header on one line, at most 40 characters and not one of `taken`: the
+/// Android and Apple apps answer one `Header: answer` line per question, so
+/// two questions with one header would read as one in `answers_from_message`.
+fn unique_header(raw: &str, taken: &[String]) -> String {
+    let mut base = one_line(raw, MAX_HEADER);
+    if base.is_empty() {
+        base = "Question".into();
+    }
+    let mut header = base.clone();
+    let mut n = 2;
+    while taken.contains(&header) {
+        header = format!("{} ({n})", one_line(&base, MAX_HEADER - 5));
+        n += 1;
+    }
+    header
+}
+
 /// The card for AskUserQuestion's `questions`, or None when they do not fit one
 /// (no question, or a question with fewer than two options): Claude Code then
 /// asks in the terminal.
@@ -66,6 +84,7 @@ pub fn question_card(questions: &Value) -> Option<Card> {
     }
     let mut card_questions = Vec::new();
     let mut labels = Vec::new();
+    let mut headers: Vec<String> = Vec::new();
     for q in list {
         let options = js::array(q.get("options"));
         let options = &options[..options.len().min(MAX_OPTIONS)];
@@ -86,7 +105,8 @@ pub fn question_card(questions: &Value) -> Option<Card> {
                 })
                 .collect::<Vec<_>>(),
         );
-        let header = one_line(&js::or_empty(q.get("header")), 40);
+        let header = unique_header(&js::or_empty(q.get("header")), &headers);
+        headers.push(header.clone());
         let card_options: Vec<Value> = shown
             .iter()
             .zip(options)
@@ -100,7 +120,7 @@ pub fn question_card(questions: &Value) -> Option<Card> {
             })
             .collect();
         card_questions.push(json!({
-            "header": if header.is_empty() { "Question".to_string() } else { header },
+            "header": header,
             "question": js::trim(&js::or_empty(q.get("question"))),
             "multi_select": js::truthy(q.get("multiSelect")),
             "options": card_options,
@@ -550,6 +570,58 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(description, format!("{}…", "d ".repeat(150).trim_end()));
+    }
+
+    #[test]
+    fn headers_are_unique_so_a_message_answers_each_question() {
+        let long = "A header that is long, a header that is long";
+        let questions = json!([
+            { "question": "Mode for the API?", "header": "Mode", "options": opts(&["Fast", "Safe"]) },
+            { "question": "Mode for the UI?", "header": " Mode ", "options": opts(&["Fast", "Safe"]) },
+            { "question": "Which one?", "options": opts(&["a", "b"]) },
+            { "question": "And this?", "header": format!("{long} x"), "options": opts(&["a", "b"]) },
+        ]);
+        let card = question_card(&questions).unwrap();
+        let headers: Vec<&str> = card.request["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| q["header"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                "Mode",
+                "Mode (2)",
+                "Question",
+                "A header that is long, a header that is…"
+            ]
+        );
+        let twins = json!([
+            { "question": "Q1", "header": format!("{long} 1"), "options": opts(&["a", "b"]) },
+            { "question": "Q2", "header": format!("{long} 2"), "options": opts(&["a", "b"]) },
+        ]);
+        let twins = question_card(&twins).unwrap();
+        assert_eq!(
+            twins.request["questions"][1]["header"],
+            "A header that is long, a header th… (2)"
+        );
+        // Each `Header:` line answers its own question, and Claude Code gets
+        // the answers under its own question texts.
+        let answers = answers_from_message(&card.request, "Mode: Fast\nMode (2): Safe");
+        assert_eq!(answers[0], json!({ "header": "Mode", "choice": "Fast" }));
+        assert_eq!(
+            answers[1],
+            json!({ "header": "Mode (2)", "choice": "Safe" })
+        );
+        assert_eq!(
+            Value::Object(claude_answers(
+                &questions,
+                &card,
+                &json!({ "answers": answers })
+            )),
+            json!({ "Mode for the API?": "Fast", "Mode for the UI?": "Safe" })
+        );
     }
 
     #[test]

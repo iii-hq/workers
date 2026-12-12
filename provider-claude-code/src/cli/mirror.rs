@@ -72,8 +72,9 @@ impl Worker {
     /// `api-request-blob` lines), which shifts everything after them: when the
     /// bytes before the offset are not the ones last read, the file is read
     /// again from the start, and entries handled before (by uuid, else older
-    /// than the last one) are skipped.
-    pub async fn poll_session(self: &Arc<Self>, id: &str) {
+    /// than the last one) are skipped. False when another read was running
+    /// (it may have taken the file's size before the newest lines).
+    pub async fn poll_session(self: &Arc<Self>, id: &str) -> bool {
         let claimed = self.with(id, |s| {
             if s.busy || !s.started {
                 return false;
@@ -82,10 +83,11 @@ impl Worker {
             true
         });
         if claimed != Some(true) {
-            return;
+            return false;
         }
         self.poll_inner(id).await;
         self.with(id, |s| s.busy = false);
+        true
     }
 
     async fn poll_inner(self: &Arc<Self>, id: &str) {
@@ -269,9 +271,7 @@ impl Worker {
                 }
                 let msg = s.messages.get_mut(&msg_id)?;
                 msg.content.extend(blocks);
-                let first = !msg.appended;
-                msg.appended = true;
-                Some((first, msg.entry_id.clone(), msg.content.clone()))
+                Some((!msg.appended, msg.entry_id.clone(), msg.content.clone()))
             })
             .flatten()
         else {
@@ -279,16 +279,28 @@ impl Worker {
         };
         let (first, entry_id, content) = plan;
         if first {
-            self.append(
-                id,
-                entry_id,
-                json!({
+            let mut payload = json!({
+                "session_id": id, "entry_id": entry_id,
+                "message": {
                     "role": "assistant", "content": content, "stop_reason": stop,
                     "agent": NS, "provider": PROVIDER, "model": m["model"].as_str().unwrap_or("claude"),
                     "timestamp": now_ms(),
-                }),
-            )
-            .await;
+                },
+            });
+            let origin = self.origin_of(id);
+            if !origin.is_null() {
+                payload["origin"] = origin;
+            }
+            // Appended only once the Chat has the entry: `update-message`
+            // refuses a missing one, so the next line appends all of it again.
+            // (One transcript reader at a time: no other line races this one.)
+            if self.write("session::append", payload).await.is_some() {
+                self.with(id, |s| {
+                    if let Some(msg) = s.messages.get_mut(&msg_id) {
+                        msg.appended = true;
+                    }
+                });
+            }
         } else {
             let mut payload = json!({
                 "session_id": id, "entry_id": entry_id, "content": content, "stop_reason": stop,

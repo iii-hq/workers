@@ -174,6 +174,10 @@ pub struct Sess {
     pub floor: Option<String>,
     /// Agent id -> the child conversation's session id.
     pub children: Vec<(String, String)>,
+    /// Agent ids of the sub-agents whose child conversation the person
+    /// deleted: Claude Code keeps their files, and a scan must not open
+    /// them again.
+    pub deleted_children: Vec<String>,
     // Sub-agents only.
     pub parent: Option<String>,
     pub agent_id: Option<String>,
@@ -219,6 +223,7 @@ impl Sess {
             last_ts: None,
             floor: None,
             children: Vec::new(),
+            deleted_children: Vec::new(),
             parent: None,
             agent_id: None,
             file: None,
@@ -272,6 +277,8 @@ pub struct SavedSession {
     pub account: Option<crate::cli::accounts::SessAccount>,
     #[serde(default)]
     pub children: Vec<SavedChild>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_children: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

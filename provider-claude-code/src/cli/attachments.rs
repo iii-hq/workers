@@ -34,6 +34,63 @@ fn safe_name(name: &str) -> String {
     cleaned.trim_matches('-').chars().take(80).collect()
 }
 
+/// How an attachment is named in the prompt and in the Chat: its name on one
+/// line, else what it is.
+fn shown_name(name: Option<&str>, what: &str) -> String {
+    let line = name
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.is_empty() {
+        what.to_string()
+    } else {
+        line.chars().take(80).collect()
+    }
+}
+
+/// The Chat's notice for attachments that could not be saved.
+fn not_delivered_notice(missing: &[String]) -> String {
+    let (what, again) = if missing.len() == 1 {
+        ("this attachment", "it")
+    } else {
+        ("these attachments", "them")
+    };
+    format!(
+        "Claude Code could not get {what}: {}. Send {again} again.",
+        missing.join(", ")
+    )
+}
+
+/// The text to paste: the words, the paths of the saved attachments, and the
+/// attachments that could not be saved, so Claude Code does not answer as if
+/// it had read them.
+fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> String {
+    let mut text = words.join("\n");
+    let mut section = |title: &str, items: Vec<String>| {
+        if items.is_empty() {
+            return;
+        }
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(title);
+        for item in items {
+            text.push_str("\n- ");
+            text.push_str(&item);
+        }
+    };
+    section(
+        "Attachments sent from the Chat (open them with Read):",
+        files.iter().map(|f| f.display().to_string()).collect(),
+    );
+    section(
+        "Attachments sent from the Chat that could not be delivered (the person was told to send them again):",
+        missing.to_vec(),
+    );
+    text
+}
+
 struct Attachment<'a> {
     data: Option<&'a str>,
     mime: Option<&'a str>,
@@ -142,6 +199,7 @@ impl Worker {
         };
         let mut words = Vec::new();
         let mut files = Vec::new();
+        let mut missing = Vec::new();
         for b in &content {
             match b["type"].as_str() {
                 Some("text") => {
@@ -156,8 +214,9 @@ impl Worker {
                         attachment_id: b["attachment_id"].as_str(),
                         name: None,
                     };
-                    if let Some(f) = self.save_attachment(id, a).await {
-                        files.push(f);
+                    match self.save_attachment(id, a).await {
+                        Some(f) => files.push(f),
+                        None => missing.push(shown_name(b["name"].as_str(), "an image")),
                     }
                 }
                 Some("file") => {
@@ -167,23 +226,22 @@ impl Worker {
                         attachment_id: b["attachment_id"].as_str(),
                         name: b["name"].as_str(),
                     };
-                    if let Some(f) = self.save_attachment(id, a).await {
-                        files.push(f);
+                    match self.save_attachment(id, a).await {
+                        Some(f) => files.push(f),
+                        None => missing.push(shown_name(b["name"].as_str(), "a file")),
                     }
                 }
                 _ => {}
             }
         }
-        let mut text = words.join("\n");
-        if !files.is_empty() {
-            let list: Vec<String> = files.iter().map(|f| format!("- {}", f.display())).collect();
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
-            text.push_str("Attachments sent from the Chat (open them with Read):\n");
-            text.push_str(&list.join("\n"));
+        if !missing.is_empty() {
+            tracing::warn!(
+                count = missing.len(),
+                "attachments not delivered to Claude Code"
+            );
+            self.notice(id, &not_delivered_notice(&missing)).await;
         }
-        text
+        prompt_text(&words, &files, &missing)
     }
 }
 
@@ -204,5 +262,37 @@ mod tests {
         assert_eq!(safe_name("Blood test (1).pdf"), "Blood-test-1-.pdf");
         assert_eq!(safe_name("../../etc/passwd"), "..-..-etc-passwd");
         assert_eq!(extension_for(Some("IMAGE/PNG")), ".png");
+    }
+
+    #[test]
+    fn the_prompt_names_what_was_saved_and_what_was_not() {
+        let words = vec!["Look at these".to_string()];
+        let files = vec![PathBuf::from("/tmp/a.png")];
+        assert_eq!(
+            prompt_text(&words, &files, &[]),
+            "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png"
+        );
+        let missing = vec![
+            shown_name(Some(" Blood\ntest.pdf "), "a file"),
+            shown_name(None, "an image"),
+        ];
+        assert_eq!(missing, ["Blood test.pdf", "an image"]);
+        assert_eq!(
+            prompt_text(&words, &files, &missing),
+            "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png\n\nAttachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf\n- an image"
+        );
+        assert_eq!(
+            prompt_text(&[], &[], &missing[..1]),
+            "Attachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf"
+        );
+        assert_eq!(prompt_text(&words, &[], &[]), "Look at these");
+        assert_eq!(
+            not_delivered_notice(&missing),
+            "Claude Code could not get these attachments: Blood test.pdf, an image. Send them again."
+        );
+        assert_eq!(
+            not_delivered_notice(&missing[..1]),
+            "Claude Code could not get this attachment: Blood test.pdf. Send it again."
+        );
     }
 }
