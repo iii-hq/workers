@@ -55,6 +55,10 @@ mod stop_parent_waiting_on_child;
 mod stop_parked;
 mod streamed_text;
 mod timer_wake;
+mod todo_after_compaction;
+mod todo_deny_removes_tool;
+mod todo_ends_turn;
+mod todo_write_update_status;
 mod truncated_function_call_stream;
 mod wake_after_spawn_silences_report;
 mod wake_expiry_notice;
@@ -131,6 +135,10 @@ pub fn all() -> Vec<ScenarioFixture> {
         wake_after_spawn_silences_report::scenario(),
         wake_expiry_notice::scenario(),
         timer_wake::scenario(),
+        todo_after_compaction::scenario(),
+        todo_deny_removes_tool::scenario(),
+        todo_ends_turn::scenario(),
+        todo_write_update_status::scenario(),
     ];
     fixtures.extend(provider_family_errors::scenarios());
     fixtures
@@ -143,7 +151,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 60);
+        assert_eq!(fixtures.len(), 64);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

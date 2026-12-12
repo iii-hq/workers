@@ -1422,6 +1422,7 @@ pub async fn status(
         stop_reason: record.reason.clone(),
         failure: None,
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
+        todo: None,
     }))
 }
 

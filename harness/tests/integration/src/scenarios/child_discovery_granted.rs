@@ -11,8 +11,8 @@
 //!
 //! The grant is dispatch-level only: the engine's meta surface is not part of
 //! the hydrated registry snapshot, so the child's NATIVE toolset stays exactly
-//! its work functions (pinned below) — discovery is called by id, the way the
-//! identity prompts teach it. The bite is generation 3: it requires the
+//! its work functions plus the harness-owned `harness::todo` (pinned below) —
+//! discovery is called by id, the way the identity prompts teach it. The bite is generation 3: it requires the
 //! child's `engine::functions::info` call to come back `is_error: false`,
 //! which the pre-union harness answers with a policy denial.
 //!
@@ -27,7 +27,7 @@ use serde_json::json;
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
 use crate::fixtures::ScenarioFixture;
 
@@ -59,7 +59,8 @@ pub(super) fn scenario() -> ScenarioFixture {
         ID,
         "child-discovery-granted",
         "A child narrowed to its work functions can still dispatch the mandatory contract \
-         discovery pair; its native toolset stays the work functions only.",
+         discovery pair; its native toolset stays the work functions plus the harness-owned \
+         harness::todo.",
         ScenarioDriver::Direct,
         model.clone(),
     )
@@ -103,7 +104,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             .respond(Response::text("standing by", 8, 2)),
     )
     // The worker's opening step. Its toolset is EXACTLY the granted work
-    // function — the discovery grant adds dispatch capability, never tools.
+    // function plus the harness-owned harness::todo — the discovery grant
+    // adds dispatch capability, never tools.
     .generation(
         Generation::new(2)
             .expect(
@@ -113,7 +115,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user", "content": [{ "type": "text", "text": TASK }] }),
                     ])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-info",
@@ -140,7 +142,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-info",
                                 "is_error": false }),
                     ])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::function_call(
                 "call-record",
@@ -166,7 +168,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-record",
                                 "is_error": false }),
                     ])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::text("done", 8, 2)),
     )

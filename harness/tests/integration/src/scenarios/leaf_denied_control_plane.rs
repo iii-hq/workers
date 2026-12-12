@@ -28,7 +28,7 @@ use serde_json::json;
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
 use crate::fixtures::{CALL_WHEN_PARKED_ACTION, ScenarioFixture};
 use crate::types::script::RouterDispatchV1;
@@ -115,9 +115,10 @@ pub(super) fn scenario() -> ScenarioFixture {
             )),
     )
     // The child's opening step may race the parent's post-spawn step. Its
-    // visible tools are the recorder plus the observe control: the leaf
-    // deny globs filtered `harness::spawn` out of the native toolset even
-    // though the inherited allow covers it, and left observing in — this
+    // visible tools are the recorder plus the harness-owned observe and
+    // harness::todo controls: the leaf deny globs filtered `harness::spawn`
+    // out of the native toolset even though the inherited allow covers it,
+    // and left observing in — this
     // tools_exact IS acceptance criterion 4.
     .generation(
         Generation::new(2)
@@ -126,7 +127,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(0)
                     .system_prompt_regex("You are an iii agent")
                     .messages_subset([json!({ "role": "user" })])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .gate("leaf-hold")
             .respond(Response::function_call_raw(
@@ -176,7 +177,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-reg",
                                 "is_error": false }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-bind",
@@ -208,7 +209,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-bind",
                                 "is_error": true }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-nested",
@@ -236,7 +237,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-nested",
                                 "is_error": true }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call(
                 "call-record",
@@ -253,7 +254,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(4)
                     .system_prompt_regex("You are an iii agent")
                     .messages_subset([json!({ "role": "user" })])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::text("probe finished", 12, 3)),
     )
@@ -277,7 +278,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "assistant" }),
                         json!({ "role": "user" }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::text("probe woke", 8, 2)),
     )

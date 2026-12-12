@@ -523,9 +523,12 @@ rules:
   - harness::status
   # harness::set-description writes only the calling turn's own conversation
   # (the turn loop answers it with the trusted session id; a direct call
-  # fails). harness::projects::list is a read; its description asks for
-  # `version: 2` (without it, the D26 shim answers the saved folders).
+  # fails). harness::todo likewise writes only the calling turn's own list,
+  # and a direct call fails at once. harness::projects::list is a read; its
+  # description asks for `version: 2` (without it, the D26 shim answers the
+  # saved folders).
   - harness::set-description
+  - harness::todo
   - harness::projects::list
   - eval::status
   - eval::result

@@ -82,6 +82,7 @@ pub async fn handle(
     let _activity = deps.turn_activity.guard(&event.session_id).await;
     let _lock = deps.locks.guard(&event.session_id).await;
     let _topology = deps.topology.lock().await;
+    crate::todo::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     for row in
         crate::state::list_queued(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?
     {

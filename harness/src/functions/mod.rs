@@ -340,6 +340,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::agent_extend::TOOL_DESC,
         |_d, r| async move { crate::agent_extend::direct_handle(r).await },
     );
+    // Same pattern: the turn loop answers it with the turn's own session.
+    register(
+        iii,
+        deps,
+        crate::todo::TODO_ID,
+        crate::todo::TOOL_DESC,
+        |_d, r| async move { crate::todo::direct_handle(r).await },
+    );
     register_internal(
         iii,
         deps,
@@ -895,10 +903,11 @@ mod tests {
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::set-description` and
-    /// `harness::agent::extend`, which the model must find. The sidechat
-    /// functions of phase 2 are control-plane too (D37), and so are phase
-    /// 4's `harness::retry` and `harness::metrics::account-split`.
+    /// `harness::link-card`) plus `harness::set-description`,
+    /// `harness::agent::extend` and `harness::todo`, which the model must
+    /// find. The sidechat functions of phase 2 are control-plane too (D37),
+    /// and so are phase 4's `harness::retry` and
+    /// `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_model_facing_functions_are_on_the_default_catalog() {
         let seen = registered_visibility().await;
@@ -961,6 +970,7 @@ mod tests {
                 "harness::set-description",
                 "harness::spawn",
                 "harness::status",
+                "harness::todo",
                 "harness::unobserve",
             ]
         );

@@ -11,6 +11,7 @@ use crate::types::script::RouterScriptV1;
 pub(crate) use tokens::Placeholders;
 
 pub(crate) const ALLOWED_FUNCTIONS_MARKER: &str = "__ALLOWED_FUNCTIONS__";
+pub(crate) const TODO_ID: &str = "harness::todo";
 /// Where the runtime context names the session's pinned response language.
 /// The harness pins it from the user's first message with enough prose
 /// (`harness::language`), so the line exists only for some messages — and a
@@ -48,13 +49,17 @@ pub(crate) fn expand_compiled_fixture(
     base.expand_value(&mut scenario)?;
     let scenario: CompiledScenarioV1 = serde_json::from_value(scenario)?;
 
-    let mut allowed_functions = scenario
-        .send
-        .options
-        .functions
-        .as_ref()
+    let policy = scenario.send.options.functions.as_ref();
+    let mut allowed_functions = policy
         .map(|policy| policy.allow.clone())
         .unwrap_or_default();
+    // The harness offers its todo tool to every turn that may call something
+    // and names it in the policy line, unless the deny list names it.
+    if !allowed_functions.is_empty()
+        && !policy.is_some_and(|policy| policy.deny.iter().any(|id| id == TODO_ID))
+    {
+        allowed_functions.push(TODO_ID.to_string());
+    }
     allowed_functions.sort_unstable();
     allowed_functions.dedup();
     let system_prompt = base

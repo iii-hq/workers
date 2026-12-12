@@ -15,7 +15,7 @@ use serde_json::json;
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
 use crate::evidence_data::message_text;
 use crate::fixtures::ScenarioFixture;
@@ -46,7 +46,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .turn_request_step(step)
             .system_prompt_sha256("{{system_prompt_sha256}}")
             .messages_subset([Message::user(MESSAGE)])
-            .tools_exact([record.tool()])
+            .tools_exact_after_controls([TODO], [record.tool()])
     };
     // A harness that rewrites the runtime aid changes turn 2's prompt; match it
     // permissively so such a run reaches `verify`, which names the edit.
@@ -64,7 +64,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                 json!({ "role": "assistant" }),
                 Message::user(FOLLOW_UP),
             ])
-            .tools_exact([record.tool()])
+            .tools_exact_after_controls([TODO], [record.tool()])
     };
 
     Scenario::new(

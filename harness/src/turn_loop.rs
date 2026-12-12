@@ -1061,12 +1061,31 @@ async fn generate_step(
         &policy,
         &entries,
     );
+    // A compaction that summarized the todo call away: tell the open list once.
+    let todo_notice = if todo_notice_wanted(&anchor, &entries, &window) {
+        match Box::pin(crate::todo::get(
+            &deps.iii,
+            &record.session_id,
+            cfg.session_timeout_ms,
+        ))
+        .await
+        {
+            Ok(list) => list.as_ref().and_then(crate::todo::notice_text),
+            Err(e) => {
+                tracing::warn!(session_id = %record.session_id, error = %e, "todo list read failed; no list notice this step");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
         (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
+        (crate::todo::NOTICE_KIND, todo_notice),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))
@@ -1092,11 +1111,16 @@ async fn generate_step(
         expose,
     );
     record.native_names = native_names;
-    // `harness::set-description` is offered in every exposure mode, with its
-    // own description, while the policy allows it and the Chat setting
-    // `descriptions.agent_writes` is on (chat-projects §1.2.3).
+    // `harness::set-description` and `harness::todo` are offered in every
+    // exposure mode, with their own descriptions, in place of any registry
+    // copy: set-description while the policy allows it and the Chat setting
+    // `descriptions.agent_writes` is on (chat-projects §1.2.3), the todo tool
+    // to every turn that may call something and does not deny it.
     let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
-    decision_tools.retain(|tool| tool.name != crate::description::SET_DESCRIPTION_ID);
+    let todo = todo_tool(&policy);
+    decision_tools.retain(|tool| {
+        tool.name != crate::description::SET_DESCRIPTION_ID && tool.name != crate::todo::TODO_ID
+    });
     if let (Some(tool), ExposeMode::Native) = (&set_description, expose) {
         decision_tools.push(tool.clone());
         decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1104,8 +1128,12 @@ async fn generate_step(
     if expose == ExposeMode::Native && decision_tools.is_empty() {
         tracing::warn!(
             session_id = %record.session_id,
-            "native exposure matched no registry functions; the model has no tools this turn"
+            "native exposure matched no registry functions; only harness-owned tools are offered this turn"
         );
+    }
+    if let (Some(tool), ExposeMode::Native) = (&todo, expose) {
+        decision_tools.push(tool.clone());
+        decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
     }
     let mut tools = provider_tools(
         expose,
@@ -1113,6 +1141,9 @@ async fn generate_step(
         record.options.response_language.as_ref(),
     );
     if let (Some(tool), ExposeMode::AgentCall) = (set_description, expose) {
+        tools.push(tool);
+    }
+    if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
         tools.push(tool);
     }
     if let Some(submit) = strategy.submit_result_tool() {
@@ -2216,11 +2247,13 @@ async fn finish_step(
         .filter(|c| c.kind == CallKind::Call)
         .collect();
     let submit_call = planned.iter().find(|c| c.kind == CallKind::SubmitResult);
-    // Reply text beside descriptions that all say no work remains is the
-    // final reply: the turn ends on it with no extra model step, so the
-    // answer is never asked for twice. Anything else goes on as a call step.
-    // A kept reply never ends the turn by itself: its step said work remains,
-    // so it may only announce the work.
+    // Reply text beside descriptions that all say no work remains and todo
+    // lists with no open item is the final reply: the turn ends on it with no
+    // extra model step, so the answer is never asked for twice. Anything else
+    // goes on as a call step. A kept reply never ends the turn by itself: its
+    // step said work remains, so it may only announce the work.
+    // The predicate reads the model's raw arguments: a list the reconciler
+    // repairs costs one more step, never an early end.
     let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
     let ends_on_reply = crate::description::ends_on_reply(
         dispatch_calls
@@ -2235,18 +2268,18 @@ async fn finish_step(
             strategy,
             crate::contract::OutputStrategy::SubmitResultJson { .. }
         );
-    let only_descriptions = dispatch_calls
+    let only_bookkeeping = dispatch_calls
         .iter()
-        .all(|call| call.function_id == crate::description::SET_DESCRIPTION_ID);
-    // A description-only step with no text leaves the kept reply as it is.
-    if !dispatch_calls.is_empty() && (has_reply_text || !only_descriptions) {
-        // A reply beside descriptions that goes on stays the turn's answer
-        // if the next step ends with no text.
+        .all(|call| crate::description::is_bookkeeping(&call.function_id));
+    // A bookkeeping-only step with no text leaves the kept reply as it is.
+    if !dispatch_calls.is_empty() && (has_reply_text || !only_bookkeeping) {
+        // A reply beside descriptions or todo lists that goes on stays the
+        // turn's answer if the next step ends with no text.
         let describes_beside_reply = !ends_on_reply
             && matches!(strategy, crate::contract::OutputStrategy::Text)
             && submit_call.is_none()
             && has_reply_text
-            && only_descriptions;
+            && only_bookkeeping;
         record.kept_reply =
             describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
     }
@@ -2357,7 +2390,12 @@ async fn finish_step(
 
             // Fail-closed glob policy first — structural and final. Hooks run
             // only after it passes (a denial never reaches a hook).
-            if !policy.allows_in(&namespace, &call.function_id) {
+            let permitted = if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+                policy.permits_own(&call.function_id)
+            } else {
+                policy.allows_in(&namespace, &call.function_id)
+            };
+            if !permitted {
                 let functions = deps.functions().await;
                 let did_you_mean =
                     call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
@@ -2508,6 +2546,52 @@ async fn finish_step(
                     call_args,
                 ))
                 .await;
+                let mut annotations = serde_json::Map::new();
+                crate::reconcile::settle_result(
+                    deps,
+                    &cfg,
+                    &mut data,
+                    &mut annotations,
+                    reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
+                    &call.function_id,
+                    call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
+                )
+                .await;
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin_with(&record.turn_id, &annotations),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
+            // harness::todo is answered here too, for the turn's own session only.
+            if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                // Stored before the result is appended: no result claims an unsaved list.
+                let mut data = Box::pin(todo_result(
+                    &deps.iii,
+                    &record.session_id,
+                    call_args,
+                    cfg.session_timeout_ms,
+                ))
+                .await;
+                if let Some(key) = &failure_key {
+                    call::note_call_result(&mut record.failed_calls, key, &data);
+                }
                 let mut annotations = serde_json::Map::new();
                 crate::reconcile::settle_result(
                     deps,
@@ -3150,6 +3234,30 @@ async fn set_description_result(
                 Err(error) => crate::description::write_failed(&error),
             }
         }
+    }
+}
+
+/// Answer one in-turn `harness::todo` for the turn's own session: decide,
+/// then store the list (an empty one clears the key). Every failure is the
+/// model's to read, never the step's.
+async fn todo_result(
+    iii: &IIIClient,
+    session_id: &str,
+    args: &Value,
+    timeout_ms: u64,
+) -> call::ResultData {
+    let list = match crate::todo::decide(args, AgentMessage::now_ms()) {
+        Ok(list) => list,
+        Err(reason) => return crate::todo::refused(&reason),
+    };
+    let stored = if list.items.is_empty() {
+        crate::todo::delete(iii, session_id, timeout_ms).await
+    } else {
+        crate::todo::put(iii, session_id, &list, timeout_ms).await
+    };
+    match stored {
+        Ok(()) => crate::todo::result(&list),
+        Err(error) => crate::todo::write_failed(&error),
     }
 }
 
@@ -5681,13 +5789,16 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     if p.allow.is_empty() {
         return Some(denied_all.to_string());
     }
+    let compiled = CompiledPolicy::from(Some(p));
     let mut allow: Vec<&str> = p.allow.iter().map(String::as_str).collect();
+    if compiled.permits_own(crate::todo::TODO_ID) {
+        allow.push(crate::todo::TODO_ID);
+    }
     allow.sort_unstable();
     allow.dedup();
     // Denies take precedence, so reserve room for them first.
     let (denied, omitted_denies) = policy_list_preview(&p.deny, POLICY_LIST_BYTES);
     let (shown, omitted_allows) = policy_list_preview(&allow, POLICY_LIST_BYTES - denied.len());
-    let compiled = CompiledPolicy::from(Some(p));
     // The built-in prompt says to observe future work and not to poll; it stays
     // byte-identical across policies (shared cache prefix), so a turn that cannot
     // observe gets the correction here instead.
@@ -6118,6 +6229,21 @@ fn parallel_request_notice(
     });
     (!sent).then(|| PARALLEL_REQUEST_NOTICE.to_string())
 }
+
+/// Whether this step should tell the stored todo list back: a compaction is in
+/// effect, the log holds a successful `harness::todo` result, and the window
+/// shows neither that call nor an earlier todo notice. Gates the state read.
+fn todo_notice_wanted(
+    anchor: &CompactionAnchor,
+    entries: &[LoadedEntry],
+    window: &crate::window::Window,
+) -> bool {
+    anchor.summary.is_some()
+        && crate::window::log_holds_successful_result(entries, crate::todo::TODO_ID)
+        && !crate::window::holds_successful_call(window, crate::todo::TODO_ID)
+        && crate::window::latest_notice_text(entries, window, crate::todo::NOTICE_KIND).is_none()
+}
+
 const PRELOADED_STALE_NOTICE_KIND: &str = "preloaded-stale";
 const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
@@ -6356,6 +6482,14 @@ fn description_tool(
 ) -> Option<crate::types::model::AgentFunction> {
     (agent_writes && policy.allows(crate::description::SET_DESCRIPTION_ID))
         .then(crate::description::tool)
+}
+
+/// The `harness::todo` tool for a turn, or `None` when the turn may call
+/// nothing or a deny glob names it.
+fn todo_tool(policy: &CompiledPolicy) -> Option<crate::types::model::AgentFunction> {
+    policy
+        .permits_own(crate::todo::TODO_ID)
+        .then(crate::todo::tool)
 }
 
 /// The native tool name of `function_id` in a namespace other than its
@@ -6875,6 +7009,89 @@ mod tests {
             ),
             CompactionAnchor::default()
         );
+    }
+
+    #[test]
+    fn todo_notice_wanted_only_after_a_compaction_without_the_list_in_the_window() {
+        use super::{LoadedEntry, compaction_anchor, todo_notice_wanted};
+        use serde_json::{Value, json};
+        let entry = |value: Value| -> LoadedEntry { serde_json::from_value(value).unwrap() };
+        let user = |id: &str| {
+            entry(json!({ "entry_id": id, "message": {
+                "role": "user", "content": [{ "type": "text", "text": id }], "timestamp": 1
+            }}))
+        };
+        let call = || {
+            entry(json!({ "entry_id": "a1", "message": {
+                "role": "assistant", "content": [{ "type": "function_call", "id": "c1",
+                    "function_id": "harness::todo", "arguments": { "items": [] } }],
+                "stop_reason": "function_call", "model": "m", "provider": "p", "timestamp": 2
+            }}))
+        };
+        let result = || {
+            entry(json!({ "entry_id": "r1", "message": {
+                "role": "function_result", "function_call_id": "c1", "function_id": "harness::todo",
+                "content": [{ "type": "text", "text": "ok" }], "details": null,
+                "is_error": false, "timestamp": 3
+            }}))
+        };
+        let compaction = |id: &str, tail: Value| {
+            entry(
+                json!({ "entry_id": id, "custom": { "custom_type": "compaction",
+                "data": { "summary": "S", "tail_start_entry_id": tail } } }),
+            )
+        };
+        let notice = || {
+            entry(
+                json!({ "entry_id": "n1", "custom": { "custom_type": "model_notice",
+                "data": { "kind": "todo", "text": "NOTE: your execution list" } } }),
+            )
+        };
+        let wanted = |path: &[LoadedEntry]| {
+            let anchor = compaction_anchor("s", path);
+            let window = crate::window::build("s", path, anchor.window_start, None, None);
+            todo_notice_wanted(&anchor, path, &window)
+        };
+
+        assert!(!wanted(&[user("u1"), call(), result(), user("u2")]));
+        assert!(wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", Value::Null),
+            user("u2")
+        ]));
+        assert!(!wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", json!("a1")),
+            user("u2")
+        ]));
+        assert!(!wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", Value::Null),
+            notice(),
+            user("u2")
+        ]));
+        assert!(!wanted(&[
+            user("u1"),
+            compaction("k1", Value::Null),
+            user("u2")
+        ]));
+        // A second compaction cut the first notice out of the window.
+        assert!(wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", Value::Null),
+            notice(),
+            user("u2"),
+            compaction("k2", Value::Null),
+            user("u3")
+        ]));
     }
 
     #[test]
@@ -8612,8 +8829,19 @@ mod tests {
             ..Default::default()
         };
         let aid = super::policy_aid(Some(&narrowed)).unwrap();
-        assert!(aid.contains("ONLY these functions: state::get, state::set"));
+        assert!(aid.contains("ONLY these functions: harness::todo, state::get, state::set."));
         assert!(aid.contains("Deny-listed on top: state::delete"));
+        // A deny on the list tool keeps it out of the list.
+        let todo_denied = FunctionPolicy {
+            allow: vec!["state::set".into(), "state::get".into()],
+            deny: vec!["harness::todo".into()],
+            ..Default::default()
+        };
+        assert!(
+            super::policy_aid(Some(&todo_denied))
+                .unwrap()
+                .contains("ONLY these functions: state::get, state::set.")
+        );
         assert!(aid.contains("engine::functions::list"));
         assert!(aid.contains("OVERRIDES the general discovery requirement"));
         // A narrowed turn that cannot observe is told the no-poll guidance is void.
@@ -8660,7 +8888,7 @@ mod tests {
         };
 
         let aid = super::policy_aid(Some(&policy)).unwrap();
-        assert!(aid.contains(&format!("ONLY these functions: {expected}.")));
+        assert!(aid.contains(&format!("ONLY these functions: {expected}, harness::todo.")));
     }
 
     #[test]
@@ -8677,7 +8905,7 @@ mod tests {
         let aid = super::policy_aid(Some(&policy)).unwrap();
         let shown = aid.matches("default/a::f").count();
         assert!((1..1000).contains(&shown));
-        assert!(aid.contains(&format!("({} omitted). Deny patterns", 1001 - shown)));
+        assert!(aid.contains(&format!("({} omitted). Deny patterns", 1002 - shown)));
         assert!(aid.contains("[engine::functions::list] (0 omitted)"));
         assert!(
             aid.contains(

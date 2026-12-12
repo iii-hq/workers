@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, Tool,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO, Tool,
 };
 use crate::fixtures::ScenarioFixture;
 
@@ -52,7 +52,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(0)
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_exact([Message::user(FIRST_MESSAGE)])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::function_call(
                 CALL_ID,
@@ -73,7 +73,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         Message::function_call(CALL_ID, &record, arguments.clone(), &model, 8, 4),
                         Message::function_result(CALL_ID, &record, "recorded"),
                     ])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::text(FIRST_TEXT, 18, 2)),
     )

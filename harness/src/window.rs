@@ -171,6 +171,38 @@ pub fn latest_notice_text<'a>(
         .and_then(|(_, c)| c.data.get("text").and_then(Value::as_str))
 }
 
+/// A non-error FunctionResult for `function_id` in the window whose assistant
+/// FunctionCall (matched by call id) is in the window too. Matches the result,
+/// not the call block: in agent-call mode the block's function id is the wrapper.
+pub fn holds_successful_call(window: &Window, function_id: &str) -> bool {
+    let calls: HashSet<&str> = window
+        .candidate
+        .iter()
+        .filter_map(|(_, m)| match m {
+            AgentMessage::Assistant(a) => Some(&a.content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|b| match b {
+            ContentBlock::FunctionCall { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    window.candidate.iter().any(|(_, m)| {
+        matches!(m, AgentMessage::FunctionResult(r)
+            if r.function_id == function_id && !r.is_error
+                && calls.contains(r.function_call_id.as_str()))
+    })
+}
+
+/// A non-error FunctionResult for `function_id` anywhere in the loaded log.
+pub fn log_holds_successful_result(entries: &[LoadedEntry], function_id: &str) -> bool {
+    entries.iter().any(|e| {
+        matches!(&e.message, Some(AgentMessage::FunctionResult(r))
+            if r.function_id == function_id && !r.is_error)
+    })
+}
+
 pub struct Window {
     /// `(entry_id, message)` in the order the model sees them.
     pub candidate: Vec<(String, AgentMessage)>,
@@ -659,6 +691,66 @@ mod tests {
             "content": [{"type": "text", "text": tag}], "details": null, "is_error": false, "timestamp": 0
         }))
         .expect("result fixture")
+    }
+
+    fn fn_call(id: &str, function_id: &str, arguments: Value) -> AgentMessage {
+        let mut a = empty_assistant("p", "m");
+        a.content = vec![
+            serde_json::from_value(json!({"type": "function_call", "id": id,
+                "function_id": function_id, "arguments": arguments}))
+            .expect("call fixture"),
+        ];
+        AgentMessage::Assistant(a)
+    }
+
+    fn fn_result(id: &str, function_id: &str, is_error: bool) -> AgentMessage {
+        serde_json::from_value(json!({
+            "role": "function_result", "function_call_id": id, "function_id": function_id,
+            "content": [{"type": "text", "text": "ok"}], "details": null, "is_error": is_error,
+            "timestamp": 0
+        }))
+        .expect("result fixture")
+    }
+
+    #[test]
+    fn a_successful_call_is_held_only_with_its_call_in_the_window() {
+        const TODO: &str = "harness::todo";
+        let log = |call: AgentMessage, result: AgentMessage| {
+            vec![msg("u1", user("u1")), msg("a1", call), msg("r1", result)]
+        };
+        let todo_call = || fn_call("c1", TODO, json!({"items": []}));
+        let ok = log(todo_call(), fn_result("c1", TODO, false));
+        assert!(holds_successful_call(&build("s", &ok, 0, None, None), TODO));
+        assert!(log_holds_successful_result(&ok, TODO));
+
+        let failed = log(todo_call(), fn_result("c1", TODO, true));
+        assert!(!holds_successful_call(
+            &build("s", &failed, 0, None, None),
+            TODO
+        ));
+        assert!(!log_holds_successful_result(&failed, TODO));
+
+        let other = log(todo_call(), fn_result("c1", "f", false));
+        assert!(!holds_successful_call(
+            &build("s", &other, 0, None, None),
+            TODO
+        ));
+
+        // The call was cut away: the result alone does not show the list.
+        assert!(!holds_successful_call(
+            &build("s", &ok, 2, None, None),
+            TODO
+        ));
+
+        // agent-call mode: the block names the wrapper, the result the tool.
+        let wrapped = log(
+            fn_call("c1", "agent_call", json!({"function": TODO, "payload": {}})),
+            fn_result("c1", TODO, false),
+        );
+        assert!(holds_successful_call(
+            &build("s", &wrapped, 0, None, None),
+            TODO
+        ));
     }
 
     /// The live prefill-400 repro: a notification logged while a2 generated

@@ -2714,6 +2714,85 @@ async fn session_deleted_waits_out_a_running_step() {
     assert!(turn(&stack, "child1").is_null());
 }
 
+fn todo_list(label: &str) -> harness::todo::TodoList {
+    harness::todo::TodoList {
+        items: vec![harness::todo::TodoItem {
+            label: label.into(),
+            status: harness::todo::TodoStatus::InProgress,
+            group: None,
+            detail: None,
+        }],
+        updated_at_ms: 1,
+    }
+}
+
+/// The list is written only through the harness's compare-and-set accessor,
+/// so an agent's public state call cannot reach it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_todo_store_round_trips_through_the_private_accessors() {
+    let stack = Stack::new("completed").await;
+    let iii = &stack.deps.iii;
+    let list = todo_list("read the code");
+    harness::todo::put(iii, "child2", &list, 5_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        harness::todo::get(iii, "child2", 5_000).await.unwrap(),
+        Some(list)
+    );
+    harness::todo::delete(iii, "child2", 5_000).await.unwrap();
+    assert_eq!(
+        harness::todo::get(iii, "child2", 5_000).await.unwrap(),
+        None
+    );
+    let store = stack.store.lock().unwrap();
+    let writes: Vec<&String> = store
+        .calls
+        .iter()
+        .filter(|(f, data)| data["scope"] == "harness_todo" && !f.ends_with("::get"))
+        .map(|(f, _)| f)
+        .collect();
+    assert!(!writes.is_empty());
+    assert!(
+        writes
+            .iter()
+            .all(|f| *f == "harness::state::compare-and-set"),
+        "{writes:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_deleted_purges_the_todo_list() {
+    let stack = Stack::new("completed").await;
+    for id in ["child2", "grandchild1"] {
+        let list = serde_json::to_value(todo_list(id)).unwrap();
+        stack.store.lock().unwrap().put("harness_todo", id, list);
+    }
+    session_deleted(&stack.deps, json!({"session_id": "child2", "timestamp": 1})).await;
+    let store = stack.store.lock().unwrap();
+    assert!(store.state("harness_todo", "child2").is_null());
+    assert_eq!(
+        store.state("harness_todo", "grandchild1"),
+        serde_json::to_value(todo_list("grandchild1")).unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tree_deletion_purges_each_members_todo_list() {
+    let stack = Stack::new("completed").await;
+    for id in ["child2", "grandchild1"] {
+        let list = serde_json::to_value(todo_list(id)).unwrap();
+        stack.store.lock().unwrap().put("harness_todo", id, list);
+    }
+    let accepted = stack.request("child2").await;
+    let done = stack.run(&accepted.operation_id).await;
+    assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+    let store = stack.store.lock().unwrap();
+    for id in ["child2", "grandchild1"] {
+        assert!(store.state("harness_todo", id).is_null(), "{id}");
+    }
+}
+
 /// A finished record written before prompt refs: its frozen texts inline,
 /// one done call a finished record no longer keeps.
 fn inline_prompt_turn(stack: &Stack, id: &str, prompt: &str, index: &str) {

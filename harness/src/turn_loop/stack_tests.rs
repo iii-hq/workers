@@ -682,6 +682,97 @@ async fn only_a_step_calling_memory_reads_the_recall_ledger() {
     assert_eq!(turn["recall_sent"], true, "{turn}");
 }
 
+/// A compaction that summarized the `harness::todo` call away tells an open
+/// list back once; the state read happens only when the window lacks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compacted_window_with_an_open_list_gets_it_back_once() {
+    const NOTE: &str = "NOTE: your execution list from harness::todo";
+    let list_reads = |calls: &[(String, Value)]| {
+        calls
+            .iter()
+            .filter(|(f, data)| f == "harness::state::get" && data["scope"] == "harness_todo")
+            .count()
+    };
+    let todo_notices = |calls: &[(String, Value)]| {
+        calls
+            .iter()
+            .filter(|(f, data)| {
+                f == "session::append"
+                    && data["custom"]["custom_type"] == crate::window::MODEL_NOTICE
+                    && data["custom"]["data"]["kind"] == "todo"
+            })
+            .count()
+    };
+    let compacted = json!([
+        {"entry_id": "e_t0_1_assistant", "message": {"role": "assistant",
+            "stop_reason": "function_call", "model": "fake", "provider": "fake", "timestamp": 2,
+            "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+            "content": [{"type": "function_call", "id": "call_todo",
+                "function_id": "harness::todo", "arguments": {"items": []}}]}},
+        {"entry_id": "e_t0_call_todo", "message": {"role": "function_result",
+            "function_call_id": "call_todo", "function_id": "harness::todo",
+            "content": [{"type": "text", "text": "ok"}], "details": null,
+            "is_error": false, "timestamp": 3}},
+        {"entry_id": "e_t0_2_compaction", "custom": {"custom_type": "compaction",
+            "data": {"summary": "S", "tail_start_entry_id": null}}},
+        {"entry_id": "e_u2", "message": {"role": "user", "timestamp": 4,
+            "content": [{"type": "text", "text": "u2"}]}}
+    ]);
+    // A notice changes the request, so the step re-counts it.
+    let stored_list = |status: &str| {
+        json!({"harness_todo": {"items": [{"label": "A", "status": status}], "updated_at_ms": 1},
+            "context::count-tokens": {"tokens": 12}})
+    };
+    let open = stored_list("in_progress");
+    let run = |stored: Value, hooks: Value| {
+        run_on_fake_engine(
+            json!({}),
+            stored,
+            Some(text_reply(0.25)["message"].clone()),
+            hooks,
+            step_one,
+        )
+    };
+
+    // (a) Nothing stored: never compacted, no read.
+    let (result, calls, _) = run(json!([]), open.clone()).await;
+    result.unwrap();
+    assert_eq!(list_reads(&calls), 0, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 0, "{calls:?}");
+
+    // (b) Compacted with an open list: one read, one notice, sent last.
+    let (result, calls, _) = run(compacted.clone(), open.clone()).await;
+    result.unwrap();
+    assert_eq!(list_reads(&calls), 1, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 1, "{calls:?}");
+    let chat = calls
+        .iter()
+        .find(|(f, _)| f == "router::chat")
+        .map(|(_, data)| data)
+        .expect("the model is asked");
+    let last = chat["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "user", "{last}");
+    let text = last["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(NOTE), "{text}");
+
+    // (c) The notice is still in the window: no read, no second notice.
+    let mut told = compacted.clone();
+    told.as_array_mut().unwrap().push(json!(
+        {"entry_id": "e_t0_2_notice_0", "custom": {"custom_type": "model_notice",
+            "data": {"kind": "todo", "text": format!("{NOTE}, kept across the compaction.")}}}
+    ));
+    let (result, calls, _) = run(told, open.clone()).await;
+    result.unwrap();
+    assert_eq!(list_reads(&calls), 0, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 0, "{calls:?}");
+
+    // (d) Every item completed: one read, no notice.
+    let (result, calls, _) = run(compacted, stored_list("completed")).await;
+    result.unwrap();
+    assert_eq!(list_reads(&calls), 1, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 0, "{calls:?}");
+}
+
 /// A stop mid-generation still runs the post_generate hooks: writing the next
 /// phase over its `stopping` ack would show the stop as not taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3204,7 +3295,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
         "session_id": "s", "turn_id": "t1", "status": "running",
         "step": 1, "turn_count": 2, "depth": 0,
         "options": {"model": "fake", "max_turns": 16,
-            "functions": {"allow": ["*"], "deny": ["zz-denied/test::hold"], "expose": "agent_call"}},
+            "functions": hooks.get("turn_functions").cloned().unwrap_or_else(|| json!(
+                {"allow": ["*"], "deny": ["zz-denied/test::hold"], "expose": "agent_call"}))},
         "calls": checkpoints,
         "created_at": 1, "updated_at": 1
     })));
@@ -3323,6 +3415,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     if data["scope"] == crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE =>
                 {
                     hooks[crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE].clone()
+                }
+                "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
+                    hooks[crate::todo::SCOPE].clone()
                 }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();
@@ -3462,6 +3557,50 @@ fn describe_reply(with_text: bool, work_remains: Option<bool>) -> Value {
         "content": content})
 }
 
+/// A reply that calls `harness::todo` directly with one item per status,
+/// with or without reply text beside it.
+fn todo_reply(with_text: bool, statuses: &[&str]) -> Value {
+    let mut content = Vec::new();
+    if with_text {
+        content.push(json!({"type": "text", "text": "Fixed the login form."}));
+    }
+    let items: Vec<Value> = statuses
+        .iter()
+        .enumerate()
+        .map(|(i, status)| json!({"label": format!("step {}", i + 1), "status": status}))
+        .collect();
+    content.push(json!({"type": "function_call", "id": "call_todo",
+        "function_id": "harness::todo", "arguments": {"items": items}}));
+    json!({"role": "assistant", "stop_reason": "function_call",
+        "model": "fake", "provider": "fake", "timestamp": 2,
+        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+        "content": content})
+}
+
+/// The todo list writes: compare-and-set calls on the todo scope.
+fn todo_writes(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "harness::state::compare-and-set" && data["scope"] == "harness_todo"
+        })
+        .map(|(_, data)| data)
+        .collect()
+}
+
+/// The appended function results of `harness::todo` calls, in order.
+fn todo_results(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "session::append"
+                && data["message"]["role"] == "function_result"
+                && data["message"]["function_id"] == "harness::todo"
+        })
+        .map(|(_, data)| &data["message"])
+        .collect()
+}
+
 /// The reply is appended marked `streaming`, so a reader never takes its
 /// placeholder `end` for a finished reply, and the final write records the
 /// real stop reason, which ends the stream in the session store.
@@ -3556,7 +3695,10 @@ async fn a_description_beside_the_final_reply_ends_the_turn_on_it() {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(names, ["agent_call", "harness::set-description"]);
+        assert_eq!(
+            names,
+            ["agent_call", "harness::set-description", "harness::todo"]
+        );
         let result = description_result(&calls);
         assert_eq!(result["function_id"], "harness::set-description");
         assert_eq!(result["details"]["ok"], true);
@@ -3889,6 +4031,356 @@ async fn a_redelivered_final_reply_step_writes_the_description_once() {
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
     assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
     assert!(patch_metas(&calls).is_empty(), "{calls:?}");
+}
+
+/// Reply text beside a list with no open item is the final reply: the list
+/// is written once and the turn ends on the text with no further model step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_beside_the_final_reply_ends_the_turn_on_it() {
+    let (result, calls, turn) = generate(todo_reply(true, &["completed", "completed"])).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+    let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
+    assert_eq!(chats, 1, "one generation");
+    let writes = todo_writes(&calls);
+    assert_eq!(writes.len(), 1, "{calls:?}");
+    assert_eq!(writes[0]["key"], "s");
+    assert_eq!(writes[0]["value"]["items"].as_array().unwrap().len(), 2);
+    assert!(
+        writes[0]["value"]["updated_at_ms"].is_number(),
+        "{}",
+        writes[0]
+    );
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
+}
+
+/// A closing list and a closing description beside the reply both run, and
+/// the turn still ends on the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_and_a_closing_description_beside_the_reply_end_the_turn() {
+    let mut reply = describe_reply(true, Some(false));
+    let todo = todo_reply(false, &["completed"])["content"][0].clone();
+    reply["content"].as_array_mut().unwrap().push(todo);
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
+    assert_eq!(chats, 1, "one generation");
+    assert_eq!(patch_metas(&calls).len(), 1, "{calls:?}");
+    assert_eq!(todo_writes(&calls).len(), 1, "{calls:?}");
+}
+
+/// An open item means work remains: the text may announce it, so the step
+/// goes on and the text is kept as the turn's answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_with_open_items_beside_text_asks_the_model_again() {
+    let (result, calls, turn) = generate(todo_reply(true, &["completed", "in_progress"])).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls), "{calls:?}");
+    assert!(turn["result"].is_null(), "{turn}");
+    assert_eq!(turn["kept_reply"], "Fixed the login form.", "{turn}");
+}
+
+/// A lone list update, with no text, leaves the kept reply as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lone_todo_while_a_reply_is_kept_keeps_it() {
+    let (result, _, turn) = generate_keeping(todo_reply(false, &["in_progress"])).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
+/// Another call beside the list needs the model to read its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_beside_other_work_asks_the_model_again() {
+    let mut reply = todo_reply(true, &["completed"]);
+    reply["content"].as_array_mut().unwrap().push(
+        json!({"type": "function_call", "id": "call_hold",
+            "function_id": "agent_trigger",
+            "arguments": {"function": "test::hold", "payload": {}}}),
+    );
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls));
+}
+
+/// The list is the harness's own tool: a turn that may call anything gets it
+/// without naming it in its allow list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_outside_the_allow_list_is_answered() {
+    let (result, calls, turn) = generate_observed(
+        todo_reply(true, &["completed"]),
+        json!({"turn_functions": {"allow": ["session::get"], "deny": [], "expose": "agent_call"}}),
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(todo_writes(&calls).len(), 1, "{calls:?} {turn}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
+}
+
+/// A deny glob naming the tool, or a turn that may call nothing, refuses it
+/// through the ordinary policy refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicitly_denied_todo_is_refused() {
+    for functions in [
+        json!({"allow": ["*"], "deny": ["harness::todo"], "expose": "agent_call"}),
+        json!({"allow": [], "deny": [], "expose": "agent_call"}),
+    ] {
+        let (result, calls, turn) = generate_observed(
+            todo_reply(true, &["completed"]),
+            json!({ "turn_functions": functions }),
+        )
+        .await;
+        result.unwrap();
+        assert!(todo_writes(&calls).is_empty(), "{functions} {calls:?}");
+        let results = todo_results(&calls);
+        assert_eq!(results.len(), 1, "{functions} {calls:?} {turn}");
+        assert_eq!(results[0]["is_error"], true, "{}", results[0]);
+        assert_eq!(
+            results[0]["details"]["error"], "policy_denied",
+            "{}",
+            results[0]
+        );
+    }
+}
+
+/// The tools a step's `router::chat` request offered, by name, with
+/// `functions` as the turn's policy and the registry holding the harness's
+/// own tools beside `session::get`.
+async fn offered_tools(functions: Value) -> Vec<Value> {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(text_reply(0.0)["message"].clone()),
+        json!({ "turn_functions": functions }),
+        |deps| {
+            step_one_with_registry(
+                deps,
+                Some(&["harness::set-description", "harness::todo", "session::get"]),
+            )
+        },
+    )
+    .await;
+    result.unwrap_or_else(|e| panic!("{functions}: {e:?} {turn}"));
+    calls
+        .iter()
+        .find(|(function, _)| function == "router::chat")
+        .map(|(_, data)| data["tools"].as_array().cloned().unwrap_or_default())
+        .expect("the model is asked")
+}
+
+fn tool_names(tools: &[Value]) -> Vec<&str> {
+    tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect()
+}
+
+/// Every turn that may call something is offered the list tool, once, in
+/// both exposure modes, whether or not its allow list names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn harness_todo_is_offered_once_to_a_turn_that_may_call_something() {
+    for functions in [
+        json!({"allow": ["*"], "deny": [], "expose": "agent_call"}),
+        json!({"allow": ["session::get"], "deny": [], "expose": "agent_call"}),
+        json!({"allow": ["*"], "deny": [], "expose": "native"}),
+        json!({"allow": ["session::get"], "deny": [], "expose": "native"}),
+    ] {
+        let tools = offered_tools(functions.clone()).await;
+        let todos: Vec<&Value> = tools
+            .iter()
+            .filter(|tool| tool["name"] == crate::todo::TODO_ID)
+            .collect();
+        assert_eq!(todos.len(), 1, "{functions} {tools:?}");
+        assert_eq!(todos[0]["description"], crate::todo::TOOL_DESC);
+        let names = tool_names(&tools);
+        if functions["expose"] == "native" {
+            let mut sorted = names.clone();
+            sorted.sort_unstable();
+            assert_eq!(names, sorted, "{functions}");
+        } else if functions["allow"][0] == "*" {
+            assert_eq!(
+                names,
+                ["agent_call", "harness::set-description", "harness::todo"]
+            );
+        }
+    }
+}
+
+/// A deny naming the tool, a turn that may call nothing, or no policy at all:
+/// the list tool is not offered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn harness_todo_is_absent_under_a_deny_and_for_a_turn_that_may_call_nothing() {
+    let mut cases = vec![Value::Null];
+    for expose in ["agent_call", "native"] {
+        cases.push(json!({"allow": ["*"], "deny": ["harness::todo"], "expose": expose}));
+        cases.push(json!({"allow": ["*"], "deny": ["harness::*"], "expose": expose}));
+        cases.push(json!({"allow": [], "deny": [], "expose": expose}));
+    }
+    for functions in cases {
+        let tools = offered_tools(functions.clone()).await;
+        assert!(
+            !tool_names(&tools).contains(&crate::todo::TODO_ID),
+            "{functions} {tools:?}"
+        );
+    }
+}
+
+/// An empty list clears a stored one: the key is written `null`. With no
+/// list stored nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_list_clears_the_key() {
+    let stored = json!({"harness_todo": {"items": [{"label": "A", "status": "in_progress"}],
+        "updated_at_ms": 1}});
+    for (hooks, write_count) in [(stored, 1), (json!({}), 0)] {
+        let (result, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(todo_reply(true, &[])),
+            hooks.clone(),
+            step_one,
+        )
+        .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+        let writes = todo_writes(&calls);
+        assert_eq!(writes.len(), write_count, "{hooks} {calls:?}");
+        if let Some(write) = writes.first() {
+            assert_eq!(write.get("value"), Some(&Value::Null), "{write}");
+        }
+        let results = todo_results(&calls);
+        assert_eq!(results.len(), 1, "{calls:?}");
+        assert_eq!(results[0]["content"][0]["text"], "List cleared.");
+    }
+}
+
+/// A list the decision refuses is never written; the model reads why and the
+/// step goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_list_is_an_error_result() {
+    let (result, calls, turn) = generate(todo_reply(true, &["done"])).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(todo_writes(&calls).is_empty(), "{calls:?}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], true, "{}", results[0]);
+    let text = results[0]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("completed"), "{text}");
+}
+
+/// A failed state write is the model's to read, not a failed step. A closing
+/// list beside the reply still ends the turn on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_todo_write_is_an_error_result_not_a_failed_step() {
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(todo_reply(true, &["completed"])),
+        json!({}),
+        |f, d| f == "harness::state::compare-and-set" && d["scope"] == "harness_todo",
+        step_one,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], true, "{}", results[0]);
+    assert_eq!(results[0]["details"]["reason"], "write_failed");
+}
+
+/// Each call replaces the list: the last one is what stays, and one that
+/// leaves an item open keeps the step going.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_todo_calls_in_one_step_keep_the_last_list() {
+    let mut reply = todo_reply(true, &[]);
+    reply["content"].as_array_mut().unwrap().truncate(1);
+    for (id, label, status) in [("call_a", "a", "in_progress"), ("call_b", "b", "completed")] {
+        reply["content"].as_array_mut().unwrap().push(json!({
+            "type": "function_call", "id": id, "function_id": "harness::todo",
+            "arguments": {"items": [{"label": label, "status": status}]}}));
+    }
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(todo_results(&calls).len(), 2, "{calls:?}");
+    let writes = todo_writes(&calls);
+    let last = writes.last().expect("the lists are written");
+    assert_eq!(
+        last["value"]["items"],
+        json!([{"label": "b", "status": "completed"}]),
+        "{last}"
+    );
+}
+
+/// Through `agent_call` the list is answered the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wrapped_todo_call_is_answered_like_a_direct_one() {
+    let mut reply = todo_reply(true, &[]);
+    reply["content"][1] = json!({"type": "function_call", "id": "call_todo",
+        "function_id": "agent_call",
+        "arguments": {"function": "harness::todo",
+            "payload": {"items": [{"label": "a", "status": "completed"}]}}});
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(todo_writes(&calls).len(), 1, "{calls:?}");
+}
+
+/// Provider-native JSON parses this step's text; under the submit_result
+/// fallback the step goes on like any call step, with no nudge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_final_reply_with_a_todo_follows_the_json_contract() {
+    let mut reply = todo_reply(true, &["completed"]);
+    reply["content"][0]["text"] = json!("{\"answer\": 42}");
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply.clone()),
+        json!({"router::models::supports": {"supported": true}}),
+        step_one_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], json!({"answer": 42}), "{turn}");
+
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        json!({}),
+        step_one_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(turn["result"].is_null(), "{turn}");
+    assert_eq!(turn["validation_retries"], 0, "{turn}");
+    assert!(
+        !calls
+            .iter()
+            .any(|(f, data)| f == "session::append" && data["origin"]["validation"] == true),
+        "a plain call step, no submit_result nudge: {calls:?}"
+    );
+}
+
+/// A redelivered step whose list already ran ends on the reply without
+/// writing the list again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_final_reply_step_writes_the_todo_once() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({"call_todo": {"state": "done", "function_id": "harness::todo",
+            "entry_id": "e_t1_call_todo"}}),
+        json!([]),
+        Some(todo_reply(true, &["completed"])),
+        json!({}),
+        step_one,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+    assert!(todo_writes(&calls).is_empty(), "{calls:?}");
 }
 
 /// A reply the output limit cut (`stop_reason: length`) holding `content`.
