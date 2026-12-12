@@ -77,6 +77,30 @@ async fn a_replay_becomes_the_end_of_the_session_without_iiis_note() {
 }
 
 #[tokio::test]
+async fn a_cut_replay_with_no_person_left_still_shows_its_end() {
+    let mut before = vec![user_chunk("u", None)];
+    for _ in 0..17 {
+        before.push(agent_chunk(&"a".repeat(250 * 1024), None));
+    }
+    let s = boot(
+        json!({"before": {"session/load": before}}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    let PreviewResponse::Ok {
+        messages,
+        truncated,
+    } = preview(&s, "ses_7").await
+    else {
+        panic!("the preview did not answer ok");
+    };
+    assert!(truncated);
+    assert!(!messages.is_empty());
+    gone(&s);
+}
+
+#[tokio::test]
 async fn the_agents_own_initialize_decides_not_the_cached_probe() {
     // The probe found loadSession; the agent no longer advertises it.
     let s = boot(json!({}), json!({}), fast_run()).await;

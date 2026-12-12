@@ -129,7 +129,9 @@ impl Manager {
                 PreviewResponse::Failed { message: detail }
             }
             Loaded::Replayed(h) => {
-                let (messages, dropped) = preview_messages(&h.rows);
+                let mut rows = h.before;
+                rows.extend(h.rows);
+                let (messages, dropped) = preview_messages(&rows);
                 PreviewResponse::Ok {
                     messages,
                     truncated: h.cut || dropped,
@@ -228,9 +230,20 @@ fn preview_call(block: &Value) -> PreviewCall {
         arguments: PreviewArguments {
             title: some(&args["title"]),
             kind: some(&args["kind"]),
-            path: some(&args["locations"][0]["path"]),
+            path: args["locations"][0]["path"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(cut_start),
             command: some(&args["input"]["command"]),
         },
+    }
+}
+
+/// The dialog shows a path's file name, so a long path keeps its end.
+fn cut_start(s: &str) -> String {
+    match s.char_indices().rev().nth(PREVIEW_FIELD_CHARS - 1) {
+        Some((at, _)) if at > 0 => format!("…{}", &s[at..]),
+        _ => s.to_owned(),
     }
 }
 
@@ -363,12 +376,13 @@ mod tests {
 
         let x = "x".repeat(201);
         let y = "y".repeat(201);
+        let path = format!("/{}/notes.txt", "é".repeat(250));
         let rows = vec![
             assistant(json!([call(
                 &x,
                 &x,
                 json!({"title": x, "kind": x,
-                "locations": [{"path": x}], "input": {"command": x}})
+                "locations": [{"path": path}], "input": {"command": x}})
             )])),
             result(&y, &y, false),
         ];
@@ -384,7 +398,7 @@ mod tests {
             PreviewArguments {
                 title: Some(xc.clone()),
                 kind: Some(xc.clone()),
-                path: Some(xc.clone()),
+                path: Some(format!("…{}/notes.txt", "é".repeat(190))),
                 command: Some(xc.clone()),
             }
         );

@@ -197,6 +197,9 @@ pub fn strip_iii(piece: &str) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct History {
     pub rows: Vec<Value>,
+    /// The rows of a cut replay before its first person's message: a chat's
+    /// copy leaves them out, a preview still shows them.
+    pub before: Vec<Value>,
     /// Older messages went for size.
     pub cut: bool,
     /// The person's messages and the agent's text replies.
@@ -264,9 +267,10 @@ pub fn from_replay(replay: Replay, harness: &str, now_ms: i64) -> History {
         rows.drain(..rows.len() - MAX_ROWS);
         cut = true;
     }
+    let mut before = Vec::new();
     if cut {
         let first = rows.iter().position(is_user).unwrap_or(rows.len());
-        rows.drain(..first);
+        before = rows.drain(..first).collect();
     }
     let said = |row: &Value| {
         row["role"] == "assistant"
@@ -281,6 +285,7 @@ pub fn from_replay(replay: Replay, harness: &str, now_ms: i64) -> History {
     });
     History {
         rows,
+        before,
         cut,
         messages,
         first_message,
