@@ -37,6 +37,7 @@ export type TurnFailureCategory =
   | 'connection'
   | 'rejected'
   | 'send'
+  | 'preparing'
   | 'internal'
   | 'unknown'
 
@@ -73,6 +74,12 @@ export const KICKOFF_FAILED_PREFIX = 'harness::send failed'
 export const USAGE_LIMIT_FAILURE_CODE = 'llm.usage_limit'
 /** A conversation pinned to a Claude Code account that was removed. */
 export const UNKNOWN_ACCOUNT_FAILURE_CODE = 'harness.unknown_account'
+/** The harness's notice code for a turn its agent never started. */
+export const HARNESS_START_FAILED_CODE = 'harness_start_failed'
+
+// acp-client's `PREPARING` (acp-client/src/runtime.rs), at the end of the harness's reason: change both together.
+const PREPARING_PATTERN =
+  /This chat is still being prepared\. Send the message again in a moment\.$/m
 
 const BILLING_PATTERN =
   /insufficient[_ ]quota|credit[_ ]balance|credits?\b[^.]{0,40}\b(?:exhausted|too low|depleted|remaining)|exceeded your (?:current )?quota|quota exceeded|\bbilling\b|payment (?:required|method)|hard limit|spending (?:limit|cap)|out of credits|\b402\b|top up|purchase (?:credits|more)|usage limit/i
@@ -126,6 +133,9 @@ export function categorizeTurnFailure(input: {
   const text = input.text
 
   if (code === SEND_FAILED_CODE) return 'send'
+  if (code === HARNESS_START_FAILED_CODE && PREPARING_PATTERN.test(text)) {
+    return 'preparing'
+  }
   // Keyed on the harness's code, before the billing pattern (whose "usage
   // limit" would read a Claude Code plan's limit as a credit balance) and
   // before the `harness.*` codes read as iii's own failures.
@@ -189,6 +199,7 @@ const OWNER_BY_CATEGORY: Record<TurnFailureCategory, TurnFailureOwner> = {
   'rate-limit': 'environment',
   connection: 'environment',
   send: 'environment',
+  preparing: 'environment',
   internal: 'iii',
   unknown: 'environment',
 }
@@ -371,6 +382,13 @@ function copyFor(
           'Then send the message again.',
         ],
       }
+    case 'preparing':
+      return {
+        title: 'This chat is still being prepared',
+        ownership:
+          'It wasn’t ready for a message yet. Send your message again in a moment.',
+        actions: [],
+      }
     case 'internal':
       return {
         title: 'iii failed while running this turn',
@@ -425,6 +443,7 @@ const PREFER_CONSOLE_ACTIONS = new Set<TurnFailureCategory>([
   'billing',
   'context',
   'send',
+  'preparing',
   'rate-limit',
   'connection',
   'internal',
