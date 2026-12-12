@@ -142,7 +142,15 @@ cost, isolation and performance measurements.
 
 The `workers-ci-linux-8core` group is restricted to the Harness integration
 and benchmark workflows. Release pools stay in the release-only runner group
-and must not be granted to pull-request workflows. The legacy `rust`
+and must not be granted to pull-request workflows.
+
+Two repository variables move the Linux release jobs off the paid
+`workers-release-linux-8core` pool without a code change, and deleting them
+moves the jobs back: `RELEASE_LINUX_BUILD_RUNNER` names the pool of the Linux
+build units (the organization's Hetzner runners, `hetzner-8cpu-once`: a fresh
+8-vCPU server per job, deleted after it, in the same release-only runner
+group), and `RELEASE_LINUX_RUNNER` the pool of `resolve`, `assemble`, `upload`
+and `manifest`. The legacy `rust`
 self-hosted label is not part of the Workers routing contract.
 
 ### Harness integration recovery and benchmark
