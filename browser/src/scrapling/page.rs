@@ -9,7 +9,10 @@
 use serde_json::{Map, Value, json};
 
 use crate::scrapling::{
-    crawl::normalize_link, dom, markdown, ops::extract::apply_selectors, text::normalize_space,
+    crawl::{doc_links, document_base, normalize_link},
+    dom, markdown,
+    ops::extract::apply_selectors,
+    text::normalize_space,
 };
 
 pub const SAFE_BODY_BUDGET: usize = 65_536;
@@ -42,8 +45,9 @@ pub struct PageData {
 ///
 /// Key order follows `serialize_page`'s insertion order, which is NOT the
 /// property order its JSON Schema declares: the base five, then `extracted`,
-/// then `captured_xhr`, then `format` *before* `content`, then `html`. With
-/// `serde_json/preserve_order` on, that order is what goes on the wire.
+/// then `captured_xhr`, then `format` *before* `content`, then `html`, then
+/// `metadata` and `links` (only when `include_metadata` / `include_links` is
+/// `true`). With `serde_json/preserve_order` on, that order is what goes on the wire.
 pub fn serialize_page(
     page: &PageData,
     payload: &Value,
@@ -75,10 +79,26 @@ pub fn serialize_page(
         .get("format")
         .and_then(Value::as_str)
         .filter(|f| matches!(*f, "markdown" | "text"));
-    let doc = if selectors.is_some() || fmt.is_some() || include_html {
+    let (want_metadata, want_links) = (
+        requested(payload, "include_metadata"),
+        requested(payload, "include_links"),
+    );
+    let doc = if selectors.is_some() || fmt.is_some() || include_html || want_metadata || want_links
+    {
         Some(dom::parse(&page.html))
     } else {
         None
+    };
+    // Read from the page as fetched, before safe cleanup and content scoping.
+    let (metadata, links) = match doc.as_ref().filter(|_| want_metadata || want_links) {
+        Some(raw) => {
+            let base = document_base(raw, &page.url);
+            (
+                want_metadata.then(|| page_metadata(raw, &base)),
+                want_links.then(|| doc_links(raw, &base)),
+            )
+        }
+        None => (None, None),
     };
     let safe_doc = body_budget.and(doc.as_ref()).map(|doc| {
         let main_content_only = payload
@@ -175,6 +195,12 @@ pub fn serialize_page(
         let doc = doc.expect("parsed when HTML is included");
         out.insert("html".into(), json!(dom::outer_html(doc.root())));
     }
+    if let Some(metadata) = metadata {
+        out.insert("metadata".into(), metadata);
+    }
+    if let Some(links) = links {
+        out.insert("links".into(), json!(links));
+    }
     if let Some(budget) = body_budget {
         budget_page_derived_fields(&mut out, budget);
     }
@@ -228,10 +254,12 @@ fn budget_value(value: &mut Value, remaining: &mut usize) {
 /// `include_html` after the caller-specific default precedence has already
 /// been applied. Crawl deliberately passes only its request value.
 pub fn include_html(payload: &Value) -> bool {
-    payload
-        .get("include_html")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    requested(payload, "include_html")
+}
+
+/// A flag is on only when its JSON value is `true`.
+fn requested(payload: &Value, key: &str) -> bool {
+    payload.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// `title`, `description`, `language`, `canonical_url` and `og` of the page as
@@ -730,5 +758,86 @@ mod tests {
             (keys.len(), keys[0].as_str(), keys[63].as_str()),
             (64, "k000", "k063")
         );
+    }
+
+    #[test]
+    fn include_flags_add_metadata_then_links_after_html() {
+        let out = serialize_page(
+            &page(),
+            &json!({"format": "text", "include_metadata": true, "include_links": true}),
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            out.as_object().unwrap().keys().collect::<Vec<_>>(),
+            [
+                "status", "url", "headers", "cookies", "encoding", "format", "content", "html",
+                "metadata", "links"
+            ]
+        );
+        assert_eq!(out["links"], json!(["https://example.com/x"]));
+    }
+
+    #[test]
+    fn metadata_and_links_ignore_safe_cleanup_and_main_content_scope() {
+        let page = PageData {
+            url: "https://example.com/start".into(),
+            html: META_PAGE.into(),
+            ..page()
+        };
+        for (key, value) in [
+            ("main_content_only", json!(true)),
+            ("css_selector", json!("main")),
+        ] {
+            let mut payload =
+                json!({"format": "text", "include_metadata": true, "include_links": true});
+            payload[key] = value;
+            let out = serialize_page(&page, &payload, false, Some(SAFE_BODY_BUDGET)).unwrap();
+            assert_eq!(out["metadata"], meta_page_metadata(), "{key}");
+            // the nav link appears once, so it survives only if links come from the raw page
+            assert_eq!(
+                out["links"],
+                json!([
+                    "https://example.com/docs/intro",
+                    "https://example.com/docs/other",
+                    "https://o.com/x"
+                ]),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_converted_document_has_empty_metadata_and_links() {
+        // PR 02's documents::convert empties `html`; both reads parse that, never the markdown
+        let doc = PageData {
+            html: String::new(),
+            document_markdown: Some("# Report\n\n[x](https://o.com/x)".into()),
+            ..page()
+        };
+        let out = serialize_page(
+            &doc,
+            &json!({"format": "markdown", "include_metadata": true, "include_links": true}),
+            false,
+            Some(SAFE_BODY_BUDGET),
+        )
+        .unwrap();
+        assert_eq!(
+            (&out["metadata"], &out["links"]),
+            (&no_metadata(), &json!([]))
+        );
+    }
+
+    #[test]
+    fn only_a_true_flag_adds_metadata_or_links() {
+        let out = serialize_page(
+            &page(),
+            &json!({"include_metadata": "true", "include_links": 1}),
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(out.get("metadata").is_none() && out.get("links").is_none());
     }
 }
