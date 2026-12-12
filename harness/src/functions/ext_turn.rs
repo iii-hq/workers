@@ -452,11 +452,10 @@ pub async fn send(
         guard = Some(deps.locks.guard(&session_id).await);
     }
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
-    let live = get_record(deps, &session_id)
-        .await?
-        .filter(|record| record.status == TurnStatus::Running);
-    let (response, entry_id) = match live {
-        Some(record) => {
+    let mut last = get_record(deps, &session_id).await?;
+    let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
+    let (response, entry_id) = match behind {
+        Some(live_turn_id) => {
             let id = keyed_entry.clone().unwrap_or_else(ids::new_queued_id);
             let entry_id = keyed_entry.unwrap_or_else(|| ids::queued_entry_id(&id));
             let row = QueuedMessage {
@@ -473,7 +472,7 @@ pub async fn send(
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
                 .await;
-            let mut response = accepted(session_id.clone(), record.turn_id);
+            let mut response = accepted(session_id.clone(), live_turn_id);
             response.queued = Some(true);
             (response, row.entry_id)
         }
@@ -507,9 +506,10 @@ pub async fn send(
 }
 
 /// A notification (an observer's wake, a harness notice) for a session
-/// another harness runs: queued behind its running turn, else a new turn in
-/// its worker with the last turn's inputs. A fixed `entry_id` is one message:
-/// a repeat already launched or queued runs nothing new.
+/// another harness runs: queued behind its running turn, or behind a turn
+/// that holds the queue ([`wait_behind`]), else a new turn in its worker with
+/// the last turn's inputs. A fixed `entry_id` is one message: a repeat
+/// already launched or queued runs nothing new.
 pub(crate) async fn inject(
     deps: &Deps,
     session_id: &str,
@@ -545,27 +545,7 @@ pub(crate) async fn inject(
         .as_ref()
         .filter(|record| record.status == TurnStatus::Running)
     {
-        // Keyed by the entry id, as iii's queue is: a repeat replaces its row.
-        let id = entry_id
-            .map(str::to_string)
-            .unwrap_or_else(ids::new_queued_id);
-        let entry_id = entry_id
-            .map(str::to_string)
-            .unwrap_or_else(|| ids::queued_entry_id(&id));
-        let row = QueuedMessage {
-            id,
-            session_id: session_id.to_string(),
-            message,
-            entry_id,
-            origin: origin.cloned(),
-            channel: Some(DeliveryChannel::Notification),
-            turn_opts: None,
-            queued_at: AgentMessage::now_ms(),
-        };
-        crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
-        deps.events
-            .emit_queued(session_id, &row.entry_id, row.queued_at)
-            .await;
+        queue_notification(deps, session_id, message, entry_id, origin).await?;
         return Ok(outcome(live.turn_id.clone(), true, false));
     }
     let (route, stored) = super::harnesses::resolve_route(deps, None, Some(session_id)).await?;
@@ -574,9 +554,15 @@ pub(crate) async fn inject(
             "session `{session_id}` is no longer run by another harness"
         )));
     };
-    // A row a failed drain left behind would run this message a second time.
+    // A row a failed drain left behind would run this message a second time,
+    // here or in the drain a held turn's restart below can run.
     if let Some(id) = entry_id {
         crate::state::delete_queued(&deps.iii, session_id, id, cfg.session_timeout_ms).await?;
+    }
+    let mut previous = previous;
+    if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous).await? {
+        queue_notification(deps, session_id, message, entry_id, origin).await?;
+        return Ok(outcome(live_turn_id, true, false));
     }
     let keyed = entry_id.is_some();
     let entry_id = entry_id
@@ -608,6 +594,39 @@ pub(crate) async fn inject(
         mark_launched(deps, session_id, &entry_id, &turn_id).await;
     }
     Ok(outcome(turn_id, false, false))
+}
+
+/// Park a notification in the session's queue, behind the turn it waits for.
+async fn queue_notification(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    origin: Option<&Value>,
+) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    // Keyed by the entry id, as iii's queue is: a repeat replaces its row.
+    let id = entry_id
+        .map(str::to_string)
+        .unwrap_or_else(ids::new_queued_id);
+    let entry_id = entry_id
+        .map(str::to_string)
+        .unwrap_or_else(|| ids::queued_entry_id(&id));
+    let row = QueuedMessage {
+        id,
+        session_id: session_id.to_string(),
+        message,
+        entry_id,
+        origin: origin.cloned(),
+        channel: Some(DeliveryChannel::Notification),
+        turn_opts: None,
+        queued_at: AgentMessage::now_ms(),
+    };
+    crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
+    deps.events
+        .emit_queued(session_id, &row.entry_id, row.queued_at)
+        .await;
+    Ok(())
 }
 
 /// The `harness_idem` key of a launched notification, apart from send keys.
@@ -1180,7 +1199,7 @@ async fn settle(
         withdraw_worker_cards(deps, session_id).await;
     }
     let timeout = deps.cfg().await.session_timeout_ms;
-    let queued = if holds_queue(&end, &done) {
+    let queued = if holds_queue(&done) {
         Vec::new()
     } else {
         crate::state::list_queued(&deps.iii, session_id, timeout).await?
@@ -1221,11 +1240,88 @@ async fn settle(
 /// queued messages queued when its harness retries: the retry hands the
 /// refused message over first, and that turn's end starts the rest in order.
 /// Started now, the next one would take the record and, with it, the only
-/// reference to the refused message. A failure with no class (a start the
-/// worker did not take, say) goes on with the queue, as before: the Chat
-/// offers a retry only on the cards it draws for a failure's code.
-fn holds_queue(end: &TurnEnd, done: &ExtTurnRecord) -> bool {
-    end.undelivered && end.failure.is_some() && done.retry && done.undelivered_entry_id.is_some()
+/// reference to the refused message; new work waits behind it too
+/// ([`wait_behind`]). A failure with no class (a start the worker did not
+/// take, say) goes on with the queue, as before: the Chat offers a retry
+/// only on the cards it draws for a failure's code. `settle` keeps
+/// `undelivered_entry_id` and `failure` only on a failed undelivered end,
+/// so the record alone answers it.
+fn holds_queue(record: &ExtTurnRecord) -> bool {
+    record.status == TurnStatus::Failed
+        && record.failure.is_some()
+        && record.retry
+        && record.undelivered_entry_id.is_some()
+}
+
+/// The turn new work queues behind, under the session lock: the running
+/// one, or one that holds the queue ([`holds_queue`]). That one is handed
+/// its refused message again first, as `harness::retry` does, so the new
+/// work cannot take its record or run before it; refused again, it holds
+/// the queue once more and the new work stays queued behind it. Started
+/// once per call: a refusal never starts another one here. `None`: the new
+/// work starts now (no turn to wait for, the refused message is gone from
+/// the transcript, or a start the worker did not take let the queue go on).
+/// `last` is the session's record, kept current for the caller.
+async fn wait_behind(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    last: &mut Option<ExtTurnRecord>,
+) -> Result<Option<String>, HarnessError> {
+    let Some(record) = last.clone() else {
+        return Ok(None);
+    };
+    if record.status == TurnStatus::Running {
+        return Ok(Some(record.turn_id));
+    }
+    if !holds_queue(&record) {
+        return Ok(None);
+    }
+    let Some(message) = undelivered_message(deps, session_id, &record).await? else {
+        return Ok(None);
+    };
+    relaunch_locked(deps, target, session_id, &record, Some(&message)).await?;
+    *last = get_record(deps, session_id).await?;
+    Ok(last
+        .as_ref()
+        .filter(|r| r.status == TurnStatus::Running || holds_queue(r))
+        .map(|r| r.turn_id.clone()))
+}
+
+/// The person's message a failed turn never handed over, with its entry id,
+/// while that entry is still in the transcript.
+async fn undelivered_message(
+    deps: &Deps,
+    session_id: &str,
+    failed: &ExtTurnRecord,
+) -> Result<Option<(AgentMessage, String)>, HarnessError> {
+    let Some(entry_id) = failed.undelivered_entry_id.as_deref() else {
+        return Ok(None);
+    };
+    Ok(deps
+        .session()
+        .await
+        .message(session_id, entry_id)
+        .await?
+        .map(|message| (message, entry_id.to_string())))
+}
+
+/// Start a failed turn again on its inputs and a newly resolved account:
+/// with the message it never handed over, else with `retry: true`. A turn
+/// refused again ends here. The caller holds the session lock.
+async fn relaunch_locked(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    failed: &ExtTurnRecord,
+    message: Option<&(AgentMessage, String)>,
+) -> Result<String, HarnessError> {
+    let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
+    let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
+    if let Some(end) = refused {
+        finalize_locked(deps, session_id, &turn_id, end).await?;
+    }
+    Ok(turn_id)
 }
 
 /// The harness's error notice for a turn it ended. A failure it decided
@@ -1706,22 +1802,8 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
     // A turn refused before its worker ran never handed over the person's
     // message: the retry hands it over now. Gone from the transcript, the
     // worker continues as for any other failure.
-    let undelivered = match failed.undelivered_entry_id.as_deref() {
-        Some(entry_id) => deps
-            .session()
-            .await
-            .message(session_id, entry_id)
-            .await?
-            .map(|message| (message, entry_id)),
-        None => None,
-    };
-    let message = undelivered
-        .as_ref()
-        .map(|(message, entry_id)| (message, *entry_id));
-    let (turn_id, refused) = launch(deps, &target, session_id, message, failed.opts()).await?;
-    if let Some(end) = refused {
-        finalize_locked(deps, session_id, &turn_id, end).await?;
-    }
+    let undelivered = undelivered_message(deps, session_id, &failed).await?;
+    let turn_id = relaunch_locked(deps, &target, session_id, &failed, undelivered.as_ref()).await?;
     Ok(Some(turn_id))
 }
 

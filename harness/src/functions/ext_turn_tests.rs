@@ -2992,3 +2992,200 @@ async fn a_foreign_retry_needs_a_failed_last_turn() {
     );
     assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
 }
+
+async fn send_text(stack: &Stack, text: &str) -> SendResponse {
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": text })),
+    )
+    .await
+    .unwrap()
+}
+
+async fn complete_turn(stack: &Stack, turn_id: &str) {
+    let ack = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+}
+
+async fn queued_entries(stack: &Stack) -> Vec<String> {
+    crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.entry_id)
+        .collect()
+}
+
+fn error_rows(stack: &Stack) -> usize {
+    stack
+        .appended("s1")
+        .iter()
+        .filter(|e| e["custom"]["custom_type"] == "error")
+        .count()
+}
+
+// Prevents: a send after a held refusal that starts at once, takes the
+// record (the only reference to the refused message) and runs before it and
+// the messages queued behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_after_a_held_refusal_waits_behind_its_redelivery() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = send_text(&stack, "first").await;
+    send_text(&stack, "second").await;
+    send_text(&stack, "third").await;
+    let queued = queued_entries(&stack).await;
+    assert_eq!(queued.len(), 2);
+    stack.data.lock().unwrap().tmux = json!("down");
+    complete_turn(&stack, &first.turn_id).await;
+    let held = stack.record("s1").await;
+    assert_eq!(held.status, TurnStatus::Failed);
+    assert_eq!(
+        held.undelivered_entry_id.as_deref(),
+        Some(queued[0].as_str())
+    );
+    let appended = stack.appended("s1").len();
+
+    // Accounts are back and the person sends again instead of retrying.
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    let fourth = send_text(&stack, "fourth").await;
+
+    assert_eq!(fourth.queued, Some(true));
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], queued[0].as_str());
+    assert!(turns[1].get("retry").is_none(), "{}", turns[1]);
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Running);
+    assert_eq!(record.turn_id, fourth.turn_id);
+    assert_eq!(turns[1]["turn_id"], fourth.turn_id.as_str());
+    assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
+    let waiting = queued_entries(&stack).await;
+    assert_eq!(waiting.len(), 2);
+    assert_eq!(waiting[0], queued[1]);
+
+    // The redelivered message ends, then the queue runs in order.
+    complete_turn(&stack, &fourth.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[2]["user_entry_id"], queued[1].as_str());
+    let next = stack.record("s1").await.turn_id;
+    complete_turn(&stack, &next).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 4);
+    assert_eq!(turns[3]["user_entry_id"], waiting[1].as_str());
+    assert!(queued_entries(&stack).await.is_empty());
+}
+
+// Prevents: a redelivery refused again that lets the new message run, or
+// one that restarts the refused message again and again within one send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivery_refused_again_keeps_the_new_message_queued() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    let first = send_text(&stack, "first").await;
+    let user_entry = stack.appended("s1")[0]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(stack.calls("tmux::accounts::list").len(), 2);
+
+    let second = send_text(&stack, "second").await;
+
+    assert_eq!(second.queued, Some(true));
+    assert!(stack.calls("cc-fake::harness::turn").is_empty());
+    assert_eq!(
+        stack.calls("tmux::accounts::list").len(),
+        4,
+        "one restart, asked twice"
+    );
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert_ne!(record.turn_id, first.turn_id);
+    assert_eq!(record.turn_id, second.turn_id);
+    assert_eq!(
+        record.undelivered_entry_id.as_deref(),
+        Some(user_entry.as_str())
+    );
+    assert_eq!(error_rows(&stack), 2);
+    let waiting = queued_entries(&stack).await;
+    assert_eq!(waiting.len(), 1);
+
+    // The explicit retry still hands the refused message over first.
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    let retried = crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["user_entry_id"], user_entry.as_str());
+    complete_turn(&stack, &retried.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], waiting[0].as_str());
+}
+
+// Prevents: an observer's wake after a held refusal that runs before the
+// refused message and leaves it without a turn record to retry from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_after_a_held_refusal_waits_behind_its_redelivery() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    send_text(&stack, "first").await;
+    let user_entry = stack.appended("s1")[0]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+
+    let outcome = notice(&stack, "e_condfail_sub_1").await;
+
+    assert!(outcome.queued && !outcome.deduplicated);
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["user_entry_id"], user_entry.as_str());
+    assert_eq!(stack.record("s1").await.turn_id, outcome.turn_id);
+    assert_eq!(queued_entries(&stack).await, vec!["e_condfail_sub_1"]);
+
+    complete_turn(&stack, &outcome.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], "e_condfail_sub_1");
+    assert!(notice(&stack, "e_condfail_sub_1").await.deduplicated);
+}
+
+// Prevents: a send stuck behind a held turn whose refused message is gone
+// from the transcript, so nothing could ever be handed over first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_turn_whose_message_is_gone_lets_a_send_start() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let mut held = running("t1");
+    held.harness = "cc-fake".into();
+    held.namespace = "cc-fake".into();
+    held.status = TurnStatus::Failed;
+    held.retry = true;
+    held.accounts = true;
+    held.failure = Some(TurnFailure {
+        code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE.into(),
+        retryable: true,
+        details: None,
+    });
+    held.undelivered_entry_id = Some("e_gone".into());
+    put(&stack, &held).await;
+
+    let response = send_text(&stack, "hello").await;
+
+    assert!(response.queued.is_none());
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["turn_id"], response.turn_id.as_str());
+    assert_eq!(turns[0]["message"]["content"][0]["text"], "hello");
+}

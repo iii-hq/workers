@@ -1526,7 +1526,11 @@ account it could not use), or one its worker did not take, is retried with
 the message it never handed over instead, as is one its worker reports
 `undelivered`; after such a refusal, or an `undelivered` end with a
 `failure`, the later queued messages stay queued until that retry's turn
-ends, so they reach the worker in order. Any other harness answers `unsupported_by_harness`.
+ends, so they reach the worker in order. A send or a notification that
+arrives meanwhile is queued behind it as behind a running turn (the send
+answers `queued`), and the harness starts that retry itself, once per new
+message: refused again, the queue stays held and the new message stays
+queued. Any other harness answers `unsupported_by_harness`.
 
 **Claude Code accounts in another harness.** A harness that declares
 `capabilities.accounts` (provider-claude-code's `claude-code`, the Claude

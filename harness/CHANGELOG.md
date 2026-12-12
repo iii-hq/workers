@@ -22,7 +22,9 @@
     account it could not use, or metadata that could not be read), or one its worker did
     not take, or that its worker reports `undelivered`, is retried with the message it never
     handed over instead; after such a refusal, or a worker's `undelivered` end with a
-    `failure`, the later queued messages stay queued until that retry's turn ends.
+    `failure`, the later queued messages stay queued until that retry's turn ends, and a
+    send or notification that arrives meanwhile is queued behind it while the harness starts
+    that retry itself (once per new message; refused again, the new message stays queued).
     `busy` while a turn runs, `nothing_to_retry`
     when the last turn did not fail; a harness without `retry` still answers
     `unsupported_by_harness`.
