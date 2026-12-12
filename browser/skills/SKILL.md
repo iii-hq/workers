@@ -201,6 +201,12 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
   It obeys each site's robots.txt (`User-agent: *`, `Crawl-delay`): skipped
   URLs come back in `robots_skipped`, and an unreachable robots.txt skips its
   whole origin. Pass `ignore_robots: true` only when the user asks for it.
+- `browser::map` — a site's URLs without fetching each page: the start
+  page's links, then robots.txt `Sitemap:` lines and `/sitemap.xml` (index
+  files followed, `.xml.gz` read), start site only. One `url`, plus
+  `search?`, `limit?` (1000, max 5000) and `include_subdomains?` (true).
+  Returns `{urls, sitemaps, stopped}`; pass `urls` to `browser::crawl` as
+  `start_urls`.
 
 Safe mode refuses private, loopback and cloud-metadata addresses on every one
 of these connections (including redirects and crawl hops). To scrape a local
