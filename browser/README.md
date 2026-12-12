@@ -465,7 +465,8 @@ process. Compat mode supports request proxies, remote `cdp_url`, and
 
 `crawl` walks links breadth-first from `start_urls`, extracting per page. It
 stays on the seed domain by default (`www.` folded), strips URL fragments when
-deduping, and stops at `max_pages` (20) or `max_depth` (2). Subdomains of the
+deduping, resolves relative links against the page's `<base href>` when it has
+one, and stops at `max_pages` (20) or `max_depth` (2). Subdomains of the
 seed and of `allowed_domains` entries are followed too unless
 `include_subdomains: false`; `same_domain: false` follows links to any host.
 `include_paths` and `exclude_paths` are regexes searched in each link's

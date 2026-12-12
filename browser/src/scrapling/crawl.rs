@@ -356,15 +356,35 @@ pub fn normalize_link(base: &str, href: &str) -> Option<String> {
     Some(joined.to_string())
 }
 
-/// Every `<a href>` on the page, absolutised and fragment-stripped.
-pub fn extract_links(html: &str, base: &str) -> Vec<String> {
-    let doc = dom::parse(html);
+/// The first `<base href>` resolved against the page URL, when it is http(s);
+/// otherwise the page URL.
+pub fn document_base(doc: &dom::Doc, page_url: &str) -> String {
+    dom::descendant_elements(doc.root())
+        .into_iter()
+        .filter(|element| element.name() == "base")
+        .find_map(|element| element.attr("href"))
+        .and_then(|href| normalize_link(page_url, href))
+        .unwrap_or_else(|| page_url.to_string())
+}
+
+/// Every `<a href>` on the page, absolutised, fragment-stripped and kept once,
+/// in document order.
+pub fn doc_links(doc: &dom::Doc, base: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
     dom::descendant_elements(doc.root())
         .into_iter()
         .filter(|element| element.name() == "a")
         .filter_map(|element| element.attr("href"))
+        .map(str::trim)
+        .filter(|href| !href.is_empty() && !href.starts_with('#'))
         .filter_map(|href| normalize_link(base, href))
+        .filter(|link| seen.insert(link.clone()))
         .collect()
+}
+
+pub fn extract_links(html: &str, page_url: &str) -> Vec<String> {
+    let doc = dom::parse(html);
+    doc_links(&doc, &document_base(&doc, page_url))
 }
 
 pub fn fetch_payload(payload: &Value, url: &str) -> Value {
@@ -1239,14 +1259,48 @@ mod tests {
                <a href="mailto:x@y.z">4</a>"#,
             "https://e.com/start",
         );
+        // #x stripped -> same url, kept once
+        assert_eq!(links, vec!["https://e.com/a", "https://o.com/b"]);
+    }
+
+    #[test]
+    fn links_resolve_against_the_first_http_base_href() {
+        let html = r#"<base href="/docs/"><base href="/other/"><a href="x">1</a><a href=" #top">2</a><a href="">3</a><a href="x#y">4</a><area href="/area"><a href="http:/x">5</a><a href="http://münchen.example/">6</a>"#;
         assert_eq!(
-            links,
+            extract_links(html, "https://e.com/start"),
             vec![
-                "https://e.com/a",
-                "https://e.com/a", // #x stripped -> same url, deduped by `seen`
-                "https://o.com/b",
+                "https://e.com/docs/x",
+                "http://x/",
+                "http://xn--mnchen-3ya.example/"
             ]
         );
+        for bad in ["javascript:alert(1)", "data:text/html,hi", "ftp://f.com/"] {
+            let html = format!(r#"<base href="{bad}"><a href="x">1</a>"#);
+            assert_eq!(
+                extract_links(&html, "https://e.com/start"),
+                vec!["https://e.com/x"],
+                "{bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn frontier_resolves_links_against_base_href() {
+        let o = opts(json!({"url": "https://e.com/", "max_depth": 1, "concurrency": 1}));
+        let off_site = [
+            (
+                "https://e.com/",
+                r#"<base href="https://other.com/"><a href="/a">a</a>"#,
+            ),
+            ("https://e.com/a", ""),
+        ];
+        assert_eq!(run_on(&o, &off_site, &json!({})).await.crawled, 1);
+        let sub = [
+            ("https://e.com/", r#"<base href="/sub/"><a href="a">a</a>"#),
+            ("https://e.com/sub/a", ""),
+        ];
+        let out = run_on(&o, &sub, &json!({})).await;
+        assert_eq!((out.crawled, out.errors), (2, 0));
     }
 
     #[test]
