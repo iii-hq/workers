@@ -37,7 +37,7 @@ RUN_FUNCTIONS = ("harness::ask", "harness::ask::withdraw", "harness::ask::list",
 # (the three older files in bytes, the modules of 0.2.0 and 0.2.1 in characters).
 DATA_FILES = {"workflow-list.md": 40000, "workflow-models.md": 40000, "workflow-longcheck.md": 40000,
               "workflow-authoring.md": 16300, "workflow-wake.md": 6000, "workflow-card.md": 10000,
-              "workflow-ask.md": 3500, "workflow-git.md": 4500, "workflow-ticket.md": 3500, "workflow-pr.md": 6700}
+              "workflow-ask.md": 3500, "workflow-git.md": 4500, "workflow-ticket.md": 3500, "workflow-pr.md": 7000}
 # The modules the core's Modules section indexes; workflow-list is read by the program alone.
 MODULES = {"workflow-authoring", "workflow-wake", "workflow-models", "workflow-card", "workflow-ask", "workflow-git",
            "workflow-longcheck", "workflow-ticket", "workflow-pr"}
@@ -2073,12 +2073,20 @@ class ProfileContractTests(unittest.TestCase):
             "Stop the same way, the report starting with **Partial:**, when a path you changed held the person's "
             "uncommitted work before your first write (the scout's `git status`), or when `git rev-list --count HEAD --not <Remote>/<base>` prints more than 0: the "
             "push would publish work that is not yours.",
+            # A file the change deletes comes back, silently, on the switch when the base changed it: the pull
+            # request would lack the deletion. Checked before the switch, so nothing moves.
+            "Stop so too, with **Partial:**, when `git diff --name-only HEAD <Remote>/<base> -- <paths>` prints one of "
+            "the paths you changed or deleted: the base changed it too.",
             # The branch starts on the fetched base (a checkout behind it would open a conflicting pull request);
             # git refuses the switch when the base moved in a file the change touches, and nothing is pushed.
-            "`git switch -c <branch> <Remote>/<base>`, a name you pick for the change, with no ticket key, never `wf-…` or "
+            # Without the flag the switch overwrites a local file git ignores when the base adds that path.
+            "`git switch --no-overwrite-ignore -c <branch> <Remote>/<base>`, a name you pick for the change, with no ticket key, never `wf-…` or "
             "`workflow/…`: `finish=pr` asks for this switch, and the checkout stays on `<branch>`. When git refuses it, "
             "stop as in 1.",
-            "then `git push -u <Remote> <branch>`: never `<base>`, never with `--force`",
+            # A commit cannot change after it is read: a person's edit saved between the last look at a file and its
+            # commit is seen here, before anything is published.
+            "Read `git show HEAD` before any push: a change in it you did not make is a person's, so stop unpushed, "
+            "with **Partial:**. Then `git push -u <Remote> <branch>`: never `<base>`, never with `--force`",
             'shell::exec {"command":"gh","args":["pr","create","--base","<base>","--head","<branch>","--title","<title>",'
             '"--body","<body>"],"cwd":"<root>"}`, never through `sh -c`.',
             "Neither names a ticket key (`workflow-git`, **Ticket keys stay on the board**).",
@@ -2110,7 +2118,7 @@ class ProfileContractTests(unittest.TestCase):
             "The same when `git rev-parse HEAD` differs from the sha `git ls-remote <Remote> <branch>` prints. A path "
             "`git status --porcelain` lists before the round's first write is not yours: a fix that needs it is "
             "reported, not made.",
-            "fix the cause yourself as Alone's Check says, run the narrow check, commit the fix as in Push, "
+            "fix the cause yourself as Alone's Check says, run the narrow check, commit the fix and read it as in Push, "
             "`git push <Remote> <branch>`, and Wait again.",
             # A change that was to be pushed and opened no pull request is partial, so a ticket goes to a person.
             "It also starts with **Partial:** when `gh` failed or a failed check is still open.",
