@@ -348,6 +348,9 @@ impl Worker {
                 Plan::Run
             };
             let message = turn_message(&payload, &plan, &mut s.unsent);
+            // What a Run types is the person's message unless it is a retry's
+            // "continue".
+            turn.untyped = matches!(plan, Plan::Run) && s.unsent.is_some();
             s.turn = Some(turn);
             (plan, message)
         });
@@ -491,6 +494,9 @@ impl Worker {
                 self.with(id, |s| {
                     if s.unsent.as_ref() == Some(message) {
                         s.unsent = None;
+                    }
+                    if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
+                        turn.untyped = false;
                     }
                 });
             }
@@ -687,13 +693,7 @@ impl Worker {
                 }
             });
         }
-        let mut payload =
-            json!({ "session_id": id, "turn_id": turn.id, "kind": "completed", "status": status });
-        if let Value::Object(extra) = extra {
-            for (k, v) in extra {
-                payload[k] = v;
-            }
-        }
+        let payload = end_report(id, &turn, status, extra);
         match self
             .call("harness::turn::report", payload.clone(), 10_000)
             .await
@@ -1151,6 +1151,24 @@ fn marker_entry_id(marker: &str) -> String {
     id
 }
 
+/// The `harness::turn::report` that ends `turn` with `status`, and `extra`
+/// (its reason, its failure).
+fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> Value {
+    let mut payload =
+        json!({ "session_id": id, "turn_id": turn.id, "kind": "completed", "status": status });
+    if let Value::Object(extra) = extra {
+        for (k, v) in extra {
+            payload[k] = v;
+        }
+    }
+    if status == "failed" && turn.untyped {
+        // Failed before Claude Code got the message: the harness's retry
+        // hands it over again, even after this worker restarts.
+        payload["undelivered"] = json!(true);
+    }
+    payload
+}
+
 /// What a turn types (or answers a card with). `harness::retry` re-runs a
 /// failed turn without a new message: Claude Code goes on from its own
 /// transcript, unless the failed turn's message never reached it (H23),
@@ -1207,6 +1225,27 @@ fn _durations() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a retry that types "continue" after a turn failed before
+    // Claude Code got the person's message (no proxy for a pinned account,
+    // Claude Code that did not start).
+    #[test]
+    fn a_turn_that_failed_before_typing_its_message_reports_it_undelivered() {
+        let mut turn = Turn::new("t1", 1);
+        turn.untyped = true;
+        let failed = end_report("s1", &turn, "failed", json!({ "reason": "no proxy" }));
+        assert_eq!(failed["undelivered"], true);
+        assert_eq!(failed["reason"], "no proxy");
+        let cancelled = end_report("s1", &turn, "cancelled", json!({}));
+        assert!(cancelled.get("undelivered").is_none());
+        turn.untyped = false;
+        let typed = end_report("s1", &turn, "failed", json!({}));
+        assert!(typed.get("undelivered").is_none());
+        assert_eq!(
+            typed,
+            json!({ "session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "failed" })
+        );
+    }
 
     #[test]
     fn a_marker_names_the_entry_of_its_own_send() {

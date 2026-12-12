@@ -28,7 +28,9 @@ conversation on the global account and refuses `harness::retry`.
   Claude Code sends it; any other account's requests to the Messages API get
   that account's token from `tmux::accounts::credential` and lose
   `metadata.user_id`. No token is a refused request and a failed turn, never
-  another account's token.
+  another account's token; a pinned account with no proxy running fails the
+  turn (`harness.accounts_unavailable`) before Claude Code starts, and the
+  describe stops declaring `accounts`.
 - **Usage limits and retry.** A 429 the subscription backend rejected fails
   the turn with the `llm.usage_limit` row (`details {usage_limit, window,
   resets_at_ms, account}`) the Chat's limit card reads, and reports the same
@@ -36,15 +38,19 @@ conversation on the global account and refuses `harness::retry`.
   `harness::status` answers; an API error Claude Code writes fails the turn
   with its text. A turn with `retry: true` (`harness::retry`) types
   `continue`, so Claude Code goes on from its own transcript on the newly
-  resolved account. With `stream: true` a debug log names the organization
+  resolved account; a turn that failed before it typed the person's message
+  reports it `undelivered`, so the harness's retry hands that message over
+  again. With `stream: true` a debug log names the organization
   each Messages API answer came from (never a token), to tell which account a
   request went out as.
 - At start the turns left running are resumed once the harness answers
   `harness::status` (asked again for up to 30 s): the engine starts both
   workers together, and the harness can come second.
 - **`config.yaml`'s `harness` block** (`enabled`, `claude`, `claude_args`,
-  `config_dir`, `state_dir`, `stream`, `proxy_port`, `compact`). Other keys
-  are still ignored with a warning.
+  `config_dir`, `state_dir`, `stream`, `proxy_port`, `compact`). A file that
+  cannot be read or parsed, or an unknown key in the block, turns the harness
+  off with a warning (a missing file is the defaults). Other keys are still
+  ignored with a warning.
 - `provider-claude-code hook --socket <path>`: the hook command the harness's
   Claude Code sessions run.
 
