@@ -189,6 +189,22 @@ describe('providers', () => {
     })
     expect(newBucketEntry('r2')).toEqual({ provider: 'r2', account_id: '', access_key_id: '', secret_access_key: '' })
     expect(newBucketEntry('gcs')).toEqual({ provider: 'gcs' })
+    expect(newBucketEntry('worker')).toEqual({ provider: 'worker', worker: '' })
+  })
+
+  it('keeps a worker bucket a worker bucket', () => {
+    const drive: JsonObject = { provider: 'worker', worker: 'example-drive', bucket: 'Reports', timeout_ms: 90000 }
+    expect(providerChoiceOf(drive)).toBe('worker')
+    expect(providerLabel('worker')).toBe('Worker')
+    expect(bucketProblems(drive)).toEqual([])
+    expect(bucketProblems({ provider: 'worker', worker: ' ' })[0].field).toBe('worker')
+    expect(bucketProblems({ provider: 'worker', worker: 'a::b' })[0].field).toBe('worker')
+    expect(bucketProblems({ provider: 'worker', worker: ' drive' })[0].field).toBe('worker')
+    expect(switchProvider(drive, 'local')).toEqual({ provider: 'local' })
+    expect(switchProvider({ provider: 'local', bucket: 'scratch' }, 'worker')).toEqual({
+      provider: 'worker',
+      worker: '',
+    })
   })
 
   it('carries the underlying bucket, display and access keys across a switch', () => {
@@ -352,6 +368,18 @@ describe('fields and display', () => {
     expect(nextBucketName({ bucket: {}, 'bucket-2': {} })).toBe('bucket-3')
     expect(underlyingBucket('photos', {})).toBe('photos')
     expect(underlyingBucket('photos', { bucket: 'photos-prod' })).toBe('photos-prod')
+    // A worker bucket's name is the serving worker's to read, spaces and all,
+    // as the worker sends it: only an empty one falls back to the entry name.
+    expect(underlyingBucket('drive', { provider: 'worker', bucket: ' My Files ' })).toBe(' My Files ')
+    expect(underlyingBucket('drive', { provider: 'worker', bucket: '' })).toBe('drive')
+    expect(testBucketPayload('drive', { provider: 'worker', worker: 'example-drive', bucket: '  ' })).toEqual({
+      bucket: { provider: 'worker', worker: 'example-drive', bucket: '  ' },
+      timeout_ms: 10_000,
+    })
+    expect(testBucketPayload('drive', { provider: 'worker', worker: 'example-drive' })).toEqual({
+      bucket: { provider: 'worker', worker: 'example-drive', bucket: 'drive' },
+      timeout_ms: 10_000,
+    })
   })
 
   it('checks a pasted service-account key without keeping it', () => {
@@ -537,6 +565,8 @@ describe('testBucket', () => {
     const missing = parseTestOutcome({ ok: false, stage: 'bucket', message: 'NoSuchBucket', bucket_missing: true })
     expect(missing && testOutcomeText(missing)).toBe('Bucket failed · NoSuchBucket')
     expect(missing && testOutcomeHint(missing, 'photos-prod')).toContain('no bucket “photos-prod”')
+    const served = parseTestOutcome({ ok: false, provider: 'worker', stage: 'bucket', bucket_missing: true })
+    expect(served && testOutcomeHint(served, 'Reports')).toContain('serving worker has nothing named “Reports”')
 
     const auth2 = parseTestOutcome({ ok: false, stage: 'auth', message: 'InvalidAccessKeyId' })
     expect(auth2 && testOutcomeHint(auth2, 'legacy', true)).toContain('save it, then test again')

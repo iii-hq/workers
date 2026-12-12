@@ -1,6 +1,7 @@
 //! RPC handlers for `storage::*` functions.
 
 use crate::backend::Backend;
+use crate::backend::worker::FunctionCaller;
 use crate::config::WorkerConfig;
 use crate::error::StorageError;
 use crate::material::BucketError;
@@ -25,6 +26,21 @@ pub mod test_bucket;
 /// Direct signed HTTP transfers are the supported path for files.
 pub const INLINE_BODY_CAP: u64 = 10 * 1024 * 1024;
 
+/// How many bytes a base64 string decodes to, from its length and trailing
+/// padding alone: exact for canonical padded base64 (4 characters carry 3
+/// bytes, each `=` one fewer), which is all the decoder accepts. Lets a body
+/// over a cap be refused before a decode buffer is allocated.
+pub(crate) fn decoded_len(encoded: &str) -> u64 {
+    let padding = encoded
+        .as_bytes()
+        .iter()
+        .rev()
+        .take(2)
+        .take_while(|b| **b == b'=')
+        .count() as u64;
+    (encoded.len() as u64 * 3 / 4).saturating_sub(padding)
+}
+
 #[derive(Clone)]
 pub struct AppState {
     /// Keyed by the **worker-facing bucket name** (config map key). Wrapped in
@@ -40,6 +56,9 @@ pub struct AppState {
     pub catalog: Arc<RwLock<Catalog>>,
     /// Resolved `secret://` / `env://` values (see `crate::secrets`).
     pub secrets: Arc<SecretCache>,
+    /// The engine connection `provider: worker` buckets call through;
+    /// `None` leaves them unavailable (tests that need none).
+    pub caller: Option<Arc<dyn FunctionCaller>>,
 }
 
 /// The applied configuration, as `storage::listBuckets` reports it.
@@ -69,7 +88,14 @@ impl AppState {
             reconfigure_gate: Arc::new(RwLock::new(())),
             catalog: Arc::new(RwLock::new(Catalog::default())),
             secrets,
+            caller: None,
         }
+    }
+
+    /// Call `provider: worker` buckets' functions through `caller`.
+    pub fn with_caller(mut self, caller: Arc<dyn FunctionCaller>) -> Self {
+        self.caller = Some(caller);
+        self
     }
 
     /// The live backend of `bucket`: `BUCKET_UNAVAILABLE` when it is
@@ -179,7 +205,28 @@ pub fn validate_key(key: &str) -> Result<(), StorageError> {
 #[cfg(test)]
 mod request_tests {
     use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
     use serde_json::json;
+
+    #[test]
+    fn the_decoded_length_follows_the_padding() {
+        for body in [
+            &b""[..],
+            b"a",
+            b"ab",
+            b"abc",
+            b"abcd",
+            b"abcde",
+            &[0u8; 1000],
+        ] {
+            assert_eq!(
+                decoded_len(&B64.encode(body)),
+                body.len() as u64,
+                "{body:?}"
+            );
+        }
+    }
 
     #[derive(Debug, serde::Deserialize)]
     #[serde(deny_unknown_fields)]

@@ -474,6 +474,7 @@ async fn build_buckets(
                 bucket,
                 &cfg.providers,
                 local_ctx,
+                state.caller.as_ref(),
                 &material,
                 Purpose::Live,
             )
@@ -513,6 +514,7 @@ fn wired_buckets(
                 BucketConfig::Gcs(value) => value.notifications.is_some(),
                 BucketConfig::R2(value) => value.notifications.is_some(),
                 BucketConfig::Local(_) => true,
+                BucketConfig::Worker(_) => false,
             };
             wired.then(|| name.clone())
         })
@@ -531,6 +533,7 @@ fn sourced_buckets(cfg: &WorkerConfig) -> HashSet<String> {
             BucketConfig::Gcs(value) => value.notifications.is_some(),
             BucketConfig::R2(value) => value.notifications.is_some(),
             BucketConfig::Local(_) => true,
+            BucketConfig::Worker(_) => false,
         })
         .map(|(name, _)| name.clone())
         .chain(cfg.invalid.keys().cloned())
@@ -692,7 +695,7 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
                         .insert(underlying, name.clone());
                 }
             }
-            BucketConfig::Local(_) => {}
+            BucketConfig::Local(_) | BucketConfig::Worker(_) => {}
         }
     }
 
@@ -753,7 +756,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Storage",
-        "description": "Object storage buckets across AWS S3, GCS, Cloudflare R2, and a native local filesystem backend.",
+        "description": "Object storage buckets across AWS S3, GCS, Cloudflare R2, a native local filesystem backend, and buckets served by another worker.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

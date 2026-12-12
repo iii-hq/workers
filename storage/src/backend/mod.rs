@@ -1,6 +1,7 @@
 //! Provider-agnostic object-storage backend.
 //!
-//! Every concrete provider (S3, GCS, R2, local) implements `Backend`.
+//! Every concrete provider (S3, GCS, R2, local, another worker) implements
+//! `Backend`.
 //! Handlers depend only on this trait — provider quirks are isolated to one
 //! file each.
 
@@ -14,6 +15,7 @@ pub mod gcs;
 pub mod local;
 pub mod r2;
 pub mod s3;
+pub mod worker;
 
 #[async_trait]
 pub trait Backend: Send + Sync {
@@ -89,6 +91,12 @@ pub trait Backend: Send + Sync {
         Ok(None)
     }
 
+    /// The largest body one `put` can carry, when the backend has a limit
+    /// below what `storage::copyObject` copies through the worker.
+    fn max_put_bytes(&self) -> Option<u64> {
+        None
+    }
+
     /// The concrete backend behind a `dyn Backend`, so `copy_from` can tell
     /// whether the source is one it can copy from.
     fn as_any(&self) -> &dyn std::any::Any;
@@ -118,6 +126,9 @@ pub trait Backend: Send + Sync {
             Err(BackendError::NotFound) => Err(ProbeFailure::missing("the bucket does not exist")),
             Err(BackendError::AuthFailed(message)) => {
                 Err(ProbeFailure::new(crate::material::Stage::Auth, message))
+            }
+            Err(BackendError::Unavailable(message)) => {
+                Err(ProbeFailure::new(crate::material::Stage::Endpoint, message))
             }
             Err(other) => Err(ProbeFailure::new(
                 crate::material::Stage::List,
@@ -404,6 +415,11 @@ pub enum BackendError {
     #[error("offset {offset} past the end of a {size}-byte object")]
     InvalidRange { offset: u64, size: u64 },
 
+    /// What serves the bucket cannot be reached at all: no worker serves a
+    /// worker bucket's function. Answered as `BUCKET_UNAVAILABLE`.
+    #[error("bucket unavailable: {0}")]
+    Unavailable(String),
+
     /// Wraps any other provider-side error. `inner_code` is the SDK's stable
     /// code (e.g. AWS error code, GCS HTTP status, CF API error number).
     #[error("provider error: {message}")]
@@ -592,6 +608,7 @@ pub mod mock {
                     offset: *offset,
                     size: *size,
                 },
+                BackendError::Unavailable(s) => BackendError::Unavailable(s.clone()),
                 BackendError::Provider {
                     inner_code,
                     message,

@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   attachmentDisposition,
   bucketProviderLabel,
-  chunkPlan,
   decodeBase64,
   encodeBase64,
   INLINE_CAP,
@@ -82,6 +81,7 @@ describe('buckets', () => {
     expect(bucketProviderLabel({ name: 'a', provider: 's3' })).toBe('S3')
     expect(bucketProviderLabel({ name: 'a', provider: 's3', endpoint_url: 'http://minio:9000' })).toBe('S3-compatible')
     expect(bucketProviderLabel({ name: 'a', provider: 'gcs' })).toBe('GCS')
+    expect(bucketProviderLabel({ name: 'a', provider: 'worker' })).toBe('Worker')
     expect(bucketProviderLabel({ name: 'a', provider: 'local' })).toBe('Local')
     expect(bucketProviderLabel({ name: 'a', provider: 'azure' })).toBe('azure')
   })
@@ -129,21 +129,6 @@ describe('previews', () => {
 })
 
 describe('reads through the worker', () => {
-  it('plans 2 MiB ranges and one read for an empty object', () => {
-    expect(chunkPlan(0)).toEqual([{ offset: 0, length: 0 }])
-    expect(chunkPlan(5)).toEqual([{ offset: 0, length: 5 }])
-    expect(chunkPlan(RELAY_CHUNK * 2 + 1)).toEqual([
-      { offset: 0, length: RELAY_CHUNK },
-      { offset: RELAY_CHUNK, length: RELAY_CHUNK },
-      { offset: RELAY_CHUNK * 2, length: 1 },
-    ])
-    expect(chunkPlan(10, 4)).toEqual([
-      { offset: 0, length: 4 },
-      { offset: 4, length: 4 },
-      { offset: 8, length: 2 },
-    ])
-  })
-
   it('decodes base64 bytes', () => {
     expect([...decodeBase64(b64(new Uint8Array([0, 1, 254, 255])))]).toEqual([0, 1, 254, 255])
     expect(decodeBase64('').length).toBe(0)
@@ -223,6 +208,46 @@ describe('reads through the worker', () => {
       },
     } as unknown as Host
     await expect(readThroughWorker(host, 'media', 'huge.mp4', INLINE_CAP + 1)).rejects.toThrow(RELAY_TOO_OLD)
+  })
+
+  it('reads in the size a serving worker takes when it is below the chunk', async () => {
+    // A worker bucket whose provider answers at most 5 bytes per call refuses
+    // an 8-byte range with its own `cap`: the read goes on in 5-byte ranges.
+    const object = new Uint8Array(12).map((_, i) => i)
+    const calls: Array<Record<string, unknown>> = []
+    const host = {
+      iii: {
+        call: async (_fn: string, payload: Record<string, unknown>) => {
+          calls.push(payload)
+          const offset = Number(payload.offset)
+          const length = Number(payload.length)
+          if (length > 5) {
+            throw { code: 'OBJECT_TOO_LARGE', size: length, cap: 5 }
+          }
+          const slice = object.slice(offset, offset + length)
+          return { body_base64: b64(slice), content_type: 'text/plain', size: 12, offset, length: slice.length }
+        },
+      },
+    } as unknown as Host
+    const blob = await readThroughWorker(host, 'drive', 'notes.txt', object.length, { chunk: 8 })
+    expect(calls.map((c) => [c.offset, c.length])).toEqual([
+      [0, 8],
+      [0, 5],
+      [5, 5],
+      [10, 2],
+    ])
+    expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([...object])
+  })
+
+  it('reads in 2 MiB ranges by default', async () => {
+    const object = new Uint8Array(RELAY_CHUNK * 2 + 1)
+    const { host, calls } = worker(object, true)
+    await readThroughWorker(host, 'media', 'big.bin', object.length)
+    expect(calls.map((c) => [c.offset, c.length])).toEqual([
+      [0, RELAY_CHUNK],
+      [RELAY_CHUNK, RELAY_CHUNK],
+      [RELAY_CHUNK * 2, 1],
+    ])
   })
 
   it('reads an empty object without a range', async () => {
