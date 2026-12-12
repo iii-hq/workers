@@ -1011,6 +1011,9 @@ it('says a session a chat already continues quietly, and does not ask for it aga
   expect(body()).toContain('Continued in a chat')
   expect(body()).toContain('This session’s messages are in that chat.')
   expect(document.querySelector('[role="alert"]')).toBeNull()
+  expect(document.querySelector('[role="status"]')?.textContent).toContain(
+    'Continued in a chat',
+  )
   expect(body()).not.toContain('Try again')
   await click(rowButton('ses_2'))
   await click(rowButton('ses_1'))

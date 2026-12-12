@@ -865,7 +865,11 @@ export function PreviewPane({
               : 'Choose a chat to read the end of it here.'}
           </Placeholder>
         ) : listed && continued ? (
-          <Placeholder icon={MessagesSquare} title="Continued in a chat">
+          <Placeholder
+            role="status"
+            icon={MessagesSquare}
+            title="Continued in a chat"
+          >
             This session’s messages are in that chat.
           </Placeholder>
         ) : listed && unsupported ? (
@@ -933,7 +937,11 @@ export function PreviewPane({
             ))}
             {rows.length === 0 ? (
               listed ? (
-                <Placeholder icon={MessagesSquare} title="Nothing to show">
+                <Placeholder
+                  role="status"
+                  icon={MessagesSquare}
+                  title="Nothing to show"
+                >
                   {`${sourceLabel} replayed no messages for this session.`}
                 </Placeholder>
               ) : (

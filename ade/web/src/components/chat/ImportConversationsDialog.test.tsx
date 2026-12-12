@@ -448,6 +448,7 @@ describe('preview pane', () => {
     })
     expect(empty).toContain('Nothing to show')
     expect(empty).toContain('OpenCode replayed no messages for this session.')
+    expect(empty).toMatch(/role="status"[^>]*>.*Nothing to show/)
     const shown = pane({
       preview: {
         messages: [
