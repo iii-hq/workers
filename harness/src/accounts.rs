@@ -584,20 +584,29 @@ const FOREIGN_RETRY_MS: u64 = 500;
 /// (chat-harnesses H22): resolved as a conversation of its own resolves
 /// (D139), from the session's metadata, every time one of its turns starts.
 /// Sub-agents and side chats are iii's: a foreign session is a plain
-/// conversation. tmux, or the projects, that cannot answer are asked once
-/// more before the turn fails with [`ACCOUNTS_UNAVAILABLE_CODE`].
-pub(crate) async fn resolve_foreign(
-    deps: &Deps,
-    session_id: &str,
-) -> Result<Resolved, HarnessError> {
-    let session = deps.session().await;
-    let metadata = session_metadata(&session, session_id).await?;
-    let first = resolve_session(deps, &metadata).await;
+/// conversation. tmux, the projects or the session store that cannot
+/// answer are asked once more before the turn fails with
+/// [`ACCOUNTS_UNAVAILABLE_CODE`].
+pub(crate) async fn resolve_foreign(deps: &Deps, session_id: &str) -> Resolved {
+    let first = resolve_foreign_once(deps, session_id).await;
     if !matches!(first, Resolved::Unavailable(_)) {
-        return Ok(first);
+        return first;
     }
     tokio::time::sleep(std::time::Duration::from_millis(FOREIGN_RETRY_MS)).await;
-    Ok(resolve_session(deps, &metadata).await)
+    resolve_foreign_once(deps, session_id).await
+}
+
+/// A metadata read that fails is a refusal like tmux's, not an error: the
+/// turn's message is already in the transcript (a queued one has left the
+/// queue), so the turn must fail with it kept for a retry.
+async fn resolve_foreign_once(deps: &Deps, session_id: &str) -> Resolved {
+    let session = deps.session().await;
+    match session_metadata(&session, session_id).await {
+        Ok(metadata) => resolve_session(deps, &metadata).await,
+        Err(error) => Resolved::Unavailable(format!(
+            "the conversation's metadata could not be read: {error}"
+        )),
+    }
 }
 
 // ── compaction (chat-projects phase 3, D161) ──

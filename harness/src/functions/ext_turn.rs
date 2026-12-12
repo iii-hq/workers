@@ -126,9 +126,11 @@ pub struct ExtTurnRecord {
     /// answers as `failure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<TurnFailure>,
-    /// The person's message (its transcript entry) that a turn the harness
-    /// refused before its worker ran never handed over: a retry hands it to
-    /// the worker instead of `retry: true` (chat-harnesses H23).
+    /// The person's message (its transcript entry) that a failed turn never
+    /// handed over: refused before its worker ran, or not taken by it. A
+    /// retry hands it to the worker instead of `retry: true` (chat-harnesses
+    /// H23). Written with every turn that carries a message; the turn's end
+    /// keeps it only when the worker never got it ([`TurnEnd::undelivered`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undelivered_entry_id: Option<String>,
 }
@@ -177,6 +179,9 @@ pub struct TurnEnd {
     pub phase: Option<&'static str>,
     /// The technical detail of that failure, for the notice's `detail`.
     pub detail: Option<String>,
+    /// The worker never got the turn's message: the failed record keeps
+    /// [`ExtTurnRecord::undelivered_entry_id`] for a retry.
+    pub undelivered: bool,
 }
 
 impl TurnEnd {
@@ -193,6 +198,7 @@ impl TurnEnd {
             failure: Some(failure),
             phase: Some("pre_turn"),
             detail,
+            undelivered: true,
         }
     }
 }
@@ -202,41 +208,39 @@ async fn turn_account(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
-) -> Result<(Option<crate::accounts::TurnAccount>, Option<TurnEnd>), HarnessError> {
+) -> (Option<crate::accounts::TurnAccount>, Option<TurnEnd>) {
     use crate::accounts::Resolved;
     if !target.accounts {
-        return Ok((None, None));
+        return (None, None);
     }
-    Ok(
-        match crate::accounts::resolve_foreign(deps, session_id).await? {
-            Resolved::None => (None, None),
-            Resolved::Account(account) => (Some(account), None),
-            Resolved::Unknown(account) => {
-                let failure = TurnFailure {
-                    code: crate::accounts::UNKNOWN_ACCOUNT_CODE.into(),
-                    retryable: false,
-                    details: Some(TurnFailureDetails {
-                        account: Some(account.id.clone()),
-                        ..Default::default()
-                    }),
-                };
-                let message = crate::accounts::unknown_account_message(&account.id);
-                (
-                    Some(account),
-                    Some(TurnEnd::refused(message, failure, None)),
-                )
-            }
-            Resolved::Unavailable(detail) => {
-                let failure = TurnFailure {
-                    code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE.into(),
-                    retryable: true,
-                    details: None,
-                };
-                let message = crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE.to_string();
-                (None, Some(TurnEnd::refused(message, failure, Some(detail))))
-            }
-        },
-    )
+    match crate::accounts::resolve_foreign(deps, session_id).await {
+        Resolved::None => (None, None),
+        Resolved::Account(account) => (Some(account), None),
+        Resolved::Unknown(account) => {
+            let failure = TurnFailure {
+                code: crate::accounts::UNKNOWN_ACCOUNT_CODE.into(),
+                retryable: false,
+                details: Some(TurnFailureDetails {
+                    account: Some(account.id.clone()),
+                    ..Default::default()
+                }),
+            };
+            let message = crate::accounts::unknown_account_message(&account.id);
+            (
+                Some(account),
+                Some(TurnEnd::refused(message, failure, None)),
+            )
+        }
+        Resolved::Unavailable(detail) => {
+            let failure = TurnFailure {
+                code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE.into(),
+                retryable: true,
+                details: None,
+            };
+            let message = crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE.to_string();
+            (None, Some(TurnEnd::refused(message, failure, Some(detail))))
+        }
+    }
 }
 
 /// Per-process state of foreign turns.
@@ -688,7 +692,7 @@ async fn launch(
     opts: TurnOpts,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
-    let (account, refused) = turn_account(deps, target, session_id).await?;
+    let (account, refused) = turn_account(deps, target, session_id).await;
     let previous = get_record(deps, session_id).await?;
     let record = ExtTurnRecord {
         session_id: session_id.to_string(),
@@ -713,10 +717,8 @@ async fn launch(
         retry: target.retry,
         account: account.clone(),
         failure: None,
-        undelivered_entry_id: refused
-            .as_ref()
-            .and(message)
-            .map(|(_, entry_id)| entry_id.to_string()),
+        // Until the worker takes the turn; its end decides whether it stays.
+        undelivered_entry_id: message.map(|(_, entry_id)| entry_id.to_string()),
     };
     if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
         return Err(HarnessError::State(format!(
@@ -784,6 +786,9 @@ async fn launch(
                 failure: None,
                 phase: None,
                 detail: None,
+                // Even a timeout: the message sent twice beats a retry that
+                // types "continue" into a session that never got it.
+                undelivered: true,
             }
         });
     Ok((turn_id, failed))
@@ -947,6 +952,7 @@ pub async fn report(
                 failure: req.failure.filter(|_| status == TurnStatus::Failed),
                 phase: None,
                 detail: None,
+                undelivered: false,
             };
             if !finalize_locked(deps, session_id, &req.turn_id, end).await? {
                 return Ok(TurnReportResponse::stale(None));
@@ -1046,7 +1052,8 @@ pub async fn ask_open(
     })
 }
 
-/// End `turn_id` once, then start the next queued message, one per turn.
+/// End `turn_id` once, then start the next queued message, one per turn
+/// (none while a refused turn holds the queue, see [`holds_queue`]).
 /// `false` when the turn is not the session's running one. The caller holds
 /// the session lock.
 pub(crate) async fn finalize_locked(
@@ -1097,8 +1104,8 @@ pub(crate) async fn finalize_locked(
 
 /// The end of one turn: its terminal record, the session status, the
 /// notices and `harness::on-turn-completed`. Answers the terminal record and
-/// the session's queued messages, oldest first; `None` when the turn is not
-/// the running one.
+/// the queued messages to start now, oldest first: none while the turn holds
+/// the queue ([`holds_queue`]). `None` when the turn is not the running one.
 async fn settle(
     deps: &Deps,
     session_id: &str,
@@ -1121,6 +1128,9 @@ async fn settle(
         .filter(|_| end.status == TurnStatus::Failed);
     if end.context.is_some() {
         done.context = end.context;
+    }
+    if !end.undelivered || end.status != TurnStatus::Failed {
+        done.undelivered_entry_id = None;
     }
     if !swap_record(deps, Some(&live), Some(&done)).await? {
         return Err(HarnessError::State(format!(
@@ -1165,7 +1175,11 @@ async fn settle(
         withdraw_worker_cards(deps, session_id).await;
     }
     let timeout = deps.cfg().await.session_timeout_ms;
-    let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+    let queued = if holds_queue(&end, &done) {
+        Vec::new()
+    } else {
+        crate::state::list_queued(&deps.iii, session_id, timeout).await?
+    };
     let open_asks = crate::ask_store::open_count(deps, session_id)
         .await
         .unwrap_or_else(|error| {
@@ -1194,6 +1208,17 @@ async fn settle(
         )
         .await;
     Ok(Some((done, queued)))
+}
+
+/// A turn refused before its worker ran (an account it could not use) keeps
+/// the session's later queued messages queued when its harness retries: the
+/// retry hands the refused message over first, and that turn's end starts
+/// the rest in order. Started now, the next one would take the record and,
+/// with it, the only reference to the refused message. A start the worker
+/// did not take goes on with the queue, as before: the Chat offers a retry
+/// only on the account cards.
+fn holds_queue(end: &TurnEnd, done: &ExtTurnRecord) -> bool {
+    end.phase.is_some() && done.retry && done.undelivered_entry_id.is_some()
 }
 
 /// The harness's error notice for a turn it ended. A failure it decided
@@ -1371,6 +1396,7 @@ fn arm_stop_deadline(deps: &Deps, record: &ExtTurnRecord, deadline_ms: i64) {
                 failure: None,
                 phase: None,
                 detail: None,
+                undelivered: false,
             };
             if let Err(error) = finalize_locked(&deps, &session_id, &turn_id, end).await {
                 tracing::warn!(%session_id, %turn_id, %error, "could not end the stopped foreign turn");
@@ -1474,6 +1500,7 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
                 failure: None,
                 phase: None,
                 detail: None,
+                undelivered: false,
             };
             match finalize_locked(deps, &record.session_id, &record.turn_id, end).await {
                 Ok(true) => pass.finalized += 1,

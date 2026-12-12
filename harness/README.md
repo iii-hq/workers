@@ -1522,8 +1522,10 @@ conversation in another harness is retried by its worker when the harness
 declares `retry`: a new turn with `retry: true` and no message, on the failed
 turn's model, provider, effort and folder and a newly resolved account,
 with nothing appended. A turn the harness refused before its worker ran (an
-account it could not use) is retried with the message it never handed over
-instead. Any other harness answers `unsupported_by_harness`.
+account it could not use), or one its worker did not take, is retried with
+the message it never handed over instead; after such a refusal the later
+queued messages stay queued until that retry's turn ends, so they reach the
+worker in order. Any other harness answers `unsupported_by_harness`.
 
 **Claude Code accounts in another harness.** A harness that declares
 `capabilities.accounts` (provider-claude-code's `claude-code`, the Claude
