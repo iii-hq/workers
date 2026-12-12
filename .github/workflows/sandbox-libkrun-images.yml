@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.language }} ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER_ONCE || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:

@@ -122,7 +122,7 @@ permissions: {}
 jobs:
   build:
     name: harness e2e build
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     # Instrumented cold builds are slower than regular ones.
     timeout-minutes: ${{ inputs.coverage && 60 || 45 }}
     permissions:
@@ -612,7 +612,7 @@ jobs:
     name: harness e2e summary
     needs: [build, e2e]
     if: always() && needs.build.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     permissions:
       actions: read
       contents: read
@@ -739,7 +739,7 @@ jobs:
     name: harness e2e coverage
     needs: [build, e2e]
     if: always() && inputs.stack_mode == 'source' && inputs.coverage && needs.build.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       actions: read

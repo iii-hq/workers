@@ -71,7 +71,7 @@ env:
 jobs:
   publish:
     name: Publish @iii-dev/${{ matrix.package }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER_ONCE || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       # Push the version commit and tag to main.
@@ -259,7 +259,7 @@ jobs:
     # skipped.
     needs: publish
     if: ${{ !cancelled() && inputs.dry_run != true }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: write

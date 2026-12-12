@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   quickstart:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER_ONCE || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read

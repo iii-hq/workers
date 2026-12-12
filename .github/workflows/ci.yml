@@ -17,7 +17,7 @@ env:
 jobs:
   scripts-tests:
     name: .github/scripts tests
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -52,7 +52,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────
   discover:
     name: Discover changed workers
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     outputs:
       rust: ${{ steps.bucket.outputs.rust }}
       go: ${{ steps.bucket.outputs.go }}
@@ -110,7 +110,7 @@ jobs:
     name: "${{ matrix.worker }}: PR checks"
     needs: discover
     if: github.event_name == 'pull_request' && needs.discover.outputs.changed_workers != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -146,7 +146,7 @@ jobs:
     name: "${{ matrix.worker }}: rust lint + test"
     needs: discover
     if: needs.discover.outputs.rust != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -929,7 +929,7 @@ jobs:
     name: "crates/${{ matrix.crate }}: rust lint + test"
     needs: discover
     if: needs.discover.outputs.crates != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1023,7 +1023,7 @@ jobs:
     name: "native-ui: SDK + native apps"
     needs: discover
     if: needs.discover.outputs.native_ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       # The test host's step and load deadlines are wall time (250 ms and 2 s,
@@ -1086,7 +1086,7 @@ jobs:
     name: "traces-ui: package"
     needs: discover
     if: needs.discover.outputs.traces_ui == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -1128,7 +1128,7 @@ jobs:
     name: "native-ui-docs: web host + docs site"
     needs: discover
     if: needs.discover.outputs.native_ui_docs == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       # The examples' smoke runs keep the device's wall-time deadlines (see native-ui).
@@ -1177,7 +1177,7 @@ jobs:
     name: "ade-web: vitest"
     needs: discover
     if: needs.discover.outputs.ade_web == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -1236,7 +1236,7 @@ jobs:
     if: needs.discover.outputs.llm_router_integration == 'true'
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -1318,7 +1318,7 @@ jobs:
     if: needs.discover.outputs.provider_contract != '[]'
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1431,7 +1431,7 @@ jobs:
     name: Provider contract gate
     needs: [discover, provider-contract]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Verify affected contracts
         env:
@@ -1467,7 +1467,7 @@ jobs:
     if: github.event_name == 'pull_request' && needs.discover.outputs.binary != '[]'
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1834,7 +1834,7 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
       && !startsWith(github.head_ref, 'eval/')
       && needs.discover.outputs.changed_workers != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER_ONCE || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1888,7 +1888,7 @@ jobs:
       && !startsWith(github.head_ref, 'eval/')
       && (contains(fromJSON(needs.discover.outputs.changed_workers), 'memory')
       || contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER_ONCE || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1937,7 +1937,7 @@ jobs:
     name: "${{ matrix.worker }}: go lint + test"
     needs: discover
     if: needs.discover.outputs.go != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1992,7 +1992,7 @@ jobs:
     name: "${{ matrix.worker }}: node lint + test"
     needs: discover
     if: needs.discover.outputs.node != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -2038,7 +2038,7 @@ jobs:
     name: "${{ matrix.worker }}: python lint + test"
     needs: discover
     if: needs.discover.outputs.python != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:

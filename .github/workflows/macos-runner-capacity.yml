@@ -74,7 +74,7 @@ jobs:
 
   prove-arm-overlap:
     needs: [macos-arm-slot-1, macos-arm-slot-2, macos-arm-slot-3]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     env:
       SLOT_1: ${{ toJSON(needs.macos-arm-slot-1.outputs) }}
       SLOT_2: ${{ toJSON(needs.macos-arm-slot-2.outputs) }}
