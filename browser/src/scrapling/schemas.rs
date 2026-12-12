@@ -599,8 +599,9 @@ fn crawl_request() -> Value {
         ),
     ];
     props.extend(content_out_props());
+    props.push(("include_html", json!({"type": "boolean"})));
+    props.extend(page_info_props());
     props.extend([
-        ("include_html", json!({"type": "boolean"})),
         ("impersonate", json!({"type": "string"})),
         (
             "crawl_id",

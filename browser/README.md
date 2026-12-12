@@ -483,8 +483,11 @@ does not use a `max_pages` slot and is listed in `robots_skipped` (first 100).
 A `robots.txt` answering 3xx or 4xx imposes no rules; one answering 5xx or not
 answering skips its whole origin, with a `warnings` entry. `Crawl-delay`
 raises the delay between rounds (at most 300 s) and runs one page per round,
-with a `warnings` entry. `ignore_robots: true` turns this off. The RPC
-response carries `stats` and only a ≤10-item sample; `crawl: { id,
+with a `warnings` entry. `ignore_robots: true` turns this off. Items carry
+`metadata` and `links` when the crawl asks for them (`include_metadata`,
+`include_links`). Compat mode cuts them only in live `browser::on-crawl-item`
+events (64 KiB, whole URLs), and they count toward the retention caps below.
+The RPC response carries `stats` and only a ≤10-item sample; `crawl: { id,
 items_function, function_id, retained, dropped_events }` says where the rest
 is:
 

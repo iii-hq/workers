@@ -674,6 +674,12 @@ fn reduce_page(url: &str, page: Value, include_html: bool) -> Value {
     if include_html && page.get("html").is_some_and(|value| !value.is_null()) {
         item.insert("html".into(), page["html"].clone());
     }
+    // Present only when the crawl asked (spec rule 20).
+    for key in ["metadata", "links"] {
+        if let Some(value) = page.get(key) {
+            item.insert(key.into(), value.clone());
+        }
+    }
     Value::Object(item)
 }
 
@@ -1738,6 +1744,64 @@ mod tests {
                 "extracted": {"h": "Hi"},
             })]
         );
+    }
+
+    #[tokio::test]
+    async fn crawl_items_carry_metadata_and_links_when_asked() {
+        let o = opts(json!({"url": "https://e.com/", "max_depth": 0}));
+        let site = [(
+            "https://e.com/",
+            r#"<html lang="en"><head><title>Home</title></head><body><a href="/a">a</a></body></html>"#,
+        )];
+        let out = run_on(
+            &o,
+            &site,
+            &json!({"include_metadata": true, "include_links": true}),
+        )
+        .await;
+        assert_eq!(
+            out.items,
+            vec![json!({"url": "https://e.com/", "status": 200,
+                "metadata": {"title": "Home", "description": null, "language": "en", "canonical_url": null, "og": {}},
+                "links": ["https://e.com/a"]})]
+        );
+        assert_eq!(
+            out.items[0].as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["url", "status", "metadata", "links"]
+        );
+    }
+
+    #[tokio::test]
+    async fn safe_crawl_samples_keep_whole_links() {
+        let o = opts(json!({
+            "start_urls": ["https://e.com/a", "https://e.com/b", "https://e.com/c"],
+            "concurrency": 1,
+            "max_depth": 0,
+        }));
+        let html: String = (0..1500)
+            .map(|i| format!(r#"<a href="/p{i:04}">x</a>"#))
+            .collect();
+        let out = run(
+            &o,
+            &json!({"include_links": true}),
+            Some(crate::scrapling::page::SAFE_BODY_BUDGET),
+            |url| {
+                let html = html.clone();
+                async move { Ok::<_, String>(page(&url, &html)) }
+            },
+            no_robots,
+            |_| Box::pin(async {}),
+        )
+        .await;
+        assert_eq!(out.items.len(), 3);
+        for item in &out.items {
+            let links = item["links"].as_array().unwrap();
+            assert_eq!(
+                links.len(),
+                crate::scrapling::page::SAFE_BODY_BUDGET / 3 / 19
+            ); // 1,149
+            assert_eq!(links.last().unwrap(), "https://e.com/p1148");
+        }
     }
 
     #[tokio::test]
