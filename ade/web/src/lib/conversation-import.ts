@@ -42,7 +42,7 @@ export type PreviewMessage = {
   id: string
   role: 'user' | 'assistant' | 'function_result'
   text: string
-  timestamp: number
+  timestamp?: number
   /** The calls an assistant turn made, in order. */
   calls?: ExternalCall[]
   /** On a `function_result`: the call it answers and the tool that ran. */
@@ -257,7 +257,9 @@ export function discoveryNotices(discovery: Discovery): {
   return { skipped, problems }
 }
 
-export function previewNotices(preview: ConversationPreview): {
+export function previewNotices(
+  preview: Pick<ConversationPreview, 'truncated' | 'warnings'>,
+): {
   truncated: boolean
   problems: string[]
 } {
@@ -391,6 +393,51 @@ export async function listAgentSessions(
     return {
       status: 'failed',
       message: 'The agent answered with a session list the ADE cannot read.',
+    }
+  } catch (error) {
+    return { status: 'failed', message: errText(error) }
+  }
+}
+
+export type AgentSessionPreview =
+  | { status: 'ok'; messages: PreviewMessage[]; truncated: boolean }
+  | { status: 'unsupported' | 'continued' | 'failed'; message: string }
+
+// The worker's 60 s load, the agent's stop, and room to spare.
+const PREVIEW_TIMEOUT_MS = 75_000
+
+/**
+ * A listed session's last messages, as its agent replays them (acp-client
+ * starts the agent for the call). A call that fails answers `failed` with its
+ * sentence, as `listAgentSessions` does.
+ */
+export async function previewAgentSession(
+  harness: string,
+  session: AgentSession,
+): Promise<AgentSessionPreview> {
+  try {
+    const answer = await (await getIiiClient()).call<{
+      status?: unknown
+      messages?: unknown
+      truncated?: unknown
+      message?: unknown
+    } | null>(
+      'acp-client::sessions::preview',
+      { harness, agent_session_id: session.agent_session_id, cwd: session.cwd },
+      { timeoutMs: PREVIEW_TIMEOUT_MS },
+    )
+    const known =
+      answer?.status === 'ok'
+        ? Array.isArray(answer.messages) &&
+          typeof answer.truncated === 'boolean'
+        : (answer?.status === 'unsupported' ||
+            answer?.status === 'continued' ||
+            answer?.status === 'failed') &&
+          typeof answer.message === 'string'
+    if (known) return answer as AgentSessionPreview
+    return {
+      status: 'failed',
+      message: 'The agent answered with a preview the ADE cannot read.',
     }
   } catch (error) {
     return { status: 'failed', message: errText(error) }

@@ -250,6 +250,7 @@ fn started(name: &str) -> AdoptResponse {
     }
 }
 
+// ade/web/src/lib/turn-failure.ts finds this sentence at a line's end to say it on the failure card: change both together.
 const PREPARING: &str = "This chat is still being prepared. Send the message again in a moment.";
 
 pub(crate) fn cannot_resume(name: &str) -> String {
@@ -708,12 +709,29 @@ impl Manager {
         if ran {
             return Ok(Some(started(name)));
         }
+        if self.continued_elsewhere(key, id, Some(session_id)).await? {
+            return Ok(Some(AdoptResponse::Refused {
+                reason: AdoptRefusal::InUse,
+                message: format!("Another chat already continues this {name} session."),
+            }));
+        }
+        Ok(None)
+    }
+
+    /// True when a chat other than `except` that still exists continues the agent session `id` of `key`.
+    pub(crate) async fn continued_elsewhere(
+        &self,
+        key: &str,
+        id: &str,
+        except: Option<&str>,
+    ) -> Result<bool, String> {
+        let host = self.host().as_ref();
         for value in state_list(host, SESSION_SCOPE).await? {
             // As in the boot sweep: an unreadable row holds no session to protect.
             let Ok(row) = serde_json::from_value::<SessionRow>(value) else {
                 continue;
             };
-            if row.session_id == session_id
+            if Some(row.session_id.as_str()) == except
                 || row.agent != key
                 || row.acp_session_id.as_deref() != Some(id)
             {
@@ -727,13 +745,10 @@ impl Manager {
                 )
                 .await?;
             if !chat.is_null() {
-                return Ok(Some(AdoptResponse::Refused {
-                    reason: AdoptRefusal::InUse,
-                    message: format!("Another chat already continues this {name} session."),
-                }));
+                return Ok(true);
             }
         }
-        Ok(None)
+        Ok(false)
     }
 
     /// False when `turn_id` is not running in that session of `key`.

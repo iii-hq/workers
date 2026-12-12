@@ -15,6 +15,7 @@ import {
   importConversation,
   listAgentSessions,
   listedHarnesses,
+  previewAgentSession,
   previewConversation,
   previewNotices,
   projectName,
@@ -238,18 +239,8 @@ describe('notices', () => {
         ],
       }),
     ).toEqual({ skipped: 3, problems: ['The directory is mounted read-only.'] })
-    const conversation = {
-      id: 'x',
-      source: 'codex' as const,
-      title: 't',
-      cwd: null,
-      created_at: 1,
-      updated_at: 1,
-    }
     expect(
       previewNotices({
-        conversation,
-        messages: [],
         warnings: [
           'Reasoning, attachments, and subagent activity are not imported.',
           'Preview shows the last 50 messages; import includes the full history.',
@@ -262,8 +253,6 @@ describe('notices', () => {
     })
     expect(
       previewNotices({
-        conversation,
-        messages: [],
         truncated: true,
         warnings: [],
       }),
@@ -309,6 +298,63 @@ it('says an answer in no shape it knows as failed', async () => {
     expect(await listAgentSessions('acp-opencode')).toEqual({
       status: 'failed',
       message: 'The agent answered with a session list the ADE cannot read.',
+    })
+  }
+})
+
+it("asks acp-client for a listed session's preview, past the agent's own budget, and says a failed call as failed", async () => {
+  const answer = {
+    status: 'ok',
+    messages: [{ id: 'h0', role: 'user', text: 'Fix the parser' }],
+    truncated: false,
+  }
+  const call = vi.fn().mockResolvedValue(answer)
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  expect(await previewAgentSession('acp-opencode', session)).toEqual(answer)
+  expect(call.mock.calls).toEqual([
+    [
+      'acp-client::sessions::preview',
+      { harness: 'acp-opencode', agent_session_id: 'ses_1', cwd: '/work/app' },
+      { timeoutMs: 75_000 },
+    ],
+  ])
+  for (const known of [
+    {
+      status: 'unsupported',
+      message: "OpenCode does not replay a session's messages.",
+    },
+    { status: 'failed', message: 'session/load failed: session gone' },
+    {
+      status: 'continued',
+      message:
+        'A chat already continues this OpenCode session: its messages are in that chat.',
+    },
+  ]) {
+    call.mockResolvedValueOnce(known)
+    expect(await previewAgentSession('acp-opencode', session)).toEqual(known)
+  }
+  call.mockRejectedValueOnce(new Error('Invocation timeout after 75000ms'))
+  expect(await previewAgentSession('acp-opencode', session)).toEqual({
+    status: 'failed',
+    message: 'Invocation timeout after 75000ms',
+  })
+})
+
+it('says a preview in no shape it knows as failed', async () => {
+  const call = vi.fn()
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  for (const bad of [
+    { status: 'ok', truncated: false },
+    { status: 'ok', messages: [] },
+    { status: 'later', message: 'x' },
+    { status: 'failed' },
+    { status: 'continued' },
+    null,
+  ]) {
+    call.mockResolvedValueOnce(bad)
+    expect(await previewAgentSession('acp-opencode', session)).toEqual({
+      status: 'failed',
+      message: 'The agent answered with a preview the ADE cannot read.',
     })
   }
 })

@@ -131,7 +131,41 @@ describe('SystemNotice · skill index', () => {
   })
 })
 
+const PREPARING_REASON =
+  'OpenCode did not start the turn: This chat is still being prepared. Send the message again in a moment.'
+
 describe('SystemNotice · turn failure', () => {
+  const message = (text: string): SystemMessage => ({
+    id: 'e_t1_error',
+    role: 'system',
+    kind: 'turn-failure',
+    tone: 'error',
+    content: text,
+    failure: { summary: text, retryable: false },
+    technicalDetails: { code: 'harness_start_failed', detail: text },
+    createdAt: 0,
+  })
+
+  it('says a message came while the chat was prepared, with no steps', () => {
+    const out = html(message(PREPARING_REASON))
+    expect(out).toContain('data-failure-category="preparing"')
+    expect(out).toContain('data-failure-owner="environment"')
+    expect(out).toMatch(/<h3[^>]*>This chat is still being prepared<\/h3>/)
+    expect(out).toContain(
+      'It wasn’t ready for a message yet. Send your message again in a moment.',
+    )
+    expect(out).toContain('Temporary')
+    expect(out).toContain('lucide-clock')
+    expect(out).not.toContain('data-step')
+    expect(out).not.toContain('What you can do')
+    expect(out).toMatch(
+      /data-technical-detail="code"[^>]*>harness_start_failed</,
+    )
+    expect(
+      html(message('OpenCode did not start the turn: spawn failed')),
+    ).toContain('data-failure-category="unknown"')
+  })
+
   it('adds the provider-declared hint under the steps of a context overflow', () => {
     const overflow: SystemMessage = {
       id: 'e_t3_error',

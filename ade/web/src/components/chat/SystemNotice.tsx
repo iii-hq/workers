@@ -4,6 +4,7 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
+  Clock,
   FileWarning,
   FolderInput,
   Gauge,
@@ -165,6 +166,7 @@ const CATEGORY_ICON: Record<TurnFailureCategory, LucideIcon> = {
   connection: Unplug,
   rejected: Ban,
   send: Unplug,
+  preparing: Clock,
   internal: ServerCrash,
   unknown: CircleAlert,
 }

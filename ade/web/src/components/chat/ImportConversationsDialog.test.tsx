@@ -138,6 +138,76 @@ describe('row copy', () => {
       detail: 'x',
     })
   })
+
+  it("sums up an ACP agent's call by its kind, never as an MCP tool", () => {
+    expect(
+      callSummary('agent::execute', {
+        title: 'Run tests',
+        kind: 'execute',
+        command: 'cd /work/app && pnpm test\nmore',
+      }),
+    ).toEqual({ kind: 'run', verb: 'Ran', detail: 'pnpm test' })
+    expect(
+      callSummary('agent::execute', { title: 'Run tests', kind: 'execute' }),
+    ).toEqual({ kind: 'run', verb: 'Ran a command', detail: 'Run tests' })
+    expect(
+      callSummary('agent::execute', {
+        title: 'Enter the app',
+        kind: 'execute',
+        command: 'cd /work/app && ',
+      }),
+    ).toEqual({ kind: 'run', verb: 'Ran a command', detail: 'Enter the app' })
+    expect(
+      callSummary('agent::read', {
+        title: 'read',
+        kind: 'read',
+        path: '/work/app/notes.txt',
+      }),
+    ).toEqual({ kind: 'read', verb: 'Read', detail: 'notes.txt' })
+    expect(callSummary('agent::read', null)).toEqual({
+      kind: 'read',
+      verb: 'Read',
+      detail: '',
+    })
+    expect(
+      callSummary('agent::edit', { title: 'Edit a.ts', kind: 'edit' }),
+    ).toEqual({ kind: 'edit', verb: 'Edited', detail: 'Edit a.ts' })
+    expect(callSummary('agent::delete', { path: '/work/app/old.ts' })).toEqual({
+      kind: 'edit',
+      verb: 'Deleted',
+      detail: 'old.ts',
+    })
+    expect(callSummary('agent::move', { path: '/work/app/b.ts' })).toEqual({
+      kind: 'edit',
+      verb: 'Moved',
+      detail: 'b.ts',
+    })
+    expect(callSummary('agent::search', { title: 'TODO in src' })).toEqual({
+      kind: 'search',
+      verb: 'Searched',
+      detail: 'TODO in src',
+    })
+    expect(
+      callSummary('agent::fetch', { title: 'https://example.com/docs' }),
+    ).toEqual({
+      kind: 'fetch',
+      verb: 'Fetched',
+      detail: 'https://example.com/docs',
+    })
+    expect(callSummary('agent::plan', { title: 'Plan', kind: 'plan' })).toEqual(
+      { kind: 'plan', verb: 'Updated the plan', detail: 'Plan' },
+    )
+    expect(callSummary('agent::think', { title: 'Weigh the options' })).toEqual(
+      { kind: 'other', verb: 'Used a tool', detail: 'Weigh the options' },
+    )
+    expect(callSummary('agent::subagent', {})).toEqual({
+      kind: 'other',
+      verb: 'Used a tool',
+      detail: '',
+    })
+    // only agent:: ids take the new branch
+    expect(callSummary('harness::ask', {})).toMatchObject({ kind: 'mcp' })
+  })
 })
 
 const transcript: PreviewMessage[] = [
@@ -232,9 +302,9 @@ describe('preview pane', () => {
   it('renders commands as quiet one-line rows under the conversation header', () => {
     const html = renderToStaticMarkup(
       <PreviewPane
-        source="claude-code"
+        sourceLabel="Claude Code"
         conversation={conversation}
-        preview={{ conversation, messages: transcript, warnings: [] }}
+        preview={{ messages: transcript, warnings: [] }}
         error=""
         loading={false}
       />,
@@ -252,10 +322,9 @@ describe('preview pane', () => {
   it('says the preview window once, quietly, and keeps warn tone for real problems', () => {
     const html = renderToStaticMarkup(
       <PreviewPane
-        source="codex"
+        sourceLabel="Codex"
         conversation={{ ...conversation, message_count: 48, command_count: 9 }}
         preview={{
-          conversation,
           messages: transcript,
           warnings: [
             'Reasoning, attachments, and subagent activity are not imported.',
@@ -282,14 +351,12 @@ describe('preview pane', () => {
     }
     expect(
       previewTitle(untitled, {
-        conversation: untitled,
         messages: transcript,
         warnings: [],
       }),
     ).toBe('Run the tests')
     expect(
       previewTitle(untitled, {
-        conversation: untitled,
         messages: transcript,
         truncated: true,
         warnings: [],
@@ -306,7 +373,7 @@ describe('preview pane', () => {
     const chip = (continuing?: boolean) =>
       renderToStaticMarkup(
         <PreviewPane
-          source="claude-code"
+          sourceLabel="Claude Code"
           conversation={moved}
           preview={null}
           error=""
@@ -321,7 +388,7 @@ describe('preview pane', () => {
   it('asks for a selection before there is anything to show', () => {
     const html = renderToStaticMarkup(
       <PreviewPane
-        source="codex"
+        sourceLabel="Codex"
         conversation={null}
         preview={null}
         error=""
@@ -329,6 +396,89 @@ describe('preview pane', () => {
       />,
     )
     expect(html).toContain('Nothing to preview')
+  })
+
+  const session = {
+    agent_session_id: 'ses_1',
+    cwd: '/work/app',
+    title: 'Fix the parser',
+    updated_at: null,
+  }
+  const listedConversation = {
+    ...sessionConversation(session),
+    launch_cwd: session.cwd,
+  }
+  const pane = (props: Partial<Parameters<typeof PreviewPane>[0]>) =>
+    renderToStaticMarkup(
+      <PreviewPane
+        listed
+        sourceLabel="OpenCode"
+        conversation={listedConversation}
+        preview={null}
+        error=""
+        loading={false}
+        continuing
+        {...props}
+      />,
+    )
+
+  it("says each state of a listed agent's preview in its own words", () => {
+    expect(pane({ conversation: null })).toContain(
+      'Choose a session to read the end of it here.',
+    )
+    const loading = pane({ loading: true })
+    expect(loading).toMatch(
+      /role="status"[^>]*>.*Asking OpenCode for this session/,
+    )
+    const unsupported = pane({
+      unsupported: "OpenCode does not replay a session's messages.",
+    })
+    expect(unsupported).toContain('No preview')
+    expect(unsupported).toContain('The session can still be continued.')
+    const failed = pane({
+      error: 'session/load failed: session gone',
+      onRetry: vi.fn(),
+    })
+    expect(failed).toContain('role="alert"')
+    expect(failed).toContain('OpenCode could not replay this session')
+    expect(failed).toContain('session/load failed: session gone')
+    expect(failed).toContain('Try again')
+    const empty = pane({
+      preview: { messages: [], truncated: false, warnings: [] },
+    })
+    expect(empty).toContain('Nothing to show')
+    expect(empty).toContain('OpenCode replayed no messages for this session.')
+    expect(empty).toMatch(/role="status"[^>]*>.*Nothing to show/)
+    const shown = pane({
+      preview: {
+        messages: [
+          { id: 'h0', role: 'user', text: 'Fix the parser please' },
+          {
+            id: 'h1',
+            role: 'assistant',
+            text: 'Fixed.',
+            calls: [
+              {
+                id: 'c1',
+                function_id: 'agent::read',
+                arguments: {
+                  title: 'read',
+                  kind: 'read',
+                  path: '/work/app/parser.ts',
+                },
+              },
+            ],
+          },
+        ],
+        truncated: true,
+        warnings: [],
+      },
+    })
+    expect(shown).toContain('Showing the latest activity')
+    expect(shown).toContain('parser.ts')
+    expect(shown).toContain('aria-label="OpenCode"')
+    for (const html of [loading, unsupported, failed, empty, shown])
+      expect(html).not.toContain('Invalid Date')
   })
 })
 
@@ -435,6 +585,26 @@ describe('history row', () => {
     // The whole folder, so two sessions in folders of the same name can be told apart.
     expect(html).toContain('~/workspaces/workers · 5h ago<')
     expect(html).not.toContain('message')
+  })
+
+  it('opens a previewable listed row as a file row, not a toggle', () => {
+    const render = (previewable?: boolean) =>
+      renderToStaticMarkup(
+        <HistoryRow
+          conversation={conversation}
+          listed
+          previewable={previewable}
+          selected={false}
+          open
+          busy={false}
+          now={1_800_000_000_000}
+          onToggle={vi.fn()}
+          onOpen={vi.fn()}
+        />,
+      )
+    expect(render(true)).toContain('aria-current="true"')
+    expect(render(true)).not.toContain('aria-pressed')
+    expect(render()).toContain('aria-pressed="false"')
   })
 })
 
