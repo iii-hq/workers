@@ -1266,6 +1266,7 @@ mod tests {
             ("mcp-client::login::start", "operator-only"),
             ("laptop::mcp-client::servers::approve", "operator-only"),
             ("acp-client::agents::probe", "operator-only"),
+            ("acp-client::sessions::preview", "operator-only"),
             ("laptop::acp-client::agents::probe", "operator-only"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();

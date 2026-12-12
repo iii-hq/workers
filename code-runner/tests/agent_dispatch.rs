@@ -30,6 +30,7 @@ const FORBIDDEN: &[&str] = &[
     "mcp-client::servers::approve",
     "mcp-client::login::start",
     "acp-client::agents::probe",
+    "acp-client::sessions::preview",
     "acp-x::harness::turn",
     "acp-x::harness::cancel",
     "acp-x::harness::answer",
