@@ -680,8 +680,9 @@ describe('footer', () => {
     expect(html).toContain('>Continue 2 in OpenCode<')
     expect(html).not.toContain('aria-checked')
     expect(html).toContain(
-      'Each chat opens empty, and OpenCode picks the session up',
+      'earlier messages when OpenCode can replay them, and OpenCode picks the session up with everything it remembers. Close the session where it is open first.',
     )
+    expect(html).not.toContain('opens empty')
     expect(html).not.toContain('stay behind')
   })
 

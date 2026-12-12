@@ -8,7 +8,7 @@
 //! one's process first. Also the stop of a removed agent, the shutdown, and
 //! the boot sweep that settles the turns a stopped worker left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -25,6 +25,7 @@ use crate::background::{Attached, Background};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
+use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
@@ -201,12 +202,18 @@ pub struct AdoptRequest {
     pub agent_session_id: String,
     /// The folder the agent session ran in, where the chat resumes it.
     pub cwd: String,
+    /// Copies the session's earlier messages, as the agent replays them on ACP `session/load`, into the chat before it is bound, when the chat has no message yet.
+    #[serde(default)]
+    pub history: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AdoptResponse {
-    Adopted,
+    Adopted {
+        #[serde(flatten)]
+        history: Option<HistoryAnswer>,
+    },
     Refused {
         reason: AdoptRefusal,
         message: String,
@@ -236,6 +243,15 @@ pub(crate) fn is_folder(path: &str) -> bool {
     Path::new(path).is_absolute() && Path::new(path).is_dir()
 }
 
+fn started(name: &str) -> AdoptResponse {
+    AdoptResponse::Refused {
+        reason: AdoptRefusal::Started,
+        message: format!("This chat has already run, so it cannot continue a {name} session."),
+    }
+}
+
+const PREPARING: &str = "This chat is still being prepared. Send the message again in a moment.";
+
 pub(crate) fn cannot_resume(name: &str) -> String {
     format!("{name} cannot continue a session it started elsewhere.")
 }
@@ -260,6 +276,8 @@ pub struct Runs {
     /// Held by `Manager::adopt` from its check that the chat never ran to its
     /// write: two imports of one agent session at once would both pass.
     adopting: tokio::sync::Mutex<()>,
+    /// The chats an adopt is preparing; their turns are refused until it ends.
+    preparing: Mutex<HashSet<String>>,
     /// The tasks `<ns>::task` sent, by session id, until their turn ends.
     pub(crate) tasks: Mutex<HashMap<String, Task>>,
     /// What the conversations' background items share.
@@ -275,10 +293,14 @@ impl Runs {
         session_id: &str,
         key: &str,
         host: &Arc<dyn Host>,
-    ) -> (Arc<Conversation>, Option<Arc<Conversation>>) {
+    ) -> Result<(Arc<Conversation>, Option<Arc<Conversation>>), String> {
         let mut convs = lock(&self.conversations);
+        // Under the conversations lock, where adopt marks the chat.
+        if lock(&self.preparing).contains(session_id) {
+            return Err(PREPARING.to_string());
+        }
         if let Some(conv) = convs.get(session_id).filter(|c| c.key == key) {
-            return (conv.clone(), None);
+            return Ok((conv.clone(), None));
         }
         let conv = Arc::new(Conversation {
             key: key.to_string(),
@@ -288,7 +310,7 @@ impl Runs {
             background: Background::new(host.clone(), session_id, self.background_shared.clone()),
         });
         let replaced = convs.insert(session_id.to_string(), conv.clone());
-        (conv, replaced)
+        Ok((conv, replaced))
     }
 
     /// The background items of the conversation `session_id`, while the
@@ -449,7 +471,7 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let (conv, replaced) = self.runs.conversation(&session_id, key, self.host());
+        let (conv, replaced) = self.runs.conversation(&session_id, key, self.host())?;
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
@@ -607,35 +629,93 @@ impl Manager {
             );
         }
         // With nothing cached yet the turn falls back by itself when the agent refuses.
-        if let Some(cache) = self.cache(key).await
-            && !cache.caps.resume
-            && !cache.caps.load_session
+        let caps = self.cache(key).await.map(|cache| cache.caps);
+        if caps
+            .as_ref()
+            .is_some_and(|caps| !caps.resume && !caps.load_session)
         {
             return refuse(AdoptRefusal::CannotResume, cannot_resume(name));
         }
-        let _adopting = self.runs.adopting.lock().await;
         let host = self.host().as_ref();
         let session_id = &req.session_id;
-        let started = || {
-            refuse(
-                AdoptRefusal::Started,
-                format!("This chat has already run, so it cannot continue a {name} session."),
-            )
+        // Until adopt ends no turn starts in the chat, so none runs on a new agent session meanwhile.
+        let _preparing = {
+            let convs = lock(&self.runs.conversations);
+            if convs.contains_key(session_id)
+                || !lock(&self.runs.preparing).insert(session_id.clone())
+            {
+                return Ok(started(name));
+            }
+            Preparing(&self.runs, session_id.clone())
         };
+        let loaded = if req.history {
+            if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
+                return Ok(refused);
+            }
+            Some(match caps {
+                Some(caps) if !caps.load_session => Loaded::CannotLoad,
+                _ => self.load_history(&entry, id, cwd).await,
+            })
+        } else {
+            None
+        };
+        let _adopting = self.runs.adopting.lock().await;
+        if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
+            return Ok(refused);
+        }
+        let nothing = |history| HistoryAnswer {
+            history,
+            messages: 0,
+            first_message: None,
+        };
+        let history = match loaded {
+            None => None,
+            Some(Loaded::Replayed(h)) => {
+                let budget = self.options.probe.history_write;
+                Some(write_history(host, session_id, name, &h, budget).await?)
+            }
+            Some(Loaded::CannotLoad) => Some(nothing(HistoryStatus::Empty)),
+            Some(Loaded::Failed(error)) => {
+                tracing::warn!(agent = %key, %session_id, %error, "the agent could not load the session's earlier messages");
+                Some(nothing(HistoryStatus::Failed))
+            }
+        };
+        let row = SessionRow {
+            session_id: session_id.clone(),
+            agent: key.to_string(),
+            fingerprint: entry.fingerprint(),
+            cwd: cwd.clone(),
+            acp_session_id: Some(id.clone()),
+            adopted: true,
+            ..SessionRow::default()
+        };
+        save_row(host, &row).await?;
+        Ok(AdoptResponse::Adopted { history })
+    }
+
+    /// `started` or `in_use`, when either applies.
+    async fn taken_elsewhere(
+        &self,
+        key: &str,
+        name: &str,
+        session_id: &str,
+        id: &str,
+    ) -> Result<Option<AdoptResponse>, String> {
+        let host = self.host().as_ref();
         // Any row counts: a release clears the session and the turn but keeps the row.
         let ran = lock(&self.runs.conversations).contains_key(session_id)
             || load_row(host, session_id).await?.is_some();
         if ran {
-            return started();
+            return Ok(Some(started(name)));
         }
         for value in state_list(host, SESSION_SCOPE).await? {
             // As in the boot sweep: an unreadable row holds no session to protect.
             let Ok(row) = serde_json::from_value::<SessionRow>(value) else {
                 continue;
             };
-            if row.session_id == *session_id
+            if row.session_id == session_id
                 || row.agent != key
-                || row.acp_session_id.as_ref() != Some(id)
+                || row.acp_session_id.as_deref() != Some(id)
             {
                 continue;
             }
@@ -647,27 +727,13 @@ impl Manager {
                 )
                 .await?;
             if !chat.is_null() {
-                return refuse(
-                    AdoptRefusal::InUse,
-                    format!("Another chat already continues this {name} session."),
-                );
+                return Ok(Some(AdoptResponse::Refused {
+                    reason: AdoptRefusal::InUse,
+                    message: format!("Another chat already continues this {name} session."),
+                }));
             }
         }
-        let row = SessionRow {
-            session_id: session_id.clone(),
-            agent: key.to_string(),
-            fingerprint: entry.fingerprint(),
-            cwd: cwd.clone(),
-            acp_session_id: Some(id.clone()),
-            adopted: true,
-            ..SessionRow::default()
-        };
-        save_row(host, &row).await?;
-        // A turn accepted since the check above may have loaded the row before this save.
-        if lock(&self.runs.conversations).contains_key(session_id) {
-            return started();
-        }
-        Ok(AdoptResponse::Adopted)
+        Ok(None)
     }
 
     /// False when `turn_id` is not running in that session of `key`.
@@ -833,6 +899,15 @@ impl Manager {
             stop_reason: StopReason::Error,
         };
         writer.apply(vec![close]).await;
+    }
+}
+
+/// Takes the chat out of `Runs::preparing` when its adopt ends, however it ends.
+struct Preparing<'a>(&'a Runs, String);
+
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.preparing).remove(&self.1);
     }
 }
 

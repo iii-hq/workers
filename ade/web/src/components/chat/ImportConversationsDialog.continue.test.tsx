@@ -362,6 +362,9 @@ it('lists an agent’s own sessions and continues the chosen one in it', async (
   expect(sessionCalls()).toEqual([{}])
   expect(document.body.textContent).toContain('Fix the parser')
   expect(document.body.textContent).toContain('No preview')
+  expect(document.body.textContent).toContain(
+    "OpenCode keeps each session's messages. The chat opens with the ones OpenCode can replay, and OpenCode picks up where the session left off.",
+  )
   await click(
     document.querySelector<HTMLElement>(
       '[data-import-row="ses_1"] [aria-label^="Select "]',
@@ -379,11 +382,36 @@ it('lists an agent’s own sessions and continues the chosen one in it', async (
   ])
   expect(imports()).toEqual([])
   expect(previews()).toBe(previewsBefore)
-  // Nothing was copied, so the row does not say "Imported".
+  // The row continues the agent's own session, so it says "Continued", not "Imported".
   expect(row('ses_1')?.textContent).toContain('Continued')
   expect(row('ses_1')?.textContent).not.toContain('Imported')
   await click(button('Open chat'))
   expect(onImported).toHaveBeenCalledWith('chat-1')
+})
+
+it('adds the messages each continued chat opens with to the run’s count', async () => {
+  const rows = [
+    listed,
+    { ...listed, agent_session_id: 'ses_2', title: 'Ship the docs' },
+  ]
+  const answers = [
+    { session_id: 'chat-1', messages: 30 },
+    { session_id: 'chat-2', messages: 7 },
+  ]
+  withAgents(
+    () => ({ status: 'ok', sessions: rows, truncated: false }),
+    async () => answers.shift(),
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  for (const id of ['ses_1', 'ses_2'])
+    await click(
+      document.querySelector<HTMLElement>(
+        `[data-import-row="${id}"] [aria-label^="Select "]`,
+      )!,
+    )
+  await click(button('Continue 2 in OpenCode'))
+  expect(document.body.textContent).toContain('Continued 2 chats · 37 messages')
 })
 
 it('asks the agent again only when a folder is entered, one list at a time, and searches on the client', async () => {

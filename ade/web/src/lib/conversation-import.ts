@@ -402,15 +402,15 @@ export async function attachSession(
   harness: string,
   session: AgentSession,
   title: string,
-): Promise<{ session_id: string }> {
-  return (await getIiiClient()).call<{ session_id: string }>(
+): Promise<{ session_id: string; messages?: number }> {
+  return (await getIiiClient()).call<{ session_id: string; messages?: number }>(
     'ade::conversations::attach',
     {
       harness,
       agent_session_id: session.agent_session_id,
       cwd: session.cwd,
       title,
-      // A title the dialog made up gives way to the chat's first message.
+      // A title the dialog made up gives way to the first message shown.
       own_title: titleFromPrompt(session.title ?? '') !== null,
     },
   )

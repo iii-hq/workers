@@ -45,6 +45,13 @@ const REASON_CHARS: usize = 200;
 /// turn; later ones are only logged.
 const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
 
+// The note's first line and its two last sentences: `history::strip_iii` finds the note by them.
+pub const NOTE_HEAD: &str =
+    "[Note from iii, the workspace this conversation runs in. The person did not write this note.]";
+pub const NOTE_TAIL: &str = "The person's message follows.";
+pub const NOTE_TAIL_BEFORE_CONTEXT: &str =
+    "The earlier part of this conversation follows, then the person's message.";
+
 /// The first block of the first prompt of an agent session opened with
 /// `session/new`, when the agent's shell can reach this engine with `iii`:
 /// ACP has no system prompt. `turn_idle` is how long a silent agent keeps its
@@ -52,7 +59,9 @@ const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
 pub fn iii_cli_note(turn_idle: Duration) -> String {
     note_with_tail(
         turn_idle,
-        "Use these only when the person's request is about iii or needs one of its functions. The person's message follows.",
+        &format!(
+            "Use these only when the person's request is about iii or needs one of its functions. {NOTE_TAIL}"
+        ),
     )
 }
 
@@ -64,7 +73,7 @@ pub fn iii_cli_note_before_context(turn_idle: Duration, omitted: Option<&Omitted
     note_with_tail(
         turn_idle,
         &format!(
-            "{hint}Use these only when the person's request is about iii or needs one of its functions. The earlier part of this conversation follows, then the person's message."
+            "{hint}Use these only when the person's request is about iii or needs one of its functions. {NOTE_TAIL_BEFORE_CONTEXT}"
         ),
     )
 }
@@ -73,7 +82,7 @@ fn note_with_tail(turn_idle: Duration, tail: &str) -> String {
     let limit = turn_idle.as_millis();
     let bound = limit / 2;
     format!(
-        r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+        r#"{NOTE_HEAD}
 You can call iii functions from your shell with the `iii` command line tool. It is on your PATH and already points at this workspace's engine.
 It connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.
 - Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{{"key": "value"}}'`. The result is printed as JSON.
