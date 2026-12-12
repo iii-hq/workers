@@ -16,7 +16,7 @@ use crate::scrapling::{crawl, robots};
 /// sitemaps.org's 50 MB per file; also the per-call total (spec rules 8 and 14).
 const MAX_SITEMAP_BYTES: usize = 52_428_800;
 /// Spec rule 9: only this much of a text is parsed, since the tree costs many times the text.
-const MAX_PARSE_BYTES: usize = 8_388_608;
+const MAX_PARSE_BYTES: usize = 4_194_304;
 const DEFAULT_LIMIT: usize = 1000;
 const MAX_LIMIT: usize = 5000;
 const MAX_URL_BYTES: usize = 2048; // sitemaps.org's URL limit
@@ -1047,7 +1047,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_sitemap_reads_only_the_first_8_mib() {
+    fn parse_sitemap_reads_only_the_first_4_mib() {
         let mut xml = String::from("<urlset>");
         let mut total = 0;
         while xml.len() < MAX_PARSE_BYTES + 1_000_000 {

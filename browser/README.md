@@ -516,7 +516,7 @@ requested; redirects of robots.txt and sitemap files are followed only on the
 start site. A `.xml.gz` sent without `Content-Encoding` is read in safe mode
 only. A call reads at most 20 sitemap files and 50 MiB and stops after 120 s,
 and in safe mode `urls` stays within 64 KiB; `stopped` is `done`, `limit`,
-`budget`, `max_sitemaps`, `max_bytes` or `max_time`. Only the first 8 MiB of
+`budget`, `max_sitemaps`, `max_bytes` or `max_time`. Only the first 4 MiB of
 each file's text are read for entries; the rest of a larger file is ignored.
 The list is not filtered by robots.txt rules. Pass `urls` to `crawl` as
 `start_urls` to fetch the pages.
