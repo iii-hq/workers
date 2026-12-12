@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+- **The Check step no longer says that a `shell::exec` hangs.** It said a `shell::exec` that leaves a process behind hangs until its limit. Since `ide` 0.13.15 that call returns when its command exits. The advice does not change: what the goal delivers to run is started with `shell::exec_bg`, never with `&` or `nohup`. Its reason is now one that holds on every `ide` version: a process a `shell::exec` leaves behind has no `job_id`, so `shell::kill` cannot stop it.
+- The worker floors do not change.
+
 ## 0.2.2
 
 - **An audit, a thorough pass or a second opinion no longer loads the program.** Through 0.2.1, asking for one loaded the program, which stayed in the prompt for the rest of the session and ran the goal as tickets. Now the agent does the work itself and starts one review run that it writes itself: voters try to refute each finding, and function nodes count their votes, with no model turn. The findings are the agent's own, for an audit it did alone (at most 10 go to the vote), or those of a completeness critic that reads the delivered change or answer against your goal (at most 5). There are three voters by default, the number you name from 2 to 5, or one per lens (`correctness`, `security`, `reproduction`) for findings about code: at most seven agents with the critic and the check below. A finding that more than half of the voters could not refute is kept: the agent fixes it in its own work, or reports it as a finding of the audit. One that more than half refuted is reported as refuted, with the reason, and any other as undecided; a voter that was lost never counts as a vote. A critic's run also holds the one independent check of the delivered work, which runs its Verify calls; votes on an audit check the findings, never the fix that follows, which Review checks as any change. The run happens once per delivery, and a Votes line of the report gives the count.

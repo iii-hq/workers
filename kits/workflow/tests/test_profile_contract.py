@@ -184,7 +184,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.2.2", 'workflow: ">=0.3.17"', "harness: ^1.11.8", 'fp: ">=0.4.3"',
+                          ["version: 0.2.3", 'workflow: ">=0.3.17"', "harness: ^1.11.8", 'fp: ">=0.4.3"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -1782,11 +1782,19 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.core, [
             "What the goal delivers to run (a worker's functions, a page a person sees) is also checked running, when "
             'this session can start it: start it with `shell::exec_bg {"command":"node","args":["src/index.mjs"],'
-            '"cwd":"<dir>"}` (the program itself, never `&` or `nohup`; `env` sets its variables; a `shell::exec` that '
-            "leaves a process behind hangs until its limit), call its functions, and open its page in a real browser and "
+            '"cwd":"<dir>"}` (the program itself, never `&` or `nohup`; `env` sets its variables; a process a '
+            "`shell::exec` leaves behind has no `job_id`), call its functions, and open its page in a real browser and "
             'use it as its user would (`engine::functions::list {"prefix":"browser::"}` finds the browser); then stop it '
             'with `shell::kill {"job_id":…}`.',
             "A passing test does not show that a page works; what you could not run goes under Not checked."])
+        # 0.2.3: since ide 0.13.15 a `shell::exec` returns when its command exits, so the reason is the missing job id.
+        self.assertNotIn("hangs until its limit", self.core)
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.2.3\n\n- **The Check step no longer says that a "
+                                             "`shell::exec` hangs.**"), changelog[:120])
+        section = changelog.split("\n## 0.2.3\n", 1)[1].split("\n## 0.2.2\n", 1)[0]
+        self.assertHasAll(section, ["Since `ide` 0.13.15", "has no `job_id`", "The worker floors do not change."])
+        self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
 
     def test_a_goal_with_its_own_command_tool_runs_every_command_through_it(self):
         # Measured on registry_implementation: the scout's first `shell::exec` ran on the host, 8 of 10 sessions then
@@ -1944,7 +1952,7 @@ class ProfileContractTests(unittest.TestCase):
                                     "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertNotRegex(section, r"\d tokens")
-        self.assertIn("version: 0.2.2\n", self.manifest)
+        self.assertIn("version: 0.2.3\n", self.manifest)
         description = next(line for line in self.manifest.splitlines() if line.startswith("description:"))
         self.assertHasAll(description, ["Does a goal itself", "only where one pays and you opt in", "loads on demand"])
         self.assertHasAll(self.readme, [
@@ -2303,15 +2311,15 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_changelog_readme_and_manifest_describe_022(self):
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.2.2\n\n- **An audit, a thorough pass or a second "
-                                             "opinion no longer loads the program.**"), changelog[:120])
+        self.assertIn("\n## 0.2.2\n\n- **An audit, a thorough pass or a second opinion no longer loads the program.**",
+                      changelog)
         section = changelog.split("\n## 0.2.2\n", 1)[1].split("\n## 0.2.1\n", 1)[0]
         self.assertHasAll(section, ["**A costly choice between designs gets a judge panel without the program.**",
                                     "`agents/workflow-patterns.md`", "`critic=on`, `votes=`, `judges=on` or `design=on`",
                                     "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertNotRegex(section, r"\d tokens")
-        self.assertIn("version: 0.2.2\n", self.manifest)
+        self.assertIn("version: 0.2.3\n", self.manifest)
         self.assertHasAll(self.readme, [
             "| `agents/workflow-patterns.md` |", "before such a run's request, and before its result is read |",
             "Each is a lean run the agent writes itself (`agents/workflow-patterns.md`)",
