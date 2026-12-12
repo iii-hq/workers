@@ -1126,7 +1126,9 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("extends: iii", head.splitlines())
         # 0.2.0: the lean core; what it does not hold is a module or the program, loaded on demand.
         self.assertLessEqual(len(body), 13800)
-        self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
+        self.assertIn("skills_index: false", head.splitlines())
+        # Candidate for the suite measurement of MOT-6161: the core names no effort, so the provider's default runs.
+        self.assertEqual([line for line in head.splitlines() if line.startswith("reasoning_effort:")], [])
 
     def test_the_core_loads_the_program_alone_on_its_triggers(self):
         # 0.2.0: the core's `## Run protocol` section became the program's index line; the blocked message is kept.

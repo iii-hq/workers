@@ -4,7 +4,6 @@ description: "Use for any goal: does it itself, and starts a workflow run only w
 icon: agent
 color: green
 extends: iii
-reasoning_effort: medium
 skills_index: false
 composer_placeholder: "Describe the goal, e.g. “Add a CSV export to the reports page, with tests”"
 options:
