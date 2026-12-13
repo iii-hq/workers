@@ -1,0 +1,309 @@
+//! The index's rules without an engine. What it reads from the ask store and
+//! approval-gate is tested in `ask_store/tests.rs`, over its mock engine.
+use super::*;
+
+fn entry(extra: Value) -> Entry {
+    let mut value = json!({"session_id": "s", "question_id": "q", "turn_id": "t",
+        "questions": [{"header": "Permission", "question": "Run npm test? It is long.",
+            "options": [{"label": "Allow once"}, {"label": "Deny"}]}],
+        "about": {"class": "security"}, "asked_at": 100, "on_expiry": "block",
+        "state": "open", "deliver_to": "claude-code"});
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    serde_json::from_value(value).unwrap()
+}
+
+fn permission(level: &str) -> Value {
+    json!({"v": 2, "plain": "Run npm test in acme-web", "risk": {"level": level},
+        "choices": [{"label": "Allow once", "kind": "allow_once"},
+                    {"label": "Deny", "kind": "deny"}]})
+}
+
+fn tree(root: &str) -> Tree {
+    Tree {
+        root_session_id: root.into(),
+        ..Tree::default()
+    }
+}
+
+fn item(id: &str, root: &str, since_ms: i64) -> Item {
+    let mut item = finish(
+        ask_draft(&entry(json!({"session_id": root, "question_id": id}))).unwrap(),
+        &tree(root),
+    );
+    item.id = id.into();
+    item.since_ms = since_ms;
+    item
+}
+
+// Prevents: a kind the apps cannot route, or a notification with actions on
+// a card that needs reading (permission-requests §8.2, D2).
+#[test]
+fn each_card_is_the_kind_its_object_says() {
+    let normal = ask_draft(&entry(json!({"permission": permission("normal")}))).unwrap();
+    assert_eq!(
+        (normal.kind, normal.risk, normal.summary.as_str()),
+        (
+            ItemKind::Permission,
+            Risk::Normal,
+            "Run npm test in acme-web"
+        )
+    );
+    let quick = normal.quick.unwrap();
+    assert_eq!(quick.allow.payload["answers"][0]["choice"], "Allow once");
+    assert_eq!(quick.deny.payload["answers"][0]["choice"], "Deny");
+
+    let high = ask_draft(&entry(json!({"permission": permission("high")}))).unwrap();
+    assert_eq!((high.risk, high.quick), (Risk::High, None));
+    // A choice whose label the question does not offer: no quick answer.
+    let mut odd = permission("normal");
+    odd["choices"][1]["label"] = json!("Never");
+    assert!(
+        ask_draft(&entry(json!({ "permission": odd })))
+            .unwrap()
+            .quick
+            .is_none()
+    );
+
+    let trust = ask_draft(&entry(
+        json!({"trust": {"v": 2, "path": "/home/u/code/acme-web",
+        "display": "~/code/acme-web"}}),
+    ))
+    .unwrap();
+    assert_eq!(
+        (trust.kind, trust.risk, trust.summary.as_str()),
+        (ItemKind::Trust, Risk::High, "Trust ~/code/acme-web")
+    );
+    let terminal = ask_draft(&entry(json!({"terminal": {"v": 1}}))).unwrap();
+    assert_eq!(
+        (terminal.kind, terminal.summary.as_str()),
+        (ItemKind::Terminal, "Needs you in the terminal")
+    );
+    let question = ask_draft(&entry(json!({ "deliver_to": null }))).unwrap();
+    assert_eq!(
+        (question.kind, question.summary.as_str(), question.quick),
+        (ItemKind::Question, "Run npm test?", None)
+    );
+}
+
+// Prevents: a settled card still counted, or an answer in flight dropped
+// from the count before the agent took it.
+#[test]
+fn a_card_waits_while_open_or_answering_and_after_a_failed_relay() {
+    assert!(ask_draft(&entry(json!({"state": "answering", "outcome": "answered"}))).is_some());
+    assert!(ask_draft(&entry(json!({"state": "expired"}))).is_some());
+    for state in ["answered", "dismissed", "withdrawn"] {
+        assert!(
+            ask_draft(&entry(json!({ "state": state }))).is_none(),
+            "{state}"
+        );
+    }
+    let failed = ask_draft(&entry(json!({"state": "answered", "outcome": "answered",
+        "relay": {"state": "failed", "at_ms": 900}})))
+    .unwrap();
+    assert_eq!(
+        (failed.kind, failed.since_ms, failed.summary.as_str()),
+        (
+            ItemKind::RelayFailed,
+            900,
+            "Claude Code didn't take your answer"
+        )
+    );
+    assert_eq!(failed.id, ask_item_id("s", "q"));
+    let applied = entry(json!({"state": "answered", "relay": {"state": "applied", "at_ms": 1}}));
+    assert!(ask_draft(&applied).is_none());
+}
+
+// Prevents: one-tap answers on a held call the gate never marked safe, and
+// an item for a call already allowed and resuming.
+#[test]
+fn a_held_call_is_high_risk_unless_the_gate_marks_it_ordinary() {
+    let record = json!({"session_id": "s", "function_call_id": "fc", "function_id": "shell::exec",
+        "pending_at": 5, "kind": "function", "session_title": "Fix the build"});
+    let draft = approval_draft(&record).unwrap();
+    assert_eq!(
+        (
+            draft.id.as_str(),
+            draft.risk,
+            draft.summary.as_str(),
+            draft.since_ms
+        ),
+        ("ny_appr_s.fc", Risk::High, "Call shell::exec", 5)
+    );
+    assert!(draft.quick.is_none());
+    // Its title is the session's when the session is the root.
+    assert_eq!(
+        finish(draft, &tree("s")).title.as_deref(),
+        Some("Fix the build")
+    );
+
+    let mut ordinary = record.clone();
+    ordinary["ordinary"] = json!(true);
+    let quick = approval_draft(&ordinary).unwrap().quick.unwrap();
+    assert_eq!(quick.allow.function_id, approvals::RESOLVE_FN);
+    assert_eq!(
+        quick.deny.payload,
+        json!({"session_id": "s", "function_call_id": "fc", "decision": "deny"})
+    );
+
+    let access = json!({"session_id": "s", "function_call_id": "fa", "kind": "filesystem_access",
+        "access_request": {"requested_root": "/srv/data"}});
+    assert_eq!(
+        approval_draft(&access).unwrap().summary,
+        "Allow access to /srv/data"
+    );
+    let mut approved = record;
+    approved["approved"] = json!(true);
+    assert!(approval_draft(&approved).is_none());
+    assert!(approval_draft(&json!({"session_id": "s"})).is_none());
+}
+
+// Prevents: an item whose harness, title or sub-agent the apps must look up
+// themselves.
+#[test]
+fn an_item_takes_its_tree() {
+    let child = Tree {
+        root_session_id: "root".into(),
+        parent_session_id: Some("root".into()),
+        title: Some("Pricing page review".into()),
+        name: Some("Update billing tests".into()),
+        harness: None,
+    };
+    let item = finish(
+        ask_draft(&entry(json!({"session_id": "child"}))).unwrap(),
+        &child,
+    );
+    assert_eq!(
+        item.harness, "claude-code",
+        "the worker namespace, when the session's harness is unknown"
+    );
+    assert_eq!(item.title.as_deref(), Some("Pricing page review"));
+    assert_eq!(
+        item.subagent,
+        Some(Subagent {
+            session_id: "child".into(),
+            name: "Update billing tests".into(),
+        })
+    );
+    let own = finish(
+        ask_draft(&entry(json!({ "deliver_to": null }))).unwrap(),
+        &tree("s"),
+    );
+    assert_eq!((own.harness.as_str(), own.subagent), ("iii", None));
+    // The card's own sub-agent wins over the tree's.
+    let mut asked = permission("normal");
+    asked["subagent"] = json!({"session_id": "x", "name": "Reviewer"});
+    let item = finish(
+        ask_draft(&entry(json!({"session_id": "child", "permission": asked}))).unwrap(),
+        &child,
+    );
+    assert_eq!(item.subagent.unwrap().name, "Reviewer");
+}
+
+// Prevents: consumers missing a change (two changes with one revision) or
+// waking for nothing (an event when nothing changed).
+#[test]
+fn every_change_bumps_the_revision_once() {
+    let index = NeedsYou::starting_at(40);
+    let first = index.apply("a", Some(item("a", "r", 1))).unwrap();
+    assert_eq!(
+        first,
+        NeedsYouEvent {
+            item_id: "a".into(),
+            root_session_id: "r".into(),
+            op: NeedsYouOp::Set,
+            revision: 41,
+        }
+    );
+    assert_eq!(index.apply("a", Some(item("a", "r", 1))), None);
+    let mut changed = item("a", "r", 1);
+    changed.summary = "Edit src/billing.ts".into();
+    assert_eq!(index.apply("a", Some(changed)).unwrap().revision, 42);
+    assert_eq!(index.get("a").unwrap().revision, 42);
+    let cleared = index.apply("a", None).unwrap();
+    assert_eq!((cleared.op, cleared.revision), (NeedsYouOp::Clear, 43));
+    assert_eq!(index.apply("a", None), None);
+    assert_eq!(index.revision(), 43);
+}
+
+// Prevents: a restarted harness reusing revisions an app already saw, so the
+// app takes the new index for a stale one.
+#[test]
+fn the_revision_starts_from_the_clock() {
+    let before = AgentMessage::now_ms() as u64;
+    assert!(NeedsYou::default().revision() >= before);
+}
+
+// Prevents: a conversation's row counting another conversation's items.
+#[test]
+fn list_filters_by_tree_or_session_and_orders_by_since() {
+    let index = NeedsYou::starting_at(0);
+    index.apply("late", Some(item("late", "r1", 30)));
+    index.apply("early", Some(item("early", "r1", 10)));
+    index.apply("other", Some(item("other", "r2", 20)));
+    let ids = |req: ListRequest| -> Vec<String> {
+        index.list(&req).items.into_iter().map(|i| i.id).collect()
+    };
+    assert_eq!(ids(ListRequest::default()), ["early", "other", "late"]);
+    assert_eq!(
+        ids(ListRequest {
+            root_session_id: Some("r1".into()),
+            session_id: None,
+        }),
+        ["early", "late"]
+    );
+    assert_eq!(
+        ids(ListRequest {
+            root_session_id: None,
+            session_id: Some("r2".into()),
+        }),
+        ["other"]
+    );
+    assert_eq!(index.list(&ListRequest::default()).revision, 3);
+}
+
+// Prevents: a reconcile that started before a live event undoing it, and a
+// late created event bringing a resolved call back.
+#[test]
+fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
+    let index = NeedsYou::starting_at(0);
+    let held = |call: &str| {
+        let mut item = item(&approval_item_id("s", call), "s", 1);
+        item.kind = ItemKind::Approval;
+        item
+    };
+    let ids = |index: &NeedsYou| -> Vec<String> {
+        index
+            .list(&ListRequest::default())
+            .items
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    };
+    index.approval_created(held("old"));
+    let started = index.generation();
+    // While the gate's list is read: one call resolves, one is held.
+    index.approval_resolved(&approval_item_id("s", "old"), 1_000);
+    index.approval_created(held("new"));
+    // The list read before both still names "old" and not "new".
+    let listed = BTreeMap::from([(approval_item_id("s", "old"), held("old"))]);
+    assert!(index.reconcile_approvals(started, listed).is_empty());
+    assert_eq!(ids(&index), [approval_item_id("s", "new")]);
+    // A later reconcile is the truth again, but a resolved call stays gone.
+    let started = index.generation();
+    let listed = BTreeMap::from([(approval_item_id("s", "old"), held("old"))]);
+    let events = index.reconcile_approvals(started, listed);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].op, NeedsYouOp::Clear);
+    assert!(ids(&index).is_empty());
+    // Asks are not the gate's to clear.
+    index.apply("ny_s.q", Some(item("ny_s.q", "s", 1)));
+    assert!(
+        index
+            .reconcile_approvals(index.generation(), BTreeMap::new())
+            .is_empty()
+    );
+    assert_eq!(ids(&index), ["ny_s.q"]);
+}

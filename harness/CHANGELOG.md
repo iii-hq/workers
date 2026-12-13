@@ -4,6 +4,30 @@
 
 ### Added
 
+- Permission cards v2, relay states and the Needs-you index (tech-specs/2026-12-chat-harnesses
+  H27–H30; the ide project permission-requests). `harness::ask::open`'s request may carry one
+  `permission`, `trust` or `terminal` object (at most 16 KiB as JSON), kept as given in the
+  entry, `harness::ask::list` and the ask events; a model's `harness::ask` has no such fields.
+  `<ns>::harness::answer` also gets `by` (`by.user`, the answering device). The new internal
+  `harness::ask::relay` lets the worker an answer went to say how it reached its agent
+  (`applying`, `applied`, `failed` with `attach`): the entry keeps `relay` and
+  `harness::on-ask-relay` fires, never a second settle. Its caller must be the worker
+  `engine::functions::info` names for `<deliver_to>::harness::answer`, in a call of its own;
+  anything else is `ask.relay_not_owner`. `harness::ask::withdraw` takes `reason`
+  (`answered_in_terminal`, `turn_stopped`, `hook_gone`; an unknown one is kept as `other`) and
+  `detail`, kept as `withdraw`; a turn the harness ends withdraws its cards with `turn_stopped` or
+  `hook_gone`. The internal `harness::needs-you::list` and the private, closed
+  `harness::on-needs-you {item_id, root_session_id, op, revision}` give what waits on a person:
+  open cards (`permission`, `question`, `trust`, `terminal`), failed relays (`relay_failed`) and
+  approval-gate's held calls (`approval`), rebuilt at start and reconciled with
+  `approval::list-pending` on every engine worker change. Agents can call none of the new
+  functions.
+
+### Fixed
+
+- A worker's relay state set while its card's answer was in delivery left the card
+  `answering`: the close now keeps it.
+
 - Background shells and monitors of another harness (tech-specs/2026-12-chat-harnesses H26).
   A harness can declare `capabilities.background` in its `<namespace>::harness::describe`
   (`false` when absent; iii declares `false`): its worker keeps each conversation's

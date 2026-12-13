@@ -198,6 +198,9 @@ async fn main() -> Result<()> {
     harness::ask_store::recover(&deps)
         .await
         .context("recovering durable asks")?;
+    // The Needs-you index's cards, before ready; its held calls follow from
+    // approval-gate in the background (below).
+    harness::needs_you::rebuild_asks(&deps).await;
     deps.events.emit_ready().await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
@@ -247,6 +250,9 @@ async fn main() -> Result<()> {
     // binding pass, the orphaned-turn pass, and (on announce) the catalog
     // refresh.
     harness::engine_events::register(&deps);
+    // approval-gate's held calls in the Needs-you index: its events, and its
+    // list at boot and on each engine worker change.
+    harness::needs_you::approvals::register(&deps);
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");

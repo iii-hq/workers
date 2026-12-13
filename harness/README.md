@@ -1068,9 +1068,16 @@ answer`. Agents cannot call it. The console's "N unanswered questions" notice
 uses it; the card's own "Let the agent decide" still uses `answer` with
 `dismissed: true`.
 
-`harness::ask::withdraw { question_id }` closes an open question for the
-calling agent's own session. Agents cannot supply another session id. Use it
-as soon as later work makes the decision unnecessary.
+`harness::ask::withdraw { question_id, reason?, detail? }` closes an open
+question for the calling agent's own session. Agents cannot supply another
+session id. Use it as soon as later work makes the decision unnecessary. A
+harness worker withdrawing its own card says why: `reason` is
+`answered_in_terminal` (with `detail` `allowed` or `denied` when known),
+`turn_stopped` or `hook_gone`; a reason this harness does not know is kept as
+`other`, so the card still closes. The entry keeps them as
+`withdraw: {reason, detail}` (`detail` at most 2,048 bytes). When the harness
+itself ends a worker's turn, it withdraws the turn's open cards with
+`turn_stopped` (Stop's deadline) or `hook_gone` (the worker went away).
 
 `harness::ask::list { session_id?, state?, limit?, cursor? }` lists durable
 entries, including closed ones. Pages sort by `session_id/question_id`; `limit`
@@ -1081,11 +1088,17 @@ Entries carry `session_id`, `question_id`, `turn_id`, `questions`, `about`,
 `settled_at` (epoch ms) when present. Optional `asked_by` identifies the asking
 agent profile, captured from the session's `metadata.agent_profile.id`.
 Outcomes are `answered`, `dismissed`,
-`withdrawn`, `expired_default`, and `not_delivered`.
+`withdrawn`, `expired_default`, and `not_delivered`. A harness worker's card
+also carries `deliver_to`, its v2 object (`permission`, `trust` or `terminal`,
+as `harness::ask::open` took it), `relay` once its answer is on the way, and
+`withdraw` when it was withdrawn with a reason.
 
 `harness::on-ask` fires when an entry is
 accepted and `harness::on-ask-settled` fires with the whole entry after an
-answer, dismissal, withdrawal, or default expiry answer. `harness::status`
+answer, dismissal, withdrawal, or default expiry answer.
+`harness::on-ask-relay { session_id, question_id, relay }` fires when the
+worker an answer went to reports how it reached its agent (below); it is never
+a second settle. `harness::status`
 and `harness::on-turn-completed` expose `open_asks`, counting entries in
 `open` or `expired`.
 
@@ -1798,7 +1811,8 @@ An iii agent cannot send to a session another harness runs
 `::answer`, `::steer`, `::release`, `::adopt` or `::sessions` (the list of every session
 that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `::on-changed` (another agent's background processes, H26),
-`harness::turn::report`, `harness::ask::open`,
+`harness::turn::report`, `harness::ask::open`, `harness::ask::relay`,
+`harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,
 call the agent's `adopt`).
@@ -1817,7 +1831,26 @@ These internal functions serve the owning worker:
   nothing more.
 - `harness::ask::open { session_id, turn_id, question_id, request }`: opens a
   question card for the running turn. Its answer goes to
-  `<namespace>::harness::answer`, never into a new turn.
+  `<namespace>::harness::answer`, never into a new turn, with `by` (the
+  channel and, from the apps, `by.user`, the answering device's label).
+  `request` may carry one v2 object next to the question: `permission`,
+  `trust` or `terminal` (permission-requests §1–3), a JSON object of at most
+  16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
+  and the ask events, and reads only what the Needs-you index shows. A model's
+  `harness::ask` has no such fields.
+- `harness::ask::relay { session_id, question_id, state, choice?, attach?,
+  detail? }`: says how an answered card's answer reached the agent:
+  `applying` (the worker took it, typically from its answer handler, while
+  the card is still `answering`), `applied`, or `failed` with `attach`, the
+  command that opens the agent's terminal. The entry keeps
+  `relay { state, at_ms, choice, attach?, detail? }` (`choice` defaults to the
+  last state's, then the answer's first choice; texts at most 2,048 bytes),
+  then `harness::on-ask-relay` fires. Only the worker the answer went to may
+  call it: the engine-stamped caller (`caller.worker_name`, iii 0.27+) must be
+  the worker `engine::functions::info` names for
+  `<deliver_to>::harness::answer`, in a call of its own (not an observer's
+  activation), for a card that is `answered` or has its answer in delivery.
+  Anything else answers `harness/rejected` with code `ask.relay_not_owner`.
 - `harness::handoff::render { session_id, before_entry_id }`: the
   conversation before `before_entry_id` as text, for an agent session that
   starts on a chat with history. Answers `{ text, omitted: { count,
@@ -1892,6 +1925,8 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ready` | none | — | `{ status: 'ready', timestamp }`. An observer added after boot receives the current ready event once it is active, as a call of the function for that observer alone (metadata `{ for_observer: <observer id> }`), in the same shape as the boot event. |
 | `harness::on-ask` | none | `input.session_id`, `input.question_id` | The whole durable ask entry when a question is accepted. |
 | `harness::on-ask-settled` | none | `input.session_id`, `input.question_id` | The whole durable ask entry after it closes. |
+| `harness::on-ask-relay` | none | `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? } }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
+| `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session still owns an armed wake (a turn that spawned children owns a child report per child until it ends, unless it armed its own wake in that turn; a claimed one counts until its delivery has seeded the woken turn, and never for the turn that took it, drained from that turn's queue or merged into it), or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `expects_wake: true`. A turn that ended with a wake armed and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last wake is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
@@ -1906,6 +1941,37 @@ observes only `harness::on-timer` and its own post-turn validator.
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the
 turn events.
+
+### Needs-you index
+
+`harness::needs-you::list { root_session_id?, session_id? }` (internal) answers
+`{ items, revision }`: everything that waits on a person across this
+harness's sessions, ordered by `since_ms` (permission-requests §8). An item is
+`{ id, revision, kind, session_id, root_session_id, parent_session_id?,
+ref: { question_id? | function_call_id? }, since_ms, harness, title?,
+summary, risk, subagent?, quick? }`:
+
+| `kind` | Source | `summary` | `risk` / `quick` |
+|---|---|---|---|
+| `permission` | an open or answering card with `permission` | `permission.plain` | `permission.risk.level`; `quick` (two complete `harness::ask::answer` calls, `allow_once` and `deny` labels) only at `normal` |
+| `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
+| `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
+| `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
+| `relay_failed` | an answered card whose `relay.state` is `failed` | `Claude Code didn't take your answer` (`The agent …` for other harnesses) | `normal`, none |
+| `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny only for a record marked `ordinary: true`, which the gate does not set today |
+
+Ids are `ny_<session_id>.<question_id>` for a card (shared by its
+`relay_failed` item) and `ny_appr_<session_id>.<function_call_id>` for a held
+call. `title` is the root session's title, `harness` the session's stored
+harness (else the card's worker namespace, else `iii`), and `subagent` the
+card's `permission.subagent`, else the asking session when it is not the root.
+The index is in memory: rebuilt from the ask store before `harness::on-ready`,
+kept after every ask entry write and by the gate's events (observed through
+the internal target `harness::needs-you::on-approval`, which acts only on an
+observer's activation), and reconciled with `approval::list-pending` at boot
+and on every engine worker change. Each change bumps `revision`, seeded from
+the clock at boot so it keeps growing across restarts, and fires
+`harness::on-needs-you`; a write that changes nothing fires nothing.
 
 ### Hook points
 

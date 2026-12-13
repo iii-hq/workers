@@ -368,6 +368,25 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "List durable asks, including closed entries, with optional session and state filters.",
         |d, r| async move { crate::ask_store::list(&d, r).await },
     );
+    // The worker an answer went to reports its relay; the caller is checked
+    // in the handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        crate::ask_store::RELAY_ID,
+        crate::ask_store::RELAY_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            crate::ask_store::relay(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::needs_you::LIST_ID,
+        crate::needs_you::LIST_DESC,
+        |d, r| async move { crate::needs_you::list(&d, r).await },
+    );
     register(
         iii,
         deps,
@@ -931,6 +950,8 @@ mod tests {
             "harness::harnesses::on-models-changed",
             "harness::turn::report",
             "harness::ask::open",
+            "harness::ask::relay",
+            "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
         ] {

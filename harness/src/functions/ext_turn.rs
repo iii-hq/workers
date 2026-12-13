@@ -1120,7 +1120,9 @@ pub struct AskOpenRequest {
     pub turn_id: String,
     /// The card's id, unique in the session.
     pub question_id: String,
-    pub request: crate::ask::AskRequest,
+    /// The question, plus at most one v2 object (`permission`, `trust` or
+    /// `terminal`, each at most 16 KiB) the harness keeps as given.
+    pub request: crate::ask::CardRequest,
 }
 
 /// `harness::ask::open`: store a card for the session's running foreign
@@ -1129,9 +1131,11 @@ pub async fn ask_open(
     deps: &Deps,
     req: AskOpenRequest,
 ) -> Result<crate::ask::AskResponse, HarnessError> {
-    crate::ask::validate(&req.request).map_err(HarnessError::InvalidRequest)?;
+    req.request
+        .validate()
+        .map_err(HarnessError::InvalidRequest)?;
     // Also keeps the block-expiry notice, which is a send, off worker cards.
-    if req.request.expires_in_min.is_some() {
+    if req.request.ask.expires_in_min.is_some() {
         return Err(HarnessError::InvalidRequest(
             "A harness worker's question cannot expire: its request ends with the turn".into(),
         ));
@@ -1159,12 +1163,13 @@ pub async fn ask_open(
             json!({ "session_id": session_id, "turn_id": req.turn_id }),
         ));
     };
-    crate::ask_store::accept_with(
+    crate::ask_store::accept_card(
         deps,
         session_id,
         &req.turn_id,
         &req.question_id,
-        &req.request,
+        &req.request.ask,
+        &req.request.card,
         Some(record.namespace),
     )
     .await?;
@@ -1173,10 +1178,11 @@ pub async fn ask_open(
         question_id: req.question_id,
         session_id: req.session_id,
         turn_id: req.turn_id,
-        questions: req.request.questions,
-        about: req.request.about,
+        questions: req.request.ask.questions,
+        about: req.request.ask.about,
         expires_in_min: None,
-        on_expiry: req.request.on_expiry,
+        on_expiry: req.request.ask.on_expiry,
+        card: req.request.card,
     })
 }
 
@@ -1300,7 +1306,14 @@ async fn settle(
             .await;
     }
     if end.harness_ended {
-        withdraw_worker_cards(deps, session_id).await;
+        // Stop's deadline cancelled it; otherwise its worker went away
+        // (the liveness check) and its agent stopped asking.
+        let reason = if end.status == TurnStatus::Cancelled {
+            crate::ask_store::WithdrawReason::TurnStopped
+        } else {
+            crate::ask_store::WithdrawReason::HookGone
+        };
+        withdraw_worker_cards(deps, session_id, reason).await;
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = if holds_queue(&done) {
@@ -1487,9 +1500,14 @@ fn error_notice(code: &str, end: &TurnEnd, done: &ExtTurnRecord) -> Value {
 }
 
 /// Withdraw the session's open worker cards when the harness ended the turn
-/// without its worker, which can no longer withdraw them itself. A failure is
-/// only logged: the turn still ends.
-async fn withdraw_worker_cards(deps: &Deps, session_id: &str) {
+/// without its worker, which can no longer withdraw them itself, saying why
+/// (`turn_stopped`, `hook_gone`). A failure is only logged: the turn still
+/// ends.
+async fn withdraw_worker_cards(
+    deps: &Deps,
+    session_id: &str,
+    reason: crate::ask_store::WithdrawReason,
+) {
     use crate::ask_store::{AskState, ListRequest, WithdrawRequest};
     // shortcut: one page of 200; a worker keeps one card open at a time.
     let open = crate::ask_store::list(
@@ -1513,6 +1531,8 @@ async fn withdraw_worker_cards(deps: &Deps, session_id: &str) {
         let req = WithdrawRequest {
             session_id: entry.session_id,
             question_id: entry.question_id,
+            reason: Some(reason),
+            detail: None,
         };
         if let Err(error) = crate::ask_store::withdraw(deps, req).await {
             tracing::warn!(session_id, %error, "could not withdraw an ended foreign turn's question");

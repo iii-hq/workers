@@ -670,6 +670,21 @@ Claude Code 2.1.346 on a throwaway engine: a Haiku conversation's
 background shell and monitor were listed, read, followed across a restart of
 the worker and stopped, with every `on-changed` notice observed.
 
+## Part 6: permission cards, relay states and Needs you (the harness release after 1.18.0)
+
+provider-claude-code asks the person for Claude Code's permission and trust
+dialogs as question cards (`harness::ask::open`). A card could not say what
+the agent wants to do (P4 of the ide project permission-requests: unknown
+fields were dropped), whether the answer reached Claude Code, or why it was
+withdrawn; and the apps counted what needs the person from two sources.
+
+| # | Decision | Why |
+|---|---|---|
+| H27 | `harness::ask::open`'s `request` may carry one v2 object next to the question: `permission`, `trust` or `terminal`, a JSON object of at most 16 KiB (compact). The harness keeps it as given on the entry, so `harness::ask::list`, `harness::on-ask` and `harness::on-ask-settled` carry it, and returns it in the open's answer; it reads only what H30's index shows. A model's `harness::ask` keeps its schema: the objects are on `CardRequest`, `ask::open`'s request type, not on `AskRequest`. `<ns>::harness::answer` also gets `by` (`{channel, user?}`). | The apps draw the permission card from data the provider already has. A model cannot pose as a permission or trust card. |
+| H28 | The worker an answered card's answer went to reports how it reached its agent with the internal `harness::ask::relay {session_id, question_id, state, choice?, attach?, detail?}` (`applying`, `applied`, `failed`). The entry keeps `relay {state, at_ms, choice, attach?, detail?}` and `harness::on-ask-relay {session_id, question_id, relay}` fires; `on-ask-settled` stays once per card. The caller must be the worker the engine names (`engine::functions::info`'s `worker_name`) for `<deliver_to>::harness::answer`, in its own call (no observer activation), for a card `answered` or `answering` with outcome `answered`; otherwise `harness/rejected` `ask.relay_not_owner`. A relay state set during delivery survives the close. | The card shows "Applying…", the done row, or "Claude Code didn't take your answer" with the terminal to open, on every client. `caller.worker_name` (iii 0.27+) is stamped from the connection; the registrant check is the strongest identity iii 0.28 offers. |
+| H29 | `harness::ask::withdraw` takes `reason` (`answered_in_terminal`, `turn_stopped`, `hook_gone`; an unknown reason is kept as `other`) and `detail` (≤ 2,048 bytes); the entry keeps `withdraw {reason, detail}`. A turn the harness ends withdraws its worker's open cards with `turn_stopped` (Stop's deadline) or `hook_gone` (the worker went away). | A withdrawn card says why; a newer worker's reason never leaves a card open. |
+| H30 | The harness keeps the Needs-you index in memory: `harness::needs-you::list {root_session_id?, session_id?}` → `{items, revision}` (internal) and `harness::on-needs-you {item_id, root_session_id, op: set\|clear, revision}` (private, closed format, ids only). Items are open or answering cards (`permission`, `trust`, `terminal`, else `question`), answered cards whose relay `failed` (`relay_failed`), and approval-gate's held calls (`approval`, from `approval::on-pending-created` until `on-pending-resolved`, observed through the internal target `harness::needs-you::on-approval`; high risk, since the gate marks no call ordinary). A normal-risk `permission` item carries `quick`, two complete `harness::ask::answer` calls. The index is rebuilt from the ask store before `harness::on-ready` and reconciled with `approval::list-pending` at start and on every engine worker change; `revision` starts at the clock and only grows. Agents can call none of `ask::relay`, `needs-you::list` and the target. | One source for the apps' counts, rows and notifications, across sessions and the gate, with ids and a revision a client can keep. |
+
 ## Milestones
 
 The app's project page holds the five milestones of part 1: M1 (this
@@ -691,6 +706,12 @@ request.
   new chat's session records `harness: "iii"`; `session::list { harnesses:
   ["iii"] }` lists the old chats too; `harness::harnesses::models {}` answers
   the router's providers and models, row for row.
+- Part 6: `cargo test` (the v2 object's pass-through and limits, the relay's
+  owner check and states, the close with a relay set, withdraw reasons, the
+  Needs-you kinds, revisions, filters, rebuild and approval reconcile, the
+  schema goldens); on a throwaway engine, a fake harness worker opens a v2
+  card, relays `failed`, and `iii observe` sees `harness::on-ask-relay` and
+  `harness::on-needs-you`.
 - On a throwaway engine: a fake worker with a describe function shows in the
   list in each of the four states; its `<namespace>::harness::models` answers
   through `harness::harnesses::models`; a change in llm-router reaches an

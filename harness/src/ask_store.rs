@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest};
+use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -15,6 +15,70 @@ pub const ANSWER_ID: &str = "harness::ask::answer";
 pub const WITHDRAW_ID: &str = "harness::ask::withdraw";
 pub const DISMISS_ID: &str = "harness::ask::dismiss";
 pub const LIST_ID: &str = "harness::ask::list";
+pub const RELAY_ID: &str = "harness::ask::relay";
+pub const RELAY_DESC: &str = "Internal: the worker a card's answer went to reports how the answer \
+     reached its agent (applying, applied, failed), so every client follows it on the card. Only that \
+     worker may call it, for an answered card; anything else is refused with ask.relay_not_owner.";
+
+/// Longest `choice`, `attach` or `detail` a relay state or a withdrawal
+/// keeps, in bytes.
+pub const MAX_RELAY_TEXT_BYTES: usize = 2_048;
+
+/// How an answer is reaching the asking worker's agent
+/// (permission-requests D16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayState {
+    /// The worker took the answer and is handing it to its agent.
+    Applying,
+    /// The agent took it.
+    Applied,
+    /// The agent still waits: answer it in its terminal (`attach`).
+    Failed,
+}
+
+/// An answered card's relay state, set by the worker its answer went to
+/// through `harness::ask::relay`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Relay {
+    pub state: RelayState,
+    /// When the harness took this state (epoch ms).
+    pub at_ms: i64,
+    /// The option label the answer chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    /// The command that opens the agent's terminal, on `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<String>,
+    /// `allowed`, `denied`, `answered_in_terminal`, or the worker's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Why a worker withdrew its card (permission-requests §6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WithdrawReason {
+    /// The person answered in the agent's terminal first.
+    AnsweredInTerminal,
+    /// The turn was stopped while the card was open.
+    TurnStopped,
+    /// The agent stopped asking (it exited or restarted).
+    HookGone,
+    /// A reason this harness does not know, kept so the card still closes.
+    #[serde(other)]
+    Other,
+}
+
+/// What a withdrawn entry keeps of its withdrawal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Withdrawal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<WithdrawReason>,
+    /// `allowed` or `denied` for `answered_in_terminal`, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +162,15 @@ pub struct Entry {
     /// `<namespace>::harness::answer` takes the answer, never a send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_to: Option<String>,
+    /// A worker card's v2 object, as `harness::ask::open` took it.
+    #[serde(flatten)]
+    pub card: CardObjects,
+    /// How the answer is reaching the worker's agent (`harness::ask::relay`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<Relay>,
+    /// Why the card was withdrawn, when its worker said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdraw: Option<Withdrawal>,
 }
 
 impl Entry {
@@ -105,7 +178,9 @@ impl Entry {
         format!("{}/{}", self.session_id, self.question_id)
     }
 
-    fn is_open(&self) -> bool {
+    /// Open, or expired with the blocking notice delivered: the card still
+    /// takes an answer.
+    pub(crate) fn is_open(&self) -> bool {
         matches!(self.state, AskState::Open | AskState::Expired)
     }
 
@@ -145,6 +220,54 @@ pub struct WithdrawRequest {
     #[serde(default)]
     pub session_id: String,
     pub question_id: String,
+    /// Why a harness worker withdraws its card: `answered_in_terminal`,
+    /// `turn_stopped` or `hook_gone`. Kept on the entry as `withdraw`.
+    #[serde(default)]
+    pub reason: Option<WithdrawReason>,
+    /// `allowed` or `denied` with `answered_in_terminal`, when known.
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// `harness::ask::relay`: the worker a card's answer went to says how it
+/// is reaching its agent.
+// No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct RelayRequest {
+    pub session_id: String,
+    pub question_id: String,
+    pub state: RelayState,
+    /// The option label the answer chose; else the last relay state's, else
+    /// the answer's first choice.
+    #[serde(default)]
+    pub choice: Option<String>,
+    /// The command that opens the agent's terminal, with `failed`.
+    #[serde(default)]
+    pub attach: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Who calls `harness::ask::relay`, as the engine stamps it from the calling
+/// connection (iii 0.27+: `caller.worker_name`), and whether the call is an
+/// observer's activation rather than the worker's own call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelayCaller {
+    pub worker_name: Option<String>,
+    pub activation: bool,
+}
+
+impl RelayCaller {
+    /// The current invocation's caller.
+    pub fn current() -> Self {
+        let ctx = iii_sdk::current_invocation();
+        Self {
+            activation: ctx.as_ref().is_some_and(|ctx| ctx.activation.is_some()),
+            worker_name: ctx
+                .and_then(|ctx| ctx.caller)
+                .and_then(|caller| caller.worker_name),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -185,8 +308,21 @@ async fn get(deps: &Deps, session: &str, question: &str) -> Result<Entry, Harnes
     serde_json::from_value(value).map_err(|e| HarnessError::State(format!("ask entry: {e}")))
 }
 
+/// The entry, or `None` when there is none (purged, or never asked).
+pub(crate) async fn find(
+    deps: &Deps,
+    session: &str,
+    question: &str,
+) -> Result<Option<Entry>, HarnessError> {
+    match get(deps, session, question).await {
+        Ok(entry) => Ok(Some(entry)),
+        Err(HarnessError::InvalidRequest(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 // ponytail: scan the private scope; index by session if retained history makes status reads expensive.
-async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
+pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
     Ok(rows
@@ -242,6 +378,28 @@ pub async fn accept_with(
     req: &AskRequest,
     deliver_to: Option<String>,
 ) -> Result<(), HarnessError> {
+    accept_card(
+        deps,
+        session_id,
+        turn_id,
+        question_id,
+        req,
+        &CardObjects::default(),
+        deliver_to,
+    )
+    .await
+}
+
+/// [`accept_with`] for a worker card that carries a v2 object.
+pub async fn accept_card(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    question_id: &str,
+    req: &AskRequest,
+    card: &CardObjects,
+    deliver_to: Option<String>,
+) -> Result<(), HarnessError> {
     let metadata = deps.session().await.metadata_of(session_id).await?;
     let asked_by = metadata
         .as_ref()
@@ -286,10 +444,14 @@ pub async fn accept_with(
         outcome: None,
         settled_at: None,
         deliver_to,
+        card: card.clone(),
+        relay: None,
+        withdraw: None,
     };
     if cas(deps, None, &entry).await? {
         arm(deps, &entry);
         deps.events.emit_ask(crate::events::ON_ASK_FN, &entry).await;
+        crate::needs_you::note_ask(deps, session_id, question_id).await;
     } else {
         arm(deps, &get(deps, session_id, question_id).await?);
     }
@@ -391,7 +553,7 @@ pub(crate) fn dismiss_text(questions: &[AskQuestion]) -> String {
 /// The question itself, without the context an agent puts after it: up to
 /// the first `?` that more text follows, whitespace collapsed, at most
 /// [`DISMISS_LEAD_MAX`] characters.
-fn question_lead(question: &str) -> String {
+pub(crate) fn question_lead(question: &str) -> String {
     let flat = question.split_whitespace().collect::<Vec<_>>().join(" ");
     let lead = match flat.find("? ") {
         Some(at) => &flat[..=at],
@@ -447,6 +609,7 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
         if cas(deps, Some(&before), &next).await? {
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
+            crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
             return deliver(deps, next).await;
         }
     }
@@ -468,30 +631,53 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
-    let mut closed = entry.clone();
-    closed.state = if block {
-        AskState::Expired
-    } else if entry.outcome == Some(Outcome::Dismissed) {
-        AskState::Dismissed
-    } else {
-        AskState::Answered
-    };
-    if !delivered {
-        closed.outcome = Some(Outcome::NotDelivered);
-    }
-    if !block {
-        closed.settled_at = Some(AgentMessage::now_ms());
-    }
-    if cas(deps, Some(&entry), &closed).await? {
-        if !block {
-            deps.events
-                .emit_ask(crate::events::ON_ASK_SETTLED_FN, &closed)
-                .await;
+    let mut before = entry;
+    loop {
+        let mut closed = before.clone();
+        closed.state = if block {
+            AskState::Expired
+        } else if before.outcome == Some(Outcome::Dismissed) {
+            AskState::Dismissed
+        } else {
+            AskState::Answered
+        };
+        if !delivered {
+            closed.outcome = Some(Outcome::NotDelivered);
         }
-        Ok(closed)
-    } else {
-        get(deps, &entry.session_id, &entry.question_id).await
+        if !block {
+            closed.settled_at = Some(AgentMessage::now_ms());
+        }
+        if cas(deps, Some(&before), &closed).await? {
+            if !block {
+                deps.events
+                    .emit_ask(crate::events::ON_ASK_SETTLED_FN, &closed)
+                    .await;
+            }
+            crate::needs_you::note_ask(deps, &closed.session_id, &closed.question_id).await;
+            return Ok(closed);
+        }
+        let current = get(deps, &before.session_id, &before.question_id).await?;
+        // The worker reported a relay state while its answer was being
+        // handed over (`applying` from its handler): the same reservation,
+        // closed with that state kept. Anything else closed it already.
+        if !same_reservation(&current, &before) {
+            return Ok(current);
+        }
+        before = current;
     }
+}
+
+/// `current` is still the reservation `before` was, whatever relay state a
+/// worker set on it since.
+fn same_reservation(current: &Entry, before: &Entry) -> bool {
+    current.state == AskState::Answering
+        && Entry {
+            relay: None,
+            ..current.clone()
+        } == Entry {
+            relay: None,
+            ..before.clone()
+        }
 }
 
 /// Deliver an iii card's answer as the session's next message. `false` when
@@ -533,6 +719,9 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
             "answers": entry.answers.clone().unwrap_or_default(),
             "answer_text": entry.answer_text,
             "dismissed": entry.outcome == Some(Outcome::Dismissed),
+            // Who answered (`by.user`, the device label): the worker keeps it
+            // with what it applies (permission-requests §5).
+            "by": entry.by,
         }),
         action: None,
         timeout_ms: Some(WORKER_ANSWER_TIMEOUT_MS),
@@ -552,10 +741,17 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
 }
 
 pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, HarnessError> {
+    if let Some(detail) = &req.detail {
+        check_relay_text("detail", detail)?;
+    }
     let before = get(deps, &req.session_id, &req.question_id).await?;
     if !before.is_open() {
         return Err(before.already_answered());
     }
+    let withdraw = (req.reason.is_some() || req.detail.is_some()).then(|| Withdrawal {
+        reason: req.reason,
+        detail: req.detail.clone(),
+    });
     let next = Entry {
         state: AskState::Withdrawn,
         answers: None,
@@ -563,6 +759,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         by: None,
         outcome: Some(Outcome::Withdrawn),
         settled_at: Some(AgentMessage::now_ms()),
+        withdraw,
         ..before.clone()
     };
     if !cas(deps, Some(&before), &next).await? {
@@ -575,7 +772,159 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
     deps.events
         .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
         .await;
+    crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     Ok(next)
+}
+
+/// A relay or withdrawal text: at most [`MAX_RELAY_TEXT_BYTES`].
+fn check_relay_text(field: &str, value: &str) -> Result<(), HarnessError> {
+    if value.len() > MAX_RELAY_TEXT_BYTES {
+        return Err(invalid(format!(
+            "{field} must be at most {MAX_RELAY_TEXT_BYTES} bytes (got {})",
+            value.len()
+        )));
+    }
+    Ok(())
+}
+
+/// How long the owner lookup of `harness::ask::relay` may take.
+const RELAY_OWNER_TIMEOUT_MS: u64 = 5_000;
+
+/// The refusal of a relay state from anyone but the worker an answered
+/// card's answer went to.
+fn relay_not_owner(req: &RelayRequest, why: impl Into<String>) -> HarnessError {
+    HarnessError::rejected(
+        "ask.relay_not_owner",
+        why,
+        json!({ "session_id": req.session_id, "question_id": req.question_id }),
+    )
+}
+
+/// The worker the engine names as the one that registered `function_id`
+/// (`engine::functions::info`'s `worker_name`), in this harness's
+/// namespace. `None` when it is not registered.
+async fn registrant(deps: &Deps, function_id: &str) -> Result<Option<String>, HarnessError> {
+    let request = iii_sdk::protocol::CallRequest {
+        function_id: "engine::functions::info".into(),
+        payload: json!({
+            "function_id": function_id,
+            "namespace": crate::clients::engine::own_namespace(),
+        }),
+        action: None,
+        timeout_ms: Some(RELAY_OWNER_TIMEOUT_MS),
+    };
+    let timeout = std::time::Duration::from_millis(RELAY_OWNER_TIMEOUT_MS);
+    match tokio::time::timeout(timeout, deps.iii.call(request)).await {
+        Ok(Ok(info)) => Ok(info
+            .get("worker_name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)),
+        Ok(Err(iii_sdk::errors::Error::Remote { code, .. }))
+            if code.eq_ignore_ascii_case("not_found") || code == "function_not_found" =>
+        {
+            Ok(None)
+        }
+        Ok(Err(error)) => Err(HarnessError::Dependency(format!(
+            "engine::functions::info {function_id}: {error}"
+        ))),
+        Err(_) => Err(HarnessError::Dependency(format!(
+            "engine::functions::info {function_id} timed out"
+        ))),
+    }
+}
+
+/// `harness::ask::relay`: keep how an answered card's answer is reaching
+/// the worker's agent, and announce it (`harness::on-ask-relay`), never as
+/// a second settle. Only the worker the answer went to may say: the
+/// engine-stamped caller must be the worker that registered the entry's
+/// `<deliver_to>::harness::answer`, called by itself (not an observer's
+/// activation). The card must be answered, or have its answer in delivery
+/// (a worker reports `applying` from its answer handler). A failed relay
+/// is something that needs the person (the Needs-you index).
+pub async fn relay(
+    deps: &Deps,
+    req: RelayRequest,
+    caller: RelayCaller,
+) -> Result<Entry, HarnessError> {
+    for (field, value) in [
+        ("choice", &req.choice),
+        ("attach", &req.attach),
+        ("detail", &req.detail),
+    ] {
+        if let Some(value) = value {
+            check_relay_text(field, value)?;
+        }
+    }
+    let first = find(deps, &req.session_id, &req.question_id)
+        .await?
+        .ok_or_else(|| relay_not_owner(&req, "No such question card."))?;
+    let Some(namespace) = first.deliver_to.clone() else {
+        return Err(relay_not_owner(
+            &req,
+            "This card is the iii harness's own: no worker relays its answer.",
+        ));
+    };
+    let Some(worker) = caller.worker_name.as_deref().filter(|_| !caller.activation) else {
+        return Err(relay_not_owner(
+            &req,
+            "Only the worker the answer went to may report its relay state, by its own call.",
+        ));
+    };
+    let answer_fn = format!("{namespace}{}", crate::functions::harnesses::ANSWER_SUFFIX);
+    if registrant(deps, &answer_fn).await?.as_deref() != Some(worker) {
+        return Err(relay_not_owner(
+            &req,
+            format!(
+                "Only the worker that registers {answer_fn} may report this card's relay state."
+            ),
+        ));
+    }
+    loop {
+        let before = get(deps, &req.session_id, &req.question_id).await?;
+        let answered = match before.state {
+            AskState::Answered => true,
+            AskState::Answering => before.outcome == Some(Outcome::Answered),
+            _ => false,
+        };
+        if !answered || before.deliver_to.as_deref() != Some(namespace.as_str()) {
+            return Err(relay_not_owner(
+                &req,
+                format!(
+                    "The card is {}: only an answered card takes a relay state.",
+                    serde_json::to_value(before.state)
+                        .ok()
+                        .and_then(|state| state.as_str().map(str::to_owned))
+                        .unwrap_or_default()
+                ),
+            ));
+        }
+        let choice = req
+            .choice
+            .clone()
+            .or_else(|| before.relay.as_ref().and_then(|relay| relay.choice.clone()))
+            .or_else(|| {
+                before
+                    .answers
+                    .as_ref()
+                    .and_then(|answers| answers.first())
+                    .and_then(|answer| answer.choice.clone())
+            });
+        let next = Entry {
+            relay: Some(Relay {
+                state: req.state,
+                at_ms: AgentMessage::now_ms(),
+                choice,
+                attach: req.attach.clone(),
+                detail: req.detail.clone(),
+            }),
+            ..before.clone()
+        };
+        if cas(deps, Some(&before), &next).await? {
+            deps.events.emit_ask_relay(&next).await;
+            crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+            return Ok(next);
+        }
+    }
 }
 
 /// Close a question the person knows has gone stale, delivering nothing:
@@ -611,6 +960,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     deps.events
         .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
         .await;
+    crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }
@@ -756,6 +1106,8 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
                     deps.events
                         .emit_ask(crate::events::ON_ASK_SETTLED_FN, &settled)
                         .await;
+                    crate::needs_you::note_ask(deps, &settled.session_id, &settled.question_id)
+                        .await;
                 }
                 continue;
             }
@@ -770,6 +1122,8 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
             .await?
             .is_none()
             {
+                // A failed relay's item goes with its entry.
+                crate::needs_you::note_ask(deps, &entry.session_id, &entry.question_id).await;
                 break;
             }
         }

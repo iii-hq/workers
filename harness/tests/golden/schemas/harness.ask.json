@@ -337,6 +337,14 @@
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"
       },
+      "permission": {
+        "additionalProperties": true,
+        "description": "Permission card v2: `{v: 2, kind, kind_label, tool, plain, details, risk, choices, always, subagent, project, host, request_id, tool_use_id, asked_ms}`. The question's option labels are its choices' labels.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "question_id": {
         "description": "The function-call id of this ask.",
         "type": "string"
@@ -353,6 +361,22 @@
       },
       "status": {
         "$ref": "#/definitions/AskStatus"
+      },
+      "terminal": {
+        "additionalProperties": true,
+        "description": "Terminal card: `{v: 1, reason, attach, dialog}`, for a dialog the agent shows in its terminal with no card of its own.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "trust": {
+        "additionalProperties": true,
+        "description": "Trust card v2: `{v: 2, path, display, first_time, fresh_clone?, outside_projects, found, risk, choices}`.",
+        "type": [
+          "object",
+          "null"
+        ]
       },
       "turn_id": {
         "description": "The turn that asked; the question remains open if the session moves on.",

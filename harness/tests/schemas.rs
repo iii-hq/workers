@@ -64,6 +64,31 @@ fn ask_event_schemas_match_goldens() {
 }
 
 #[test]
+fn ask_relay_and_needs_you_event_schemas_match_goldens() {
+    for (function_id, format) in [
+        (
+            harness::events::ON_ASK_RELAY_FN,
+            harness::surface::schema_value::<harness::events::AskRelayEvent>(),
+        ),
+        (
+            harness::events::ON_NEEDS_YOU_FN,
+            harness::surface::schema_value::<harness::events::NeedsYouEvent>(),
+        ),
+    ] {
+        let actual = serde_json::json!({
+            "function_id": function_id,
+            "request_format": format.clone(),
+            "response_format": format,
+        });
+        support::check_golden(
+            &golden_file_name(function_id),
+            &(serde_json::to_string_pretty(&actual).unwrap() + "\n"),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn catalog_lists_all_functions_in_registration_order() {
     let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
     assert_eq!(
@@ -77,6 +102,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::dismiss",
             "harness::ask::withdraw",
             "harness::ask::list",
+            "harness::ask::relay",
+            "harness::needs-you::list",
             "harness::link-card",
             "harness::observe",
             "harness::unobserve",

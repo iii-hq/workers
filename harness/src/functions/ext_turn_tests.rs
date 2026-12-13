@@ -1945,6 +1945,53 @@ async fn ask_open_stores_the_entry_for_the_live_turn() {
     assert_eq!(entries[0].turn_id, turn);
 }
 
+// Prevents: a worker's permission card reaching the apps as a bare question,
+// or one carrying two kinds or an oversized object (permission-requests D10).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_open_keeps_one_v2_object_of_at_most_16_kib() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let permission = json!({"v": 2, "kind": "shell", "plain": "Run ls"});
+
+    let card = ask_open(
+        &stack.deps,
+        ask_open_req(&turn, json!({ "permission": permission })),
+    )
+    .await
+    .unwrap();
+
+    let echoed = serde_json::to_value(&card).unwrap();
+    assert_eq!(echoed["permission"], permission);
+    assert_eq!(
+        cards(&stack).await[0]
+            .card
+            .permission
+            .clone()
+            .map(Value::Object),
+        Some(permission)
+    );
+    for (extra, why) in [
+        (
+            json!({"permission": {"v": 2}, "trust": {"v": 2}}),
+            "at most one of",
+        ),
+        (
+            json!({"terminal": {"v": 1, "dialog": "x".repeat(crate::ask::MAX_CARD_OBJECT_BYTES)}}),
+            "terminal must be at most",
+        ),
+    ] {
+        let mut req = ask_open_req(&turn, extra);
+        req.question_id = "q2".into();
+        let refused = ask_open(&stack.deps, req).await.unwrap_err();
+        assert!(
+            matches!(&refused, HarnessError::InvalidRequest(m) if m.contains(why)),
+            "{refused}"
+        );
+    }
+    assert_eq!(cards(&stack).await.len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ask_open_refuses_a_stale_turn_or_an_iii_session() {
     let stack = Stack::new().await.with_fake_worker().await;
@@ -2005,7 +2052,7 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         "s1",
         "t1",
         "q",
-        &open("t1").request,
+        &open("t1").request.ask,
         Some("acp-fake".into()),
     )
     .await
@@ -2019,6 +2066,11 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
     );
     assert_eq!(settled(&stack).len(), 1);
     assert_eq!(settled(&stack)[0]["outcome"], "withdrawn");
+    // Its worker went away: its agent stopped asking.
+    assert_eq!(
+        settled(&stack)[0]["withdraw"],
+        json!({"reason": "hook_gone"})
+    );
     drop(stack);
 
     // The Stop deadline passes without a report.
@@ -2036,6 +2088,13 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         crate::ask_store::AskState::Withdrawn
     );
     assert_eq!(settled(&stack).len(), 1);
+    assert_eq!(
+        cards(&stack).await[0]
+            .withdraw
+            .as_ref()
+            .and_then(|w| w.reason),
+        Some(crate::ask_store::WithdrawReason::TurnStopped)
+    );
     drop(stack);
 
     // The worker reports the end: it withdraws its own card.

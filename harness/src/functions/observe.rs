@@ -598,6 +598,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
+        // Only the worker an answer went to reports its relay; and the
+        // Needs-you index is the person's, kept from the gate's events.
+        || function_id == crate::ask_store::RELAY_ID
+        || function_id == crate::needs_you::LIST_ID
+        || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
@@ -3236,6 +3241,11 @@ pub(crate) mod tests {
         "acp-x::background::read",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
+        // Only the worker an answer went to reports its relay; the Needs-you
+        // index and its approval target are the person's (permission-requests).
+        crate::ask_store::RELAY_ID,
+        crate::needs_you::LIST_ID,
+        crate::needs_you::approvals::ON_APPROVAL_ID,
         "acp-client::agents::probe",
         "claude-code::sessions::list",
         "claude-code::on-session-deleted",
