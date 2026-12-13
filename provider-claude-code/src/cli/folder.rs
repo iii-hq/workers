@@ -303,7 +303,7 @@ impl Worker {
                 }
             }
         }
-        if let Some(uuid) = claude {
+        if let Some(uuid) = claude.clone() {
             let (from_dir, to_dir) = (from.config_dir.clone(), target.config_dir.clone());
             let shared = tokio::task::spawn_blocking(move || {
                 share_transcript(&from_dir, &to_dir, &cwd, &uuid)
@@ -314,12 +314,21 @@ impl Worker {
         }
         self.with(id, |s| s.config_dir = to.map(Path::to_path_buf));
         self.save_state();
-        tracing::info!(
-            session = %id,
-            from = %from.config_dir.display(),
-            to = %target.config_dir.display(),
-            "Claude Code moves to the folder of the conversation's account"
-        );
+        if bg_id.is_none() && claude.is_none() {
+            // A new conversation: nothing ran anywhere yet.
+            tracing::info!(
+                session = %id,
+                folder = %target.config_dir.display(),
+                "Claude Code runs in the folder of the conversation's account"
+            );
+        } else {
+            tracing::info!(
+                session = %id,
+                from = %from.config_dir.display(),
+                to = %target.config_dir.display(),
+                "Claude Code moves to the folder of the conversation's account"
+            );
+        }
         Ok(())
     }
 }
