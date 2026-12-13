@@ -474,7 +474,10 @@ pub async fn send(
         .as_ref()
         .is_some_and(|r| r.status == TurnStatus::Running);
     let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
-    let steered = match last.as_ref().filter(|_| was_running) {
+    let steered = match last
+        .as_ref()
+        .filter(|r| was_running && behind.as_ref() == Some(&r.turn_id))
+    {
         Some(record) => {
             let entry_id = keyed_entry
                 .clone()
