@@ -1183,6 +1183,14 @@ impl Worker {
             else {
                 // Their turn ended: Claude Code runs them now or never.
                 self.with(&id, crate::cli::steer::turn_ended);
+                // A card may wait on a hook that does not ask again: the
+                // terminal card needs the session's screen (`permit.rs`).
+                if status["open_asks"].as_u64().unwrap_or(0) > 0
+                    && let Some(b) = &bg_id
+                    && matches!(bg::find(&self.claude_config(&id), b).await, Ok(Some(_)))
+                {
+                    let _ = self.attach(&id, b).await;
+                }
                 continue;
             };
             let on_their_way = self

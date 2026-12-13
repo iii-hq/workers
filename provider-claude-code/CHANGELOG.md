@@ -44,6 +44,13 @@
   within seconds, not when the launch gives up after 45 s; the card leaves the
   dialog's frame out, and a terminal card an earlier worker left open is
   withdrawn (`hook_gone`) instead of staying beside the new one.
+- "Allow all edits in this conversation" holds after a restart: Claude Code
+  2.1.346 resumes with `permission_mode: acceptEdits` but asks for an edit
+  anyway, with nothing to match; the rule now re-arms for an edit inside the
+  conversation's folders. A hook card whose hook did not ask again after a
+  restart is withdrawn when its dialog gets a terminal card (the worker
+  attaches to a session whose cards are still open), and Claude Code's
+  overwrite prompt counts as a permission dialog.
 
 - **Background shells and monitors** (chat-harnesses H26): the harness declares
   `capabilities.background` and registers `claude-code::background::list`, `::read`,

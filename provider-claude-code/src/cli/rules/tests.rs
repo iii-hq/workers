@@ -54,20 +54,35 @@ async fn a_recorded_rule_rearms_on_the_same_suggestions_only() {
     );
     // The same suggestion, as Claude Code sends it (localSettings).
     let (text, entries) = w
-        .rearm_rule("c1", &[bash_rule("npm test *", "localSettings")])
+        .rearm_rule(
+            "c1",
+            &[bash_rule("npm test *", "localSettings")],
+            "Bash",
+            false,
+        )
         .unwrap();
     assert_eq!(text, "Bash(npm test *)");
     assert_eq!(entries, [bash_rule("npm test *", "session")]);
     // A sub-agent asks within its parent's Claude Code session.
     assert!(
-        w.rearm_rule("c1_sub", &[bash_rule("npm test *", "localSettings")])
-            .is_some()
+        w.rearm_rule(
+            "c1_sub",
+            &[bash_rule("npm test *", "localSettings")],
+            "Bash",
+            false
+        )
+        .is_some()
     );
     assert!(
-        w.rearm_rule("c1", &[bash_rule("npm run lint *", "localSettings")])
-            .is_none()
+        w.rearm_rule(
+            "c1",
+            &[bash_rule("npm run lint *", "localSettings")],
+            "Bash",
+            false
+        )
+        .is_none()
     );
-    assert!(w.rearm_rule("c1", &[]).is_none());
+    assert!(w.rearm_rule("c1", &[], "Bash", false).is_none());
 
     let mode = json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" });
     let dirs = json!({ "type": "addDirectories", "directories": ["/home/dev/acme/acme-api/src"], "destination": "session" });
@@ -81,8 +96,11 @@ async fn a_recorded_rule_rearms_on_the_same_suggestions_only() {
         None,
         "cc_p_2",
     );
-    assert!(w.rearm_rule("c1", std::slice::from_ref(&mode)).is_none());
-    assert!(w.rearm_rule("c1", &[mode, dirs]).is_some());
+    assert!(
+        w.rearm_rule("c1", std::slice::from_ref(&mode), "Bash", false)
+            .is_none()
+    );
+    assert!(w.rearm_rule("c1", &[mode, dirs], "Bash", false).is_some());
     assert_eq!(w.added_dirs("c1"), ["/home/dev/acme/acme-api/src"]);
 
     let file: Value =
@@ -92,6 +110,43 @@ async fn a_recorded_rule_rearms_on_the_same_suggestions_only() {
     assert_eq!(file["rules"][0]["question_id"], "cc_p_1");
     assert_eq!(file["rules"][0]["state"], "active");
     assert_eq!(file["rules"][1]["updates"].as_array().unwrap().len(), 2);
+}
+
+// Prevents: "Allow all edits in this conversation" asked again after a
+// restart: Claude Code 2.1.346 resumes with `permission_mode: acceptEdits`
+// but asks for an edit anyway, with no suggestion to match (seen live on
+// tier 2). The rule re-arms for an edit inside the conversation's folders,
+// never for another tool or a path outside them.
+#[tokio::test]
+async fn allow_all_edits_rearms_without_suggestions() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let mode = json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" });
+    w.record_rule(
+        "c1",
+        &always("session", vec![mode.clone()], "acceptEdits mode"),
+        None,
+        "cc_p_1",
+    );
+    let (_, entries) = w.rearm_rule("c1", &[], "Write", true).unwrap();
+    assert_eq!(entries, std::slice::from_ref(&mode));
+    assert!(w.rearm_rule("c1", &[], "Edit", true).is_some());
+    assert!(w.rearm_rule("c1", &[], "Write", false).is_none());
+    assert!(w.rearm_rule("c1", &[], "Bash", true).is_none());
+    // A rule that also allows commands is not an edits rule.
+    let other = tempfile::tempdir().unwrap();
+    let w = worker(other.path());
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![mode, bash_rule("npm test *", "session")],
+            "acceptEdits mode, Bash(npm test *)",
+        ),
+        None,
+        "cc_p_2",
+    );
+    assert!(w.rearm_rule("c1", &[], "Write", true).is_none());
 }
 
 // Prevents: the same Always chosen twice keeping two rules (two rows, two
@@ -162,8 +217,13 @@ async fn removing_a_conversation_rule_undoes_it_with_the_next_allow() {
     let answer = w.permissions_remove("c1", &id).await.unwrap();
     assert_eq!(answer, json!({ "removed": true, "state": "removing" }));
     assert!(
-        w.rearm_rule("c1", &[bash_rule("npm test *", "localSettings")])
-            .is_none()
+        w.rearm_rule(
+            "c1",
+            &[bash_rule("npm test *", "localSettings")],
+            "Bash",
+            false
+        )
+        .is_none()
     );
     let list = w.permissions_list("c1").unwrap();
     assert_eq!(list["groups"][0]["rules"][0]["state"], "removing");

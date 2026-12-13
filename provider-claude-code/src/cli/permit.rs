@@ -17,7 +17,7 @@ use std::time::Duration;
 use iii_sdk::Error;
 use serde_json::{Value, json};
 
-use crate::cli::cards::{InFlight, TERM_PREFIX, WITHDRAW_IN_TERMINAL};
+use crate::cli::cards::{InFlight, TERM_PREFIX, WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL};
 use crate::cli::config::NS;
 use crate::cli::owner::{DOWN, DRAW_MS, UP, choose};
 use crate::cli::pane::{self, Pane};
@@ -450,6 +450,17 @@ impl Worker {
                 s.dialog_since = None;
             });
             tracing::info!(session = %id, %question, %reason, "Claude Code waits on a dialog with no card: terminal card");
+            // A hook's card an earlier worker opened, whose hook did not ask
+            // again: nothing answers it now, and the terminal card replaces it.
+            if let Ok(list) = self
+                .call("harness::ask::list", json!({ "session_id": id }), 10_000)
+                .await
+            {
+                for orphan in crate::cli::cards::orphan_cards(&list) {
+                    tracing::info!(question = %orphan, "withdrawing a card whose hook is gone");
+                    self.withdraw_card(&id, &orphan, WITHDRAW_HOOK_GONE, None);
+                }
+            }
             let request = terminal_card(reason, self.attach_of(&id).as_deref(), &dialog);
             let me = self.clone();
             tokio::spawn(async move { me.run_terminal_card(&id, &question, request).await });
@@ -501,8 +512,14 @@ pub const TERM_STOP: &str = "Stop the turn";
 pub fn terminal_card(reason: &str, attach: Option<&str>, dialog: &str) -> Value {
     let lines: Vec<String> = dialog
         .lines()
-        .map(|l| l.chars().filter(|c| !c.is_control()).collect::<String>())
-        // Not the frame's rules and borders.
+        .map(|l| {
+            let clean: String = l.chars().filter(|c| !c.is_control()).collect();
+            // Not the frame's borders at either end.
+            clean
+                .trim_matches(|c: char| c.is_whitespace() || ('\u{2500}'..='\u{257F}').contains(&c))
+                .to_string()
+        })
+        // Not the frame's rules.
         .filter(|l| l.chars().any(char::is_alphanumeric))
         .take(6)
         .collect();
@@ -985,7 +1002,7 @@ esac
     // of ─ above the MCP server question, seen live on tier 2).
     #[test]
     fn a_terminal_card_leaves_the_frame_out() {
-        let dialog = "────────────\nNew MCP server found in this project: acme-db\n╭──╮\n❯ Continue without using this MCP server";
+        let dialog = "────────────\n│ New MCP server found in this project: acme-db   │\n╭──╮\n❯ Continue without using this MCP server";
         let card = terminal_card("dialog", None, dialog);
         assert_eq!(
             card["about"]["why"],

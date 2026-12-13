@@ -170,6 +170,33 @@ pub fn rearm<'a>(ledger: &'a Ledger, suggestions: &[Value]) -> Option<&'a Rule> 
     })
 }
 
+/// Claude Code's file-editing tools, which its "accept edits" mode covers.
+pub const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+fn accepts_edits(entry: &Value) -> bool {
+    entry["type"] == "setMode" && entry["mode"] == "acceptEdits"
+}
+
+/// The active conversation rule "Allow all edits" (accept edits, with the
+/// folders it added) for an edit inside the conversation's folders. Claude
+/// Code 2.1.346 restores the mode's name on a resume but not what it allows,
+/// and then suggests nothing for an edit (`permission_mode: acceptEdits`,
+/// no suggestions): [`rearm`] alone would ask again.
+pub fn rearm_edits<'a>(ledger: &'a Ledger, tool: &str, edit_inside: bool) -> Option<&'a Rule> {
+    if !edit_inside || !EDIT_TOOLS.contains(&tool) {
+        return None;
+    }
+    ledger.rules.iter().find(|r| {
+        let entries = r.entries();
+        r.scope == "session"
+            && r.state == ACTIVE
+            && entries.iter().any(accepts_edits)
+            && entries
+                .iter()
+                .all(|e| accepts_edits(e) || e["type"] == "addDirectories")
+    })
+}
+
 /// Adds `rule`, in place of an active one with the same entries.
 pub fn record(ledger: &mut Ledger, rule: Rule) {
     let same = rule.canonical();
@@ -334,10 +361,17 @@ impl Worker {
 
     /// Before a card: the active conversation rule this request's
     /// suggestions hold (D13's re-arm), as the entries to allow it with.
-    pub fn rearm_rule(&self, id: &str, suggestions: &[Value]) -> Option<(String, Vec<Value>)> {
+    pub fn rearm_rule(
+        &self,
+        id: &str,
+        suggestions: &[Value],
+        tool: &str,
+        edit_inside: bool,
+    ) -> Option<(String, Vec<Value>)> {
         let owner = self.rules_owner(id)?;
         let (_, ledger) = self.session_ledger(&owner);
-        let rule = rearm(&ledger, suggestions)?;
+        let rule =
+            rearm(&ledger, suggestions).or_else(|| rearm_edits(&ledger, tool, edit_inside))?;
         let entries = rule
             .entries()
             .iter()

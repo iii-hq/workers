@@ -55,6 +55,20 @@ fn stale_cards(list: &Value) -> Vec<String> {
 /// by message only with one open).
 pub const SEVERAL_OPEN: &str = "Several questions are waiting, and a message cannot say which one it answers: it answered none. Answer each from its card, or in Claude Code's terminal.";
 
+/// The open hook cards (permission, questions) of `harness::ask::list`:
+/// with no hook in flight and a dialog waiting, none has a hook left.
+pub fn orphan_cards(list: &Value) -> Vec<String> {
+    list["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["state"] == "open")
+        .filter_map(|entry| entry["question_id"].as_str())
+        .filter(|q| q.starts_with("cc_p_") || q.starts_with("cc_q_"))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Whether `harness::ask::answer` handed the answer to this worker's hook.
 /// The harness closes the card either way: when `<ns>::harness::answer`
 /// failed or timed out, the entry it answers says `not_delivered`.
@@ -584,7 +598,14 @@ impl Worker {
             req.subagent = self.subagent_of(agent);
         }
         let tool = req.tool.clone();
-        if let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions) {
+        let edit_inside = req
+            .input
+            .get("file_path")
+            .or_else(|| req.input.get("notebook_path"))
+            .and_then(Value::as_str)
+            .is_some_and(|path| path.starts_with('/') && !self.place(id).outside(path));
+        if let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, edit_inside)
+        {
             entries.extend(self.undo_entries(id));
             tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
             return Some(permission::hook_output(&Decision::AllowOnce, &entries));
@@ -738,6 +759,8 @@ mod tests {
             stale_cards(&list),
             vec!["cc_term_4a4279", "cc_trust_af6122"]
         );
+        // Once a dialog waits with no hook in flight, the hook cards have none.
+        assert_eq!(orphan_cards(&list), vec!["cc_p_toolu_1", "cc_q_toolu_2"]);
     }
 
     #[test]

@@ -307,8 +307,10 @@ pub fn selected_option(dialog: &str) -> Option<String> {
 /// claude-artifacts' `read_all_comments`, 2.1.346).
 pub fn permission_dialog(screen: &str) -> Option<String> {
     static ASK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^do you want to (proceed|make this edit|create|allow|run)\b")
-            .unwrap()
+        regex::Regex::new(
+            r"(?i)^do you want to (proceed|make this edit|create|overwrite|allow|run)\b",
+        )
+        .unwrap()
     });
     static YES: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^(❯\s*)?1\.\s+Yes\b").unwrap());
@@ -609,5 +611,14 @@ mod tests {
             None
         );
         assert_eq!(permission_dialog(BELONGS), None);
+    }
+
+    // Prevents: Claude Code's overwrite prompt (a Write to a file that
+    // exists, 2.1.346) taken for some other dialog: its card said "dialog",
+    // and an answer given in the terminal for it would not be (tier 2).
+    #[test]
+    fn the_overwrite_prompt_is_a_permission_dialog() {
+        let screen = "────────────────────────────────────────\n Overwrite file                                    │\n src/new.ts                                        │\n Do you want to overwrite new.ts?                  │\n ❯ 1. Yes                                          │\n   2. No                                           │\n tab to amend · esc to cancel                      │";
+        assert!(permission_dialog(screen).is_some());
     }
 }
