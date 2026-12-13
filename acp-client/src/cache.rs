@@ -843,13 +843,13 @@ mod tests {
     fn sign_in_detail_prefers_a_terminal_method_run_with_the_agents_command() {
         let cache = with_methods(json!([
             {"id": "c", "name": "Console", "description": "Use Console"},
-            {"id": "claude-ai-login", "name": "Claude Subscription", "type": "terminal",
-             "args": ["--cli", "auth", "login", "--claudeai"]},
+            {"id": "subscription-login", "name": "Subscription", "type": "terminal",
+             "args": ["--cli", "auth", "login", "--subscription"]},
         ]));
-        let args = strings(&["-y", "@agentclientprotocol/claude-agent-acp"]);
+        let args = strings(&["-y", "@example/agent-acp"]);
         assert_eq!(
             cache.sign_in_detail("npx", &args),
-            "Run `npx -y @agentclientprotocol/claude-agent-acp --cli auth login --claudeai` in a terminal"
+            "Run `npx -y @example/agent-acp --cli auth login --subscription` in a terminal"
         );
     }
 
@@ -866,20 +866,20 @@ mod tests {
     fn a_terminal_methods_description_follows_its_command() {
         let method = |description: &str| {
             with_methods(json!([{"id": "t", "type": "terminal", "args": ["--cli"], "description": description}]))
-                .sign_in_detail("claude-agent-acp", &[])
+                .sign_in_detail("example-agent-acp", &[])
         };
         assert_eq!(
-            method("Run `claude /login` in the terminal"),
-            "Run `claude-agent-acp --cli` in a terminal (Run `claude /login` in the terminal)"
+            method("Run `example /login` in the terminal"),
+            "Run `example-agent-acp --cli` in a terminal (Run `example /login` in the terminal)"
         );
-        assert_eq!(method("  "), "Run `claude-agent-acp --cli` in a terminal");
+        assert_eq!(method("  "), "Run `example-agent-acp --cli` in a terminal");
 
         let long = format!("{}\n{}", "a".repeat(100), "b".repeat(199));
         let shown = format!("{} {}", "a".repeat(100), "b".repeat(99));
         assert_eq!(shown.chars().count(), 200);
         assert_eq!(
             method(&long),
-            format!("Run `claude-agent-acp --cli` in a terminal ({shown})")
+            format!("Run `example-agent-acp --cli` in a terminal ({shown})")
         );
     }
 
