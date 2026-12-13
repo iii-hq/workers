@@ -159,6 +159,9 @@ impl Worker {
             .effort
             .clone()
             .or_else(|| launch.as_ref().and_then(|l| l.effort.clone()));
+        // What was on its way to the previous session (stopped below, or
+        // exited) never reaches the next one.
+        self.give_up_steers(id, "Claude Code starts again").await;
         if running && let Some(bg_id) = &bg_id {
             self.set_pane(id, None);
             if let Err(error) = bg::stop(&self.config, bg_id).await {
@@ -190,8 +193,6 @@ impl Worker {
         }
         let copy = claude.as_ref().is_some_and(|c| *c != new_claude);
         let kept = self.with(id, |s| {
-            // What was on its way to the previous session never reaches this one.
-            s.steers.clear();
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
@@ -1014,13 +1015,7 @@ impl Worker {
             }
             tracing::info!(turn = %turn.id, "turn ended: the session sits idle at its prompt");
             // A message sent into the turn that Claude Code never showed.
-            let lost = self
-                .with(&id, |s| std::mem::take(&mut s.steers).len())
-                .unwrap_or(0);
-            if lost > 0 {
-                tracing::warn!(turn = %turn.id, lost, "messages sent into the turn never reached Claude Code");
-                self.notice(&id, crate::cli::steer::LOST).await;
-            }
+            self.give_up_steers(&id, "the session sits idle").await;
             self.end_turn_of(&id, Some(&turn.id), "completed", json!({}), false)
                 .await;
         }
@@ -1071,23 +1066,31 @@ impl Worker {
                     continue;
                 }
             };
+            // Messages sent into a turn that the last run had not typed yet.
+            self.give_up_untyped_steers(&id).await;
             let Some(turn_id) = status["turn_id"]
                 .as_str()
                 .filter(|_| status["status"] == "running")
             else {
+                // Their turn ended: Claude Code runs them now or never.
+                self.with(&id, crate::cli::steer::turn_ended);
                 continue;
             };
-            self.with(&id, |s| {
-                let mut t = Turn::new(turn_id, now_ms());
-                t.prompt_seen = true;
-                s.turn = Some(t);
-            });
+            let on_their_way = self
+                .with(&id, |s| {
+                    let mut t = Turn::new(turn_id, now_ms());
+                    t.prompt_seen = true;
+                    s.turn = Some(t);
+                    !s.steers.is_empty()
+                })
+                .unwrap_or(false);
             let running = match &bg_id {
                 Some(b) => bg::find(&self.config, b).await.map(|row| row.is_some()),
                 None => Ok(false),
             };
             match running {
                 Ok(false) => {
+                    self.give_up_steers(&id, "Claude Code exited").await;
                     self.end_turn(
                         &id,
                         "failed",
@@ -1096,7 +1099,10 @@ impl Worker {
                     )
                     .await;
                 }
-                _ if self.idle_in_transcript(&id) => {
+                // Idle, unless a message sent into the turn is still to run:
+                // Claude Code may be about to (the liveness pass ends the
+                // turn, and says it lost, if it does not).
+                _ if !on_their_way && self.idle_in_transcript(&id) => {
                     self.end_turn(&id, "completed", json!({}), false).await;
                 }
                 Ok(true) => {

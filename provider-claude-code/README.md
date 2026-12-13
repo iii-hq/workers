@@ -252,7 +252,10 @@ What the Chat gets:
   dialog, before the turn's own message has reached it and during a slash
   command, the message waits in the harness's queue for the turn to end
   instead (a card's answer then arrives as a turn of its own). A slash
-  command always runs as a turn of its own.
+  command always runs as a turn of its own. Messages on their way are saved
+  with the conversation, so a restart of the worker does not show them
+  twice; one that cannot reach Claude Code any more (it started again, the
+  worker stopped before typing it) is said in the Chat.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.

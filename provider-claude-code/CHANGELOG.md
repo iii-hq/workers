@@ -16,9 +16,14 @@
   its own). Claude Code's copy of the message (a `queued_command` attachment, or its next
   prompt when its turn ended first) is matched by its text, so the Chat shows it once and
   opens no "typed in the terminal" turn for it; a turn end that finds one on its way holds
-  the turn once, and after a Stop a turn opens to follow it. One that never reaches Claude
-  Code is said in the Chat. An older harness never calls it: messages wait in its queue,
-  as before.
+  the turn once, and after a Stop a turn opens to follow it. Messages are typed in the
+  order they were sent, matched also when Claude Code runs them in one prompt with lines
+  typed in its terminal (those lines open their own turn) or when they look like one of
+  Claude Code's notes, and saved with the conversation, so a worker that restarts (a
+  deploy) still recognizes them instead of showing them a second time. One that never
+  reaches Claude Code (Claude Code started again or exited, the worker stopped before
+  typing it, a Stop it dropped) is said in the Chat, and holds no later turn's end. An
+  older harness never calls it: messages wait in its queue, as before.
 
 ## 0.4.0
 

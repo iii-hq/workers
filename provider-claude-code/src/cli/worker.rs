@@ -77,6 +77,10 @@ pub struct Worker {
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
+    /// Tests: the engine calls made, each answered `{}` instead of sent
+    /// (None: sent, to an engine that is not there).
+    #[cfg(test)]
+    pub calls: Mutex<Option<Vec<(String, Value)>>>,
 }
 
 fn internal() -> Value {
@@ -161,6 +165,7 @@ impl Worker {
             s.last_ts = saved.last_ts;
             s.account = saved.account;
             s.deleted_children = saved.deleted_children;
+            s.steers = saved.steers;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -169,7 +174,10 @@ impl Worker {
                 let mut w = self.world();
                 w.sessions.insert(id.clone(), s);
             }
-            // Whatever Claude Code wrote while the worker was away is not replayed.
+            // Whatever Claude Code wrote while the worker was away is not
+            // replayed; the messages sent into a turn that it ran meanwhile
+            // are not on their way any more.
+            self.steers_taken_while_away(&id);
             self.skip_to_end(&id).await;
             for child in saved.children {
                 let Some(cid) = self.new_child(&id, &child.agent_id, &child.session_id) else {
@@ -294,6 +302,7 @@ impl Worker {
                 account: s.account.clone(),
                 children,
                 deleted_children: s.deleted_children.clone(),
+                steers: s.steers.clone(),
             });
         }
         SavedState { sessions }
@@ -494,6 +503,8 @@ impl Worker {
             saving: Mutex::new(()),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
+            #[cfg(test)]
+            calls: Mutex::new(None),
         })
     }
 
@@ -840,6 +851,45 @@ pub(crate) mod tests_support {
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
+
+    /// From now on `w`'s engine calls are kept, each answered `{}`.
+    pub fn record_calls(w: &Worker) {
+        *w.calls.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// The engine calls `w` made since [`record_calls`].
+    pub fn calls(w: &Worker) -> Vec<(String, Value)> {
+        w.calls.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    /// The notices `w` wrote into the Chat since [`record_calls`].
+    pub fn notices(w: &Worker) -> Vec<String> {
+        calls(w)
+            .into_iter()
+            .filter(|(function, payload)| {
+                function == "session::append" && payload["custom"]["custom_type"] == "notice"
+            })
+            .filter_map(|(_, payload)| {
+                payload["custom"]["data"]["message"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    /// The turns `w` reported ended since [`record_calls`], with their status.
+    pub fn turn_reports(w: &Worker) -> Vec<(String, String)> {
+        calls(w)
+            .into_iter()
+            .filter(|(function, _)| function == "harness::turn::report")
+            .map(|(_, payload)| {
+                (
+                    payload["turn_id"].as_str().unwrap_or_default().to_string(),
+                    payload["status"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -847,6 +897,81 @@ mod tests {
     use super::tests_support::worker;
     use super::*;
     use crate::cli::accounts::{ACCOUNT_UNAVAILABLE_CODE, Failure, SessAccount};
+
+    // Prevents: a message sent into a turn that the worker typed, then
+    // restarted (a deploy) before Claude Code ran it, shown twice: Claude
+    // Code runs it as its next prompt, and a worker that forgot it took it
+    // for a prompt typed in the terminal (a second row, a second turn).
+    #[tokio::test]
+    async fn a_message_on_its_way_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = "/home/me/app";
+        let uuid = "11111111-2222-3333-4444-555555555555";
+        let projects = dir
+            .path()
+            .join("claude-config/projects")
+            .join(slug_for(cwd));
+        std::fs::create_dir_all(&projects).unwrap();
+        let transcript = projects.join(format!("{uuid}.jsonl"));
+        let before = "{\"type\":\"user\",\"uuid\":\"u0\",\"message\":{\"role\":\"user\",\"content\":\"read the files\"}}\n";
+        std::fs::write(&transcript, before).unwrap();
+
+        let w = worker(dir.path());
+        let mut s = Sess::new("s1", cwd);
+        s.claude_session_id = Some(uuid.into());
+        s.started = true;
+        s.offset = before.len() as u64;
+        for (entry, text) in [
+            ("e1", Some("end with BANANA")),
+            ("e2", Some("taken while away")),
+            ("e3", None),
+        ] {
+            s.steers.push(crate::cli::sess::Steer {
+                entry_id: entry.into(),
+                turn_id: "t1".into(),
+                text: text.map(str::to_string),
+                held: false,
+            });
+        }
+        w.world().sessions.insert("s1".into(), s);
+        w.save_pending.store(true, Ordering::SeqCst);
+        w.write_state();
+        // While the worker is away, Claude Code takes one of them.
+        let away = "{\"type\":\"attachment\",\"uuid\":\"a1\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"taken while away\",\"commandMode\":\"prompt\"}}\n";
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, away.as_bytes()).unwrap();
+
+        let again = worker(dir.path());
+        again.load_state().await;
+        let left = |w: &Worker| -> Vec<String> {
+            w.with("s1", |s| {
+                s.steers.iter().map(|p| p.entry_id.clone()).collect()
+            })
+            .unwrap()
+        };
+        // The one taken while away is gone; the untyped one stays for the
+        // start to say it was lost.
+        assert_eq!(left(&again), ["e1", "e3"]);
+        // The start (the harness runs no turn here: its answers are `{}`).
+        super::tests_support::record_calls(&again);
+        again.resume_turns().await;
+        assert_eq!(left(&again), ["e1"]);
+        assert_eq!(
+            super::tests_support::notices(&again),
+            [crate::cli::steer::LOST]
+        );
+        // Then Claude Code's next prompt is the typed one: the Chat has it.
+        again.with("s1", |s| {
+            let mut turn = crate::cli::sess::Turn::new("t1", 1);
+            turn.prompt_seen = true;
+            s.turn = Some(turn);
+        });
+        assert_eq!(again.on_steered_prompt("s1", "end with BANANA").await, None);
+        assert!(again.with("s1", |s| s.external.is_empty()).unwrap());
+    }
 
     fn add(w: &Worker, id: &str, account: Option<(&str, &str)>) {
         let mut s = Sess::new(id, "/tmp");

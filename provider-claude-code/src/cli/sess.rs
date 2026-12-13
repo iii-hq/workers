@@ -79,16 +79,20 @@ impl Turn {
 /// attachment), or, when its turn ended first, runs it as its next prompt
 /// (a user entry): either way it is matched by its text, so the Chat, which
 /// has the message already, gets no second row and no turn of its own.
-#[derive(Debug, Clone)]
+/// Saved with the conversation: a worker that restarts before Claude Code
+/// runs it still knows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Steer {
     /// The message's transcript entry.
     pub entry_id: String,
     /// The turn that took it.
     pub turn_id: String,
-    /// What was typed, its whitespace collapsed; None while its attachments
-    /// are saved (nothing is typed yet).
+    /// What was typed; None while its attachments are saved (nothing is
+    /// typed yet).
     pub text: Option<String>,
-    /// A turn end of Claude Code's already waited for it.
+    /// Claude Code's turn ended (a `turn_duration`, an interruption) since
+    /// it was typed: Claude Code runs it right away, or never.
+    #[serde(default)]
     pub held: bool,
 }
 
@@ -189,8 +193,9 @@ pub struct Sess {
     /// Messages sent into the running turn that Claude Code has not shown
     /// in its transcript yet, oldest first.
     pub steers: Vec<Steer>,
-    /// Held while one of them is typed: two typed at once would mix.
-    pub typing: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Types them one after another, in the order they were taken: two
+    /// typed at once would mix, and Claude Code reads them in typing order.
+    pub typing: Chain,
     /// Chat turns on the way for something that already runs in Claude Code
     /// (a prompt typed in the terminal, a wake): idempotency keys, oldest first.
     pub external: VecDeque<String>,
@@ -259,7 +264,7 @@ impl Sess {
             typed_entry: None,
             launching: Default::default(),
             steers: Vec::new(),
-            typing: Default::default(),
+            typing: Chain::new(),
             external: VecDeque::new(),
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
@@ -335,6 +340,9 @@ pub struct SavedSession {
     pub children: Vec<SavedChild>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_children: Vec<String>,
+    /// Messages sent into the turn that Claude Code had not shown yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steers: Vec<Steer>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

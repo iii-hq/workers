@@ -7,14 +7,21 @@
 //! it once this worker takes it), so the transcript's copy of it must not
 //! become a second row, nor a "prompt typed in the terminal" turn. Each one
 //! taken is kept as a [`Steer`] until the transcript shows it, matched by
-//! its text:
+//! its text, and saved with the conversation, so a worker that restarts
+//! (a deploy) still knows it:
 //!
 //! - taken at a model step: a `queued_command` attachment (no user entry);
 //! - Claude Code's turn ended first: it runs the message as its next prompt
 //!   (a user entry), and the Chat turn, held open by its `turn_duration`
 //!   ([`idle`]), goes on until that one ends;
-//! - the turn was stopped first: Claude Code runs it after the interruption,
-//!   as queued messages run after a Stop, and a turn opens to follow it.
+//! - the turn was stopped first: Claude Code runs it right after the
+//!   interruption, as it runs what was queued after an Esc, and a turn opens
+//!   to follow it.
+//!
+//! One that cannot reach Claude Code any more (its typing failed, Claude
+//! Code started again, the worker restarted before typing it) is said in
+//! the Chat ([`LOST`]): the Chat shows it, and nothing else would tell that
+//! Claude Code never read it.
 //!
 //! A question card waiting for its answer refuses it: the message waits in
 //! the harness's queue, and once the asking turn has ended (it does when
@@ -73,9 +80,12 @@ impl Worker {
             Some(_) => {}
             None => return refuse("no terminal is attached to Claude Code"),
         }
-        // Checked and recorded at once: a turn end the transcript shows now
-        // either comes first (the turn is gone, refused) or finds the
-        // message on its way and holds the turn (`idle`).
+        // Checked, recorded and queued for typing at once: a turn end the
+        // transcript shows now either comes first (the turn is gone,
+        // refused) or finds the message on its way and holds the turn
+        // (`idle`); and two messages taken one after the other are typed in
+        // that order (Claude Code reads them in typing order).
+        let me = self.clone();
         let taken = self.with(&id, |s| {
             if let Some(why) = refusal(s, &turn_id) {
                 return Err(why);
@@ -86,19 +96,19 @@ impl Worker {
                 text: None,
                 held: false,
             });
-            Ok(s.typing.clone())
+            let (id, entry_id) = (id.clone(), entry_id.clone());
+            s.typing.push(Box::pin(async move {
+                me.type_steer(&id, &entry_id, &message).await;
+            }));
+            Ok(())
         });
-        let typing = match taken {
-            Some(Ok(typing)) => typing,
+        match taken {
+            Some(Ok(())) => {}
             Some(Err(why)) => return refuse(why),
             None => return refuse("the conversation is not this worker's"),
-        };
+        }
+        self.save_state();
         tracing::info!(session = %id, turn = %turn_id, entry = %entry_id, "a message sent into the running turn; typing it");
-        let me = self.clone();
-        tokio::spawn(async move {
-            let _typing = typing.lock().await;
-            me.type_steer(&id, &entry_id, &message).await;
-        });
         json!({ "accepted": true })
     }
 
@@ -115,10 +125,14 @@ impl Worker {
                 None => false,
             }
         });
-        // Dropped meanwhile: Claude Code restarted, or the turn ended idle.
+        // Given up meanwhile (Claude Code started again, the turn ended
+        // idle): whoever gave it up said so in the Chat.
         if ready != Some(true) {
             return;
         }
+        // Saved before it is typed: a worker that restarts in between knows
+        // Claude Code's copy of it.
+        self.save_state();
         // Typed even when the turn is being stopped: Claude Code then runs it
         // after the interruption, as the terminal does with a queued message.
         let typed = match self.pane(id).filter(|p| p.alive()) {
@@ -146,6 +160,7 @@ impl Worker {
                 s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held)
             })
             .unwrap_or(false);
+        self.save_state();
         self.notice(id, LOST).await;
         if end {
             self.end_turn(id, "completed", json!({}), false).await;
@@ -155,50 +170,160 @@ impl Worker {
     /// A `queued_command` attachment: Claude Code took a prompt typed while
     /// it worked into its next model step. One the Chat sent is in the Chat
     /// already, where the harness put it.
-    pub fn on_queued_command(&self, id: &str, attachment: &Value) {
+    pub fn on_queued_command(self: &Arc<Self>, id: &str, attachment: &Value) {
         if attachment["type"] != "queued_command" {
             return;
         }
         let prompt = user_text(&attachment["prompt"]);
-        let taken = self
+        let (taken, _) = self
             .with(id, |s| take_matching(&mut s.steers, &prompt))
             .unwrap_or_default();
+        if taken.is_empty() {
+            return;
+        }
+        self.save_state();
         for steer in taken {
             tracing::info!(session = %id, turn = %steer.turn_id, entry = %steer.entry_id, "Claude Code took the message sent into the turn at its next step");
         }
     }
 
-    /// A prompt in the transcript that is a message the Chat sent into a
-    /// turn, which Claude Code runs as its next prompt (its turn ended, or
-    /// was stopped, before it took it): true when it is, and nothing else
-    /// is made of it.
-    pub async fn on_steered_prompt(self: &Arc<Self>, id: &str, text: &str) -> bool {
-        let running = self
+    /// A prompt in the transcript, which may be messages the Chat sent into
+    /// a turn that Claude Code runs as its next prompt (its turn ended, or
+    /// was stopped, before it took them). Answers what of `text` is left for
+    /// the caller to make a prompt of (typed in the terminal): None when all
+    /// of it was such messages.
+    pub async fn on_steered_prompt(self: &Arc<Self>, id: &str, text: &str) -> Option<String> {
+        let found = self
             .with(id, |s| {
-                if take_matching(&mut s.steers, text).is_empty() {
+                let (taken, rest) = take_matching(&mut s.steers, text);
+                if taken.is_empty() {
                     return None;
                 }
-                Some(match s.turn.as_mut() {
+                let running = match s.turn.as_mut() {
                     Some(turn) => {
                         turn.held = false;
                         true
                     }
                     None => false,
-                })
+                };
+                Some((running, rest))
             })
             .flatten();
-        match running {
-            None => false,
-            Some(true) => {
-                tracing::info!(session = %id, "Claude Code runs the message sent into the turn as its next prompt; the turn goes on");
-                true
-            }
-            Some(false) => {
-                tracing::info!(session = %id, "Claude Code runs the message sent into a stopped turn; opening a turn to follow it");
-                self.wake(id, AFTER_STOP).await;
-                true
-            }
+        let Some((running, rest)) = found else {
+            return Some(text.to_string());
+        };
+        self.save_state();
+        if !rest.is_empty() {
+            // Claude Code ran them with a prompt typed in the terminal: that
+            // one opens a turn of its own, which follows them too.
+            tracing::info!(session = %id, "Claude Code runs messages sent into the turn with a prompt typed in the terminal");
+            return Some(rest);
         }
+        if running {
+            tracing::info!(session = %id, "Claude Code runs the message sent into the turn as its next prompt; the turn goes on");
+        } else {
+            tracing::info!(session = %id, "Claude Code runs the message sent into a stopped turn; opening a turn to follow it");
+            self.wake(id, AFTER_STOP).await;
+        }
+        None
+    }
+
+    /// Gives up the messages still on their way in `id` (they will not
+    /// reach Claude Code: it started again, exited, sits idle), and says so
+    /// in the Chat. How many there were.
+    pub async fn give_up_steers(self: &Arc<Self>, id: &str, why: &str) -> usize {
+        let lost = self
+            .with(id, |s| std::mem::take(&mut s.steers).len())
+            .unwrap_or(0);
+        if lost > 0 {
+            tracing::warn!(session = %id, lost, why, "messages sent into the turn never reached Claude Code");
+            self.save_state();
+            self.notice(id, LOST).await;
+        }
+        lost
+    }
+
+    /// After a restart, the messages on their way that were never typed
+    /// (the worker stopped while it saved their attachments): given up and
+    /// said in the Chat.
+    pub async fn give_up_untyped_steers(self: &Arc<Self>, id: &str) {
+        let lost = self
+            .with(id, |s| {
+                let before = s.steers.len();
+                s.steers.retain(|p| p.text.is_some());
+                before - s.steers.len()
+            })
+            .unwrap_or(0);
+        if lost > 0 {
+            tracing::warn!(session = %id, lost, "messages sent into the turn were not typed before the worker stopped");
+            self.save_state();
+            self.notice(id, LOST).await;
+        }
+    }
+
+    /// At the start, before the transcript is skipped to its end: the
+    /// messages on their way that Claude Code took or ran while the worker
+    /// was away are not any more.
+    pub fn steers_taken_while_away(&self, id: &str) {
+        let Some(offset) = self.with(id, |s| (!s.steers.is_empty()).then_some(s.offset)) else {
+            return;
+        };
+        let Some(offset) = offset else {
+            return;
+        };
+        let Some(file) = self.jsonl_path(id) else {
+            return;
+        };
+        let Ok(size) = std::fs::metadata(&file).map(|m| m.len()) else {
+            return;
+        };
+        if size <= offset {
+            return;
+        }
+        let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, size - offset) else {
+            return;
+        };
+        let taken = self
+            .with(id, |s| {
+                taken_in(&mut s.steers, &String::from_utf8_lossy(&bytes))
+            })
+            .unwrap_or_default();
+        for steer in taken {
+            tracing::info!(session = %id, turn = %steer.turn_id, entry = %steer.entry_id, "Claude Code took a message sent into the turn while the worker was away");
+        }
+    }
+}
+
+/// The messages on their way that the transcript lines `text` show Claude
+/// Code took (an attachment) or ran (a prompt), taken out of `steers`.
+fn taken_in(steers: &mut Vec<Steer>, text: &str) -> Vec<Steer> {
+    let mut taken = Vec::new();
+    for line in text.lines() {
+        if steers.is_empty() {
+            break;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let prompt = match entry["type"].as_str() {
+            Some("attachment") if entry["attachment"]["type"] == "queued_command" => {
+                user_text(&entry["attachment"]["prompt"])
+            }
+            Some("user") if entry["isMeta"] != true => user_text(&entry["message"]["content"]),
+            _ => continue,
+        };
+        taken.extend(take_matching(steers, &prompt).0);
+    }
+    taken
+}
+
+/// Claude Code's turn was interrupted (a Stop), or ended while the worker
+/// was away: what it had queued runs right after, or never. The messages
+/// still on their way hold no later turn end ([`idle`] gives them up at the
+/// next), and are still matched when Claude Code runs them.
+pub(crate) fn turn_ended(s: &mut Sess) {
+    for steer in &mut s.steers {
+        steer.held = true;
     }
 }
 
@@ -271,42 +396,84 @@ fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Takes the messages on their way that `text` is: one, or several typed
-/// one after another that Claude Code ran as one prompt. None matches a
-/// prompt typed in the terminal.
-pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> Vec<Steer> {
-    let text = normalize(text);
-    if text.is_empty() || steers.is_empty() {
-        return Vec::new();
+/// Takes the messages on their way that `text` is, or has: one, or several
+/// typed one after another that Claude Code ran as one prompt, a line or
+/// more each, maybe with lines typed in the terminal among them. Answers
+/// them, in the order they were taken, and the lines left (empty when
+/// `text` was all theirs). None matches a prompt typed in the terminal,
+/// which is left whole.
+pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>, String) {
+    let whole = normalize(text);
+    if whole.is_empty() || steers.is_empty() {
+        return (Vec::new(), text.to_string());
     }
     if let Some(at) = steers
         .iter()
-        .position(|p| p.text.as_deref() == Some(text.as_str()))
+        .position(|p| p.text.as_deref() == Some(whole.as_str()))
     {
-        return vec![steers.remove(at)];
+        return (vec![steers.remove(at)], String::new());
     }
-    let mut rest = text.as_str();
+    // All of it a run of them, from the oldest, however Claude Code joined them.
+    let mut left = whole.as_str();
     let mut count = 0;
     for steer in steers.iter() {
-        let Some(typed) = steer.text.as_deref() else {
+        let Some(after) = steer.text.as_deref().and_then(|t| left.strip_prefix(t)) else {
             break;
         };
-        match rest.strip_prefix(typed) {
-            Some(after) => {
-                rest = after.trim_start();
-                count += 1;
-                if rest.is_empty() {
+        left = after.trim_start();
+        count += 1;
+        if left.is_empty() {
+            break;
+        }
+    }
+    if count > 1 && left.is_empty() {
+        return (steers.drain(..count).collect(), String::new());
+    }
+    // Some of its lines theirs, the others typed in the terminal.
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = Vec::new();
+    let mut rest = Vec::new();
+    let mut at = 0;
+    'line: while at < lines.len() {
+        for (index, steer) in steers.iter().enumerate() {
+            let Some(typed) = steer.text.as_deref() else {
+                continue;
+            };
+            if found.contains(&index) {
+                continue;
+            }
+            // The lines from `at` on that are this message, if any are.
+            let mut joined = String::new();
+            for (end, line) in lines.iter().enumerate().skip(at) {
+                joined.push(' ');
+                joined.push_str(line);
+                let so_far = normalize(&joined);
+                if so_far == typed {
+                    found.push(index);
+                    at = end + 1;
+                    continue 'line;
+                }
+                if !typed.starts_with(so_far.as_str()) {
                     break;
                 }
             }
-            None => break,
         }
+        rest.push(lines[at]);
+        at += 1;
     }
-    if count > 1 && rest.is_empty() {
-        steers.drain(..count).collect()
-    } else {
-        Vec::new()
+    if found.is_empty() {
+        return (Vec::new(), text.to_string());
     }
+    found.sort_unstable();
+    let taken = found
+        .iter()
+        .rev()
+        .map(|&index| steers.remove(index))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    (taken, rest.join("\n").trim().to_string())
 }
 
 /// What a `turn_duration` (Claude Code's turn ended) means for the Chat.
@@ -450,14 +617,18 @@ mod tests {
     #[test]
     fn a_message_is_matched_by_its_text() {
         let mut steers = vec![steer("e1", Some("end with BANANA")), steer("e2", None)];
-        assert!(take_matching(&mut steers, "typed in the terminal").is_empty());
+        assert_eq!(
+            take_matching(&mut steers, "typed in the terminal"),
+            (Vec::new(), "typed in the terminal".to_string())
+        );
         // Not typed yet: nothing in the transcript can be it.
-        assert!(take_matching(&mut steers, "").is_empty());
-        let taken = take_matching(&mut steers, "  end with\nBANANA ");
+        assert!(take_matching(&mut steers, "").0.is_empty());
+        let (taken, rest) = take_matching(&mut steers, "  end with\nBANANA ");
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].entry_id, "e1");
+        assert_eq!(rest, "");
         assert_eq!(steers.len(), 1);
-        assert!(take_matching(&mut steers, "end with BANANA").is_empty());
+        assert!(take_matching(&mut steers, "end with BANANA").0.is_empty());
     }
 
     // Prevents: two messages Claude Code ran as one prompt made into a
@@ -469,17 +640,42 @@ mod tests {
             steer("e2", Some("second one")),
             steer("e3", Some("third")),
         ];
-        let taken = take_matching(&mut steers, "first\nsecond one");
-        assert_eq!(
-            taken
-                .iter()
-                .map(|s| s.entry_id.as_str())
-                .collect::<Vec<_>>(),
-            ["e1", "e2"]
-        );
+        let (taken, rest) = take_matching(&mut steers, "first second one");
+        assert_eq!(entries(&taken), ["e1", "e2"]);
+        assert_eq!(rest, "");
         assert_eq!(steers.len(), 1);
-        // Only a whole run of them, from the oldest.
-        assert!(take_matching(&mut steers, "third and more").is_empty());
+        // Not a message that only starts a line.
+        assert!(take_matching(&mut steers, "third and more").0.is_empty());
+    }
+
+    fn entries(steers: &[Steer]) -> Vec<&str> {
+        steers.iter().map(|s| s.entry_id.as_str()).collect()
+    }
+
+    // Prevents: messages Claude Code ran in one prompt with a line typed in
+    // the terminal left on their way (none matched the whole prompt): the
+    // Chat showed them a second time in that prompt's row, and the turn
+    // waited for them, then said them lost.
+    #[test]
+    fn messages_run_with_a_prompt_typed_in_the_terminal_are_taken_from_it() {
+        let mut steers = vec![
+            steer("e1", Some("end with BANANA")),
+            steer("e2", Some("and with PEAR")),
+            steer("e3", Some("never shown")),
+        ];
+        let (taken, rest) = take_matching(
+            &mut steers,
+            "end with\nBANANA\nlook at main.rs\nthen at lib.rs\nand with PEAR",
+        );
+        assert_eq!(entries(&taken), ["e1", "e2"]);
+        assert_eq!(rest, "look at main.rs\nthen at lib.rs");
+        assert_eq!(entries(&steers), ["e3"]);
+
+        // One message after a line typed in the terminal.
+        let mut steers = vec![steer("e1", Some("end with BANANA"))];
+        let (taken, rest) = take_matching(&mut steers, "fix the build\nend with BANANA");
+        assert_eq!(entries(&taken), ["e1"]);
+        assert_eq!(rest, "fix the build");
     }
 
     // Prevents: a turn that ends while a message sent into it is on its way
@@ -523,7 +719,7 @@ mod tests {
         });
         assert_eq!(w.with("s1", idle), Some(Idle::Hold));
         // Claude Code runs it as its next prompt: no row, no turn of its own.
-        assert!(w.on_steered_prompt("s1", "end with BANANA").await);
+        assert_eq!(w.on_steered_prompt("s1", "end with BANANA").await, None);
         w.with("s1", |s| {
             assert!(s.steers.is_empty());
             let turn = s.turn.as_ref().unwrap();
@@ -562,7 +758,10 @@ mod tests {
         assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
         assert_eq!(w.with("s1", idle), Some(Idle::End));
         // A prompt typed in the terminal is not taken for it.
-        assert!(!w.on_steered_prompt("s1", "something else").await);
+        assert_eq!(
+            w.on_steered_prompt("s1", "something else").await.as_deref(),
+            Some("something else")
+        );
     }
 
     // Prevents: a message the harness hands over while nothing can type it
@@ -583,5 +782,112 @@ mod tests {
         assert_eq!(answer["accepted"], false);
         assert_eq!(answer["reason"], "no terminal is attached to Claude Code");
         assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
+    }
+
+    // Prevents: a message on its way to a Claude Code that is started again
+    // (another model, an exit) dropped without a word: the Chat shows it,
+    // and Claude Code never read it.
+    #[tokio::test]
+    async fn starting_claude_code_again_says_the_messages_on_their_way_are_lost() {
+        use crate::cli::worker::tests_support::{notices, record_calls, worker};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // A `claude` that starts a background session and lists it; its
+        // terminal ends at once.
+        std::fs::write(
+            dir.path().join("claude.sh"),
+            r#"case "$1" in
+--bg) echo "backgrounded · ab12cd34" ;;
+agents) echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"ab12cd34-0000","status":"idle"}]' ;;
+esac
+"#,
+        )
+        .unwrap();
+        let bin = dir.path().join("claude");
+        std::fs::write(&bin, "#!/bin/sh\nexec /bin/sh \"$0.sh\" \"$@\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let w = worker(dir.path());
+        record_calls(&w);
+        let mut s = Sess::new("s1", &dir.path().display().to_string());
+        s.steers.push(steer("e1", Some("end with BANANA")));
+        w.world().sessions.insert("s1".into(), s);
+
+        let want = crate::cli::sess::Want {
+            model: Some("claude-haiku-5-5".into()),
+            effort: None,
+        };
+        // Its terminal shows no prompt: the launch fails after the start.
+        assert!(w.ensure_claude("s1", &want).await.is_err());
+
+        assert_eq!(
+            w.with("s1", |s| s.bg.clone()),
+            Some(Some("ab12cd34".into()))
+        );
+        assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
+        assert!(notices(&w).iter().any(|n| n == LOST), "{:?}", notices(&w));
+    }
+
+    /// A conversation whose terminal is a stand-in for `claude attach`: a
+    /// script that writes every byte typed into it to `typed` in `dir`.
+    fn typing_into_a_file(dir: &std::path::Path) -> (Arc<Worker>, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let typed = dir.join("typed");
+        let script = dir.join("claude");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n/bin/stty raw -echo\nexec /bin/cat > '{}'\n",
+                typed.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let w = crate::cli::worker::tests_support::worker(dir);
+        w.mark_resumed();
+        w.world().sessions.insert("s1".into(), running("t1"));
+        let pane = crate::cli::pane::Pane::attach(&w.config, "bg1").unwrap();
+        w.set_pane("s1", Some(pane));
+        (w, typed)
+    }
+
+    // Prevents: two messages sent one right after the other typed into
+    // Claude Code in the other order (each typing task raced for the
+    // terminal), so Claude Code reads them reversed, and a prompt it makes
+    // of both matches neither.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn messages_are_typed_in_the_order_they_were_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let (w, typed) = typing_into_a_file(dir.path());
+        // Both taken on one of the runtime's threads, as the handlers are.
+        let me = w.clone();
+        let answers = tokio::spawn(async move {
+            let mut answers = Vec::new();
+            for (entry, text) in [("e1", "first message"), ("e2", "second message")] {
+                answers.push(
+                    me.on_steer(json!({ "session_id": "s1", "turn_id": "t1",
+                        "harness": "claude-code", "user_entry_id": entry, "message": text }))
+                        .await["accepted"]
+                        .clone(),
+                );
+            }
+            answers
+        })
+        .await
+        .unwrap();
+        assert_eq!(answers, [json!(true), json!(true)]);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let text = loop {
+            let text = std::fs::read_to_string(&typed).unwrap_or_default();
+            if text.contains("first message") && text.contains("second message") {
+                break text;
+            }
+            assert!(std::time::Instant::now() < deadline, "typed: {text:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        assert!(
+            text.find("first message") < text.find("second message"),
+            "typed: {text:?}"
+        );
     }
 }
