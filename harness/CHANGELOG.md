@@ -28,6 +28,15 @@
   `ny_q_<n>_<session>.<question>` and `ny_a_<n>_<session>.<call>`; the revision's high-water
   mark is kept in state (`harness_needs_you`), so a restart counts on past it. Agents can call
   none of the new functions.
+- Push notifications for the Needs-you index (`needs_you::push`; tech-specs/2026-12-chat-harnesses
+  H31, permission-requests §9.1). With the `push-client` worker on the engine, every index change
+  brings its conversation tree's notification up to date through `push-client::send` (collapse =
+  root session id): an item is pushed after a 2 s hold (one cleared sooner notifies nobody), a
+  burst in one tree is one push with `count` (at most 4 s after the first change), `alert` for a
+  new item, a silent `update` when it changes otherwise, `clear` when the tree's last item goes;
+  `quick` only for a lone item with `harness::ask::answer` / `approval::resolve` calls. Items from
+  before the harness started come back as `update`. A task per tree sends, so no index write waits
+  on push-client; an engine without it gets no call.
 
 ### Fixed
 

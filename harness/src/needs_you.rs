@@ -20,6 +20,7 @@
 //! revision; consumers read `harness::needs-you::list`.
 
 pub mod approvals;
+pub mod push;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -565,6 +566,8 @@ pub struct NeedsYou {
     /// One write of the revision's high-water mark at a time, so the kept
     /// value only grows.
     persist: Arc<tokio::sync::Mutex<()>>,
+    /// Pushes for the changes (inert until attached).
+    pub(crate) push: push::Pusher,
 }
 
 struct Index {
@@ -610,6 +613,7 @@ impl NeedsYou {
             })),
             locks: SessionLocks::new(),
             persist: Arc::new(tokio::sync::Mutex::new(())),
+            push: push::Pusher::default(),
         }
     }
 
@@ -838,6 +842,7 @@ pub(crate) async fn place(deps: &Deps, draft: Draft) -> Item {
 /// high-water mark if it moved.
 async fn announce(deps: &Deps, event: Option<NeedsYouEvent>) {
     if let Some(event) = event {
+        deps.needs_you.push.note(&event, &deps.needs_you);
         deps.events.emit_needs_you(&event).await;
         persist_revision(deps).await;
     }

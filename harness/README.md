@@ -1989,6 +1989,30 @@ keeps growing across restarts, and fires `harness::on-needs-you`; a write that
 changes nothing fires nothing. Events may arrive out of revision order:
 consumers re-read `harness::needs-you::list`.
 
+#### Push notifications
+
+When the engine has the [`push-client`](../push-client/README.md) worker
+(`push-client::send` in the registry), every change of the index brings its
+conversation tree's notification on the owner's devices up to date
+(permission-requests §9.1, D31; tech-specs/2026-12-chat-harnesses H31):
+
+- An item is pushed once it has been in the index for **2 s**; one answered
+  sooner (on the device in use) notifies nobody. Items that arrive while
+  others are held go out together, at most 4 s after the tree's first change.
+- **One notification per tree**: `collapse` is the root session id. The
+  payload names the tree's oldest item and how many there are:
+  `{item: {id, kind, session_id, root_session_id, title?, summary, risk,
+  count, subagent?}, quick?}`, with `quick` only for a lone item whose two
+  calls are `harness::ask::answer` or `approval::resolve`.
+- `alert` (TTL 1 h) when an item not shown yet joins, a silent `update`
+  (1 h) when the notification changes otherwise (one answered, others left),
+  `clear` (10 min, `{item: {root_session_id, count: 0}}`) when the tree's
+  last item goes. Items from before the harness started come back as an
+  `update`: the phone may show them already.
+- Never in the way: the index only records the change, a task per tree sends.
+  An engine without push-client gets no call; a failed send is logged and the
+  tree's next change tries again.
+
 ### Hook points
 
 Six synchronous hook points, each a private function. At each point the

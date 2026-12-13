@@ -195,6 +195,10 @@ async fn main() -> Result<()> {
     // Before anything changes the Needs-you index (recovery delivers asks):
     // its revision counts on past the last run's.
     harness::needs_you::restore_revision(&deps).await;
+    // Pushes through push-client::send, when an engine has it, for every
+    // change from here on (the boot's rebuild included: items from before
+    // this boot come back as silent updates, not second alerts).
+    harness::needs_you::push::attach(&deps);
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;
