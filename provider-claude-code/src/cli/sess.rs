@@ -287,6 +287,15 @@ pub struct Sess {
     pub term_card: Option<(String, String)>,
     /// Since when the pane shows a dialog no card is about.
     pub dialog_since: Option<(u64, String)>,
+    /// When the person last stopped a turn (`<ns>::harness::cancel`): a hook
+    /// Claude Code drops just after went with the Stop, not with its worker.
+    pub stopped_ms: u64,
+    /// A card ended the asking turn before its prompt reached the transcript
+    /// (the hook can beat it): the next prompt there is the Chat's, not one
+    /// typed in the terminal.
+    pub prompt_owed: bool,
+    /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
+    pub ready_wait: bool,
 }
 
 impl Sess {
@@ -344,6 +353,9 @@ impl Sess {
             background: Default::default(),
             failed_relays: Vec::new(),
             hooks_in_flight: 0,
+            stopped_ms: 0,
+            prompt_owed: false,
+            ready_wait: false,
             term_card: None,
             dialog_since: None,
         }

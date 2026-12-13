@@ -30,6 +30,21 @@
   `fresh_clone` and `outside_projects` (harness folders and Chat projects);
   "Trust folder" (v1 "Trust" still taken).
 
+### Fixed
+
+- A card the person answers by message (an app on a harness with no
+  `ask::answer`) is answered only when it is the conversation's one open
+  card: with several, the message answers none and a notice says to answer
+  each from its card or in the terminal (it took the newest before).
+- The Chat's message no longer shows twice, with a second turn, when Claude
+  Code's hook opens a card before the prompt's line reaches the transcript.
+- A card whose hook Claude Code drops because the person pressed Stop is
+  withdrawn as `turn_stopped`, not `hook_gone`.
+- A dialog that holds back a new session's prompt gets its terminal card
+  within seconds, not when the launch gives up after 45 s; the card leaves the
+  dialog's frame out, and a terminal card an earlier worker left open is
+  withdrawn (`hook_gone`) instead of staying beside the new one.
+
 - **Background shells and monitors** (chat-harnesses H26): the harness declares
   `capabilities.background` and registers `claude-code::background::list`, `::read`,
   `::stop` and `::on-changed` (internal), with acp-client 0.1.9's wire, so the Chat's

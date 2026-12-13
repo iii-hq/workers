@@ -455,6 +455,11 @@ impl Worker {
                     turn.prompt_seen = true;
                     true
                 }
+                // The prompt of a turn a card ended first (`cards.rs`).
+                _ if s.prompt_owed => {
+                    s.prompt_owed = false;
+                    true
+                }
                 _ => false,
             }
         });

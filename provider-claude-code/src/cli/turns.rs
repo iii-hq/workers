@@ -871,6 +871,7 @@ impl Worker {
         let stopping = self.with(&id, |s| match &mut s.turn {
             Some(t) if t.id == turn_id => {
                 t.stopping = true;
+                s.stopped_ms = now_ms();
                 true
             }
             _ => false,
@@ -1166,7 +1167,7 @@ impl Worker {
         // harness can come second: its status is waited for, a while.
         let mut wait_ms = HARNESS_WAIT_MS;
         for (id, bg_id) in ids {
-            self.withdraw_stale_trust_cards(&id).await;
+            self.withdraw_stale_cards(&id).await;
             let status = match self.harness_status(&id, &mut wait_ms).await {
                 Ok(status) => status,
                 Err(error) => {
@@ -1354,6 +1355,8 @@ impl Worker {
     /// session moved to its account's folder is answered (`owner.rs`); any
     /// other dialog that stays fails the turn, saying what it asks.
     async fn wait_ready(self: &Arc<Self>, id: &str, pane: &Pane) -> Result<(), EnsureError> {
+        // Meanwhile a dialog that stays gets its terminal card (`permit.rs`).
+        let _waiting = ReadyWait::new(self, id);
         let mut until = now_ms() + READY_TIMEOUT_MS;
         loop {
             if !pane.alive() {
@@ -1548,6 +1551,29 @@ fn look_idle(turn: Option<&mut Turn>, expected: &str, now: u64) -> IdleLook {
 #[allow(dead_code)]
 fn _durations() -> Duration {
     Duration::from_millis(SLASH_GRACE_MS)
+}
+
+/// Marks a launch that only waits for Claude Code's prompt (`wait_ready`):
+/// the terminal card may open then, though the launch holds its lock.
+struct ReadyWait {
+    worker: Arc<Worker>,
+    id: String,
+}
+
+impl ReadyWait {
+    fn new(worker: &Arc<Worker>, id: &str) -> Self {
+        worker.with(id, |s| s.ready_wait = true);
+        Self {
+            worker: worker.clone(),
+            id: id.to_string(),
+        }
+    }
+}
+
+impl Drop for ReadyWait {
+    fn drop(&mut self) {
+        self.worker.with(&self.id, |s| s.ready_wait = false);
+    }
 }
 
 #[cfg(test)]

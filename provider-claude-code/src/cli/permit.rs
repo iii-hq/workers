@@ -369,7 +369,9 @@ impl Worker {
             let Some(pane) = self.pane(&id) else {
                 continue;
             };
-            if self.with(&id, |s| s.launching.try_lock().is_err()) != Some(false) {
+            // A launch handles what its session shows, unless it only waits
+            // for the prompt (a dialog there would fail it after 45 s).
+            if self.with(&id, |s| !s.ready_wait && s.launching.try_lock().is_err()) != Some(false) {
                 continue;
             }
             let screen = pane.screen();
@@ -500,7 +502,8 @@ pub fn terminal_card(reason: &str, attach: Option<&str>, dialog: &str) -> Value 
     let lines: Vec<String> = dialog
         .lines()
         .map(|l| l.chars().filter(|c| !c.is_control()).collect::<String>())
-        .filter(|l| !l.trim().is_empty())
+        // Not the frame's rules and borders.
+        .filter(|l| l.chars().any(char::is_alphanumeric))
         .take(6)
         .collect();
     json!({
@@ -912,9 +915,21 @@ esac
         w.terminal_tick().await;
         assert_eq!(w.with("c1", |s| s.term_card.clone()), Some(None));
         w.with("c1", |s| s.hooks_in_flight = 0);
+        // A launch at work handles the screen itself...
+        let launching = w.with("c1", |s| s.launching.clone()).unwrap();
+        let held = launching.try_lock().unwrap();
         w.terminal_tick().await;
         tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 100)).await;
         w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.term_card.clone()), Some(None));
+        // ...unless it only waits for the prompt, which a dialog holds back
+        // until the launch fails (45 s; seen live on tier 2).
+        w.with("c1", |s| s.ready_wait = true);
+        w.terminal_tick().await;
+        tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 100)).await;
+        w.terminal_tick().await;
+        drop(held);
+        w.with("c1", |s| s.ready_wait = false);
         let question = w
             .with("c1", |s| s.term_card.clone())
             .flatten()
@@ -964,6 +979,22 @@ esac
         assert_eq!(withdrawn[0]["reason"], "answered_in_terminal");
         assert_eq!(w.with("c1", |s| s.term_card.clone()), Some(None));
         w.stop();
+    }
+
+    // Prevents: a terminal card whose summary is the dialog's frame (a rule
+    // of ─ above the MCP server question, seen live on tier 2).
+    #[test]
+    fn a_terminal_card_leaves_the_frame_out() {
+        let dialog = "────────────\nNew MCP server found in this project: acme-db\n╭──╮\n❯ Continue without using this MCP server";
+        let card = terminal_card("dialog", None, dialog);
+        assert_eq!(
+            card["about"]["why"],
+            "New MCP server found in this project: acme-db"
+        );
+        assert_eq!(
+            card["terminal"]["dialog"],
+            "New MCP server found in this project: acme-db\n❯ Continue without using this MCP server"
+        );
     }
 
     // Prevents: an attach command the app would refuse to run (H28: one
