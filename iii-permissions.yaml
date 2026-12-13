@@ -478,6 +478,13 @@ rules:
   - '!image-resize::on-config-change'
   - '!image-resize::ui-content'
 
+  # push: the private token-dead event (only the worker calls it; a forged call
+  # would make its observers drop a device) and the internal reload hooks of
+  # configuration::on-updated and secrets::on-changed.
+  - '!push::on-token-dead'
+  - '!push::on-config-change'
+  - '!push::on-secret-change'
+
   # document: internal target. The hot-reload hook follows the same pattern as
   # the other on-config-change denies.
   - '!document::on-config-change'
