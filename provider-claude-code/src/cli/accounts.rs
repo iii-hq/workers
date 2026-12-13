@@ -1,25 +1,31 @@
 //! Claude Code accounts in the harness's conversations (chat-projects D139,
-//! for a harness that is not iii's loop).
+//! for a harness that is not iii's loop; chat-harnesses H22, H25).
 //!
 //! The harness worker resolves each turn's account, as it does for iii's
 //! turns (the conversation's `claude_account`, else its project's pin, else
 //! the account tmux makes global), and names it in the turn's payload:
-//! `account {id, source}`. Claude Code itself stays signed in to the global
-//! account (`~/.claude`, which tmux keeps on the global one), so:
+//! `account {id, source}`. Claude Code runs signed in as that account
+//! (`folder.rs`): a pinned account that is not the global one runs on its
+//! own folder (`CLAUDE_CONFIG_DIR`), anything else on the slot (`~/.claude`,
+//! which tmux keeps on the global account). So everything Claude Code does
+//! goes out as the account the Chat shows: the Messages API, `/status` and
+//! `/usage`, the claude.ai connectors (Claude Design among them), its other
+//! endpoints, and requests the proxy cannot tie to a conversation.
 //!
-//! - a conversation on the global account goes out as Claude Code sends it,
-//!   and follows the global account when tmux moves it;
-//! - a conversation on another account goes out with that account's token:
-//!   the stream proxy replaces the `Authorization` of each request to the
-//!   Messages API with the one tmux serves for it
-//!   (`tmux::accounts::credential`), and drops `metadata.user_id`, which
-//!   names the global account. Never another account's token: when tmux
-//!   cannot give it, the request is refused, Claude Code shows the error and
-//!   the turn fails.
-//!
-//! Only the Messages API is signed this way. The claude.ai connectors
-//! (Claude Design among them) and Claude Code's own account endpoints still
-//! run as the global account.
+//! The stream proxy still signs each request to the Messages API of a
+//! pinned conversation with the token tmux serves for its account
+//! (`tmux::accounts::credential`), and drops `metadata.user_id`: a safety
+//! net for the moments the folder Claude Code runs in does not hold that
+//! account, which it never makes go out as another one. A switch of the
+//! global account moves sign-ins under a session in a turn (tmux does not
+//! wait for background sessions), and the session moves to its account's
+//! folder only at the next turn; a turn that follows what already runs in
+//! Claude Code (a prompt typed in the terminal, a card's answer) starts
+//! nothing, so a new account waits for the next turn that types; and a
+//! `harness.config_dir` of its own may hold any sign-in. When the folder
+//! holds the account, the token is that same account's. Never another
+//! account's token: when tmux cannot give it, the request is refused,
+//! Claude Code shows the error and the turn fails.
 //!
 //! The proxy also reads every answer: a 429 the subscription backend
 //! rejected (the account's usage limit, [`crate::limits`]) ends the turn as
@@ -75,8 +81,8 @@ impl SessAccount {
         })
     }
 
-    /// Whether it runs on an account of its own, not the global one Claude
-    /// Code is signed in to.
+    /// Whether it runs on an account of its own (the conversation's or its
+    /// project's), not on whichever account is global.
     pub fn pinned(&self) -> bool {
         self.source != GLOBAL_SOURCE
     }

@@ -43,14 +43,20 @@ impl Worker {
     pub fn new_child(&self, parent: &str, agent_id: &str, child_id: &str) -> Option<String> {
         let dir = self.subagents_dir(parent)?;
         let mut w = self.world();
-        let (cwd, bg, claude) = {
+        let (cwd, bg, claude, config_dir) = {
             let p = w.sessions.get(parent)?;
-            (p.cwd.clone(), p.bg.clone(), p.claude_session_id.clone())
+            (
+                p.cwd.clone(),
+                p.bg.clone(),
+                p.claude_session_id.clone(),
+                p.config_dir.clone(),
+            )
         };
         let mut c = Sess::new(child_id, &cwd);
         c.parent = Some(parent.to_string());
         c.agent_id = Some(agent_id.to_string());
         c.bg = bg;
+        c.config_dir = config_dir;
         c.claude_session_id = claude;
         c.file = Some(dir.join(format!("agent-{agent_id}.jsonl")));
         c.started = true;

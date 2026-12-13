@@ -145,6 +145,21 @@ impl Config {
     pub fn tls_dir(&self) -> PathBuf {
         self.state_dir.join("tls")
     }
+
+    /// This configuration with Claude Code on `folder`, a Claude Code
+    /// account's folder (`CLAUDE_CONFIG_DIR` names it), or on the worker's
+    /// own for `None` (`harness.config_dir`, else `~/.claude` with
+    /// `CLAUDE_CONFIG_DIR` unset). Every `claude` a conversation runs, and
+    /// every file of Claude Code's the worker reads for it, goes through
+    /// the configuration of its folder (`folder.rs`).
+    pub fn on(&self, folder: Option<&Path>) -> Config {
+        let mut config = self.clone();
+        if let Some(folder) = folder {
+            config.config_dir = folder.to_path_buf();
+            config.config_dir_env = Some(folder.to_path_buf());
+        }
+        config
+    }
 }
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -250,6 +265,51 @@ mod tests {
         assert!(file.other.is_empty());
         assert_eq!(file.harness.as_ref().unwrap().enabled, Some(true));
         assert!(Config::from_file(&file.harness.unwrap()).unwrap().is_some());
+    }
+
+    fn config_dir_var(config: &Config) -> Option<String> {
+        clean_env(config)
+            .into_iter()
+            .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+            .map(|(_, v)| v)
+    }
+
+    #[test]
+    fn claude_runs_on_an_accounts_folder_or_on_the_workers_own() {
+        let file = FileConfig::parse("harness:\n  state_dir: /tmp/cc\n").unwrap();
+        let config = Config::from_file(file.harness.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        // The worker's own: ~/.claude, with CLAUDE_CONFIG_DIR unset (set, it
+        // would keep .claude.json inside the folder).
+        assert_eq!(config_dir_var(&config.on(None)), None);
+        assert!(config.on(None).config_dir.ends_with(".claude"));
+        // An account's folder: named, and read for its transcripts.
+        let work = Path::new("/home/dev/.local/share/iii/claude-accounts/work");
+        let on_work = config.on(Some(work));
+        assert_eq!(on_work.config_dir, work);
+        assert_eq!(
+            config_dir_var(&on_work).as_deref(),
+            Some(work.to_str().unwrap())
+        );
+        // Nothing else changes.
+        assert_eq!(on_work.state_dir, config.state_dir);
+        assert_eq!(on_work.settings_file(), config.settings_file());
+
+        // A configured folder is the worker's own; an account's still wins.
+        let file = FileConfig::parse("harness:\n  config_dir: /srv/claude\n  state_dir: /tmp/cc\n")
+            .unwrap();
+        let config = Config::from_file(file.harness.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            config_dir_var(&config.on(None)).as_deref(),
+            Some("/srv/claude")
+        );
+        assert_eq!(
+            config_dir_var(&config.on(Some(work))).as_deref(),
+            Some(work.to_str().unwrap())
+        );
     }
 
     #[test]

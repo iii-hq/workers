@@ -23,6 +23,11 @@ pub struct Launch {
     pub stream: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The Claude Code account folder it was started in, whose daemon keeps
+    /// its saved options (none: the worker's own folder). Another folder's
+    /// daemon does not know it: it starts there with every flag again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<PathBuf>,
 }
 
 /// What a Chat turn wants `claude` to run with.
@@ -145,6 +150,10 @@ pub struct Sess {
     /// The Claude Code account the harness named for the last turn
     /// (`accounts.rs`); none runs as Claude Code's own sign-in.
     pub account: Option<crate::cli::accounts::SessAccount>,
+    /// The folder Claude Code runs in for this conversation (`folder.rs`):
+    /// its account's, or none for the worker's own. Its transcript, and its
+    /// background session's daemon, are there.
+    pub config_dir: Option<PathBuf>,
     // Runtime only.
     /// Why the running turn fails, noticed before it ends.
     pub failure: Option<crate::cli::accounts::Failure>,
@@ -222,6 +231,7 @@ impl Sess {
             started: false,
             launch: None,
             account: None,
+            config_dir: None,
             failure: None,
             partial: Vec::new(),
             busy: false,
@@ -300,6 +310,8 @@ pub struct SavedSession {
     pub last_ts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::cli::accounts::SessAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<PathBuf>,
     #[serde(default)]
     pub children: Vec<SavedChild>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

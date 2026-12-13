@@ -209,7 +209,9 @@ pub struct SessionRow {
     pub running: bool,
     /// The Chat turn running in it.
     pub turn_id: Option<String>,
-    /// The command that opens it in a terminal: `claude attach <id>`.
+    /// The command that opens it in a terminal: `claude attach <id>`, after
+    /// `env CLAUDE_CONFIG_DIR=<folder>` when it runs in a Claude Code
+    /// account's folder (or the harness's `config_dir`).
     pub attach: Option<String>,
 }
 

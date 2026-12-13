@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::cli::bg::{self, Started};
 use crate::cli::config::{NS, PROVIDER};
+use crate::cli::folder::{FolderStep, attach_command, folder_step};
 use crate::cli::pane::{self, Pane};
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
@@ -77,7 +78,7 @@ impl Worker {
         if let Some(pane) = self.pane(id).filter(|p| p.id == bg_id && p.alive()) {
             return Ok(pane);
         }
-        let pane = Pane::attach(&self.config, bg_id).map_err(|e| e.to_string())?;
+        let pane = Pane::attach(&self.claude_config(id), bg_id).map_err(|e| e.to_string())?;
         self.set_pane(id, Some(pane.clone()));
         Ok(pane)
     }
@@ -87,7 +88,8 @@ impl Worker {
     /// Chat's pickers restarts it between turns: Claude Code continues the
     /// conversation in a copy of the session (a new id), and nothing the
     /// person set as a default changes. A session that stopped (Claude Code
-    /// stops idle ones after a while) is continued as it was.
+    /// stops idle ones after a while) is continued as it was. A session
+    /// whose account runs in another folder now moves there (`folder.rs`).
     pub async fn ensure_claude(
         self: &Arc<Self>,
         id: &str,
@@ -98,6 +100,8 @@ impl Worker {
         if let Some(reason) = self.launch_refusal(id) {
             return Err(EnsureError::Failed(reason));
         }
+        // The folder the turn's account runs in, signed in as it.
+        let wanted = self.account_folder(id).await.map_err(EnsureError::Failed)?;
         let Some(launching) = self.with(id, |s| s.launching.clone()) else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
@@ -106,27 +110,45 @@ impl Worker {
         // taking the conversation and its pane from the other. The next one
         // finds what the first started.
         let _launching = launching.lock().await;
-        let Some((bg_id, claude, started, launch, cwd)) = self.with(id, |s| {
+        let Some((bg_id, claude, started, launch, cwd, folder)) = self.with(id, |s| {
             (
                 s.bg.clone(),
                 s.claude_session_id.clone(),
                 s.started,
                 s.launch.clone(),
                 s.cwd.clone(),
+                s.config_dir.clone(),
             )
         }) else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
+        let config = self.config.on(folder.as_deref());
         let hooks = self.hooks_on.load(std::sync::atomic::Ordering::SeqCst);
         let stream = self.stream_on.load(std::sync::atomic::Ordering::SeqCst);
         let running = match (&bg_id, self.pane(id)) {
             (Some(bg_id), Some(pane)) if &pane.id == bg_id && pane.alive() => true,
-            (Some(bg_id), _) => bg::find(&self.config, bg_id)
+            (Some(bg_id), _) => bg::find(&config, bg_id)
                 .await
                 .map_err(|e| EnsureError::Failed(e.to_string()))?
                 .is_some(),
             _ => false,
         };
+        let working = match (&bg_id, running && folder != wanted) {
+            (Some(bg_id), true) => self.claude_works(&config, bg_id).await,
+            _ => false,
+        };
+        let wanted = match folder_step(folder.as_deref(), wanted.as_deref(), working) {
+            FolderStep::Wait => {
+                tracing::info!(session = %id, "Claude Code is working: it moves to the folder of the conversation's account at the next turn");
+                folder.clone()
+            }
+            FolderStep::Stay | FolderStep::Move => wanted,
+        };
+        let moving = folder != wanted;
+        // The daemon of the folder it starts in keeps its saved options. A
+        // move has the new folder's daemon forget the session, so it starts
+        // there with every flag.
+        let fits_folder = !moving && launch.as_ref().is_some_and(|l| l.config_dir == wanted);
         let fits_flags = launch.as_ref().is_some_and(|l| {
             l.version == LAUNCH_VERSION
                 && want
@@ -141,7 +163,7 @@ impl Worker {
         let fits_setup = launch
             .as_ref()
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
-        if running && fits_flags && fits_setup {
+        if running && fits_flags && fits_setup && fits_folder {
             if let Some(bg_id) = &bg_id {
                 let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
                 // A launch that gave up waiting for the prompt left its pane
@@ -161,30 +183,45 @@ impl Worker {
             .or_else(|| launch.as_ref().and_then(|l| l.effort.clone()));
         if running && let Some(bg_id) = &bg_id {
             self.set_pane(id, None);
-            if let Err(error) = bg::stop(&self.config, bg_id).await {
+            if let Err(error) = bg::stop(&config, bg_id).await {
+                // Still running there, it would go on with the conversation
+                // beside its copy in the new folder.
+                if moving {
+                    return Err(EnsureError::Failed(format!(
+                        "the background session could not be stopped to move it to its account's folder: {error:#}"
+                    )));
+                }
                 tracing::warn!(%error, "stopping the background session to restart it failed");
             }
         }
+        if moving {
+            self.move_folder(id, &config, wanted.as_deref())
+                .await
+                .map_err(EnsureError::Failed)?;
+        }
+        let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
         let flags = self.launch_flags(model.as_deref(), effort.as_deref());
         let result = match (&claude, has_transcript) {
             // The same session again (it reads its settings file anew).
-            (Some(uuid), true) if fits_flags => {
-                bg::start(&self.config, cwd_path, Some(uuid), &[]).await
+            (Some(uuid), true) if fits_flags && fits_folder => {
+                bg::start(&target, cwd_path, Some(uuid), &[]).await
             }
-            // A copy with the new model or effort.
-            (Some(uuid), true) => bg::start(&self.config, cwd_path, Some(uuid), &flags).await,
-            _ => bg::start(&self.config, cwd_path, None, &flags).await,
+            // A copy with the new model or effort; in a folder whose daemon
+            // never ran it, the same session with every flag again.
+            (Some(uuid), true) => bg::start(&target, cwd_path, Some(uuid), &flags).await,
+            _ => bg::start(&target, cwd_path, None, &flags).await,
         };
         let (new_bg, new_claude) = match result {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
             Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
             Err(error) => return Err(EnsureError::Failed(error.to_string())),
         };
-        if let Some(old) = bg_id.as_ref().filter(|old| **old != new_bg) {
+        if let Some(old) = bg_id.as_ref().filter(|old| **old != new_bg && !moving) {
             // The old session ended above; its conversation stays on disk.
-            if let Err(error) = bg::rm(&self.config, old).await {
+            // (A move had the old folder forget it already.)
+            if let Err(error) = bg::rm(&config, old).await {
                 tracing::debug!(%error, "removing the previous background session failed");
             }
         }
@@ -199,6 +236,7 @@ impl Worker {
                 stream,
                 model: model.clone(),
                 effort: effort.clone(),
+                config_dir: wanted.clone(),
             });
             if copy {
                 // The copy's transcript starts with the conversation so far:
@@ -212,9 +250,9 @@ impl Worker {
         if kept.is_none() {
             // The conversation was deleted while Claude Code started: `forget`
             // had no session to stop, so this one ends here.
-            match bg::stop(&self.config, &new_bg).await {
+            match bg::stop(&target, &new_bg).await {
                 Ok(()) => {
-                    if let Err(error) = bg::rm(&self.config, &new_bg).await {
+                    if let Err(error) = bg::rm(&target, &new_bg).await {
                         tracing::debug!(%error, "removing a deleted conversation's background session failed");
                     }
                 }
@@ -238,15 +276,17 @@ impl Worker {
         );
         tracing::info!(
             session = %id, bg = %new_bg, claude = %new_claude, %cwd, %how,
+            config_dir = %target.config_dir.display(),
             "{}", if claude.is_none() { "started claude in the background" } else if copy { "restarted claude as a copy" } else { "continued claude" }
         );
+        let attach = attach_command(target.config_dir_env.as_deref(), &new_bg);
         let line = if claude.is_none() {
             format!(
-                "Claude Code is running in the background ({how}). To open the same terminal: claude attach {new_bg}"
+                "Claude Code is running in the background ({how}). To open the same terminal: {attach}"
             )
         } else {
             format!(
-                "Restarted Claude Code ({how}); the conversation goes on. To open the same terminal: claude attach {new_bg}"
+                "Restarted Claude Code ({how}); the conversation goes on. To open the same terminal: {attach}"
             )
         };
         self.notice(id, &line).await;
@@ -567,7 +607,9 @@ impl Worker {
             fail("The folder was not trusted.".into()).await;
             return None;
         }
-        match bg::trust_folder(&self.config, Path::new(&cwd)).await {
+        // Trusted in the folder the conversation's account runs in, which
+        // keeps its own answers (`.claude.json`).
+        match bg::trust_folder(&self.claude_config(id), Path::new(&cwd)).await {
             Ok(true) => {
                 self.notice(id, &format!("Claude Code now trusts the folder {cwd}."))
                     .await
@@ -962,7 +1004,7 @@ impl Worker {
                 None => {
                     // The attach client left: the session ended, or only the client did.
                     let alive = match &bg_id {
-                        Some(b) => match bg::find(&self.config, b).await {
+                        Some(b) => match bg::find(&self.claude_config(&id), b).await {
                             Ok(row) => row.is_some(),
                             // Not known to have ended (a listing that timed
                             // out, say): asked again on the next pass.
@@ -1073,7 +1115,9 @@ impl Worker {
                 s.turn = Some(t);
             });
             let running = match &bg_id {
-                Some(b) => bg::find(&self.config, b).await.map(|row| row.is_some()),
+                Some(b) => bg::find(&self.claude_config(&id), b)
+                    .await
+                    .map(|row| row.is_some()),
                 None => Ok(false),
             };
             match running {
@@ -1137,7 +1181,7 @@ impl Worker {
                         }));
                     }
                 }
-                Some(s.bg.clone())
+                Some((s.bg.clone(), self.config.on(s.config_dir.as_deref())))
             }
         };
         self.save_state();
@@ -1145,11 +1189,11 @@ impl Worker {
             None => {
                 tracing::info!(session = %id, "sub-agent conversation deleted; no longer followed")
             }
-            Some(bg_id) => {
+            Some((bg_id, config)) => {
                 self.set_pane(id, None);
                 if let Some(b) = bg_id {
-                    let _ = bg::stop(&self.config, &b).await;
-                    let _ = bg::rm(&self.config, &b).await;
+                    let _ = bg::stop(&config, &b).await;
+                    let _ = bg::rm(&config, &b).await;
                 }
                 tracing::info!(session = %id, "conversation deleted; its background session ended");
             }

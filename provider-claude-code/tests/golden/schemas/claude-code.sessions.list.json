@@ -13,7 +13,7 @@
       "SessionRow": {
         "properties": {
           "attach": {
-            "description": "The command that opens it in a terminal: `claude attach <id>`.",
+            "description": "The command that opens it in a terminal: `claude attach <id>`, after `env CLAUDE_CONFIG_DIR=<folder>` when it runs in a Claude Code account's folder (or the harness's `config_dir`).",
             "type": [
               "string",
               "null"

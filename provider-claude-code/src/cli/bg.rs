@@ -566,6 +566,46 @@ case "$1" in agents) echo 'not json' ;; esac"#,
         );
     }
 
+    // Each folder has a daemon of its own: a session started in an
+    // account's folder is listed (and stopped, removed) only through it.
+    #[tokio::test]
+    async fn every_claude_of_a_session_runs_in_its_folder() {
+        let (dir, config) = fake_claude(
+            r#"echo "${CLAUDE_CONFIG_DIR:--} $*" >> "$OUT/calls"
+case "$1" in
+  --bg) echo 'backgrounded · ab12cd34 (idle — send a prompt to start)' ;;
+  agents) echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"ab12cd34-0000","status":"idle"}]' ;;
+esac"#,
+        );
+        let work = dir.path().join("accounts/work");
+        let on_work = config.on(Some(&work));
+        let started = start(
+            &on_work,
+            dir.path(),
+            Some("u1"),
+            &["--settings".into(), "s.json".into()],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(started, Started::Ok { ref id, .. } if id == "ab12cd34"));
+        stop(&on_work, "ab12cd34").await.unwrap();
+        rm(&on_work, "ab12cd34").await.unwrap();
+        // The worker's own folder: CLAUDE_CONFIG_DIR unset.
+        assert!(find(&config, "ab12cd34").await.unwrap().is_some());
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        let w = work.display();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                format!("{w} --bg --resume u1 --settings s.json"),
+                format!("{w} agents --json"),
+                format!("{w} stop ab12cd34"),
+                format!("{w} rm ab12cd34"),
+                "- agents --json".to_string(),
+            ]
+        );
+    }
+
     #[test]
     fn rows_parse_and_tell_running_from_done() {
         let rows: Vec<AgentRow> = serde_json::from_str(
