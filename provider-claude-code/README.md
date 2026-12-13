@@ -241,6 +241,19 @@ What the Chat gets:
 - **Model and effort.** The models are this provider's (`claude-code/…`). A
   switch restarts the session as a copy that carries the whole conversation
   (Claude Code keeps the options a background session started with).
+- **Messages while it works.** A message sent while Claude Code works goes
+  into the running turn, as in Claude Code's terminal: it is typed into the
+  session at once, Claude Code queues it and its model reads it at its next
+  step, and the Chat shows it sent (`merged`), not queued
+  (`claude-code::harness::steer`, chat-harnesses H24). The Chat transcript has
+  it once, where it was sent. When Claude Code finishes before it takes it,
+  it runs the message as its next prompt and the turn goes on until that one
+  ends; after a Stop it runs it after the interruption, in a turn of its own.
+  While a card waits for its answer, while Claude Code starts or shows a
+  dialog, before the turn's own message has reached it and during a slash
+  command, the message waits in the harness's queue for the turn to end
+  instead (a card's answer then arrives as a turn of its own). A slash
+  command always runs as a turn of its own.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.

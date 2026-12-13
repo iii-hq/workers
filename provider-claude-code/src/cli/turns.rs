@@ -190,6 +190,8 @@ impl Worker {
         }
         let copy = claude.as_ref().is_some_and(|c| *c != new_claude);
         let kept = self.with(id, |s| {
+            // What was on its way to the previous session never reaches this one.
+            s.steers.clear();
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
@@ -1011,6 +1013,14 @@ impl Worker {
                 continue;
             }
             tracing::info!(turn = %turn.id, "turn ended: the session sits idle at its prompt");
+            // A message sent into the turn that Claude Code never showed.
+            let lost = self
+                .with(&id, |s| std::mem::take(&mut s.steers).len())
+                .unwrap_or(0);
+            if lost > 0 {
+                tracing::warn!(turn = %turn.id, lost, "messages sent into the turn never reached Claude Code");
+                self.notice(&id, crate::cli::steer::LOST).await;
+            }
             self.end_turn_of(&id, Some(&turn.id), "completed", json!({}), false)
                 .await;
         }

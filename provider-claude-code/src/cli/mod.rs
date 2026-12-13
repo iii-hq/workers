@@ -20,6 +20,7 @@ pub mod mirror;
 pub mod pane;
 pub mod proxy;
 pub mod sess;
+pub mod steer;
 pub mod stream;
 pub mod subagents;
 pub mod surface;

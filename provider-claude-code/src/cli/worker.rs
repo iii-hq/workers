@@ -5,6 +5,8 @@
 //!   background session (`claude --bg`), where the real, interactive Claude
 //!   Code runs (not the Agent SDK): claude.ai connectors such as Claude
 //!   Design, slash commands, the same version and login as the terminal.
+//!   One sent while Claude Code works is typed into the running turn at
+//!   once, as in the terminal (`steer.rs`, H24).
 //! - Everything Claude Code writes to its session transcript
 //!   (`~/.claude/projects/<cwd>/<session>.jsonl`) is copied into the Chat:
 //!   assistant text, thinking, tool calls and their results; token by token
@@ -18,7 +20,7 @@
 //!   with `--model` and `--effort`, attachments are saved and named in the
 //!   prompt, and output that starts without a prompt opens a turn of its own.
 //!
-//! Contract: tech-specs/2026-12-chat-harnesses (sections 6 to 9).
+//! Contract: tech-specs/2026-12-chat-harnesses (sections 6 to 9, H24).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -114,6 +116,16 @@ impl Worker {
     pub async fn wait_resumed(&self) {
         let mut rx = self.resumed.subscribe();
         let _ = rx.wait_for(|done| *done).await;
+    }
+
+    /// The turns the last run left running are picked up again.
+    pub fn is_resumed(&self) -> bool {
+        *self.resumed.borrow()
+    }
+
+    #[cfg(test)]
+    pub fn mark_resumed(&self) {
+        self.resumed.send_replace(true);
     }
 
     /// The transcript Claude Code writes for a conversation (or a sub-agent).
@@ -337,6 +349,9 @@ impl Worker {
                 accounts: true,
                 // `harness::retry` re-runs a failed turn (`retry: true`).
                 retry: true,
+                // A message sent while a turn runs is typed into Claude Code
+                // at once (`claude-code::harness::steer`, `steer.rs`).
+                steer: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -670,6 +685,22 @@ fn register(worker: &Arc<Worker>) {
         .metadata(internal()),
     );
 
+    // Answers without waiting for the start's pick-up: the harness waits
+    // for this answer under the conversation's lock, and queues the message
+    // when it is late.
+    let w = worker.clone();
+    iii.register_function(
+        surface::STEER_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move { Ok::<Value, Error>(w.on_steer(payload).await) }
+            }),
+            surface::STEER_ID,
+        )
+        .metadata(internal()),
+    );
+
     let w = worker.clone();
     iii.register_function(
         surface::MODELS_ID,
@@ -791,12 +822,11 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests_support {
     use super::*;
-    use crate::cli::accounts::{ACCOUNT_UNAVAILABLE_CODE, Failure, SessAccount};
 
     /// A worker on `state_dir`, never connected and never booted.
-    fn worker(state_dir: &Path) -> Arc<Worker> {
+    pub fn worker(state_dir: &Path) -> Arc<Worker> {
         let config = Config {
             claude_bin: state_dir.join("claude"),
             claude_args: Vec::new(),
@@ -810,6 +840,13 @@ mod tests {
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::worker;
+    use super::*;
+    use crate::cli::accounts::{ACCOUNT_UNAVAILABLE_CODE, Failure, SessAccount};
 
     fn add(w: &Worker, id: &str, account: Option<(&str, &str)>) {
         let mut s = Sess::new(id, "/tmp");

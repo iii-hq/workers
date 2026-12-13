@@ -4,9 +4,10 @@
 //! session status and turn events; the owning worker runs the agent and
 //! writes everything it says. One row per session in [`SCOPE`]: the last
 //! turn's row stays after it ends, so `harness::status` answers between
-//! turns. iii's `TurnRecord` and loop never see these rows, and the harness
-//! appends to the transcript only between turns, so two writers never append
-//! at once.
+//! turns. iii's `TurnRecord` and loop never see these rows. The harness
+//! appends to the transcript between turns, and during one only the message
+//! its worker took into it ([`STEER_SUFFIX`], chat-harnesses H24), which
+//! session-manager chains after the worker's own entries.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -17,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::harnesses::{CANCEL_SUFFIX, ForeignTarget, III, TURN_SUFFIX};
+use super::harnesses::{CANCEL_SUFFIX, ForeignTarget, III, STEER_SUFFIX, TURN_SUFFIX};
 use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
@@ -45,6 +46,15 @@ pub const STOP_DEADLINE_MS: i64 = 15_000;
 /// How long `<namespace>::harness::cancel` may take. Nobody waits on it:
 /// the Stop deadline ends the turn whatever the worker answers.
 pub const CANCEL_TIMEOUT_MS: u64 = 10_000;
+
+/// How long `<namespace>::harness::steer` may take to take a message into
+/// the running turn. The send waits for it under the session lock, and the
+/// worker answers before it hands the message to its agent; a worker that
+/// does not answer in time leaves the message in the queue.
+#[cfg(not(test))]
+pub const STEER_TIMEOUT_MS: u64 = 3_000;
+#[cfg(test)]
+pub const STEER_TIMEOUT_MS: u64 = 300;
 
 /// How long a namespace's turn function may be out of the registry before
 /// the harness ends its running turns as failed.
@@ -117,6 +127,10 @@ pub struct ExtTurnRecord {
     /// The harness declared `retry` when the turn started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retry: bool,
+    /// The harness declared `steer` when the turn started: a send while it
+    /// runs is offered to `<namespace>::harness::steer` (chat-harnesses H24).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steer: bool,
     /// The Claude Code account the turn runs on, or the pinned one that is
     /// gone (chat-harnesses H22).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,6 +171,7 @@ impl ExtTurnRecord {
             // queued messages after it); whether a send may carry
             // `/compact` was settled when it was accepted.
             compact: false,
+            steer: self.steer,
         }
     }
 }
@@ -457,9 +472,33 @@ pub async fn send(
     }
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
     let mut last = get_record(deps, &session_id).await?;
+    // Only a turn that ran before this send takes it in: one `wait_behind`
+    // starts now carries a refused message of its own first.
+    let was_running = last
+        .as_ref()
+        .is_some_and(|r| r.status == TurnStatus::Running);
     let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
-    let (response, entry_id) = match behind {
-        Some(live_turn_id) => {
+    let steered = match last
+        .as_ref()
+        .filter(|r| was_running && behind.as_ref() == Some(&r.turn_id))
+    {
+        Some(record) => {
+            let entry_id = keyed_entry
+                .clone()
+                .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
+            steer_locked(deps, &target, record, &message, &entry_id)
+                .await?
+                .then_some(entry_id)
+        }
+        None => None,
+    };
+    let (response, entry_id) = match (behind, steered) {
+        (Some(live_turn_id), Some(entry_id)) => {
+            let mut response = accepted(session_id.clone(), live_turn_id);
+            response.merged = Some(true);
+            (response, entry_id)
+        }
+        (Some(live_turn_id), None) => {
             let id = keyed_entry.clone().unwrap_or_else(ids::new_queued_id);
             let entry_id = keyed_entry.unwrap_or_else(|| ids::queued_entry_id(&id));
             let row = QueuedMessage {
@@ -480,7 +519,7 @@ pub async fn send(
             response.queued = Some(true);
             (response, row.entry_id)
         }
-        None => {
+        (None, _) => {
             let entry_id =
                 keyed_entry.unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
             let turn_id = start_turn_locked(
@@ -665,6 +704,66 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
     }
 }
 
+/// Offer a send to the running turn `record` (chat-harnesses H24): when its
+/// harness declared `steer`, the turn is not being stopped, no message waits
+/// in the queue before this one, and the send is not the harness's own
+/// worker's (work its agent already runs, see [`from_own_worker`]), the
+/// worker's `<namespace>::harness::steer` gets the message and the entry id
+/// it will have, as a turn gets them. `true` only when the worker took it:
+/// the message is then appended now, after the worker's answer, so a refused
+/// one never shows in the transcript ahead of its turn. A refusal, an error
+/// or a timeout leaves the message to the queue. The caller holds the
+/// session lock.
+async fn steer_locked(
+    deps: &Deps,
+    target: &ForeignTarget,
+    record: &ExtTurnRecord,
+    message: &AgentMessage,
+    entry_id: &str,
+) -> Result<bool, HarnessError> {
+    if !record.steer || record.stopping || from_own_worker(target) {
+        return Ok(false);
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let waiting = crate::state::list_queued(&deps.iii, &record.session_id, timeout).await?;
+    if !waiting.is_empty() {
+        return Ok(false);
+    }
+    let function_id = format!("{}{STEER_SUFFIX}", record.namespace);
+    let payload = json!({
+        "session_id": record.session_id,
+        "turn_id": record.turn_id,
+        "harness": record.harness,
+        "message": message,
+        "user_entry_id": entry_id,
+    });
+    let call = deps.iii.call(CallRequest {
+        function_id: function_id.clone(),
+        payload,
+        action: None,
+        timeout_ms: Some(STEER_TIMEOUT_MS),
+    });
+    let taken = match tokio::time::timeout(Duration::from_millis(STEER_TIMEOUT_MS), call).await {
+        Ok(Ok(answer)) => answer.get("accepted") == Some(&Value::Bool(true)),
+        Ok(Err(error)) => {
+            tracing::warn!(session_id = %record.session_id, %function_id, %error, "steer failed; the message waits in the queue");
+            false
+        }
+        Err(_) => {
+            tracing::warn!(session_id = %record.session_id, %function_id, "steer did not answer; the message waits in the queue");
+            false
+        }
+    };
+    if !taken {
+        return Ok(false);
+    }
+    // The worker has it: an append that fails now fails the send, and the
+    // message reached the agent without a transcript row.
+    append_user(deps, &record.session_id, message, entry_id, None).await?;
+    tracing::info!(session_id = %record.session_id, turn_id = %record.turn_id, entry_id, "a send was taken into the running foreign turn");
+    Ok(true)
+}
+
 /// Append `message` and start a turn with it in `target`'s worker; the
 /// caller holds the session lock. A turn the worker did not take is
 /// finalized as failed, and its id is still returned.
@@ -738,6 +837,7 @@ async fn launch(
         result_error: None,
         accounts: target.accounts,
         retry: target.retry,
+        steer: target.steer,
         account: account.clone(),
         failure: None,
         // Until the worker takes the turn; its end decides whether it stays.

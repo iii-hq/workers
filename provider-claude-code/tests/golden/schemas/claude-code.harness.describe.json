@@ -34,6 +34,10 @@
             "description": "`harness::retry` re-runs a failed turn.",
             "type": "boolean"
           },
+          "steer": {
+            "description": "A message sent while a turn runs goes into it (`claude-code::harness::steer`).",
+            "type": "boolean"
+          },
           "stop": {
             "type": "boolean"
           }
@@ -45,6 +49,7 @@
           "effort",
           "model",
           "retry",
+          "steer",
           "stop"
         ],
         "type": "object"

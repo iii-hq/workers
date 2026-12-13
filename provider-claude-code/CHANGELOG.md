@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Added
+
+- **Messages while Claude Code works** (chat-harnesses H24): the harness declares
+  `capabilities.steer` and registers `claude-code::harness::steer`. A message the Chat
+  sends while a turn runs is typed into the session at once, as Claude Code's terminal
+  does, so its model reads it at its next step; with harness support for `steer` the send
+  answers `merged: true` instead of waiting in the queue for the whole turn. The worker
+  answers before it types and refuses, leaving the message to the harness's queue, when
+  the turn is not the running one, is being stopped or has not shown its own prompt yet,
+  runs a slash command, Claude Code is starting or shows a dialog, the conversation is a
+  sub-agent's, or a question card waits for its answer (which then arrives as a turn of
+  its own). Claude Code's copy of the message (a `queued_command` attachment, or its next
+  prompt when its turn ended first) is matched by its text, so the Chat shows it once and
+  opens no "typed in the terminal" turn for it; a turn end that finds one on its way holds
+  the turn once, and after a Stop a turn opens to follow it. One that never reaches Claude
+  Code is said in the Chat. An older harness never calls it: messages wait in its queue,
+  as before.
+
 ### Fixed
 
 - A running sub-agent whose child conversation reads another status than
