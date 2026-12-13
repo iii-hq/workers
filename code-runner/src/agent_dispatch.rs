@@ -58,6 +58,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // provider-claude-code's Chat harness: the observer that ends a
+            // conversation's background session, the list of its terminals.
+            "claude-code::",
             // An import with `continue_in`, and an attach, make the ADE call
             // `<ns>::harness::adopt` one hop later.
             "ade::conversations::",

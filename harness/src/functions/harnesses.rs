@@ -47,10 +47,12 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, capabilities: \
-     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to } }] }. iii \
-     (this worker's own loop) comes first, then every harness an agent worker describes with \
+     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to, accounts, retry } }] }. \
+     iii (this worker's own loop) comes first, then every harness an agent worker describes with \
      `<namespace>::harness::describe`. Only `ready` harnesses can start a conversation; one with \
-     `model` lists its models in harness::harnesses::models.";
+     `model` lists its models in harness::harnesses::models. One with `accounts` runs each turn on a \
+     Claude Code account the harness resolves (the conversation's `claude_account`, its project's \
+     pin, else tmux's global); one with `retry` takes harness::retry after a failed turn.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
@@ -192,6 +194,17 @@ pub struct HarnessCapabilities {
     /// (`harness::switch`).
     #[serde(default)]
     pub switch_to: bool,
+    /// Each turn runs on a Claude Code account (tmux's): the harness resolves
+    /// it as it does for iii's `claude-code` turns (D139) and hands it to the
+    /// worker as the turn's `account`, so the Chat's account controls, usage
+    /// limit card and "Continue in" apply to the conversation.
+    #[serde(default)]
+    pub accounts: bool,
+    /// `harness::retry` re-runs the conversation's failed last turn: the
+    /// worker is handed a turn with `retry: true` and no message, and
+    /// continues the conversation on a newly resolved account.
+    #[serde(default)]
+    pub retry: bool,
 }
 
 /// One harness in the catalogue.
@@ -261,6 +274,8 @@ pub fn iii_entry() -> HarnessEntry {
             stop: true,
             switch_from: false,
             switch_to: false,
+            accounts: true,
+            retry: true,
         },
     }
 }
@@ -884,6 +899,10 @@ pub struct ForeignTarget {
     pub namespace: String,
     pub name: String,
     pub worker: String,
+    /// The harness declares `accounts`: each turn gets a Claude Code account.
+    pub accounts: bool,
+    /// The harness declares `retry`: `harness::retry` re-runs a failed turn.
+    pub retry: bool,
 }
 
 /// Where a send runs.
@@ -929,6 +948,8 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 namespace: namespace.to_string(),
                 name: entry.name,
                 worker: entry.worker,
+                accounts: entry.capabilities.accounts,
+                retry: entry.capabilities.retry,
             },
         );
     }
@@ -1161,7 +1182,38 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
-        assert!(LIST_DESC.contains("stop, switch_from, switch_to }"));
+        assert!(LIST_DESC.contains("stop, switch_from, switch_to, accounts, retry }"));
+    }
+
+    // Prevents: a harness that runs Claude Code accounts or takes a retry
+    // routed as one that does neither, and an older one read as either.
+    #[test]
+    fn accounts_and_retry_are_read_from_the_description_and_reach_the_route() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "accounts": true, "retry": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude.clone()),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        let iii = &list.harnesses[0];
+        assert!(iii.capabilities.accounts && iii.capabilities.retry);
+        assert!(list.harnesses[1].capabilities.accounts);
+        assert!(list.harnesses[1].capabilities.retry);
+        assert!(!list.harnesses[2].capabilities.accounts);
+        assert!(!list.harnesses[2].capabilities.retry);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][2]["capabilities"]["accounts"], false);
+        assert_eq!(wire["harnesses"][2]["capabilities"]["retry"], false);
+
+        let found = targets(&[
+            ("claude-code::harness::describe".into(), claude),
+            ("codex::harness::describe".into(), codex("ready")),
+        ]);
+        let claude = &found["claude-code"];
+        assert!(claude.accounts && claude.retry);
+        assert_eq!(claude.worker, "provider-claude-code");
+        assert!(!found["codex"].accounts && !found["codex"].retry);
     }
 
     #[test]
@@ -1513,6 +1565,8 @@ mod tests {
                 namespace: "acp-x".into(),
                 name: "OpenCode".into(),
                 worker: "acp-client".into(),
+                accounts: false,
+                retry: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());

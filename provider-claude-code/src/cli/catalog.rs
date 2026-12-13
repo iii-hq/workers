@@ -1,0 +1,1172 @@
+//! What the Chat's pickers offer for this harness: the models and efforts
+//! (`<ns>::harness::models`) and the slash commands (`<ns>::harness::commands`).
+//!
+//! A model or effort picked in the Chat reaches `claude` as `--model` and
+//! `--effort` when the worker (re)starts it, never as `/model` or `/effort`:
+//! in the interactive CLI those two save the person's default for every new
+//! session (`~/.claude/settings.json`), which a Chat picker must not change.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::future::poll_fn;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+use crate::cli::config::PROVIDER;
+use crate::cli::js::{self, clip};
+
+struct Model {
+    id: &'static str,
+    alias: &'static str,
+    display_name: &'static str,
+}
+
+#[rustfmt::skip]
+const MODELS: [Model; 4] = [
+    Model { id: "claude-opus-5-5", alias: "opus", display_name: "Opus 5.5" },
+    Model { id: "claude-sonnet-5-5", alias: "sonnet", display_name: "Sonnet 5.5" },
+    Model { id: "claude-haiku-5-5", alias: "haiku", display_name: "Haiku 5.5" },
+    Model { id: "claude-fable-5-2", alias: "fable", display_name: "Fable 5.2" },
+];
+
+/// The efforts `claude --effort` takes that the Chat's thinking levels can name (`max` has no level).
+const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+const WINDOW: u64 = 1_000_000;
+
+fn read_json(file: &Path) -> Option<Value> {
+    let bytes = fs::read(file).ok()?;
+    serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()
+}
+
+/// The person's `settings.json`; a missing or broken one reads as no settings.
+fn settings(config_dir: &Path) -> Value {
+    read_json(&config_dir.join("settings.json")).unwrap_or(Value::Null)
+}
+
+static BRACKET_SUFFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"\[{}*\]$", js::DOT)).unwrap());
+
+/// A model id for a name from Claude Code's settings or a send (`opus`, `opus[1m]`, `claude-opus-5-5`).
+pub fn model_id(name: &str) -> Option<String> {
+    let bare = BRACKET_SUFFIX.replace(name, "");
+    let bare = js::trim(&bare);
+    if bare.is_empty() {
+        return None;
+    }
+    let known = MODELS.iter().find(|m| m.id == bare || m.alias == bare);
+    Some(known.map_or(bare, |m| m.id).to_string())
+}
+
+pub fn model_name(id: &str) -> String {
+    MODELS
+        .iter()
+        .find(|m| m.id == id)
+        .map_or(id, |m| m.display_name)
+        .to_string()
+}
+
+/// The person's auto-compact window for `id`, else the model's. The JS passes
+/// any number through; a `u64` cannot, so a fraction is cut and a window
+/// below 1 or infinite falls back to the model's.
+fn window_in(settings: &Value, id: &str) -> u64 {
+    let window = js::number(
+        settings
+            .get("modelSettings")
+            .and_then(|m| m.get(id))
+            .and_then(|m| m.get("autoCompactWindow")),
+    );
+    if window.is_finite() && window >= 1.0 {
+        window as u64
+    } else {
+        WINDOW
+    }
+}
+
+/// The context window the Chat's meter shows for `id`: the person's auto-compact window, else the model's.
+pub fn context_window(config_dir: &Path, id: &str) -> u64 {
+    window_in(&settings(config_dir), id)
+}
+
+/// `<ns>::harness::models`: Claude Code's models, the person's default first in the provider row.
+pub fn model_list(config_dir: &Path) -> Value {
+    let settings = settings(config_dir);
+    let default_model =
+        model_id(&js::or_empty(settings.get("model"))).unwrap_or_else(|| MODELS[0].id.to_string());
+    let default_effort = settings
+        .get("modelSettings")
+        .and_then(|m| m.get(&default_model))
+        .and_then(|m| m.get("effortLevel"))
+        .and_then(Value::as_str)
+        .filter(|effort| EFFORTS.contains(effort));
+    let mut provider = json!({
+        "id": PROVIDER,
+        "display_name": "Claude Code",
+        "default_model": default_model,
+        "icon_svg": include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.svg")),
+    });
+    if let Some(effort) = default_effort {
+        provider["default_thinking_level"] = effort.into();
+    }
+    let models: Vec<Value> = MODELS
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "provider": PROVIDER,
+                "display_name": m.display_name,
+                "context_window": window_in(&settings, m.id),
+                "supports_thinking": true,
+                "supports_thinking_off": false,
+                "reasoning_efforts": EFFORTS.iter().map(|effort| json!({ "effort": effort })).collect::<Vec<_>>(),
+                "supports_vision": true,
+            })
+        })
+        .collect();
+    json!({ "providers": [provider], "models": models })
+}
+
+/// `claude --effort` for a Chat thinking level (off and minimal are not Claude Code efforts: low).
+pub fn effort_for(thinking_level: &str) -> Option<&'static str> {
+    match thinking_level {
+        "off" | "minimal" | "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slash commands
+
+/// Commands the Chat can send, with how Claude Code answers each from the Chat
+/// (measured on 2.1.346 in the interactive CLI):
+///
+/// - a turn of the model (`init`, the skills…): it runs as a prompt;
+/// - text in the transcript (`context`, `recap`…): the output comes back;
+/// - a screen in the terminal (`status`, `usage`, `mcp`…): the worker copies
+///   the screen into the Chat and closes it.
+///
+/// `claude-compact` is Claude Code's `/compact`: the harness keeps the name
+/// `/compact` for iii and refuses it for another harness, so the Chat sends it
+/// under this name and the worker types `/compact` in the pane.
+///
+/// Left out on purpose: the ones that need the terminal or change the person's
+/// setup for every session (`/model`, `/effort`: the Chat's pickers; `/clear`
+/// and `/resume`: another Claude Code session the Chat does not follow;
+/// `/config`, `/theme`, `/color`, `/fast`, `/output-style`, `/login`,
+/// `/logout`, `/rewind`, `/export`, `/add-dir`…) and `/ultrareview` (billed
+/// apart, in the cloud).
+#[rustfmt::skip]
+const BUILT_IN: &[(&str, &str, Option<&str>)] = &[
+    ("claude-compact", "Compacts the Claude Code conversation (its /compact); after the command, say what to keep", Some("[what to keep]")),
+    ("context", "Shows the conversation's context usage", None),
+    ("recap", "Sums up the session in one line", None),
+    ("init", "Creates a CLAUDE.md with the project's documentation", None),
+    ("security-review", "Security review of the pending changes", None),
+    ("doctor", "Checks the Claude Code installation and fixes what is wrong", None),
+    ("insights", "Writes a report on your Claude Code sessions", None),
+    ("artifacts", "Lists the published and shared artifacts (screen text)", None),
+    ("slides", "Creates a slide deck (artifact) from a brief", Some("<brief>")),
+    ("whiteboard", "Creates a whiteboard (artifact) from a brief", Some("<brief>")),
+    ("artifact-diagramming", "Guidance for diagrams in artifacts", None),
+    ("status", "Version, account, model, MCP servers and warnings (screen text)", None),
+    ("usage", "Plan and session usage (screen text)", None),
+    ("mcp", "MCP servers and how many tools each has (screen text)", None),
+    ("skills", "Available skills and how much context each uses (screen text)", None),
+    ("tasks", "This session's background tasks (screen text)", None),
+    ("hooks", "Configured hooks (screen text)", None),
+    ("permissions", "Permission rules (screen text)", None),
+    ("list-agents", "Lists the sub-agents and the other Claude Code sessions", None),
+    ("reload-skills", "Reloads the skills", None),
+    ("reload-plugins", "Reloads the plugins", None),
+    ("release-notes", "What's new in Claude Code's releases (screen text)", None),
+    ("help", "Claude Code's shortcuts and help (screen text)", None),
+];
+
+/// The Chat's name for a Claude Code command it cannot send under its own.
+pub fn alias(name: &str) -> Option<&'static str> {
+    match name {
+        "claude-compact" => Some("compact"),
+        _ => None,
+    }
+}
+
+/// Descriptions for the skills that come with Claude Code or claude.ai (theirs have none on disk).
+#[rustfmt::skip]
+const SKILLS: &[(&str, &str)] = &[
+    ("code-review", "Reviews the current diff or a PR for bugs"),
+    ("simplify", "Reviews the changes for simplifications and applies the fixes"),
+    ("verify", "Tests the change for real and says whether it works"),
+    ("run", "Launches and uses the project's app to see a change working"),
+    ("batch", "Plans a large change; background agents open one PR each"),
+    ("design", "Creates a design artifact (Claude Design) from a brief"),
+    ("design-sync", "Syncs the design system with Claude Design"),
+    ("dataviz", "Design guidance for charts and dashboards"),
+    ("claude-api", "Apps on the Claude API: models, pricing, streaming, tools"),
+    ("update-config", "Changes Claude Code's settings: hooks, permissions, variables"),
+    ("fewer-permission-prompts", "Pre-approves read-only commands you use often"),
+    ("loop", "Repeats a prompt or command on an interval"),
+    ("schedule", "Schedules a cloud agent, recurring or at a set time"),
+    ("deep-research", "Researches in depth across many sources and writes a report"),
+    ("eval-builder", "Measures /code-review and the approval classifiers in this repository"),
+    ("workflow-authoring", "Reference for writing Workflow scripts"),
+    ("plugin-authoring", "Creates or changes a Claude Code mod (theme, panel, hook)"),
+    ("claude-approvals", "Claude Approvals policy (.claude/approvals.yml)"),
+    ("anthropic-skills:docs", "Editable documents on claude.ai"),
+    ("anthropic-skills:docx", "Word documents (.docx)"),
+    ("anthropic-skills:pdf", "Reads, merges, splits and creates PDFs"),
+    ("anthropic-skills:pptx", "PowerPoint presentations (.pptx)"),
+    ("anthropic-skills:xlsx", "Spreadsheets (.xlsx, .csv)"),
+    ("anthropic-skills:deep-research", "Researches in depth across many sources and writes a report"),
+    ("anthropic-skills:skill-creator", "Creates and improves skills"),
+    ("anthropic-skills:built-in-browser", "The Claude app's built-in browser"),
+    ("anthropic-skills:chrome-browser", "Claude in Chrome, in your own browser"),
+    ("anthropic-skills:computer-use", "Uses the apps on your computer through the Claude app"),
+    ("anthropic-skills:google-workspace", "Creates or changes Google Docs, Sheets and Slides files"),
+    ("anthropic-skills:import-memory", "Imports the memory of another assistant"),
+    ("anthropic-skills:morning", "The morning brief"),
+];
+
+fn skill_description(name: &str) -> Option<&'static str> {
+    SKILLS
+        .iter()
+        .find(|(skill, _)| *skill == name)
+        .map(|(_, description)| *description)
+}
+
+/// Claude Code's commands and skills that are not for the Chat.
+#[rustfmt::skip]
+const LEFT_OUT: &[&str] = &[
+    "model", "effort", "clear", "resume", "rewind", "branch", "export", "exit", "config", "theme", "color", "fast",
+    "focus", "output-style", "login", "logout", "add-dir", "rename", "copy", "plan", "autocompact", "advisor",
+    "auto-mode-setup", "extra-usage", "usage-credits", "upgrade", "privacy-settings", "terminal-setup", "keybindings",
+    "mobile", "radio", "chrome", "diff", "background", "teleport", "send-to-project", "feedback", "bug", "import",
+    "heapdump", "debug", "design-consent", "design-revoke", "team-onboarding", "skill-doctor", "agents", "goal",
+    "ultrareview", "compact", "workflow-launch-exec", "__remote-workflow", "run-skill-generator",
+];
+
+/// `name`, `description` and `argument-hint` from a Markdown file's front matter.
+#[derive(Debug, Default, PartialEq)]
+struct FrontMatter {
+    name: Option<String>,
+    description: Option<String>,
+    argument_hint: Option<String>,
+}
+
+static FRONT_MATTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A---\r?\n((?s:.)*?)\r?\n---").unwrap());
+static FRONT_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"\A(name|description|argument-hint):{s}*({d}*)\z",
+        s = js::SPACE,
+        d = js::DOT
+    ))
+    .unwrap()
+});
+
+fn front_matter(file: &Path) -> FrontMatter {
+    let mut out = FrontMatter::default();
+    let Ok(bytes) = fs::read(file) else {
+        return out;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let Some(m) = FRONT_MATTER.captures(&text) else {
+        return out;
+    };
+    for line in js::lines(&m[1]) {
+        let Some(field) = FRONT_FIELD.captures(line) else {
+            continue;
+        };
+        // One quote off each end, then the spaces: `"a b" ` keeps its last quote, as in the JS.
+        let value = &field[2];
+        let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+        let value = value.strip_suffix(['"', '\'']).unwrap_or(value);
+        let value = Some(js::trim(value).to_string());
+        match &field[1] {
+            "name" => out.name = value,
+            "description" => out.description = value,
+            _ => out.argument_hint = value,
+        }
+    }
+    out
+}
+
+/// `path.join(dir, name)` for a name from Claude Code: a leading slash stays inside `dir`.
+fn inside(dir: &Path, name: &str) -> PathBuf {
+    dir.join(name.trim_start_matches('/'))
+}
+
+fn skill_meta(config_dir: &Path, name: &str) -> FrontMatter {
+    front_matter(&inside(&config_dir.join("skills"), name).join("SKILL.md"))
+}
+
+fn command_meta(config_dir: &Path, name: &str) -> FrontMatter {
+    front_matter(&inside(&config_dir.join("commands"), &format!("{name}.md")))
+}
+
+/// Claude Code's command and skill names, from the `init` of a print-mode run.
+#[derive(Debug, Clone, PartialEq)]
+struct Names {
+    commands: Vec<String>,
+    skills: Vec<String>,
+}
+
+const NAMES_TIMEOUT: Duration = Duration::from_secs(20);
+/// Node's `maxBuffer` for the run's output.
+const MAX_OUTPUT: usize = 4 * 1024 * 1024;
+const LIST_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Claude Code's own list of commands and skills: the `init` of a print-mode
+/// run of a local command. The run gets an unreachable proxy, so it never
+/// reaches the API (a local command needs none), and keeps no session.
+async fn claude_names(
+    claude_bin: &Path,
+    env: &[(String, String)],
+    limit: Duration,
+) -> Option<Names> {
+    let unreachable = "http://127.0.0.1:9";
+    let mut command = Command::new(claude_bin);
+    command
+        .args([
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "/reload-skills",
+        ])
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .envs([
+            ("HTTPS_PROXY", unreachable),
+            ("https_proxy", unreachable),
+            ("HTTP_PROXY", unreachable),
+            ("http_proxy", unreachable),
+            ("NO_PROXY", ""),
+            ("no_proxy", ""),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // A call dropped midway takes its run with it.
+        .kill_on_drop(true);
+    if let Some((_, home)) = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "HOME")
+        .filter(|(_, home)| !home.is_empty())
+    {
+        command.current_dir(home);
+    }
+    let mut child = command.spawn().ok()?;
+    // `claude -p` reads a stdin that is not a terminal; an empty one ends at once.
+    drop(child.stdin.take());
+    let mut stdout = child.stdout.take()?;
+    let mut first_line = Vec::new();
+    let run = async {
+        let mut chunk = [0u8; 8192];
+        let mut line_done = false;
+        let mut total = 0;
+        loop {
+            let n = match stdout.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            total += n;
+            if !line_done {
+                let part = &chunk[..n];
+                match part.iter().position(|&b| b == b'\n') {
+                    Some(end) => {
+                        first_line.extend_from_slice(&part[..end]);
+                        line_done = true;
+                    }
+                    None => first_line.extend_from_slice(part),
+                }
+            }
+            // Node kills a child that writes more than `maxBuffer`.
+            if total > MAX_OUTPUT {
+                return false;
+            }
+        }
+        child.wait().await.is_ok()
+    };
+    // The output so far still counts after a timeout, as in Node's `execFile`.
+    if !matches!(tokio::time::timeout(limit, run).await, Ok(true)) {
+        let _ = child.kill().await;
+    }
+    let init: Value = serde_json::from_str(&String::from_utf8_lossy(&first_line)).ok()?;
+    if init.get("type").and_then(Value::as_str) != Some("system")
+        || init.get("subtype").and_then(Value::as_str) != Some("init")
+    {
+        return None;
+    }
+    let strings = |key: &str| -> Vec<String> {
+        js::array(init.get(key))
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    Some(Names {
+        commands: strings("slash_commands"),
+        skills: strings("skills"),
+    })
+}
+
+/// The cache of one config dir and binary: the last good list, and the run in progress.
+#[derive(Default)]
+struct Listed {
+    at: Option<Instant>,
+    names: Option<Names>,
+    pending: bool,
+    /// Runs finished so far, so a call waiting on one knows when it ended.
+    runs: u64,
+    waiters: Vec<Waker>,
+}
+
+type Key = (PathBuf, PathBuf);
+
+static LISTED: OnceLock<Mutex<HashMap<Key, Listed>>> = OnceLock::new();
+
+fn with_listed<T>(key: &Key, f: impl FnOnce(&mut Listed) -> T) -> T {
+    let mut map = LISTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    f(map.entry(key.clone()).or_default())
+}
+
+/// The run in progress for a key. However it ends, finished or dropped, it
+/// clears `pending` and wakes the calls waiting on it.
+struct Run {
+    key: Key,
+    done: bool,
+}
+
+impl Run {
+    fn finish(&mut self, fresh: Option<Names>) -> Option<Names> {
+        self.done = true;
+        let (names, waiters) = with_listed(&self.key, |l| {
+            if let Some(names) = fresh {
+                l.names = Some(names);
+                l.at = Some(Instant::now());
+            }
+            l.pending = false;
+            l.runs += 1;
+            (l.names.clone(), std::mem::take(&mut l.waiters))
+        });
+        waiters.into_iter().for_each(Waker::wake);
+        names
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        if !self.done {
+            self.finish(None);
+        }
+    }
+}
+
+/// The names, refreshed at most every 10 minutes (the last good list meanwhile).
+/// Calls during a run share its answer instead of starting another.
+async fn names_for(
+    claude_bin: &Path,
+    key: Key,
+    env: &[(String, String)],
+    limit: Duration,
+) -> Option<Names> {
+    enum Next {
+        Cached(Names),
+        Wait(u64),
+        Run,
+    }
+    let next = with_listed(&key, |l| match (&l.names, l.at) {
+        (Some(names), Some(at)) if at.elapsed() < LIST_TTL => Next::Cached(names.clone()),
+        _ if l.pending => Next::Wait(l.runs),
+        _ => {
+            l.pending = true;
+            Next::Run
+        }
+    });
+    match next {
+        Next::Cached(names) => Some(names),
+        Next::Wait(seen) => {
+            poll_fn(|cx| {
+                with_listed(&key, |l| {
+                    if l.runs != seen {
+                        Poll::Ready(l.names.clone())
+                    } else {
+                        l.waiters.push(cx.waker().clone());
+                        Poll::Pending
+                    }
+                })
+            })
+            .await
+        }
+        Next::Run => {
+            let mut run = Run { key, done: false };
+            let fresh = claude_names(claude_bin, env, limit).await;
+            run.finish(fresh)
+        }
+    }
+}
+
+/// The command list being built: each name once, none from LEFT_OUT.
+struct List {
+    commands: Vec<Value>,
+    seen: HashSet<String>,
+}
+
+impl List {
+    fn add(&mut self, name: &str, description: Option<&str>, hint: Option<&str>) {
+        if name.is_empty() || self.seen.contains(name) || LEFT_OUT.contains(&name) {
+            return;
+        }
+        self.seen.insert(name.to_string());
+        let description = match description.filter(|d| !d.is_empty()) {
+            Some(description) => clip(description, 160),
+            None => clip(&format!("Claude Code skill {name}"), 160),
+        };
+        let mut command = json!({ "name": name, "description": description });
+        if let Some(hint) = hint.filter(|h| !h.is_empty()) {
+            command["input_hint"] = clip(hint, 60).into();
+        }
+        self.commands.push(command);
+    }
+}
+
+/// `<ns>::harness::commands`: the built-in ones above, then Claude Code's
+/// skills and the person's commands (`~/.claude/commands`), as Claude Code
+/// itself lists them. `env` is the whole environment of the `claude` run.
+pub async fn command_list(config_dir: &Path, claude_bin: &Path, env: &[(String, String)]) -> Value {
+    command_list_within(config_dir, claude_bin, env, NAMES_TIMEOUT).await
+}
+
+async fn command_list_within(
+    config_dir: &Path,
+    claude_bin: &Path,
+    env: &[(String, String)],
+    limit: Duration,
+) -> Value {
+    let mut list = List {
+        commands: Vec::new(),
+        seen: HashSet::new(),
+    };
+    for &(name, description, hint) in BUILT_IN {
+        let mut command = json!({ "name": name, "description": description });
+        if let Some(hint) = hint {
+            command["input_hint"] = hint.into();
+        }
+        list.commands.push(command);
+        list.seen.insert(name.to_string());
+    }
+    let key = (config_dir.to_path_buf(), claude_bin.to_path_buf());
+    if let Some(names) = names_for(claude_bin, key, env, limit).await {
+        for name in &names.skills {
+            let meta = skill_meta(config_dir, name);
+            let description = skill_description(name).or(meta.description.as_deref());
+            list.add(name, description, meta.argument_hint.as_deref());
+        }
+        // The person's own commands (the built-in ones not above stay out).
+        for name in &names.commands {
+            let meta = command_meta(config_dir, name);
+            let known = skill_description(name);
+            if known.is_some() || meta.description.as_deref().is_some_and(|d| !d.is_empty()) {
+                list.add(
+                    name,
+                    known.or(meta.description.as_deref()),
+                    meta.argument_hint.as_deref(),
+                );
+            }
+        }
+        return json!({ "commands": list.commands });
+    }
+    // Claude Code did not answer: the person's skills and commands from disk.
+    for (name, kind) in sorted_entries(&config_dir.join("skills")) {
+        if !kind.is_dir() && !kind.is_symlink() {
+            continue;
+        }
+        let meta = skill_meta(config_dir, &name);
+        if let Some(description) = meta.description.as_deref().filter(|d| !d.is_empty()) {
+            let shown = meta
+                .name
+                .as_deref()
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&name);
+            list.add(shown, Some(description), meta.argument_hint.as_deref());
+        }
+    }
+    for (file, _) in sorted_entries(&config_dir.join("commands")) {
+        let Some(name) = file.strip_suffix(".md") else {
+            continue;
+        };
+        let meta = command_meta(config_dir, name);
+        list.add(
+            name,
+            meta.description.as_deref(),
+            meta.argument_hint.as_deref(),
+        );
+    }
+    json!({ "commands": list.commands })
+}
+
+/// A folder's entries in byte order, as Node's `readdirSync` lists them; none when it cannot be read.
+fn sorted_entries(dir: &Path) -> Vec<(String, fs::FileType)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| Some((entry.file_name(), entry.file_type().ok()?)))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.into_iter()
+        .map(|(name, kind)| (name.to_string_lossy().into_owned(), kind))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A folder of its own under the temp dir, removed when the test ends.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let n = COUNT.fetch_add(1, Ordering::SeqCst);
+            let dir = std::env::temp_dir()
+                .join(format!("claude-code-pure-{}-{tag}-{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// A config dir with skills and commands on disk, a home and a fake `claude`.
+    struct Fixture {
+        dir: TempDir,
+    }
+
+    const INIT: &str = r#"{"type":"system","subtype":"init","slash_commands":["model","deploy","notes","quoted","simplify","compact","init","context"],"skills":["simplify","alpha","beta","init","model","anthropic-skills:pdf","unknown-skill","verbose","linked"]}"#;
+
+    impl Fixture {
+        fn new(tag: &str) -> Self {
+            let dir = TempDir::new(tag);
+            let cfg = dir.0.join("cfg");
+            write(
+                &cfg.join("skills/alpha/SKILL.md"),
+                "---\nname: alpha\ndescription: \"Does alpha\"\nargument-hint: '<file>'\n---\n# Alpha\n",
+            );
+            write(
+                &cfg.join("skills/beta/SKILL.md"),
+                "---\r\nname: beta-renamed\r\ndescription: Does beta\r\n---\r\n",
+            );
+            write(
+                &cfg.join("skills/nodesc/SKILL.md"),
+                "---\nname: nodesc\n---\n",
+            );
+            write(
+                &cfg.join("skills/verbose/SKILL.md"),
+                &format!(
+                    "---\ndescription:   {}\nargument-hint: {}\n---\n",
+                    "keyword ".repeat(30),
+                    "arg ".repeat(20)
+                ),
+            );
+            write(
+                &dir.0.join("linked-target/SKILL.md"),
+                "---\ndescription: Linked\n---\n",
+            );
+            symlink("../../linked-target", cfg.join("skills/linked")).unwrap();
+            write(&cfg.join("skills/file.txt"), "x");
+            write(
+                &cfg.join("commands/deploy.md"),
+                "---\ndescription: Deploys\nargument-hint: [environment]\n---\nBody\n",
+            );
+            write(&cfg.join("commands/notes.md"), "no front matter\n");
+            write(&cfg.join("commands/readme.txt"), "x\n");
+            write(
+                &cfg.join("commands/quoted.md"),
+                "---\ndescription: \"Quote' \nname: x\n---\n",
+            );
+            fs::create_dir_all(dir.0.join("home")).unwrap();
+            Self { dir }
+        }
+
+        fn cfg(&self) -> PathBuf {
+            self.dir.0.join("cfg")
+        }
+
+        fn home(&self) -> PathBuf {
+            self.dir.0.join("home")
+        }
+
+        /// The child's whole environment; `OUT` is where a fake `claude` leaves what it saw.
+        fn env(&self) -> Vec<(String, String)> {
+            vec![
+                ("HOME".into(), self.home().to_string_lossy().into_owned()),
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("OUT".into(), self.dir.0.to_string_lossy().into_owned()),
+            ]
+        }
+
+        /// A fake `claude`: a shell script with `body`.
+        /// A fake `claude` running `body`. The executable is written once
+        /// and only reads `claude.sh`, which later calls rewrite: an
+        /// executable rewritten right before it runs can fail with "text
+        /// file busy" while another test's child, forked meanwhile, still
+        /// holds it open for writing.
+        fn claude(&self, body: &str) -> PathBuf {
+            let bin = self.dir.0.join("claude");
+            write(&self.dir.0.join("claude.sh"), &format!("{body}\n"));
+            if !bin.exists() {
+                write(&bin, "#!/bin/sh\nexec /bin/sh \"$0.sh\" \"$@\"\n");
+                fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            bin
+        }
+
+        fn read(&self, name: &str) -> String {
+            fs::read_to_string(self.dir.0.join(name)).unwrap_or_default()
+        }
+
+        async fn list(&self, bin: &Path, limit: Duration) -> Vec<Value> {
+            let out = command_list_within(&self.cfg(), bin, &self.env(), limit).await;
+            let commands = out["commands"].as_array().unwrap().clone();
+            let names: Vec<&str> = commands[..BUILT_IN.len()]
+                .iter()
+                .map(|c| c["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                names,
+                BUILT_IN
+                    .iter()
+                    .map(|(name, _, _)| *name)
+                    .collect::<Vec<_>>()
+            );
+            commands[BUILT_IN.len()..].to_vec()
+        }
+    }
+
+    fn print_init(extra: &str) -> String {
+        format!("{extra}\nprintf '%s\\n' '{INIT}' '{{\"type\":\"result\"}}'")
+    }
+
+    fn verbose() -> Value {
+        json!({
+            "name": "verbose",
+            "description": format!("{}…", "keyword ".repeat(20).trim_end()),
+            "input_hint": format!("{}…", "arg ".repeat(15).trim_end()),
+        })
+    }
+
+    /// The list `catalog.mjs` gave for the fixture with Claude Code's answer.
+    fn from_claude() -> Vec<Value> {
+        vec![
+            json!({ "name": "simplify", "description": "Reviews the changes for simplifications and applies the fixes" }),
+            json!({ "name": "alpha", "description": "Does alpha", "input_hint": "<file>" }),
+            json!({ "name": "beta", "description": "Does beta" }),
+            json!({ "name": "anthropic-skills:pdf", "description": "Reads, merges, splits and creates PDFs" }),
+            json!({ "name": "unknown-skill", "description": "Claude Code skill unknown-skill" }),
+            verbose(),
+            json!({ "name": "linked", "description": "Linked" }),
+            json!({ "name": "deploy", "description": "Deploys", "input_hint": "[environment]" }),
+            json!({ "name": "quoted", "description": "Quote'" }),
+        ]
+    }
+
+    /// The list `catalog.mjs` gave for the fixture from disk.
+    fn from_disk() -> Vec<Value> {
+        vec![
+            json!({ "name": "alpha", "description": "Does alpha", "input_hint": "<file>" }),
+            json!({ "name": "beta-renamed", "description": "Does beta" }),
+            json!({ "name": "linked", "description": "Linked" }),
+            verbose(),
+            json!({ "name": "deploy", "description": "Deploys", "input_hint": "[environment]" }),
+            json!({ "name": "notes", "description": "Claude Code skill notes" }),
+            json!({ "name": "quoted", "description": "Quote'" }),
+        ]
+    }
+
+    #[test]
+    fn model_names_and_efforts() {
+        for (name, expected) in [
+            ("opus", Some("claude-opus-5-5")),
+            ("opus[1m]", Some("claude-opus-5-5")),
+            (" claude-sonnet-5-5 ", Some("claude-sonnet-5-5")),
+            ("haiku [1m]", Some("claude-haiku-5-5")),
+            ("fable", Some("claude-fable-5-2")),
+            ("custom-model", Some("custom-model")),
+            ("x[a]y[b]", Some("x")),
+            ("", None),
+            ("[1m]", None),
+        ] {
+            assert_eq!(model_id(name).as_deref(), expected, "{name:?}");
+        }
+        assert_eq!(model_name("claude-fable-5-2"), "Fable 5.2");
+        assert_eq!(model_name("custom-model"), "custom-model");
+        for (level, expected) in [
+            ("off", Some("low")),
+            ("minimal", Some("low")),
+            ("low", Some("low")),
+            ("medium", Some("medium")),
+            ("high", Some("high")),
+            ("xhigh", Some("xhigh")),
+            ("max", None),
+            ("", None),
+        ] {
+            assert_eq!(effort_for(level), expected, "{level:?}");
+        }
+        assert_eq!(alias("claude-compact"), Some("compact"));
+        assert_eq!(alias("context"), None);
+    }
+
+    #[test]
+    fn the_context_window_comes_from_the_settings() {
+        let dir = TempDir::new("window");
+        write(
+            &dir.0.join("settings.json"),
+            r#"{"modelSettings":{"claude-sonnet-5-5":{"autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0},"a":{"autoCompactWindow":1234.9},"b":{"autoCompactWindow":-5}}}"#,
+        );
+        for (id, expected) in [
+            ("claude-sonnet-5-5", 400_000),
+            ("claude-haiku-5-5", 300_000),
+            ("claude-fable-5-2", 1_000_000),
+            ("claude-opus-5-5", 1_000_000),
+            ("a", 1234),
+            ("b", 1_000_000),
+        ] {
+            assert_eq!(context_window(&dir.0, id), expected, "{id}");
+        }
+        assert_eq!(
+            context_window(&dir.0.join("missing"), "claude-sonnet-5-5"),
+            1_000_000
+        );
+        write(&dir.0.join("settings.json"), "{ broken");
+        assert_eq!(context_window(&dir.0, "claude-sonnet-5-5"), 1_000_000);
+    }
+
+    #[test]
+    fn the_model_list_files_claude_code_s_models_under_the_provider() {
+        let dir = TempDir::new("models");
+        write(
+            &dir.0.join("settings.json"),
+            r#"{"model":"sonnet[1m]","modelSettings":{"claude-sonnet-5-5":{"effortLevel":"high","autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0}}}"#,
+        );
+        let list = model_list(&dir.0);
+        let provider = &list["providers"][0];
+        assert_eq!(provider["id"], "claude-code");
+        assert_eq!(provider["display_name"], "Claude Code");
+        assert_eq!(provider["default_model"], "claude-sonnet-5-5");
+        assert_eq!(provider["default_thinking_level"], "high");
+        assert!(provider["icon_svg"].as_str().unwrap().contains("<svg"));
+        let models = list["models"].as_array().unwrap();
+        let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            [
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+                "claude-haiku-5-5",
+                "claude-fable-5-2"
+            ]
+        );
+        assert!(models.iter().all(|m| m["provider"] == "claude-code"));
+        assert_eq!(
+            models[1],
+            json!({
+                "id": "claude-sonnet-5-5", "provider": "claude-code", "display_name": "Sonnet 5.5",
+                "context_window": 400000, "supports_thinking": true, "supports_thinking_off": false,
+                "reasoning_efforts": [{ "effort": "low" }, { "effort": "medium" }, { "effort": "high" }, { "effort": "xhigh" }],
+                "supports_vision": true,
+            })
+        );
+        assert_eq!(models[2]["context_window"], 300000);
+        assert_eq!(models[3]["context_window"], 1000000);
+        let defaults = model_list(&dir.0.join("missing"));
+        assert_eq!(defaults["providers"][0]["default_model"], "claude-opus-5-5");
+        assert!(
+            defaults["providers"][0]
+                .get("default_thinking_level")
+                .is_none()
+        );
+        assert!(
+            defaults["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["context_window"] == 1_000_000)
+        );
+        // `max` is no Chat thinking level.
+        write(
+            &dir.0.join("settings.json"),
+            r#"{"model":"haiku","modelSettings":{"claude-haiku-5-5":{"effortLevel":"max"}}}"#,
+        );
+        let provider = &model_list(&dir.0)["providers"][0];
+        assert_eq!(provider["default_model"], "claude-haiku-5-5");
+        assert!(provider.get("default_thinking_level").is_none());
+    }
+
+    #[test]
+    fn front_matter_takes_name_description_and_hint() {
+        let dir = TempDir::new("front");
+        let parse = |text: &str| {
+            let file = dir.0.join("x.md");
+            write(&file, text);
+            front_matter(&file)
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            parse(
+                "---\nname: \"x\"\ndescription:  'Does x' \nargument-hint: <a>\nother: y\n---\nname: body\n"
+            ),
+            // The closing quote stays when a space follows it.
+            FrontMatter {
+                name: some("x"),
+                description: some("Does x'"),
+                argument_hint: some("<a>")
+            }
+        );
+        assert_eq!(
+            parse("---\r\ndescription: With CRLF\r\n---\r\n").description,
+            some("With CRLF")
+        );
+        // One quote off each end, then the spaces.
+        assert_eq!(
+            parse("---\ndescription: \"a\" \n---\n").description,
+            some("a\"")
+        );
+        assert_eq!(parse("---\ndescription: \"\n---\n").description, some(""));
+        assert_eq!(
+            parse("no front matter\n---\ndescription: x\n---\n"),
+            FrontMatter::default()
+        );
+        assert_eq!(
+            parse("---\ndescription: never closed\n"),
+            FrontMatter::default()
+        );
+        assert_eq!(
+            front_matter(&dir.0.join("missing.md")),
+            FrontMatter::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_codes_names_order_the_list() {
+        let fx = Fixture::new("init");
+        let bin = fx.claude(&print_init(""));
+        assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_claude());
+    }
+
+    #[tokio::test]
+    async fn garbage_from_claude_falls_back_to_disk() {
+        let fx = Fixture::new("garbage");
+        let bin = fx.claude("echo garbage");
+        assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_disk());
+        // Another JSON line first is no `init` either.
+        let fx = Fixture::new("not-init");
+        let bin = fx.claude(r#"echo '{"type":"system","subtype":"other"}'"#);
+        assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_disk());
+        let fx = Fixture::new("missing-bin");
+        assert_eq!(
+            fx.list(&fx.dir.0.join("no-such-claude"), NAMES_TIMEOUT)
+                .await,
+            from_disk()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_hangs_is_killed_at_the_timeout() {
+        let fx = Fixture::new("hang");
+        let bin = fx.claude("echo $$ > \"$OUT/pid\"\nexec sleep 30");
+        let started = Instant::now();
+        assert_eq!(fx.list(&bin, Duration::from_millis(300)).await, from_disk());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let pid = fx.read("pid").trim().to_string();
+        assert!(!pid.is_empty());
+        // Gone, or a zombie its parent has not reaped yet (`ps` reads both
+        // on Linux and macOS).
+        let ended = || {
+            std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output()
+                .is_ok_and(|out| {
+                    let stat = String::from_utf8_lossy(&out.stdout);
+                    stat.trim().is_empty() || stat.trim_start().starts_with('Z')
+                })
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ended() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(ended(), "claude {pid} still runs");
+    }
+
+    #[tokio::test]
+    async fn an_init_line_before_a_hang_still_counts() {
+        // As in Node's `execFile`, the output so far reaches the callback after a timeout.
+        let fx = Fixture::new("init-hang");
+        let bin = fx.claude(&format!(
+            "{}\nexec sleep 30",
+            print_init("").replace(" '{\"type\":\"result\"}'", "")
+        ));
+        assert_eq!(
+            fx.list(&bin, Duration::from_millis(500)).await,
+            from_claude()
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_runs_in_home_with_only_the_given_env() {
+        let fx = Fixture::new("env");
+        let bin = fx.claude(&print_init("pwd > \"$OUT/pwd\"\nenv > \"$OUT/env\""));
+        assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_claude());
+        // Canonical on both sides: macOS's temporary folder is a symlink (/var → /private/var).
+        assert_eq!(
+            Path::new(fx.read("pwd").trim()).canonicalize().unwrap(),
+            fx.home().canonicalize().unwrap()
+        );
+        let seen: HashMap<String, String> = fx
+            .read("env")
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let unreachable = "http://127.0.0.1:9";
+        for (key, value) in [
+            ("HTTPS_PROXY", unreachable),
+            ("https_proxy", unreachable),
+            ("HTTP_PROXY", unreachable),
+            ("http_proxy", unreachable),
+            ("NO_PROXY", ""),
+            ("no_proxy", ""),
+        ] {
+            assert_eq!(seen.get(key).map(String::as_str), Some(value), "{key}");
+        }
+        for (key, value) in fx.env() {
+            assert_eq!(seen.get(&key), Some(&value), "{key}");
+        }
+        // Nothing of the test's own environment, only what the shell adds itself.
+        let given: HashSet<String> = fx.env().into_iter().map(|(k, _)| k).collect();
+        for key in seen.keys() {
+            let proxy = key.to_ascii_lowercase().ends_with("_proxy");
+            assert!(
+                given.contains(key)
+                    || proxy
+                    || ["PWD", "OLDPWD", "SHLVL", "_"].contains(&key.as_str()),
+                "{key} leaked"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_is_cached_for_ten_minutes_and_kept_when_a_refresh_fails() {
+        let fx = Fixture::new("cache");
+        let bin = fx.claude(&print_init("echo run >> \"$OUT/runs\""));
+        assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_claude());
+        // Within the ten minutes Claude Code is not asked again, whatever it would say now.
+        fx.claude("echo run >> \"$OUT/runs\"\necho garbage");
+        assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_claude());
+        assert_eq!(fx.read("runs").lines().count(), 1);
+        // Past them a failed refresh keeps the last good list.
+        let key = (fx.cfg(), bin.clone());
+        with_listed(&key, |l| l.at = None);
+        assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_claude());
+        assert_eq!(fx.read("runs").lines().count(), 2);
+        // A good refresh replaces it.
+        fx.claude(
+            r#"echo '{"type":"system","subtype":"init","slash_commands":["deploy"],"skills":[]}'"#,
+        );
+        with_listed(&key, |l| l.at = None);
+        assert_eq!(
+            fx.list(&bin, NAMES_TIMEOUT).await,
+            vec![
+                json!({ "name": "deploy", "description": "Deploys", "input_hint": "[environment]" })
+            ]
+        );
+        // The cache is per config dir and binary.
+        let other = Fixture::new("cache-other");
+        assert_eq!(
+            other.list(&bin, NAMES_TIMEOUT).await,
+            vec![
+                json!({ "name": "deploy", "description": "Deploys", "input_hint": "[environment]" })
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn calls_during_a_run_share_it() {
+        let fx = Fixture::new("shared");
+        let bin = fx.claude(&print_init("echo run >> \"$OUT/runs\"\nsleep 0.3"));
+        let (a, b, c) = tokio::join!(
+            fx.list(&bin, NAMES_TIMEOUT),
+            fx.list(&bin, NAMES_TIMEOUT),
+            fx.list(&bin, NAMES_TIMEOUT)
+        );
+        assert_eq!(fx.read("runs").lines().count(), 1);
+        assert_eq!((a.clone(), b), (from_claude(), from_claude()));
+        assert_eq!(c, a);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_run_lets_its_waiters_go() {
+        let fx = Fixture::new("dropped");
+        let bin = fx.claude("exec sleep 30");
+        let first = fx.list(&bin, NAMES_TIMEOUT);
+        let mut second = std::pin::pin!(fx.list(&bin, NAMES_TIMEOUT));
+        // The first call starts the run, the second waits on it; then the first is dropped.
+        tokio::select! {
+            biased;
+            _ = first => panic!("the run should not finish"),
+            _ = &mut second => panic!("the second call should wait on the run"),
+            _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+        }
+        // The run ended without names, so the waiting call reads the disk.
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), second)
+                .await
+                .unwrap(),
+            from_disk()
+        );
+    }
+
+    #[test]
+    fn command_list_can_run_on_any_thread() {
+        fn send<T: Send>(_: &T) {}
+        let env = Vec::new();
+        send(&command_list(
+            Path::new("/nonexistent"),
+            Path::new("/nonexistent"),
+            &env,
+        ));
+    }
+}

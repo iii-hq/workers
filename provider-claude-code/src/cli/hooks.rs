@@ -1,0 +1,360 @@
+//! Claude Code's hooks, as the worker uses them to bring the terminal's
+//! dialogs into the Chat.
+//!
+//! Each background session the worker starts gets `--settings <file>` with
+//! two hooks (merged with the person's own settings, which stay untouched):
+//!
+//! - PreToolUse on AskUserQuestion: the worker opens the questions as a Chat
+//!   question card and answers the hook with the person's choices in
+//!   `updatedInput.answers`, so Claude Code skips its own dialog.
+//! - PermissionRequest: a permission the terminal would ask for becomes a
+//!   security card (allow, deny).
+//!
+//! The same file carries the stream proxy in its `env` block. A background
+//! session runs under Claude Code's daemon, whose environment is the one of
+//! whoever started the daemon, not the one of each `claude --bg`: what a
+//! session needs from the worker has to come through its settings.
+//!
+//! The hook command is this binary (`provider-claude-code hook --socket <path>`). It
+//! talks to the worker over a Unix socket in the worker's state folder, one
+//! JSON line each way; an empty line means "ask in the terminal".
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tokio::sync::Notify;
+
+/// A path as one single-quoted shell word.
+fn shell_word(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// What the stream proxy needs in `claude`'s environment.
+pub struct ProxyEnv {
+    pub url: String,
+    pub ca_crt: PathBuf,
+}
+
+/// Writes the settings file every background session starts with.
+pub fn write_settings(
+    file: &Path,
+    exe: &Path,
+    socket: Option<&Path>,
+    proxy: Option<&ProxyEnv>,
+) -> Result<()> {
+    let mut settings = serde_json::Map::new();
+    if let Some(proxy) = proxy {
+        let no_proxy = "localhost,127.0.0.1,::1";
+        settings.insert(
+            "env".into(),
+            json!({
+                "HTTPS_PROXY": proxy.url,
+                "https_proxy": proxy.url,
+                "NO_PROXY": no_proxy,
+                "no_proxy": no_proxy,
+                "NODE_EXTRA_CA_CERTS": proxy.ca_crt.to_string_lossy(),
+            }),
+        );
+    }
+    if let Some(socket) = socket {
+        let command = format!(
+            "{} hook --socket {}",
+            shell_word(&exe.to_string_lossy()),
+            shell_word(&socket.to_string_lossy())
+        );
+        let hook = json!({ "type": "command", "command": command, "timeout": 86_400 });
+        settings.insert(
+            "hooks".into(),
+            json!({
+                "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [hook] }],
+                "PermissionRequest": [{ "matcher": "*", "hooks": [hook] }],
+            }),
+        );
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(settings))?
+    );
+    write_private(file, text.as_bytes())
+}
+
+/// Writes `bytes` to `file`, readable by its owner only.
+pub fn write_private(file: &Path, bytes: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(file)
+        .with_context(|| format!("writing {}", file.display()))?;
+    f.write_all(bytes)?;
+    Ok(())
+}
+
+/// Set when the hook command goes away (Claude Code interrupted the tool).
+#[derive(Clone, Default)]
+pub struct Abort(Arc<(AtomicBool, Notify)>);
+
+impl Abort {
+    pub fn aborted(&self) -> bool {
+        self.0.0.load(Ordering::SeqCst)
+    }
+    pub fn fire(&self) {
+        self.0.0.store(true, Ordering::SeqCst);
+        self.0.1.notify_waiters();
+    }
+    /// Resolves once aborted.
+    pub async fn wait(&self) {
+        loop {
+            let notified = self.0.1.notified();
+            if self.aborted() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+pub type OnHook = Arc<dyn Fn(Value, Abort) -> futures_lite::BoxFuture<Option<Value>> + Send + Sync>;
+
+/// Boxed futures without another dependency.
+pub mod futures_lite {
+    pub type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>;
+}
+
+/// Serves the hook command on `socket`. `on_hook(event, abort)` answers the
+/// JSON Claude Code reads (or None for nothing); `abort` fires when the hook
+/// command goes away.
+pub fn start_server(socket: &Path, on_hook: OnHook) -> Result<()> {
+    let _ = std::fs::remove_file(socket);
+    let listener = UnixListener::bind(socket)
+        .with_context(|| format!("binding the hook socket {}", socket.display()))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    }
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let on_hook = on_hook.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut reader = BufReader::new(read);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                    let _ = write.write_all(b"\n").await;
+                    return;
+                };
+                let abort = Abort::default();
+                // The hook command keeps its side open while it waits: anything
+                // read now (an end of file) means it went away.
+                let watcher = {
+                    let abort = abort.clone();
+                    tokio::spawn(async move {
+                        let mut byte = [0u8; 1];
+                        let _ = reader.read(&mut byte).await;
+                        abort.fire();
+                    })
+                };
+                let answer = on_hook(event, abort.clone()).await;
+                watcher.abort();
+                if abort.aborted() {
+                    return;
+                }
+                let mut text = answer
+                    .map(|a| serde_json::to_string(&a).unwrap_or_default())
+                    .unwrap_or_default();
+                text.push('\n');
+                let _ = write.write_all(text.as_bytes()).await;
+                let _ = write.shutdown().await;
+            });
+        }
+    });
+    Ok(())
+}
+
+/// Where the hook command puts the id it draws for its event: the same in
+/// every retry, so a worker that restarted finds the card already open for
+/// it. Claude Code's own `tool_use_id` is missing from some events
+/// (PermissionRequest).
+pub const REQUEST_ID: &str = "iii_request_id";
+
+fn with_request_id(input: &str) -> String {
+    match serde_json::from_str::<Value>(input) {
+        Ok(Value::Object(mut event)) => {
+            event.insert(
+                REQUEST_ID.into(),
+                Value::String(crate::cli::util::random_hex(12)),
+            );
+            serde_json::to_string(&Value::Object(event)).unwrap_or_else(|_| input.to_string())
+        }
+        _ => input.to_string(),
+    }
+}
+
+const RETRY_FOR: Duration = Duration::from_secs(90);
+const RETRY_EVERY: Duration = Duration::from_secs(1);
+
+enum Try {
+    Answer(String),
+    /// Connected, then the worker went away before answering.
+    Dropped,
+    Unreachable,
+}
+
+fn post(socket: &Path, input: &str) -> Try {
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else {
+        return Try::Unreachable;
+    };
+    let mut line = input.trim_end().replace('\n', " ");
+    line.push('\n');
+    if stream.write_all(line.as_bytes()).is_err() {
+        return Try::Dropped;
+    }
+    let mut out = String::new();
+    let _ = stream.read_to_string(&mut out);
+    match out.strip_suffix('\n') {
+        Some(answer) => Try::Answer(answer.to_string()),
+        None => Try::Dropped,
+    }
+}
+
+/// The `hook` subcommand. Without the worker (no socket, a refused
+/// connection) it prints nothing, and Claude Code asks in the terminal. When
+/// the worker goes away while a card is open (a restart), it asks again for a
+/// while: the new worker picks the open card up.
+pub async fn run_hook_command(socket: &Path) {
+    let mut input = String::new();
+    if std::io::stdin().read_to_string(&mut input).is_err() || input.trim().is_empty() {
+        return;
+    }
+    let input = with_request_id(&input);
+    let socket = socket.to_path_buf();
+    let answer = tokio::task::spawn_blocking(move || {
+        let mut result = post(&socket, &input);
+        // Only a worker that took the event and then went away is waited
+        // for; while it restarts, its socket refuses connections for a moment.
+        if matches!(result, Try::Dropped) {
+            let until = Instant::now() + RETRY_FOR;
+            while !matches!(result, Try::Answer(_)) && Instant::now() < until {
+                std::thread::sleep(RETRY_EVERY);
+                result = post(&socket, &input);
+            }
+        }
+        match result {
+            Try::Answer(answer) => answer,
+            _ => String::new(),
+        }
+    })
+    .await
+    .unwrap_or_default();
+    if !answer.trim().is_empty() {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(answer.as_bytes());
+        let _ = out.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_words_survive_quotes() {
+        assert_eq!(shell_word("/a b/c"), "'/a b/c'");
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn settings_carry_the_hooks_and_the_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.json");
+        let proxy = ProxyEnv {
+            url: "http://127.0.0.1:1".into(),
+            ca_crt: "/x/ca.crt".into(),
+        };
+        write_settings(
+            &file,
+            Path::new("/bin/provider-claude-code"),
+            Some(Path::new("/s/hook.sock")),
+            Some(&proxy),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["env"]["HTTPS_PROXY"], "http://127.0.0.1:1");
+        assert_eq!(v["env"]["NODE_EXTRA_CA_CERTS"], "/x/ca.crt");
+        assert_eq!(
+            v["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            "'/bin/provider-claude-code' hook --socket '/s/hook.sock'"
+        );
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");
+    }
+
+    #[test]
+    fn the_event_gets_an_id_of_its_own() {
+        let a: Value = serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#)).unwrap();
+        let b: Value = serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#)).unwrap();
+        assert_eq!(a["tool_name"], "Bash");
+        assert_eq!(a[REQUEST_ID].as_str().unwrap().len(), 24);
+        assert_ne!(a[REQUEST_ID], b[REQUEST_ID]);
+        assert_eq!(with_request_id("not json"), "not json");
+    }
+
+    #[tokio::test]
+    async fn the_server_answers_and_notices_a_hook_that_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("h.sock");
+        let seen_abort = Arc::new(AtomicBool::new(false));
+        let flag = seen_abort.clone();
+        let on_hook: OnHook = Arc::new(move |event: Value, abort: Abort| {
+            let flag = flag.clone();
+            Box::pin(async move {
+                if event["wait"] == true {
+                    abort.wait().await;
+                    flag.store(true, Ordering::SeqCst);
+                    return None;
+                }
+                Some(json!({ "echo": event["n"] }))
+            })
+        });
+        start_server(&socket, on_hook).unwrap();
+        let s = socket.clone();
+        let answer = tokio::task::spawn_blocking(move || post(&s, r#"{"n":7}"#))
+            .await
+            .unwrap();
+        assert!(matches!(answer, Try::Answer(ref a) if a == r#"{"echo":7}"#));
+
+        let s = socket.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut stream = std::os::unix::net::UnixStream::connect(&s).unwrap();
+            stream.write_all(b"{\"wait\":true}\n").unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            drop(stream);
+        })
+        .await
+        .unwrap();
+        for _ in 0..50 {
+            if seen_abort.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(seen_abort.load(Ordering::SeqCst));
+    }
+}

@@ -610,6 +610,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // provider-claude-code's Chat harness: the observer that ends a
+            // conversation's background session, the list of its terminals.
+            "claude-code::",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
@@ -3223,6 +3226,8 @@ pub(crate) mod tests {
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         "acp-client::agents::probe",
+        "claude-code::sessions::list",
+        "claude-code::on-session-deleted",
         // A foreign harness's release, adopt and session list, moving a chat,
         // and its hand-off text (refused as a prefix) are the person's and the
         // agent worker's.
@@ -3447,6 +3452,8 @@ pub(crate) mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "acp-client::agents::probe",
+            "claude-code::sessions::list",
+            "claude-code::on-session-deleted",
             "claude::harness::release",
             "claude::harness::adopt",
             "acp-x::harness::sessions",

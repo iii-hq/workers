@@ -1,0 +1,119 @@
+{
+  "description": "Internal: runs one Chat turn in the conversation's Claude Code background session, on the turn's Claude Code account; a retry continues after a failed turn with no new message.",
+  "function_id": "claude-code::harness::turn",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SessAccount": {
+        "description": "The account a conversation runs on: the one the harness named for its last turn.",
+        "properties": {
+          "id": {
+            "description": "The tmux account id.",
+            "type": "string"
+          },
+          "source": {
+            "description": "`session`, `project` or `global`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "One Chat turn, as the harness hands it over.",
+    "properties": {
+      "account": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SessAccount"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The Claude Code account the harness resolved for the turn."
+      },
+      "cwd": {
+        "default": null,
+        "description": "The conversation's folder.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "harness": {
+        "description": "The conversation's harness (`claude-code`).",
+        "type": "string"
+      },
+      "message": {
+        "default": null,
+        "description": "The person's message (the transcript's user message); absent on a retry."
+      },
+      "model": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "retry": {
+        "default": false,
+        "description": "Continue after the failed last turn, with no new message (`harness::retry`).",
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "thinking_level": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "turn_id": {
+        "type": "string"
+      },
+      "user_entry_id": {
+        "default": null,
+        "description": "The transcript entry of `message`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "harness",
+      "session_id",
+      "turn_id"
+    ],
+    "title": "TurnRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Whether the worker took the turn.",
+    "properties": {
+      "accepted": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "accepted"
+    ],
+    "title": "TurnResponse",
+    "type": "object"
+  }
+}

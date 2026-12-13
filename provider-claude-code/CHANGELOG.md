@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.4.0
+
+The worker is also a Chat harness: `claude-code` runs a Chat conversation in
+the interactive Claude Code CLI itself, in Claude Code's own background
+sessions (`claude --bg`), on the conversation's Claude Code account. Needs
+harness 1.17.0 or later, which resolves accounts and retries for foreign
+harnesses (`capabilities.accounts`, `capabilities.retry`); an older harness
+runs every conversation on the global account and refuses `harness::retry`.
+
+### Added
+
+- **The `claude-code` harness** (`src/cli`, Linux and macOS): registers
+  `claude-code::harness::{describe, turn, cancel, answer, models, commands}`,
+  the `session::on-deleted` observer `claude-code::on-session-deleted` and
+  `claude-code::sessions::list` (the command to open each conversation in a
+  terminal, `claude attach <id>`). Replies stream token by token through a
+  local proxy; AskUserQuestion, permission prompts and the folder-trust
+  question become Chat cards; sub-agents become child conversations; the
+  Chat's model and effort restart the session with `--model` and `--effort`;
+  attachments are saved and named in the prompt; a prompt typed in the
+  terminal becomes a Chat message. Its models and replies are filed under
+  this provider (`claude-code`), so the Chat's Claude Code account controls
+  apply to them.
+- **Accounts.** A turn's `account {id, source}` (the harness's D139
+  resolution) decides each request's sign-in: the global account goes out as
+  Claude Code sends it; any other account's requests to the Messages API get
+  that account's token from `tmux::accounts::credential` and lose
+  `metadata.user_id`. No token is a refused request and a failed turn, never
+  another account's token; a pinned account with no proxy running (off, or
+  not started) fails the turn (`harness.accounts_unavailable`) before Claude
+  Code starts. The describe declares `accounts` even then, so the harness
+  still names each turn's account and a pinned conversation never runs on
+  the global sign-in.
+- **Usage limits and retry.** A 429 the subscription backend rejected fails
+  the turn with the `llm.usage_limit` row (`details {usage_limit, window,
+  resets_at_ms, account}`) the Chat's limit card reads, and reports the same
+  `failure {code, retryable, details}` to `harness::turn::report`, which
+  `harness::status` answers; an API error Claude Code writes fails the turn
+  with its text. A turn with `retry: true` (`harness::retry`) types
+  `continue`, so Claude Code goes on from its own transcript on the newly
+  resolved account; a turn that failed before it typed the person's message
+  reports it `undelivered`, so the harness's retry hands that message over
+  again. With `stream: true` a debug log names the organization
+  each Messages API answer came from (never a token), to tell which account a
+  request went out as.
+- At start the turns left running are resumed once the harness answers
+  `harness::status` (asked again for up to 30 s): the engine starts both
+  workers together, and the harness can come second.
+- **`config.yaml`'s `harness` block** (`enabled`, `claude`, `claude_args`,
+  `config_dir`, `state_dir`, `stream`, `proxy_port`, `compact`). A file that
+  cannot be read or parsed (a symlink whose target is gone among them), or
+  an unknown key in the block, turns the harness off with a warning (nothing
+  at the path is the defaults). Other keys are still ignored with a warning.
+- `provider-claude-code hook --socket <path>`: the hook command the harness's
+  Claude Code sessions run.
+
 ## 0.3.1
 
 ### Changed

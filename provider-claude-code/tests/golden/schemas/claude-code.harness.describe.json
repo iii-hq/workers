@@ -1,0 +1,99 @@
+{
+  "description": "Internal: the Claude Code harness's entry in the Chat's harness catalogue (harness::harnesses::list).",
+  "function_id": "claude-code::harness::describe",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "No input.",
+    "title": "NoInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Capabilities": {
+        "description": "What the Chat offers in a `claude-code` conversation.",
+        "properties": {
+          "accounts": {
+            "description": "Each turn runs on the conversation's Claude Code account: the stream proxy signs its requests.",
+            "type": "boolean"
+          },
+          "attachments": {
+            "type": "boolean"
+          },
+          "compact": {
+            "description": "`/compact` runs Claude Code's own (`harness.compact`).",
+            "type": "boolean"
+          },
+          "effort": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "boolean"
+          },
+          "retry": {
+            "description": "`harness::retry` re-runs a failed turn.",
+            "type": "boolean"
+          },
+          "stop": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accounts",
+          "attachments",
+          "compact",
+          "effort",
+          "model",
+          "retry",
+          "stop"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The harness's catalogue entry.",
+    "properties": {
+      "capabilities": {
+        "$ref": "#/definitions/Capabilities"
+      },
+      "description": {
+        "type": "string"
+      },
+      "detail": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "id": {
+        "description": "`claude-code`.",
+        "type": "string"
+      },
+      "mark": {
+        "description": "The mark the apps draw for it.",
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "state": {
+        "description": "`ready`, or `install` while Claude Code is missing or cannot run background sessions (`detail` says why).",
+        "type": "string"
+      },
+      "worker": {
+        "description": "The worker that runs it.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "capabilities",
+      "description",
+      "id",
+      "mark",
+      "name",
+      "state",
+      "worker"
+    ],
+    "title": "Description",
+    "type": "object"
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "description": "Lists the Chat conversations this worker runs in Claude Code background sessions, with the command to open each in a terminal.",
+  "function_id": "claude-code::sessions::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "No input.",
+    "title": "NoInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SessionRow": {
+        "properties": {
+          "attach": {
+            "description": "The command that opens it in a terminal: `claude attach <id>`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "background_id": {
+            "description": "Claude Code's background session id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "claude_session_id": {
+            "description": "Claude Code's own session id (its transcript).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "The conversation's folder.",
+            "type": "string"
+          },
+          "running": {
+            "description": "This worker is attached to the session.",
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "description": "The Chat turn running in it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cwd",
+          "running",
+          "session_id"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The conversations this worker runs.",
+    "properties": {
+      "sessions": {
+        "items": {
+          "$ref": "#/definitions/SessionRow"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "sessions"
+    ],
+    "title": "SessionList",
+    "type": "object"
+  }
+}
