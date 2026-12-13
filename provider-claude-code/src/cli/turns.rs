@@ -16,7 +16,12 @@ use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
-const READY_TIMEOUT_MS: u64 = 45_000;
+const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
+/// How old a turn whose prompt Claude Code has not shown is before
+/// `liveness` asks the daemon whether its session still runs.
+const HELD_PROMPT_MS: u64 = if cfg!(test) { 1 } else { 60_000 };
+/// How often it asks then.
+const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// What a retried turn types: Claude Code goes on from its own transcript,
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
@@ -74,7 +79,7 @@ impl Worker {
 
     /// The attach client of a running session, attaching one when needed
     /// (also in place of a client that left).
-    async fn attach(&self, id: &str, bg_id: &str) -> Result<Arc<Pane>, String> {
+    pub(crate) async fn attach(&self, id: &str, bg_id: &str) -> Result<Arc<Pane>, String> {
         if let Some(pane) = self.pane(id).filter(|p| p.id == bg_id && p.alive()) {
             return Ok(pane);
         }
@@ -157,8 +162,13 @@ impl Worker {
         let fits = fits_flags && fits_setup && fits_folder;
         // Restarting (for another folder, model, effort or setup) stops the
         // session: never while Claude Code is busy in it.
+        // A session held by Claude Code's account question never started
+        // anything: it moves (`owner.rs`).
         let busy = match &bg_id {
-            Some(bg_id) if running && !fits => self.claude_busy(&config, bg_id).await,
+            Some(bg_id) if running && !fits => {
+                self.claude_busy(&config, bg_id).await
+                    && !self.held_by_account_question(id, bg_id).await
+            }
             _ => false,
         };
         let step = start_step(running, fits, busy);
@@ -174,7 +184,7 @@ impl Worker {
                 // A launch that gave up waiting for the prompt left its pane
                 // (and a client attached anew draws nothing yet): what shows
                 // may be a dialog, which the message would answer.
-                wait_ready(&pane).await?;
+                self.wait_ready(id, &pane).await?;
             }
             return Ok(false);
         }
@@ -302,7 +312,7 @@ impl Worker {
             .attach(id, &new_bg)
             .await
             .map_err(EnsureError::Failed)?;
-        wait_ready(&pane).await?;
+        self.wait_ready(id, &pane).await?;
         Ok(true)
     }
 
@@ -563,6 +573,11 @@ impl Worker {
                         turn.untyped = false;
                     }
                 });
+                // A session resumed as another account asks about it once it
+                // takes the message (`owner.rs`).
+                let me = self.clone();
+                let (id, turn_id) = (id.to_string(), turn_id.clone());
+                tokio::spawn(async move { me.watch_account_question(&id, &turn_id).await });
             }
             Ok(false) => tracing::info!(turn = %turn_id, "turn stopped before its prompt was sent"),
             Err(error) => {
@@ -674,7 +689,7 @@ impl Worker {
 
     /// [`Self::end_turn`], of the turn `expected` only, when one is named:
     /// checked as the turn is taken, so a turn that replaced it goes on.
-    async fn end_turn_of(
+    pub(crate) async fn end_turn_of(
         self: &Arc<Self>,
         id: &str,
         expected: Option<&str>,
@@ -1035,6 +1050,9 @@ impl Worker {
                     }
                 }
             };
+            if !turn.prompt_seen && !asking && self.prompt_held(&id, &turn, &pane).await {
+                continue;
+            }
             // A turn Claude Code ended without a turn_duration (a command, an error): the session sits idle.
             if !turn.prompt_seen || asking {
                 continue;
@@ -1222,28 +1240,131 @@ impl Worker {
     }
 }
 
-/// Waits for Claude Code to draw its prompt in `pane`. A prompt pasted
-/// before could land in whatever the terminal shows (a dialog, a screen
-/// still loading), and the turn would wait for a prompt that never reached
-/// the transcript.
-async fn wait_ready(pane: &Pane) -> Result<(), EnsureError> {
-    let until = now_ms() + READY_TIMEOUT_MS;
-    loop {
-        if !pane.alive() {
-            return Err(EnsureError::Failed(
-                "the background session ended before it showed its prompt".into(),
-            ));
+// Before typing, and while a turn's prompt has not shown.
+impl Worker {
+    /// For a turn whose prompt Claude Code has not shown yet: answers the
+    /// account question that holds it (`owner.rs`), and ends the turn when
+    /// the background session no longer runs while its terminal client
+    /// stays (a client that left the session for the agents list never says
+    /// the session ended). Asked of the daemon at most every
+    /// [`ALIVE_CHECK_MS`], once the turn is [`HELD_PROMPT_MS`] old. Answers
+    /// whether the pass is done with this turn.
+    async fn prompt_held(self: &Arc<Self>, id: &str, turn: &Turn, pane: &Arc<Pane>) -> bool {
+        let now = now_ms();
+        if pane::account_question(&pane.screen()).is_some() {
+            if now.saturating_sub(turn.started_at) >= HELD_PROMPT_MS {
+                // Not answered in all that time: not this folder's to answer.
+                self.fail_on_account_question(id, &turn.id, &pane.id, None)
+                    .await;
+            } else {
+                let me = self.clone();
+                let id = id.to_string();
+                tokio::spawn(async move { me.settle_account_question_now(&id).await });
+            }
+            return true;
         }
-        if pane::shows_prompt(&pane.screen()) {
-            return Ok(());
+        if now.saturating_sub(turn.started_at) < HELD_PROMPT_MS {
+            return false;
         }
-        if now_ms() >= until {
-            return Err(EnsureError::Failed(format!(
-                "Claude Code did not show its prompt within {} s",
-                READY_TIMEOUT_MS / 1000
-            )));
+        let due = self.with(id, |s| {
+            let due = now.saturating_sub(s.alive_checked_at) >= ALIVE_CHECK_MS;
+            if due {
+                s.alive_checked_at = now;
+            }
+            due
+        });
+        if due != Some(true) {
+            return false;
         }
-        sleep_ms(300).await;
+        match bg::find(&self.claude_config(id), &pane.id).await {
+            Ok(None) => {
+                tracing::info!(session = %id, bg = %pane.id, "the background session ended while its terminal client stayed");
+                pane.close();
+                self.set_pane(id, None);
+                self.end_turn_of(
+                    id,
+                    Some(&turn.id),
+                    "failed",
+                    json!({ "reason": "Claude Code exited.", "error_kind": "agent_exited" }),
+                    false,
+                )
+                .await;
+                true
+            }
+            Ok(Some(_)) => false,
+            Err(error) => {
+                tracing::debug!(%error, session = %id, "listing the background sessions failed");
+                false
+            }
+        }
+    }
+
+    /// Waits until Claude Code shows its prompt in `pane`, with no dialog
+    /// over it. A prompt pasted before could land in whatever the terminal
+    /// shows (a dialog, a screen still loading), and the turn would wait for
+    /// a prompt that never reached the transcript; a dialog's Enter would
+    /// choose in it (the account question's first option is "Exit Claude
+    /// Code"). The account question of a
+    /// session moved to its account's folder is answered (`owner.rs`); any
+    /// other dialog that stays fails the turn, saying what it asks.
+    async fn wait_ready(self: &Arc<Self>, id: &str, pane: &Pane) -> Result<(), EnsureError> {
+        let mut until = now_ms() + READY_TIMEOUT_MS;
+        loop {
+            if !pane.alive() {
+                return Err(EnsureError::Failed(
+                    "the background session ended before it showed its prompt".into(),
+                ));
+            }
+            let screen = pane.screen();
+            if pane::account_question(&screen).is_some() {
+                match self.settle_account_question(id, pane).await {
+                    Ok(true) => {
+                        until = until.max(now_ms() + READY_TIMEOUT_MS);
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(reason) => return Err(EnsureError::Failed(reason)),
+                }
+            }
+            let dialog = pane::open_dialog(&screen);
+            if dialog.is_none() && pane::shows_prompt(&screen) {
+                return Ok(());
+            }
+            if now_ms() >= until {
+                return Err(EnsureError::Failed(match dialog {
+                    Some(text) => {
+                        let attach = attach_command(
+                            self.claude_config(id).config_dir_env.as_deref(),
+                            &pane.id,
+                        );
+                        format!(
+                            "Claude Code shows a question the Chat cannot answer, so the message was not typed into it: \"{}\". Answer it in its terminal ({attach}), then send the message again.",
+                            one_line(&text)
+                        )
+                    }
+                    None => format!(
+                        "Claude Code did not show its prompt within {} s",
+                        READY_TIMEOUT_MS / 1000
+                    ),
+                }));
+            }
+            sleep_ms(300).await;
+        }
+    }
+}
+
+/// A dialog's text on one line, for a turn's failure.
+fn one_line(text: &str) -> String {
+    let joined = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if joined.chars().count() > 300 {
+        format!("{}…", joined.chars().take(299).collect::<String>())
+    } else {
+        joined
     }
 }
 

@@ -205,6 +205,96 @@ pub fn shows_dialog(screen: &str) -> bool {
     DIALOG.is_match(screen) || screen_of(screen).is_some()
 }
 
+/// The dialog drawn at the bottom of the terminal, as text, when one waits
+/// for a choice: Claude Code ends its select dialogs with a footer such as
+/// "enter to confirm · esc to exit". Only the bottom counts, so a message
+/// above that quotes such words is no dialog. The body is what follows the
+/// `▔` rule Claude Code draws over it (else the last lines).
+pub fn open_dialog(screen: &str) -> Option<String> {
+    static FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)enter to (confirm|select)|\besc to exit\b").unwrap()
+    });
+    static RULE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
+    let lines: Vec<&str> = screen
+        .split('\n')
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let footer = lines.iter().rev().take(3).any(|l| FOOTER.is_match(l));
+    if !footer {
+        return None;
+    }
+    let top = lines
+        .iter()
+        .rposition(|l| RULE.is_match(l))
+        .map(|i| i + 1)
+        .unwrap_or_else(|| lines.len().saturating_sub(16));
+    Some(
+        lines[top..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// The questions Claude Code asks before it continues a session another
+/// account started (2.1.346), as a folder of another account resumes it
+/// (`folder.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountQuestion {
+    /// "This session belongs to another account": Exit Claude Code, Change
+    /// login, or Copy to `<account>` and continue (Exit chosen at first).
+    Belongs { account: Option<String> },
+    /// "Copy this session to `<account>`?": Continue, or Go Back (chosen at
+    /// first).
+    Copy { account: Option<String> },
+}
+
+impl AccountQuestion {
+    /// The account the copy goes to, as Claude Code names it (an email).
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::Belongs { account } | Self::Copy { account } => account.as_deref(),
+        }
+    }
+}
+
+/// [`AccountQuestion`] at the bottom of the terminal, if one shows.
+pub fn account_question(screen: &str) -> Option<AccountQuestion> {
+    static BELONGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)this\s+session\s+belongs\s+to\s+another\s+account").unwrap()
+    });
+    static COPY_TO: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)copy\s+to\s+(\S+)\s+and\s+continue").unwrap()
+    });
+    static COPY_THIS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)copy\s+this\s+session\s+to\s+(\S+?)\s*\?").unwrap()
+    });
+    let dialog = open_dialog(screen)?;
+    if let Some(c) = COPY_THIS.captures(&dialog) {
+        return Some(AccountQuestion::Copy {
+            account: Some(c[1].to_string()),
+        });
+    }
+    if BELONGS.is_match(&dialog) {
+        return Some(AccountQuestion::Belongs {
+            account: COPY_TO.captures(&dialog).map(|c| c[1].to_string()),
+        });
+    }
+    None
+}
+
+/// The option the dialog's `❯` points at, as drawn after it (options laid
+/// out on one line end at a wide gap).
+pub fn selected_option(dialog: &str) -> Option<String> {
+    let line = dialog.lines().rev().find(|l| l.contains('❯'))?;
+    let after = line.split_once('❯')?.1.trim_start();
+    let option = after.split("  ").next().unwrap_or(after).trim();
+    (!option.is_empty()).then(|| option.to_string())
+}
+
 /// Claude Code waits at its prompt: no work, no dialog.
 pub fn idle_screen(screen: &str) -> bool {
     static BUSY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -326,5 +416,71 @@ mod tests {
         assert!(!shows_dialog(
             "⏺ Reading 3 files…\n✻ Working… (esc to interrupt)\n❯ "
         ));
+    }
+
+    /// Claude Code 2.1.346 resuming, in sergio's folder, a session another
+    /// account started, after a message was typed (as drawn on the VPS).
+    const BELONGS: &str = "⏺ Done.\n\n❯ Quero que recarregue a skill\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n This session belongs to another account\n\n Started as    another account\n Logged in as  sergio@filho.org\n\n ❯ Exit Claude Code\n   Change login\n   Copy to sergio@filho.org and continue\n\n enter to confirm · esc to exit\n";
+    const COPY: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n Copy this session to sergio@filho.org?\n Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.\n\n   Continue\n ❯ Go Back\n\n enter to confirm · esc to cancel\n";
+
+    // Prevents: the prompt's `❯` in the account question taken for the
+    // prompt, and the message's Enter choosing "Exit Claude Code" (the Easy
+    // Ponto conversation on the VPS, 2026-12-13).
+    #[test]
+    fn the_account_question_is_a_dialog_not_the_prompt() {
+        assert!(shows_prompt(BELONGS));
+        assert!(open_dialog(BELONGS).is_some());
+        assert_eq!(
+            account_question(BELONGS),
+            Some(AccountQuestion::Belongs {
+                account: Some("sergio@filho.org".into())
+            })
+        );
+        let dialog = open_dialog(BELONGS).unwrap();
+        assert!(dialog.starts_with("This session belongs"), "{dialog}");
+        assert_eq!(
+            selected_option(&dialog).as_deref(),
+            Some("Exit Claude Code")
+        );
+        assert_eq!(
+            account_question(COPY),
+            Some(AccountQuestion::Copy {
+                account: Some("sergio@filho.org".into())
+            })
+        );
+        assert_eq!(
+            selected_option(&open_dialog(COPY).unwrap()).as_deref(),
+            Some("Go Back")
+        );
+        assert_eq!(
+            selected_option("  Continue   ❯ Go Back").as_deref(),
+            Some("Go Back")
+        );
+    }
+
+    #[test]
+    fn only_a_dialog_at_the_bottom_is_open() {
+        // The prompt, idle or working.
+        assert_eq!(
+            open_dialog("──\n❯ \n──\n⏵⏵ auto mode on (shift+tab to cycle) · ← for agents"),
+            None
+        );
+        assert_eq!(open_dialog("✻ Working… (esc to interrupt)\n❯ "), None);
+        // A message that quotes a dialog's footer, above the prompt.
+        assert_eq!(
+            open_dialog(
+                "⏺ It says \"enter to confirm · esc to exit\".\n──\n❯ \n──\n? for shortcuts"
+            ),
+            None
+        );
+        assert_eq!(
+            account_question("⏺ This session belongs to another account, it said.\n❯ "),
+            None
+        );
+        // A picker.
+        assert!(
+            open_dialog("Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit")
+                .is_some()
+        );
     }
 }

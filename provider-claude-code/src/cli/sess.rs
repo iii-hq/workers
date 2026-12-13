@@ -255,6 +255,9 @@ pub struct Sess {
     /// When the conversation's stored status was last read back, or set to
     /// `working` (`keep_child_working`).
     pub status_checked_at: u64,
+    /// When a turn whose prompt Claude Code has not shown last asked the
+    /// daemon whether the session still runs (`turns.rs`, `liveness`).
+    pub alive_checked_at: u64,
 }
 
 impl Sess {
@@ -307,6 +310,7 @@ impl Sess {
             title: None,
             ready: false,
             status_checked_at: 0,
+            alive_checked_at: 0,
         }
     }
 

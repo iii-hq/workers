@@ -27,6 +27,24 @@
 
 ### Fixed
 
+- **A conversation moved to another account's folder no longer hangs** (chat-harnesses
+  H25). Claude Code 2.1.346 does not continue a session another account started: resumed
+  in a folder signed in as another account, it holds the first message and asks "This
+  session belongs to another account" (Exit Claude Code, Change login, Copy to `<account>`
+  and continue), then "Copy this session to `<account>`?" (Continue, Go Back). The worker
+  took the question's `❯` for the prompt and typed the message into it, whose Enter chose
+  "Exit Claude Code" and left its terminal client in the agents list; it counted the session
+  as busy (`blocked`), so a turn never moved it back; and the turn waited for good. Now the
+  worker answers the question when the session runs in the folder of the conversation's
+  account (copy, continue), says so in the Chat, and follows the copy, which Claude Code
+  writes under a new Claude session id; the message waiting in Claude Code then runs. A
+  session held by the question is not busy, so a turn that wants another folder (the
+  account that started it, say) stops it and moves it there. Nothing is typed while a dialog
+  shows at the bottom of the terminal: one the Chat cannot answer fails the turn with its
+  text and the `claude attach` command to answer it. A turn whose prompt Claude Code has not
+  shown asks the daemon every 30 s, after a minute, whether its session still runs, and ends
+  as "Claude Code exited." when it does not; one held by an account question no one
+  answered ends after that minute, saying how to answer it.
 - A model's context window (`context_window` in `claude-code::harness::models`,
   the size the Chat's meter reads) is where Claude Code auto-compacts that model,
   resolved as Claude Code 2.1.346 does: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the

@@ -15,6 +15,10 @@
 //!   ("Workspace not trusted").
 //! - The session's environment is the daemon's (the one of whoever started
 //!   the daemon), so what the worker needs in it comes through `--settings`.
+//! - A session resumed in a folder signed in as another account than the one
+//!   that started it asks whether to copy it to that account before it takes
+//!   the first message (`owner.rs`); `--fork-session` asks the same. A copy
+//!   of a session resumed as it was runs under a new Claude session id.
 
 use std::path::Path;
 use std::time::Duration;
@@ -43,6 +47,9 @@ pub struct AgentRow {
     /// `blocked`, `done`…
     #[serde(default)]
     pub state: Option<String>,
+    /// What a `waiting` session waits on, such as `dialog open`.
+    #[serde(default)]
+    pub waiting_for: Option<String>,
 }
 
 impl AgentRow {
