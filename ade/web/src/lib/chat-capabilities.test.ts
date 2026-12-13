@@ -67,6 +67,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
+      backgroundHarnesses: [],
     })
   })
 
@@ -98,6 +99,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
+      backgroundHarnesses: [],
     })
   })
 
@@ -124,6 +126,29 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps.sessionHarnesses).toEqual(['acp-codex', 'acp-opencode'])
     expect(caps.adoptHarnesses).toEqual(['acp-codex'])
     expect(capabilitiesFromCatalog(engineList()).sessionHarnesses).toEqual([])
+  })
+
+  it('lists the harnesses with all four of their internal background functions (chat harnesses H26)', () => {
+    const four = (harness: string) =>
+      ['list', 'read', 'stop', 'on-changed'].map((name) => ({
+        function_id: `${harness}::background::${name}`,
+      }))
+    const caps = (functions: Array<{ function_id: string }>) =>
+      capabilitiesFromCatalog({ functions }).backgroundHarnesses
+    expect(caps([...four('codex'), ...four('claude-code')])).toEqual([
+      'claude-code',
+      'codex',
+    ])
+    // The tray calls list, read and stop and observes on-changed: any one
+    // missing (an older or partial worker) leaves the harness out.
+    const all = four('claude-code')
+    for (const missing of all) {
+      const rest = all.filter((row) => row !== missing)
+      expect(caps(rest), missing.function_id).toEqual([])
+    }
+    expect(capabilitiesFromCatalog(engineList()).backgroundHarnesses).toEqual(
+      [],
+    )
   })
 
   it('reads harness::projects::list alone as the old folder catalogue, not projects', () => {
