@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+- **`iii-backend`**: the project's own code is one worker, with one module and one function prefix per business
+  context. A worker of its own is only for a capability the registry lacks that other projects can reuse as it is,
+  such as an adapter for an external API, a protocol or a file format, kept free of the project's business rules.
+  0.1.0 asked for one domain worker per business context, which split even a small app into a worker per area. The
+  skill now notes that a function's prefix is a name, not a process; the layout, the compose example, the
+  anti-patterns and the checklist follow, and moving a module to its own process waits for a measurement.
+
 ## 0.1.0
 
 - **`iii-backend`**: how to design and build a lean backend on iii 0.28. Every infrastructure need goes to a registry
