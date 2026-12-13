@@ -469,6 +469,21 @@ impl Worker {
         } else {
             crate::cli::ask::permission_choice(&card_answer_json(&answer))
         };
+        if !answer.cancelled {
+            // Claude Code may not take it from the hook (`permit.rs`).
+            let (me, id, question, tool, label, choice) = (
+                self.clone(),
+                id.to_string(),
+                question.clone(),
+                tool.to_string(),
+                label.clone(),
+                choice.clone(),
+            );
+            tokio::spawn(async move {
+                me.relay_permission(&id, &question, &tool, &label, choice)
+                    .await
+            });
+        }
         let decision = match choice {
             crate::cli::ask::PermissionChoice::Allow => json!({ "behavior": "allow" }),
             crate::cli::ask::PermissionChoice::Deny { message } => json!({

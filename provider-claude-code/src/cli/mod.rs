@@ -22,6 +22,7 @@ pub mod labels;
 pub mod mirror;
 pub mod owner;
 pub mod pane;
+pub mod permit;
 pub mod proxy;
 pub mod sess;
 pub mod steer;

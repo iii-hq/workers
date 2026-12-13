@@ -47,6 +47,17 @@
 
 ### Fixed
 
+- **A permission answered in the Chat no longer leaves the turn waiting on Claude Code's
+  terminal** (chat-harnesses H19). Claude Code 2.1.346 does not take the hook's answer for
+  a tool that asks the person each time, such as claude-artifacts' `read_all_comments`
+  (it reads what other people wrote): its dialog stayed open and the turn hung. When the
+  same dialog about that tool is still open a moment after the answer, with no other card
+  waiting, the worker chooses the person's answer there ("Yes", or "No" for a denial,
+  never "don't ask again"), waiting for each redraw, and says so in the Chat; a denial's
+  words go to the conversation as the person's next message, since a "No" in the terminal
+  stops Claude Code. When it cannot, the Chat says how to answer in the terminal. A
+  cancelled card is never answered there. Permission dialogs ("… · esc to cancel") now
+  count as open dialogs, so nothing is typed into them.
 - **A conversation moved to another account's folder no longer hangs** (chat-harnesses
   H25). Claude Code 2.1.346 does not continue a session another account started: resumed
   in a folder signed in as another account, it holds the first message and asks "This

@@ -39,10 +39,10 @@ const ANSWER_BUDGET_MS: u64 = if cfg!(test) { 8_000 } else { 20_000 };
 /// (later, a hook, a request or `liveness` names it).
 const COPY_LISTED_MS: u64 = if cfg!(test) { 2_000 } else { 15_000 };
 /// How long Claude Code may take to draw the session or a dialog again.
-const DRAW_MS: u64 = if cfg!(test) { 1_500 } else { 3_000 };
+pub(crate) const DRAW_MS: u64 = if cfg!(test) { 1_500 } else { 3_000 };
 
-const DOWN: &[u8] = b"\x1b[B";
-const UP: &[u8] = b"\x1b[A";
+pub(crate) const DOWN: &[u8] = b"\x1b[B";
+pub(crate) const UP: &[u8] = b"\x1b[A";
 
 impl Worker {
     /// Answers the account question `pane` shows, if any, when the session
@@ -316,8 +316,12 @@ async fn answer(pane: &Pane) -> Result<(), String> {
         let shown = pane::account_question(&pane.screen());
         match &shown {
             None => return Ok(()),
-            Some(AccountQuestion::Belongs { .. }) => choose(pane, "Copy to", DOWN).await?,
-            Some(AccountQuestion::Copy { .. }) => choose(pane, "Continue", UP).await?,
+            Some(AccountQuestion::Belongs { .. }) => {
+                choose(pane, "Copy to", |o| o.starts_with("Copy to"), DOWN).await?
+            }
+            Some(AccountQuestion::Copy { .. }) => {
+                choose(pane, "Continue", |o| o.starts_with("Continue"), UP).await?
+            }
         }
         // Read the next step once Claude Code drew it: an Enter on a screen
         // not redrawn yet would choose in the next dialog.
@@ -341,17 +345,22 @@ fn selected(pane: &Pane) -> Option<String> {
         .and_then(pane::selected_option)
 }
 
-/// Moves the dialog's selection with `key` to the option that starts with
-/// `option`, then presses Enter. After each key it waits for Claude Code to
-/// draw the selection again, so no key goes out on a stale reading (one
-/// too many could wrap to "Exit Claude Code").
-async fn choose(pane: &Pane, option: &str, key: &[u8]) -> Result<(), String> {
+/// Moves the dialog's selection with `key` to the option `wanted` accepts
+/// (`option` names it in errors), then presses Enter. After each key it
+/// waits for Claude Code to draw the selection again, so no key goes out on
+/// a stale reading (one too many could wrap to "Exit Claude Code").
+pub(crate) async fn choose(
+    pane: &Pane,
+    option: &str,
+    wanted: impl Fn(&str) -> bool,
+    key: &[u8],
+) -> Result<(), String> {
     let write = |bytes: &[u8]| pane.write(bytes).map_err(|e| e.to_string());
     for _ in 0..6 {
         let Some(before) = selected(pane) else {
             return Err("the dialog's selection could not be read".into());
         };
-        if before.starts_with(option) {
+        if wanted(&before) {
             return write(b"\r");
         }
         write(key)?;
@@ -395,7 +404,7 @@ async fn copy_session_id(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::Path;
 
@@ -464,7 +473,7 @@ esac
 
     /// A worker whose `claude` is `script`, following conversation `c1`
     /// (background session `ab12cd34`, Claude session `u1`).
-    fn fake_worker_with(root: &Path, script: &str) -> Arc<Worker> {
+    pub(crate) fn fake_worker_with(root: &Path, script: &str) -> Arc<Worker> {
         use std::os::unix::fs::PermissionsExt;
         let bin = root.join("claude");
         std::fs::write(&bin, script).unwrap();
@@ -498,7 +507,7 @@ esac
         w
     }
 
-    fn calls(root: &Path) -> Vec<String> {
+    pub(crate) fn calls(root: &Path) -> Vec<String> {
         std::fs::read_to_string(root.join("calls"))
             .unwrap_or_default()
             .lines()

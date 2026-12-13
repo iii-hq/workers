@@ -207,12 +207,13 @@ pub fn shows_dialog(screen: &str) -> bool {
 
 /// The dialog drawn at the bottom of the terminal, as text, when one waits
 /// for a choice: Claude Code ends its select dialogs with a footer such as
-/// "enter to confirm · esc to exit". Only the bottom counts, so a message
-/// above that quotes such words is no dialog. The body is what follows the
-/// `▔` rule Claude Code draws over it (else the last lines).
+/// "enter to confirm · esc to exit" (a permission dialog: "… · esc to
+/// cancel"). Only the bottom counts, so a message above that quotes such
+/// words is no dialog. The body is what follows the `▔` rule Claude Code
+/// draws over it (else the last lines).
 pub fn open_dialog(screen: &str) -> Option<String> {
     static FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)enter to (confirm|select)|\besc to exit\b").unwrap()
+        regex::Regex::new(r"(?i)enter to (confirm|select)|\besc to (exit|cancel)\b").unwrap()
     });
     static RULE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
@@ -286,13 +287,82 @@ pub fn account_question(screen: &str) -> Option<AccountQuestion> {
     None
 }
 
-/// The option the dialog's `❯` points at, as drawn after it (options laid
-/// out on one line end at a wide gap).
+/// The option the dialog's `❯` points at, as drawn after it, without its
+/// number ("1. Yes" is "Yes"; options laid out on one line end at a wide
+/// gap).
 pub fn selected_option(dialog: &str) -> Option<String> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\d+\.\s+").unwrap());
     let line = dialog.lines().rev().find(|l| l.contains('❯'))?;
     let after = line.split_once('❯')?.1.trim_start();
     let option = after.split("  ").next().unwrap_or(after).trim();
+    let option = NUMBER.replace(option, "");
     (!option.is_empty()).then(|| option.to_string())
+}
+
+/// The permission dialog Claude Code draws at the bottom of the terminal
+/// ("Do you want to proceed?", then "1. Yes" … "No"), as text from its
+/// header down: the one it shows when no hook answered, or when it does not
+/// take the hook's answer (a tool that asks the person each time, such as
+/// claude-artifacts' `read_all_comments`, 2.1.346).
+pub fn permission_dialog(screen: &str) -> Option<String> {
+    static ASK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^do you want to (proceed|make this edit|create|allow|run)\b")
+            .unwrap()
+    });
+    static YES: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(❯\s*)?1\.\s+Yes\b").unwrap());
+    static NO: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(❯\s*)?\d\.\s+No\b").unwrap());
+    static RULE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*─{20,}").unwrap());
+    open_dialog(screen)?;
+    let lines: Vec<&str> = screen
+        .split('\n')
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let ask = lines.iter().rposition(|l| ASK.is_match(l.trim()))?;
+    let options = &lines[ask..];
+    if !options.iter().any(|l| YES.is_match(l.trim()))
+        || !options.iter().any(|l| NO.is_match(l.trim()))
+    {
+        return None;
+    }
+    let top = lines[..ask]
+        .iter()
+        .rposition(|l| RULE.is_match(l))
+        .map(|i| i + 1)
+        .unwrap_or_else(|| ask.saturating_sub(20));
+    Some(
+        lines[top..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Whether the permission dialog `dialog` asks about the tool `tool`:
+/// Claude Code names an MCP tool by its words ("Read All Comments" for
+/// `mcp__claude-artifacts__read_all_comments`), a built-in one by its kind.
+pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
+    fn letters(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    let short = tool.rsplit("__").next().unwrap_or(tool);
+    let word = match short {
+        "Write" => "create",
+        "WebFetch" => "fetch",
+        "MultiEdit" => "edit",
+        "NotebookEdit" => "notebook",
+        other => other,
+    };
+    let word = letters(word);
+    !word.is_empty() && letters(dialog).contains(&word)
 }
 
 /// Claude Code waits at its prompt: no work, no dialog.
@@ -482,5 +552,62 @@ mod tests {
             open_dialog("Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit")
                 .is_some()
         );
+        // A permission dialog: nothing is typed into it either.
+        assert!(open_dialog(READ_ALL).is_some());
+    }
+
+    /// Claude Code 2.1.346 asking to run an MCP tool that asks the person
+    /// each time, as drawn on the VPS (demo arguments).
+    const READ_ALL: &str = "● Calling Claude Artifacts…
+────────────────────────────────────────────────────────────────────────────────
+ Tool use
+ Claude Artifacts — Read All Comments Tool: (MCP)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ slug: \"0000-demo\"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ About the Claude Artifacts — Read All Comments Tool:
+ │ Read the comment threads that read_comments held back. The user is asked before each read.
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+─────────────────────────────────────────────────────────── demo ─";
+
+    // Prevents: an answer Claude Code did not take from the hook left its
+    // permission dialog open for good (the Easy Ponto conversation's
+    // read_all_comments, 2026-12-13), and a dialog read as some other one.
+    #[test]
+    fn a_permission_dialog_is_read_with_its_tool_and_options() {
+        let dialog = permission_dialog(READ_ALL).expect("a permission dialog");
+        assert!(dialog.starts_with("Tool use\n"), "{dialog}");
+        assert!(dialog_names_tool(
+            &dialog,
+            "mcp__claude-artifacts__read_all_comments"
+        ));
+        assert!(!dialog_names_tool(
+            &dialog,
+            "mcp__claude-artifacts__read_comments_x"
+        ));
+        assert!(!dialog_names_tool(&dialog, "Bash"));
+        assert_eq!(
+            selected_option(&open_dialog(READ_ALL).unwrap()).as_deref(),
+            Some("Yes")
+        );
+        let bash = "────────────────────────────────────────\n Bash command\n   npm test\n   Run the tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /home/dev/app\n   3. No, and tell Claude what to do differently (esc)\n\n esc to cancel";
+        let dialog = permission_dialog(bash).expect("a permission dialog");
+        assert!(dialog_names_tool(&dialog, "Bash"));
+        assert!(!dialog_names_tool(&dialog, "WebFetch"));
+        // Not a permission dialog: the prompt, a picker, the account question.
+        assert_eq!(
+            permission_dialog("⏺ Do you want to proceed?\n──\n❯ \n──\n? for shortcuts"),
+            None
+        );
+        assert_eq!(
+            permission_dialog(
+                "Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit"
+            ),
+            None
+        );
+        assert_eq!(permission_dialog(BELONGS), None);
     }
 }
