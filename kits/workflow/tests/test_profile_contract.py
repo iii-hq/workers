@@ -1358,7 +1358,7 @@ class ProfileContractTests(unittest.TestCase):
             '{"job_id":"<job_id>"} (a status other than `running`: the job ended, and that record is the evidence, as '
             'in step 3); shell::exec {"command":"date","args":["+%s"]} → now; and for a chain, shell::exec '
             '{"command":"sh","args":["-c","cat <dir>/*.log | wc -c"]} → bytes, <dir> from this job\'s last waiting '
-            "line or the `logs=<dir>` of step 3's status. Left = your Deadline − (now − T0) ÷ 60, in minutes, now and "
+            "line, or the `logs=<dir>` line of step 3's status or of this one. Left = your Deadline − (now − T0) ÷ 60, in minutes, now and "
             "T0 being seconds, and T0 from that waiting line or step 0 (in neither: the job's `started_at_ms` ÷ "
             "1000); with no Deadline in your task, the Deadline is 1440 and T0 is the job's "
             "`started_at_ms` ÷ 1000. The job made progress when bytes is over the count in that waiting line (none "
