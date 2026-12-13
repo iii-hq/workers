@@ -209,6 +209,9 @@ pub struct Sess {
     pub done_at: u64,
     pub title: Option<String>,
     pub ready: bool,
+    /// When the conversation's stored status was last read back, or set to
+    /// `working` (`keep_child_working`).
+    pub status_checked_at: u64,
 }
 
 impl Sess {
@@ -257,6 +260,7 @@ impl Sess {
             done_at: 0,
             title: None,
             ready: false,
+            status_checked_at: 0,
         }
     }
 

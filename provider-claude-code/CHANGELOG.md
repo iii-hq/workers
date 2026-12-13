@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A running sub-agent whose child conversation reads another status than
+  `working` (harness 1.17.0 wrote `error`, "This conversation's turn was lost",
+  over every live sub-agent) reads `working` again on its next transcript
+  line, and `done` when it finishes as before. While a sub-agent's transcript
+  grows, its stored status is read back (`session::get`) at most every 10 s,
+  and `working` is written only when it reads otherwise; a sub-agent that
+  finishes meanwhile still ends `done`.
+
 ## 0.4.0
 
 The worker is also a Chat harness: `claude-code` runs a Chat conversation in

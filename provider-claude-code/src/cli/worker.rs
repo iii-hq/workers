@@ -463,7 +463,7 @@ pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
 
 impl Worker {
     /// A worker that follows nothing yet: not registered, not booted.
-    fn new(iii: IIIClient, config: Config) -> Arc<Self> {
+    pub(crate) fn new(iii: IIIClient, config: Config) -> Arc<Self> {
         let (resumed, _) = tokio::sync::watch::channel(false);
         Arc::new(Worker {
             iii: iii.clone(),

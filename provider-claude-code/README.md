@@ -235,8 +235,9 @@ What the Chat gets:
   Code would ask for in the terminal an allow/deny card. A card can be
   answered on the card or by the next message; a message that names one of the
   options chooses it.
-- **Sub-agents.** Each one is a read-only child conversation; when it ends,
-  Claude Code goes on by itself, as a turn of its own.
+- **Sub-agents.** Each one is a read-only child conversation, `working` while
+  the sub-agent writes (written again if something else changed it) and `done`
+  when it ends; Claude Code then goes on by itself, as a turn of its own.
 - **Model and effort.** The models are this provider's (`claude-code/…`). A
   switch restarts the session as a copy that carries the whole conversation
   (Claude Code keeps the options a background session started with).

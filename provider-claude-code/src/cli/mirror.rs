@@ -156,6 +156,7 @@ impl Worker {
         let Some(Some(lines)) = lines else {
             return true;
         };
+        let mut handled = false;
         for line in lines.split('\n') {
             if line.trim().is_empty() {
                 continue;
@@ -188,8 +189,13 @@ impl Worker {
                 true
             });
             if fresh == Some(true) {
+                handled = true;
                 self.handle_entry(id, &entry).await;
             }
+        }
+        // A sub-agent that wrote new lines runs: its conversation reads `working`.
+        if handled {
+            self.keep_child_working(id).await;
         }
         self.save_state();
         true
