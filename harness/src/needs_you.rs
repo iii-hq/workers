@@ -363,14 +363,26 @@ pub(crate) fn approval_draft(record: &Value) -> Option<Draft> {
     // The gate marks no call ordinary today: every held call is high risk,
     // so its notification carries no actions (permission-requests D41).
     let ordinary = record.get("ordinary").and_then(Value::as_bool) == Some(true);
+    // The namespace the held call targets: the gate refuses to allow a
+    // call held in another namespace without it.
+    let namespace = record
+        .get("namespace")
+        .and_then(Value::as_str)
+        .filter(|ns| !ns.is_empty());
     let quick = ordinary.then(|| {
-        let call = |decision: &str| QuickCall {
-            function_id: approvals::RESOLVE_FN.into(),
-            payload: json!({
+        let call = |decision: &str| {
+            let mut payload = json!({
                 "session_id": session_id,
                 "function_call_id": function_call_id,
                 "decision": decision,
-            }),
+            });
+            if let Some(namespace) = namespace {
+                payload["namespace"] = json!(namespace);
+            }
+            QuickCall {
+                function_id: approvals::RESOLVE_FN.into(),
+                payload,
+            }
         };
         Quick {
             allow: call("allow"),
@@ -602,9 +614,10 @@ impl NeedsYou {
     }
 
     /// A live `on-pending-created`: set the item unless its resolved event
-    /// came first.
-    pub(crate) fn approval_created(&self, item: Item) -> Option<NeedsYouEvent> {
+    /// came first (within [`RESOLVED_MEMORY_MS`]).
+    pub(crate) fn approval_created(&self, item: Item, now_ms: i64) -> Option<NeedsYouEvent> {
         let mut index = self.index();
+        index.forget_resolved(now_ms);
         if index.resolved.contains_key(&item.id) {
             return None;
         }
@@ -621,27 +634,34 @@ impl NeedsYou {
         index.generation += 1;
         let generation = index.generation;
         index.touched.insert(id.to_owned(), generation);
-        index
-            .resolved
-            .retain(|_, at| now_ms - *at < RESOLVED_MEMORY_MS);
+        index.forget_resolved(now_ms);
         index.resolved.insert(id.to_owned(), now_ms);
         apply_locked(&mut index, id, None)
     }
 
     /// Make the approval items what the gate lists (`pending`, by id), except
-    /// those a live event touched since `started`.
+    /// those a live event touched since `started` and those resolved within
+    /// [`RESOLVED_MEMORY_MS`]. A list that is not `complete` (more pages
+    /// than read) clears nothing.
     pub(crate) fn reconcile_approvals(
         &self,
         started: u64,
         pending: BTreeMap<String, Item>,
+        complete: bool,
+        now_ms: i64,
     ) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
-        let mut ids: Vec<String> = index
-            .items
-            .keys()
-            .filter(|id| is_approval_id(id))
-            .cloned()
-            .collect();
+        index.forget_resolved(now_ms);
+        let mut ids: Vec<String> = if complete {
+            index
+                .items
+                .keys()
+                .filter(|id| is_approval_id(id))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         ids.extend(pending.keys().cloned());
         ids.sort();
         ids.dedup();
@@ -658,6 +678,15 @@ impl NeedsYou {
         }
         index.touched.retain(|_, at| *at > started);
         events
+    }
+}
+
+impl Index {
+    /// Drop the resolved approvals older than [`RESOLVED_MEMORY_MS`]: a
+    /// created event or a gate listing after that is the truth again.
+    fn forget_resolved(&mut self, now_ms: i64) {
+        self.resolved
+            .retain(|_, at| now_ms.saturating_sub(*at) < RESOLVED_MEMORY_MS);
     }
 }
 

@@ -32,8 +32,12 @@ struct Store {
     registrants: BTreeMap<String, String>,
     /// `session::get`'s `meta` by session, in place of the default.
     sessions: BTreeMap<String, Value>,
-    /// What `approval::list-pending` answers; null answers an error.
+    /// What `approval::list-pending` answers; null answers an error,
+    /// `"absent"` that the function is not registered.
     pending: Value,
+    /// `approval::list-pending` always names a next page.
+    endless_pages: bool,
+    pending_calls: usize,
     relay_events: Vec<Value>,
     needs_you_events: Vec<Value>,
 }
@@ -195,9 +199,18 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                                 "namespace": "default"}, "functions": functions, "observers": []})
                         }
                     }
+                    "approval::list-pending" if db.pending == "absent" => {
+                        not_found = true;
+                        Value::Null
+                    }
                     "approval::list-pending" => {
+                        db.pending_calls += 1;
                         rejected = db.pending.is_null();
-                        db.pending.clone()
+                        let mut page = db.pending.clone();
+                        if db.endless_pages {
+                            page["next_cursor"] = json!(format!("c{}", db.pending_calls));
+                        }
+                        page
                     }
                     crate::events::ON_ASK_RELAY_FN => {
                         db.relay_events.push(data.clone());
@@ -1870,5 +1883,46 @@ async fn held_calls_need_you_until_the_gate_resolves_them() {
     db.lock().unwrap().pending = json!({"pending": []});
     reconcile(&deps).await;
     assert!(ids(&deps).is_empty());
+    server.abort();
+}
+
+// Prevents: a held call left in Needs you for good once approval-gate is
+// gone, or cleared by a list cut at its page cap; and an event of another
+// function whose id ends like the gate's taken for the gate's.
+#[tokio::test]
+async fn a_gone_gate_holds_nothing_and_a_cut_list_clears_nothing() {
+    use crate::needs_you::approvals::{CREATED_FN, on_event, reconcile};
+    let (deps, db, server) = fixture().await;
+    let record = |call: &str| {
+        json!({"session_id": "s", "turn_id": "t", "function_call_id": call,
+            "function_id": "shell::exec", "pending_at": 10, "kind": "function"})
+    };
+    let ids = |deps: &Deps| -> Vec<String> { needs_you(deps).into_iter().map(|i| i.id).collect() };
+    on_event(&deps, "acme::approval::on-pending-created", &record("fc0")).await;
+    on_event(&deps, "on-pending-created", &record("fc0")).await;
+    assert!(ids(&deps).is_empty(), "only the gate's own events count");
+
+    on_event(&deps, CREATED_FN, &record("fc1")).await;
+    {
+        let mut db = db.lock().unwrap();
+        db.pending = json!({"pending": [record("fc2")]});
+        db.endless_pages = true;
+    }
+    reconcile(&deps).await;
+    assert_eq!(
+        db.lock().unwrap().pending_calls,
+        20,
+        "the page cap stops the read"
+    );
+    assert_eq!(
+        ids(&deps).len(),
+        2,
+        "fc1 stays, fc2 joins: {:?}",
+        ids(&deps)
+    );
+
+    db.lock().unwrap().pending = json!("absent");
+    reconcile(&deps).await;
+    assert!(ids(&deps).is_empty(), "{:?}", ids(&deps));
     server.abort();
 }

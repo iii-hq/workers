@@ -147,6 +147,16 @@ fn a_held_call_is_high_risk_unless_the_gate_marks_it_ordinary() {
         quick.deny.payload,
         json!({"session_id": "s", "function_call_id": "fc", "decision": "deny"})
     );
+    // The namespace the call is held in rides along: the gate allows a call
+    // held in another namespace only with it.
+    ordinary["namespace"] = json!("project");
+    let quick = approval_draft(&ordinary).unwrap().quick.unwrap();
+    assert_eq!(
+        quick.allow.payload,
+        json!({"session_id": "s", "function_call_id": "fc", "decision": "allow",
+            "namespace": "project"})
+    );
+    assert_eq!(quick.deny.payload["namespace"], "project");
 
     let access = json!({"session_id": "s", "function_call_id": "fa", "kind": "filesystem_access",
         "access_request": {"requested_root": "/srv/data"}});
@@ -264,37 +274,44 @@ fn list_filters_by_tree_or_session_and_orders_by_since() {
     assert_eq!(index.list(&ListRequest::default()).revision, 3);
 }
 
+fn held(call: &str) -> Item {
+    let mut item = item(&approval_item_id("s", call), "s", 1);
+    item.kind = ItemKind::Approval;
+    item
+}
+
+fn ids(index: &NeedsYou) -> Vec<String> {
+    index
+        .list(&ListRequest::default())
+        .items
+        .into_iter()
+        .map(|i| i.id)
+        .collect()
+}
+
 // Prevents: a reconcile that started before a live event undoing it, and a
 // late created event bringing a resolved call back.
 #[test]
 fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
     let index = NeedsYou::starting_at(0);
-    let held = |call: &str| {
-        let mut item = item(&approval_item_id("s", call), "s", 1);
-        item.kind = ItemKind::Approval;
-        item
-    };
-    let ids = |index: &NeedsYou| -> Vec<String> {
-        index
-            .list(&ListRequest::default())
-            .items
-            .into_iter()
-            .map(|i| i.id)
-            .collect()
-    };
-    index.approval_created(held("old"));
+    index.approval_created(held("old"), 0);
     let started = index.generation();
     // While the gate's list is read: one call resolves, one is held.
     index.approval_resolved(&approval_item_id("s", "old"), 1_000);
-    index.approval_created(held("new"));
+    index.approval_created(held("new"), 1_000);
     // The list read before both still names "old" and not "new".
     let listed = BTreeMap::from([(approval_item_id("s", "old"), held("old"))]);
-    assert!(index.reconcile_approvals(started, listed).is_empty());
+    assert!(
+        index
+            .reconcile_approvals(started, listed, true, 1_000)
+            .is_empty()
+    );
     assert_eq!(ids(&index), [approval_item_id("s", "new")]);
-    // A later reconcile is the truth again, but a resolved call stays gone.
+    // A later reconcile is the truth again, but a call resolved a moment ago
+    // stays gone.
     let started = index.generation();
     let listed = BTreeMap::from([(approval_item_id("s", "old"), held("old"))]);
-    let events = index.reconcile_approvals(started, listed);
+    let events = index.reconcile_approvals(started, listed, true, 2_000);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].op, NeedsYouOp::Clear);
     assert!(ids(&index).is_empty());
@@ -302,8 +319,72 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
     index.apply("ny_s.q", Some(item("ny_s.q", "s", 1)));
     assert!(
         index
-            .reconcile_approvals(index.generation(), BTreeMap::new())
+            .reconcile_approvals(index.generation(), BTreeMap::new(), true, 2_000)
             .is_empty()
     );
     assert_eq!(ids(&index), ["ny_s.q"]);
+}
+
+// Prevents: a call the gate still holds hidden for good because its
+// resolved event once came first: the memory of a resolved call lasts
+// RESOLVED_MEMORY_MS, in every lookup, not only until the next resolve.
+#[test]
+fn a_resolved_call_is_remembered_for_a_while_only() {
+    let index = NeedsYou::starting_at(0);
+    let id = approval_item_id("s", "fc");
+    index.approval_resolved(&id, 1_000);
+    let later = 1_000 + RESOLVED_MEMORY_MS;
+    assert_eq!(index.approval_created(held("fc"), later - 1), None);
+    assert!(index.approval_created(held("fc"), later).is_some());
+
+    let index = NeedsYou::starting_at(0);
+    index.approval_resolved(&id, 1_000);
+    let listed = || BTreeMap::from([(id.clone(), held("fc"))]);
+    let started = index.generation();
+    assert!(
+        index
+            .reconcile_approvals(started, listed(), true, later - 1)
+            .is_empty()
+    );
+    let events = index.reconcile_approvals(started, listed(), true, later);
+    assert_eq!(
+        (events.len(), ids(&index)),
+        (1, vec![id.clone()]),
+        "the gate still holds it"
+    );
+}
+
+// Prevents: a gate list cut at its page cap clearing every held call
+// beyond the pages read.
+#[test]
+fn a_truncated_list_clears_nothing() {
+    let index = NeedsYou::starting_at(0);
+    index.approval_created(held("unread"), 0);
+    let started = index.generation();
+    let listed = BTreeMap::from([(approval_item_id("s", "read"), held("read"))]);
+    let events = index.reconcile_approvals(started, listed, false, 0);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        ids(&index),
+        [
+            approval_item_id("s", "read"),
+            approval_item_id("s", "unread")
+        ]
+    );
+}
+
+// Prevents: a stale approval item that no worker change ever corrects (the
+// gate's resolved event lost while nothing restarts): the reconcile also
+// runs every RECONCILE_EVERY, and at once on a worker change.
+#[tokio::test(start_paused = true)]
+async fn the_gate_is_reconciled_every_minute_or_on_a_worker_change() {
+    let kick = tokio::sync::Notify::new();
+    let start = tokio::time::Instant::now();
+    approvals::next_round(&kick).await;
+    assert_eq!(start.elapsed(), approvals::RECONCILE_EVERY);
+
+    let start = tokio::time::Instant::now();
+    kick.notify_one();
+    approvals::next_round(&kick).await;
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO);
 }
