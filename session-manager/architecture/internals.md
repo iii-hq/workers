@@ -211,6 +211,8 @@ Record per line, discriminated by `type`:
   separate, size-bounded index. A cold lookup scans backwards to the last
   valid metadata record. The index checks the file stamp before reuse, and
   listings enumerate the directory to discover new or removed sessions.
+  Cold scans run one at a time. An individual lookup can use an indexed
+  result while a listing reads a different file.
   Metadata reads do not load or evict transcript entries.
 - **Attachment index.** `attachment_owners` (lookup by attachment id alone,
   for `session::read-attachment` and the `@attachment` mention) answers from
