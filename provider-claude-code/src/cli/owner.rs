@@ -14,28 +14,32 @@
 //! account and continues, says so in the Chat, and follows the copy, which a
 //! resumed session writes under a new Claude session id (a session that was
 //! a copy already keeps its id). The message waiting in Claude Code then
-//! runs there. A question shown in a folder the conversation no longer wants
+//! runs there. The new id is taken from the first hook, stream request or
+//! listing that names it (`copy_pending`), so its cards and live text reach
+//! the Chat from the start. A question shown in a folder the conversation no longer wants
 //! is left alone: the session never started anything, so it is not busy,
 //! and the turn moves it to the account's folder instead (`ensure_claude`).
 //! Nothing is ever typed into the question: its Enter would choose
-//! "Exit Claude Code", which leaves the session for the agents list.
+//! "Exit Claude Code", which leaves the session for the agents list. A turn
+//! whose question is not answered fails and stops the session, so the held
+//! message never runs ahead of the next one.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cli::bg;
 use crate::cli::pane::{self, AccountQuestion, Pane};
+use crate::cli::sess::Sess;
 use crate::cli::util::now_ms;
 use crate::cli::worker::Worker;
 
 /// How long answering both questions may take.
 const ANSWER_BUDGET_MS: u64 = if cfg!(test) { 8_000 } else { 20_000 };
-/// How long the worker waits for the daemon to list the copy's session id.
-const COPY_LISTED_MS: u64 = if cfg!(test) { 2_000 } else { 10_000 };
-/// How long a client attached anew may take to draw the session.
+/// How long the answer waits for the daemon to list the copy's session id
+/// (later, a hook, a request or `liveness` names it).
+const COPY_LISTED_MS: u64 = if cfg!(test) { 2_000 } else { 15_000 };
+/// How long Claude Code may take to draw the session or a dialog again.
 const DRAW_MS: u64 = if cfg!(test) { 1_500 } else { 3_000 };
-/// The pause after a key, for Claude Code to draw the dialog again.
-const KEY_PAUSE_MS: u64 = 250;
 
 const DOWN: &[u8] = b"\x1b[B";
 const UP: &[u8] = b"\x1b[A";
@@ -54,40 +58,26 @@ impl Worker {
         let Some(question) = pane::account_question(&pane.screen()) else {
             return Ok(false);
         };
-        let wanted = self.account_folder(id).await?;
-        let Some((folder, old, bg_id)) = self.with(id, |s| {
-            (
-                s.config_dir.clone(),
-                s.claude_session_id.clone(),
-                s.bg.clone(),
-            )
-        }) else {
-            return Err("conversation gone".into());
-        };
-        if folder != wanted || bg_id.as_deref() != Some(pane.id.as_str()) {
+        if !self.question_is_ours(id, &pane.id).await? {
             return Ok(false);
         }
+        let old = self.with(id, |s| s.claude_session_id.clone()).flatten();
         let account = question.account().map(str::to_string);
         tracing::info!(session = %id, account = ?account, "Claude Code asks whether to copy the conversation to the folder's account; copying it");
-        answer(pane).await?;
-        let config = self.claude_config(id);
-        let new = copy_session_id(&config, &pane.id, old.as_deref()).await;
-        let copied = new.as_ref().is_some_and(|new| Some(new) != old.as_ref());
-        self.with(id, |s| {
-            if let Some(new) = new.clone().filter(|_| copied) {
-                // The copy's transcript starts with the conversation so far:
-                // read from its start, skipping what was handled.
-                s.claude_session_id = Some(new);
-                s.offset = 0;
-                s.partial.clear();
-                s.tail_bytes = None;
-                s.floor = s.last_ts.clone();
-            }
-        });
-        if copied {
-            self.save_state();
+        // From the Continue on, the copy runs under an id not known yet.
+        self.with(id, |s| s.copy_pending = true);
+        if let Err(error) = answer(pane).await {
+            self.with(id, |s| s.copy_pending = false);
+            return Err(error);
         }
-        tracing::info!(session = %id, old = ?old, new = ?new, copied, "Claude Code continues the conversation as the folder's account");
+        let config = self.claude_config(id);
+        let listed = copy_session_id(&config, &pane.id, old.as_deref()).await;
+        let adopted = match &listed {
+            Some(new) => self.adopt_copy(id, new),
+            None => false,
+        };
+        let pending = self.with(id, |s| s.copy_pending) == Some(true);
+        tracing::info!(session = %id, old = ?old, listed = ?listed, adopted, pending, "Claude Code continues the conversation as the folder's account");
         let to = account
             .map(|a| format!("the account {a}"))
             .unwrap_or_else(|| "this conversation's account".into());
@@ -99,6 +89,62 @@ impl Worker {
         )
         .await;
         Ok(true)
+    }
+
+    /// Whether the question in the background session `bg` is the worker's
+    /// to answer: the conversation still runs there, in the folder of its
+    /// account.
+    async fn question_is_ours(self: &Arc<Self>, id: &str, bg: &str) -> Result<bool, String> {
+        let wanted = self.account_folder(id).await?;
+        let Some((folder, bg_id)) = self.with(id, |s| (s.config_dir.clone(), s.bg.clone())) else {
+            return Err("conversation gone".into());
+        };
+        Ok(folder == wanted && bg_id.as_deref() == Some(bg))
+    }
+
+    /// Follows the copy `new` of conversation `id` from its start, past
+    /// what was handled. Answers whether the id changed.
+    pub fn adopt_copy(self: &Arc<Self>, id: &str, new: &str) -> bool {
+        let changed = self.with(id, |s| adopt(s, new)) == Some(true);
+        if changed {
+            self.save_state();
+        }
+        changed
+    }
+
+    /// The conversation whose Claude Code session is `claude` (a main
+    /// thread's id). An id no conversation has yet is the copy of the one
+    /// waiting for its copy's id (`copy_pending`), in `cwd` when known: it
+    /// is taken on the spot.
+    pub fn conversation_of_claude(
+        self: &Arc<Self>,
+        claude: &str,
+        cwd: Option<&str>,
+    ) -> Option<String> {
+        let adopted = {
+            let mut w = self.world();
+            if let Some(s) = w
+                .sessions
+                .values()
+                .find(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
+            {
+                return Some(s.session_id.clone());
+            }
+            let mut waiting = w
+                .sessions
+                .values_mut()
+                .filter(|s| s.parent.is_none() && s.copy_pending && cwd.is_none_or(|c| c == s.cwd));
+            let s = waiting.next()?;
+            if waiting.next().is_some() {
+                // Two copies on their way: the id says nothing of which.
+                return None;
+            }
+            adopt(s, claude);
+            s.session_id.clone()
+        };
+        tracing::info!(session = %adopted, claude = %claude, "the copy's Claude session id, named by Claude Code");
+        self.save_state();
+        Some(adopted)
     }
 
     /// [`Self::settle_account_question`] outside a launch (after the message
@@ -119,10 +165,19 @@ impl Worker {
         Some(settled)
     }
 
+    /// Answers the question for the turn `turn_id`, or fails the turn when
+    /// the answer failed.
+    pub async fn answer_or_fail(self: &Arc<Self>, id: &str, turn_id: &str) {
+        let bg = self.pane(id).map(|p| p.id.clone());
+        if let (Some(Err(reason)), Some(bg)) = (self.settle_account_question_now(id).await, bg) {
+            self.fail_on_account_question(id, turn_id, &bg, Some(&reason))
+                .await;
+        }
+    }
+
     /// Watches the terminal a moment after the message of `turn_id` was
     /// typed: the account question shows once Claude Code takes the first
-    /// message. A question the worker could not answer fails the turn, which
-    /// says how to answer it.
+    /// message.
     pub async fn watch_account_question(self: &Arc<Self>, id: &str, turn_id: &str) {
         let until = now_ms() + if cfg!(test) { 1_500 } else { 6_000 };
         while now_ms() < until {
@@ -131,17 +186,17 @@ impl Worker {
                 return;
             };
             if pane::account_question(&pane.screen()).is_some() {
-                if let Some(Err(reason)) = self.settle_account_question_now(id).await {
-                    self.fail_on_account_question(id, turn_id, &pane.id, Some(&reason))
-                        .await;
-                }
+                self.answer_or_fail(id, turn_id).await;
                 return;
             }
         }
     }
 
     /// Ends the turn `turn_id`, held by an account question the worker did
-    /// not answer (`reason`: why), saying how to answer it.
+    /// not answer (`reason`: why), and stops the background session `bg`
+    /// that holds its message: the message never runs ahead of the next
+    /// one, and the next turn starts Claude Code where the conversation's
+    /// account runs.
     pub async fn fail_on_account_question(
         self: &Arc<Self>,
         id: &str,
@@ -149,24 +204,69 @@ impl Worker {
         bg: &str,
         reason: Option<&str>,
     ) {
-        let attach = crate::cli::folder::attach_command(
-            self.claude_config(id).config_dir_env.as_deref(),
-            bg,
-        );
+        let config = self.claude_config(id);
+        self.set_pane(id, None);
+        let stopped = match bg::stop(&config, bg).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed");
+                false
+            }
+        };
         let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+        let then = if stopped {
+            "Claude Code stopped without running the message; send it again.".to_string()
+        } else {
+            let attach = crate::cli::folder::attach_command(config.config_dir_env.as_deref(), bg);
+            format!("Answer it in its terminal ({attach}).")
+        };
         self.end_turn_of(
             id,
             Some(turn_id),
             "failed",
             serde_json::json!({
                 "reason": format!(
-                    "Another account started this conversation in Claude Code, and Claude Code asks whether to copy it to the account it runs as now; the Chat could not answer{why}. Answer it in its terminal ({attach}), or choose the account that started it."
+                    "Another account started this conversation in Claude Code, and Claude Code asked whether to copy it to the account it runs as now; the Chat did not answer{why}. {then}"
                 ),
                 "error_kind": "agent_exited",
             }),
             false,
         )
         .await;
+    }
+
+    /// For the turn `turn_id` whose prompt has not shown, held by the
+    /// account question in `pane`: answered when it is the worker's to
+    /// answer, else the turn fails. Nothing when a launch or an answer
+    /// holds the conversation.
+    pub async fn on_held_question(self: &Arc<Self>, id: &str, turn_id: &str, pane: &Pane) {
+        let Some(launching) = self.with(id, |s| s.launching.clone()) else {
+            return;
+        };
+        let Ok(guard) = launching.try_lock() else {
+            return;
+        };
+        match self.question_is_ours(id, &pane.id).await {
+            Ok(true) => {
+                drop(guard);
+                let me = self.clone();
+                let (id, turn_id) = (id.to_string(), turn_id.to_string());
+                tokio::spawn(async move { me.answer_or_fail(&id, &turn_id).await });
+            }
+            Ok(false) => {
+                self.fail_on_account_question(
+                    id,
+                    turn_id,
+                    &pane.id,
+                    Some("the conversation runs on another account now"),
+                )
+                .await
+            }
+            Err(reason) => {
+                self.fail_on_account_question(id, turn_id, &pane.id, Some(&reason))
+                    .await
+            }
+        }
     }
 
     /// Whether the background session `bg` of the conversation waits on the
@@ -190,8 +290,23 @@ impl Worker {
     }
 }
 
+/// Follows the copy `new` from its start, past what was handled (as a copy
+/// for another model, `ensure_claude`). Answers whether the id changed.
+fn adopt(s: &mut Sess, new: &str) -> bool {
+    s.copy_pending = false;
+    if s.claude_session_id.as_deref() == Some(new) {
+        return false;
+    }
+    s.claude_session_id = Some(new.to_string());
+    s.offset = 0;
+    s.partial.clear();
+    s.tail_bytes = None;
+    s.floor = s.last_ts.clone();
+    true
+}
+
 /// Chooses "Copy to … and continue", then "Continue", reading the dialog
-/// between keys, until neither question shows.
+/// after each key, until neither question shows.
 async fn answer(pane: &Pane) -> Result<(), String> {
     let until = now_ms() + ANSWER_BUDGET_MS;
     loop {
@@ -201,8 +316,8 @@ async fn answer(pane: &Pane) -> Result<(), String> {
         let shown = pane::account_question(&pane.screen());
         match &shown {
             None => return Ok(()),
-            Some(AccountQuestion::Belongs { .. }) => choose(pane, "Copy to", DOWN, 2).await?,
-            Some(AccountQuestion::Copy { .. }) => choose(pane, "Continue", UP, 1).await?,
+            Some(AccountQuestion::Belongs { .. }) => choose(pane, "Copy to", DOWN).await?,
+            Some(AccountQuestion::Copy { .. }) => choose(pane, "Continue", UP).await?,
         }
         // Read the next step once Claude Code drew it: an Enter on a screen
         // not redrawn yet would choose in the next dialog.
@@ -219,52 +334,61 @@ async fn answer(pane: &Pane) -> Result<(), String> {
     }
 }
 
+/// The option the dialog's `❯` points at, if one is drawn.
+fn selected(pane: &Pane) -> Option<String> {
+    pane::open_dialog(&pane.screen())
+        .as_deref()
+        .and_then(pane::selected_option)
+}
+
 /// Moves the dialog's selection with `key` to the option that starts with
-/// `option`, then presses Enter. A selection that cannot be read gets the
-/// `presses` Claude Code 2.1.346 needs from where it starts.
-async fn choose(pane: &Pane, option: &str, key: &[u8], presses: usize) -> Result<(), String> {
+/// `option`, then presses Enter. After each key it waits for Claude Code to
+/// draw the selection again, so no key goes out on a stale reading (one
+/// too many could wrap to "Exit Claude Code").
+async fn choose(pane: &Pane, option: &str, key: &[u8]) -> Result<(), String> {
     let write = |bytes: &[u8]| pane.write(bytes).map_err(|e| e.to_string());
     for _ in 0..6 {
-        let selected = pane::open_dialog(&pane.screen())
-            .as_deref()
-            .and_then(pane::selected_option);
-        match selected {
-            Some(s) if s.starts_with(option) => return write(b"\r"),
-            Some(_) => {
-                write(key)?;
-                tokio::time::sleep(Duration::from_millis(KEY_PAUSE_MS)).await;
+        let Some(before) = selected(pane) else {
+            return Err("the dialog's selection could not be read".into());
+        };
+        if before.starts_with(option) {
+            return write(b"\r");
+        }
+        write(key)?;
+        let drawn = now_ms() + DRAW_MS;
+        loop {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            if selected(pane).is_some_and(|now| now != before) {
+                break;
             }
-            None => {
-                for _ in 0..presses {
-                    write(key)?;
-                    tokio::time::sleep(Duration::from_millis(KEY_PAUSE_MS)).await;
-                }
-                return write(b"\r");
+            if now_ms() >= drawn {
+                return Err(format!(
+                    "the dialog did not move off \"{before}\" toward \"{option}\""
+                ));
             }
         }
     }
     Err(format!("the option \"{option}\" could not be chosen"))
 }
 
-/// The Claude session id the daemon lists for `bg` once the copy runs: a
-/// new one, or `old` when the session keeps its id (or the listing never
-/// shows another in time).
+/// The Claude session id the daemon lists for `bg` once the copy runs,
+/// when it differs from `old`; `None` when the listing does not show
+/// another in time (the session kept its id, or the daemon is slow:
+/// `copy_pending` then takes the first id named later).
 async fn copy_session_id(
     config: &crate::cli::config::Config,
     bg: &str,
     old: Option<&str>,
 ) -> Option<String> {
     let until = now_ms() + COPY_LISTED_MS;
-    let mut last = None;
     loop {
-        if let Ok(Some(row)) = bg::find(config, bg).await {
-            last = row.session_id.clone();
-            if last.is_some() && last.as_deref() != old {
-                return last;
-            }
+        if let Ok(Some(row)) = bg::find(config, bg).await
+            && let Some(new) = row.session_id.filter(|new| Some(new.as_str()) != old)
+        {
+            return Some(new);
         }
         if now_ms() >= until {
-            return last.or_else(|| old.map(str::to_string));
+            return None;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -550,7 +674,7 @@ esac
     // Prevents: a turn left running for good on a question the worker does
     // not answer (a folder the conversation left).
     #[tokio::test]
-    async fn a_turn_held_by_a_question_left_unanswered_fails_saying_how_to_answer() {
+    async fn a_turn_held_by_a_question_not_the_workers_fails_and_stops_the_session() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let w = fake_worker(root);
@@ -567,11 +691,73 @@ esac
             .find(|(f, _)| f == "harness::turn::report")
             .map(|(_, p)| p.to_string())
             .unwrap();
+        assert!(reason.contains("runs on another account now"), "{reason}");
+        assert!(reason.contains("send it again"), "{reason}");
+        // The session that holds the message stopped: it never runs ahead
+        // of the next one, which starts where the account runs.
+        let work = root.join("accounts/work");
         assert!(
-            reason.contains("Answer it in its terminal (env CLAUDE_CONFIG_DIR="),
-            "{reason}"
+            calls(root)
+                .iter()
+                .any(|c| c == &format!("{} stop ab12cd34", work.display())),
+            "{:?}",
+            calls(root)
         );
         assert!(!root.join("copied").exists());
+        w.stop();
+    }
+
+    // Prevents: a copy whose id the daemon listed late followed by no one:
+    // the mirror read a transcript no one wrote, and hooks, the stream and
+    // the signer found no conversation.
+    #[tokio::test]
+    async fn a_copys_id_is_taken_from_the_first_hook_or_listing_that_names_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = fake_worker(root);
+        // A known id is its conversation's.
+        assert_eq!(w.conversation_of_claude("u1", None).as_deref(), Some("c1"));
+        // An unknown one is nobody's while no copy is on its way.
+        assert_eq!(w.conversation_of_claude("u9", Some("/home/dev/app")), None);
+        // A hook from the copy, in the conversation's folder.
+        w.with("c1", |s| s.copy_pending = true);
+        assert_eq!(w.conversation_of_claude("u9", Some("/elsewhere")), None);
+        assert_eq!(
+            w.conversation_of_claude("u9", Some("/home/dev/app"))
+                .as_deref(),
+            Some("c1")
+        );
+        let (claude, pending, offset) = w
+            .with("c1", |s| {
+                (s.claude_session_id.clone(), s.copy_pending, s.offset)
+            })
+            .unwrap();
+        assert_eq!(claude.as_deref(), Some("u9"));
+        assert!(!pending);
+        assert_eq!(offset, 0);
+        // Two copies on their way: an id without a folder says nothing.
+        let mut other = crate::cli::sess::Sess::new("c2", "/home/dev/app");
+        other.copy_pending = true;
+        w.world().sessions.insert("c2".into(), other);
+        w.with("c1", |s| s.copy_pending = true);
+        assert_eq!(w.conversation_of_claude("u7", None), None);
+        w.world().sessions.remove("c2");
+        // The listing, for a turn whose prompt has not shown.
+        w.with("c1", |s| {
+            s.claude_session_id = Some("u1".into());
+            s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms() - 10_000));
+        });
+        std::fs::write(root.join("resumed"), "").unwrap();
+        std::fs::write(root.join("copied"), "").unwrap();
+        w.attach("c1", "ab12cd34").await.unwrap();
+        w.liveness().await;
+        assert_eq!(
+            w.with("c1", |s| s.claude_session_id.clone())
+                .flatten()
+                .as_deref(),
+            Some("u2")
+        );
+        assert_eq!(w.with("c1", |s| s.copy_pending), Some(false));
         w.stop();
     }
 

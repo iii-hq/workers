@@ -950,6 +950,12 @@ impl Worker {
                     return;
                 }
                 let capture = me.pane(&id).map(|p| p.screen()).unwrap_or_default();
+                // Claude Code's account question is answered (`owner.rs`),
+                // not copied into the Chat and closed.
+                if pane::account_question(&capture).is_some() {
+                    sleep_ms(700).await;
+                    continue;
+                }
                 if let Some(screen) = pane::screen_of(&capture) {
                     me.with(&id, |s| {
                         if let Some(t) = &mut s.turn {
@@ -1243,7 +1249,9 @@ impl Worker {
 // Before typing, and while a turn's prompt has not shown.
 impl Worker {
     /// For a turn whose prompt Claude Code has not shown yet: answers the
-    /// account question that holds it (`owner.rs`), and ends the turn when
+    /// account question that holds it, or fails the turn when it is not the
+    /// worker's to answer (`owner.rs`); follows a copy whose id the daemon
+    /// lists; and ends the turn when
     /// the background session no longer runs while its terminal client
     /// stays (a client that left the session for the agents list never says
     /// the session ended). Asked of the daemon at most every
@@ -1252,15 +1260,7 @@ impl Worker {
     async fn prompt_held(self: &Arc<Self>, id: &str, turn: &Turn, pane: &Arc<Pane>) -> bool {
         let now = now_ms();
         if pane::account_question(&pane.screen()).is_some() {
-            if now.saturating_sub(turn.started_at) >= HELD_PROMPT_MS {
-                // Not answered in all that time: not this folder's to answer.
-                self.fail_on_account_question(id, &turn.id, &pane.id, None)
-                    .await;
-            } else {
-                let me = self.clone();
-                let id = id.to_string();
-                tokio::spawn(async move { me.settle_account_question_now(&id).await });
-            }
+            self.on_held_question(id, &turn.id, pane).await;
             return true;
         }
         if now.saturating_sub(turn.started_at) < HELD_PROMPT_MS {
@@ -1291,7 +1291,16 @@ impl Worker {
                 .await;
                 true
             }
-            Ok(Some(_)) => false,
+            Ok(Some(row)) => {
+                // A copy whose id no hook or request named yet.
+                if self.with(id, |s| s.copy_pending) == Some(true)
+                    && let Some(new) = row.session_id.as_deref()
+                    && self.adopt_copy(id, new)
+                {
+                    tracing::info!(session = %id, claude = %new, "the copy's Claude session id, listed by the daemon");
+                }
+                false
+            }
             Err(error) => {
                 tracing::debug!(%error, session = %id, "listing the background sessions failed");
                 false

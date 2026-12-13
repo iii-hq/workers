@@ -36,15 +36,19 @@
   "Exit Claude Code" and left its terminal client in the agents list; it counted the session
   as busy (`blocked`), so a turn never moved it back; and the turn waited for good. Now the
   worker answers the question when the session runs in the folder of the conversation's
-  account (copy, continue), says so in the Chat, and follows the copy, which Claude Code
-  writes under a new Claude session id; the message waiting in Claude Code then runs. A
-  session held by the question is not busy, so a turn that wants another folder (the
-  account that started it, say) stops it and moves it there. Nothing is typed while a dialog
-  shows at the bottom of the terminal: one the Chat cannot answer fails the turn with its
-  text and the `claude attach` command to answer it. A turn whose prompt Claude Code has not
-  shown asks the daemon every 30 s, after a minute, whether its session still runs, and ends
-  as "Claude Code exited." when it does not; one held by an account question no one
-  answered ends after that minute, saying how to answer it.
+  account (copy, continue; each key waits for Claude Code to draw the selection again), says
+  so in the Chat, and follows the copy, which Claude Code writes under a new Claude session
+  id: the first hook, stream request or listing that names an unknown id for it is the
+  copy's, so its cards and live text reach the Chat from the start. The message waiting in
+  Claude Code then runs. A session held by the question is not busy, so a turn that wants
+  another folder (the account that started it, say) stops it and moves it there; a turn held
+  by a question that is not the worker's to answer, or that it could not answer, fails and
+  stops the session, so the held message never runs ahead of the next one. A slash command's
+  watch leaves the question alone. Nothing is typed while a dialog shows at the bottom of the
+  terminal: one the Chat cannot answer fails the turn with its text and the `claude attach`
+  command to answer it. A turn whose prompt Claude Code has not shown asks the daemon every
+  30 s, after a minute, whether its session still runs, and ends as "Claude Code exited."
+  when it does not.
 - A model's context window (`context_window` in `claude-code::harness::models`,
   the size the Chat's meter reads) is where Claude Code auto-compacts that model,
   resolved as Claude Code 2.1.346 does: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the

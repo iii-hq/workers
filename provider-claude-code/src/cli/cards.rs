@@ -367,13 +367,7 @@ impl Worker {
     pub async fn on_hook(self: &Arc<Self>, event: Value, abort: Abort) -> Option<Value> {
         self.wait_resumed().await;
         let claude = event["session_id"].as_str()?;
-        let id = {
-            let w = self.world();
-            w.sessions
-                .values()
-                .find(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
-                .map(|s| s.session_id.clone())?
-        };
+        let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
         self.with(&id, |s| s.last_activity = now_ms());
         let hook = event["hook_event_name"].as_str();
         let tool = event["tool_name"].as_str();

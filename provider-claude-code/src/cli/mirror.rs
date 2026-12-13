@@ -441,13 +441,18 @@ impl Worker {
         if NOTES.is_match(&text) {
             return;
         }
-        let ours = self.with(id, |s| match &mut s.turn {
-            Some(turn) if !turn.prompt_seen => {
-                // The prompt this worker pasted for the Chat's turn.
-                turn.prompt_seen = true;
-                true
+        let ours = self.with(id, |s| {
+            // A prompt in the transcript followed: a copy on its way kept
+            // this id (`owner.rs`).
+            s.copy_pending = false;
+            match &mut s.turn {
+                Some(turn) if !turn.prompt_seen => {
+                    // The prompt this worker pasted for the Chat's turn.
+                    turn.prompt_seen = true;
+                    true
+                }
+                _ => false,
             }
-            _ => false,
         });
         if ours != Some(false) {
             return;

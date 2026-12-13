@@ -258,6 +258,10 @@ pub struct Sess {
     /// When a turn whose prompt Claude Code has not shown last asked the
     /// daemon whether the session still runs (`turns.rs`, `liveness`).
     pub alive_checked_at: u64,
+    /// Claude Code copied the conversation to another account (`owner.rs`)
+    /// and the copy's Claude session id is not known yet: the first hook,
+    /// request or listing that names an unknown id for it is the copy's.
+    pub copy_pending: bool,
 }
 
 impl Sess {
@@ -311,6 +315,7 @@ impl Sess {
             ready: false,
             status_checked_at: 0,
             alive_checked_at: 0,
+            copy_pending: false,
         }
     }
 
