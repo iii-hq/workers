@@ -22,6 +22,20 @@
 
 ### Fixed
 
+- A model's context window (`context_window` in `claude-code::harness::models`,
+  the size the Chat's meter reads) is where Claude Code auto-compacts that model,
+  resolved as Claude Code 2.1.346 does: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the
+  settings' `env` block first (`400000`, `400k`, `1m`, `1,000,000`; below
+  100,000 reads 100,000), then the model's own `modelSettings` entry (its id, an
+  alias such as `haiku`, or its `[1m]` key; `"auto"` is the model's full
+  window, over a top-level value), then the top-level `autoCompactWindow`, else
+  the model's full 1M; whole numbers of at least 100,000 only, and never above
+  the model's 1M. Before, only a per-model number counted: a Sonnet 5.5 or Fable
+  5.2 conversation read 1M on a machine whose settings set the variable to
+  400,000 (Claude Code compacts it at 400k), a top-level `autoCompactWindow` was
+  never read, and a string such as `"300000"` counted though Claude Code ignores
+  it. The QA's Haiku 5.5 (400k here, 1M on the VPS) was right on both: each
+  machine's settings say so.
 - A running sub-agent whose child conversation reads another status than
   `working` (harness 1.17.0 wrote `error`, "This conversation's turn was lost",
   over every live sub-agent) reads `working` again on its next transcript

@@ -73,24 +73,84 @@ pub fn model_name(id: &str) -> String {
         .to_string()
 }
 
-/// The person's auto-compact window for `id`, else the model's. The JS passes
-/// any number through; a `u64` cannot, so a fraction is cut and a window
-/// below 1 or infinite falls back to the model's.
-fn window_in(settings: &Value, id: &str) -> u64 {
-    let window = js::number(
-        settings
-            .get("modelSettings")
-            .and_then(|m| m.get(id))
-            .and_then(|m| m.get("autoCompactWindow")),
-    );
-    if window.is_finite() && window >= 1.0 {
-        window as u64
-    } else {
-        WINDOW
-    }
+/// The smallest auto-compact window Claude Code takes: a smaller setting is
+/// ignored, a smaller `CLAUDE_CODE_AUTO_COMPACT_WINDOW` reads as this.
+const MIN_WINDOW: u64 = 100_000;
+/// The variable that overrides every auto-compact setting.
+const WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
+/// An `autoCompactWindow` setting: an integer of at least 100k. `"auto"`,
+/// a number in a string, a fraction and anything smaller are not sizes.
+fn setting_size(value: &Value) -> Option<u64> {
+    let n = value.as_f64()?;
+    (n.is_finite() && n.fract() == 0.0 && n >= MIN_WINDOW as f64).then_some(n as u64)
 }
 
-/// The context window the Chat's meter shows for `id`: the person's auto-compact window, else the model's.
+/// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as Claude Code reads it: tokens, with
+/// `k` or `m` after them, commas and decimals allowed (`200k`, `0.3m`,
+/// `300,000`, `1e6`); below 100k it is 100k; zero, negative or not a number,
+/// it is ignored.
+fn var_size(value: &Value) -> Option<u64> {
+    let text = match value {
+        Value::String(s) => s.replace(',', ""),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let text = js::trim(&text).to_ascii_lowercase();
+    let (number, scale) = if let Some(n) = text.strip_suffix('k') {
+        (n, 1e3)
+    } else if let Some(n) = text.strip_suffix('m') {
+        (n, 1e6)
+    } else {
+        (text.as_str(), 1.0)
+    };
+    let tokens = js::trim(number).parse::<f64>().ok()? * scale;
+    (tokens.is_finite() && tokens >= 1.0).then(|| (tokens as u64).max(MIN_WINDOW))
+}
+
+/// The per-model `autoCompactWindow` for `id`: `Some(None)` for `"auto"` (the
+/// model's own window), `Some(Some(n))` for a size, `None` when no entry for
+/// the model names one. An entry's key is the model id, its alias or either
+/// with `[1m]`; the id's own entry is read first.
+fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
+    let entries = settings.get("modelSettings")?.as_object()?;
+    let exact = entries.get(id).into_iter();
+    let others = entries
+        .iter()
+        .filter(|(key, _)| key.as_str() != id && model_id(key).as_deref() == Some(id))
+        .map(|(_, entry)| entry);
+    exact.chain(others).find_map(|entry| {
+        let window = entry.get("autoCompactWindow")?;
+        if window.as_str() == Some("auto") {
+            return Some(None);
+        }
+        setting_size(window).map(Some)
+    })
+}
+
+/// The window Claude Code auto-compacts `id` at, as `/autocompact` reports it
+/// (Claude Code 2.1.346): `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the
+/// settings' `env` (the worker starts `claude` without its own copy), else
+/// the model's `modelSettings` entry (`"auto"` there is the model's window,
+/// whatever the top level says), else the top-level `autoCompactWindow`,
+/// else the model's window; never more than the model's window. Haiku 5.5,
+/// Sonnet 5.5, Opus 5.5 and Fable 5.2 all have a 1M window, which `"auto"`
+/// picks too.
+fn window_in(settings: &Value, id: &str) -> u64 {
+    let var = settings
+        .get("env")
+        .and_then(|env| env.get(WINDOW_VAR))
+        .and_then(var_size);
+    let window = var
+        .or_else(|| match model_setting(settings, id) {
+            Some(size) => size,
+            None => settings.get("autoCompactWindow").and_then(setting_size),
+        })
+        .unwrap_or(WINDOW);
+    window.min(WINDOW)
+}
+
+/// The context window the Chat's meter shows for `id`: where Claude Code auto-compacts it ([`window_in`]).
 pub fn context_window(config_dir: &Path, id: &str) -> u64 {
     window_in(&settings(config_dir), id)
 }
@@ -853,14 +913,15 @@ mod tests {
         let dir = TempDir::new("window");
         write(
             &dir.0.join("settings.json"),
-            r#"{"modelSettings":{"claude-sonnet-5-5":{"autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0},"a":{"autoCompactWindow":1234.9},"b":{"autoCompactWindow":-5}}}"#,
+            r#"{"modelSettings":{"claude-sonnet-5-5":{"autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0},"a":{"autoCompactWindow":123400.9},"b":{"autoCompactWindow":-5}}}"#,
         );
         for (id, expected) in [
             ("claude-sonnet-5-5", 400_000),
-            ("claude-haiku-5-5", 300_000),
+            // A number in a string, zero, a fraction, a negative: not sizes.
+            ("claude-haiku-5-5", 1_000_000),
             ("claude-fable-5-2", 1_000_000),
             ("claude-opus-5-5", 1_000_000),
-            ("a", 1234),
+            ("a", 1_000_000),
             ("b", 1_000_000),
         ] {
             assert_eq!(context_window(&dir.0, id), expected, "{id}");
@@ -871,6 +932,146 @@ mod tests {
         );
         write(&dir.0.join("settings.json"), "{ broken");
         assert_eq!(context_window(&dir.0, "claude-sonnet-5-5"), 1_000_000);
+    }
+
+    /// Each case is what `/autocompact` said for Haiku 5.5 on Claude Code
+    /// 2.1.346 with that `settings.json` (and no variable in its environment).
+    #[test]
+    fn the_context_window_is_where_claude_code_auto_compacts() {
+        let haiku = |settings: &str| {
+            window_in(&serde_json::from_str(settings).unwrap(), "claude-haiku-5-5")
+        };
+        for (settings, expected) in [
+            // The workstation's: the variable, and 400k for Haiku itself.
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000"},"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":400000}}}"#,
+                400_000,
+            ),
+            // The VPS's: "auto" for the model replaces the top level's 400k.
+            (
+                r#"{"autoCompactWindow":400000,"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":"auto"}}}"#,
+                1_000_000,
+            ),
+            (r#"{"autoCompactWindow":400000}"#, 400_000),
+            (r#"{"autoCompactWindow":"auto"}"#, 1_000_000),
+            (r#"{"autoCompactWindow":50000}"#, 1_000_000),
+            // A per-model size that isn't one leaves the top level's.
+            (
+                r#"{"autoCompactWindow":400000,"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":50000}}}"#,
+                400_000,
+            ),
+            (
+                r#"{"autoCompactWindow":400000,"modelSettings":{"claude-haiku-5-5":{"effortLevel":"high"}}}"#,
+                400_000,
+            ),
+            (
+                r#"{"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":100000}}}"#,
+                100_000,
+            ),
+            (
+                r#"{"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":400000.0}}}"#,
+                400_000,
+            ),
+            (
+                r#"{"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":400000.7}}}"#,
+                1_000_000,
+            ),
+            (
+                r#"{"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":3000000}}}"#,
+                1_000_000,
+            ),
+            // The alias and the [1m] spelling name the model too.
+            (
+                r#"{"modelSettings":{"haiku":{"autoCompactWindow":300000}}}"#,
+                300_000,
+            ),
+            (
+                r#"{"modelSettings":{"claude-haiku-5-5[1m]":{"autoCompactWindow":300000}}}"#,
+                300_000,
+            ),
+            (
+                r#"{"modelSettings":{"sonnet":{"autoCompactWindow":300000}}}"#,
+                1_000_000,
+            ),
+            // The variable wins over every setting; below 100k it reads as 100k.
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"300000"},"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":400000}}}"#,
+                300_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"50000"},"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":400000}}}"#,
+                100_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"auto"},"modelSettings":{"claude-haiku-5-5":{"autoCompactWindow":400000}}}"#,
+                400_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"0"}}"#,
+                1_000_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"-5"}}"#,
+                1_000_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"abc"}}"#,
+                1_000_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"200k"}}"#,
+                200_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"250K"}}"#,
+                250_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"0.3m"}}"#,
+                300_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1m"}}"#,
+                1_000_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":" 300000 "}}"#,
+                300_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"300,000"}}"#,
+                300_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000.5"}}"#,
+                400_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1e6"}}"#,
+                1_000_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"2000000"}}"#,
+                1_000_000,
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":300000}}"#,
+                300_000,
+            ),
+            ("{}", 1_000_000),
+        ] {
+            assert_eq!(haiku(settings), expected, "{settings}");
+        }
+        // The workstation's variable holds Sonnet and Fable at 400k too.
+        let workstation: Value = serde_json::from_str(
+            r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000"},"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":400000},"claude-fable-5-2":{"effortLevel":"xhigh"}}}"#,
+        )
+        .unwrap();
+        for m in &MODELS {
+            assert_eq!(window_in(&workstation, m.id), 400_000, "{}", m.id);
+        }
+        // An unknown model gets the 1M window Claude Code assumes for it.
+        assert_eq!(window_in(&json!({}), "claude-foo-9"), 1_000_000);
     }
 
     #[test]
@@ -908,7 +1109,8 @@ mod tests {
                 "supports_vision": true,
             })
         );
-        assert_eq!(models[2]["context_window"], 300000);
+        // A number in a string is no size: Claude Code ignores it.
+        assert_eq!(models[2]["context_window"], 1000000);
         assert_eq!(models[3]["context_window"], 1000000);
         let defaults = model_list(&dir.0.join("missing"));
         assert_eq!(defaults["providers"][0]["default_model"], "claude-opus-5-5");
