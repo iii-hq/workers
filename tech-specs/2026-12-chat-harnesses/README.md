@@ -169,6 +169,7 @@ keeps its harness whatever a later `ensure` names.
       switch_from: boolean; switch_to: boolean;  // harness::switch (H7)
       accounts: boolean; retry: boolean;         // H22, H23
       steer: boolean;      // a send while a turn runs goes into that turn (H24)
+      background: boolean; // <id>::background::* lists its background shells and monitors (H26)
     };
   }>;
 }
@@ -464,6 +465,9 @@ describe function:
 // Answered before the worker hands the message to its agent. Only accepted: true takes it: the harness
 // then appends it and answers the send merged: true. false, an error or a timeout leaves it to the queue.
 
+// <id>::background::list | read | stop | on-changed: a harness with `background` (H26): the
+// conversation's background shells and monitors, with acp-client 0.1.9's wire (Part 5)
+
 // <ns>::harness::release: give up the chat before harness::switch moves it, within 15 s; busy answers at once
 { session_id } -> { status: "released" } | { status: "busy", reason: "turn" | "subagent" }
 ```
@@ -636,6 +640,35 @@ after the worker took it fails the send although the agent has the message.
 A message Claude Code's transcript never shows (Claude Code restarted, the
 typing failed) is said in the Chat ("did not reach it; send it again") and
 given up at the next turn end or idle check.
+
+## Part 5: background shells and monitors of another harness (the harness release after 1.18.0)
+
+Claude Code leaves commands running in the background (a Bash call with
+`run_in_background`, a command the person moves there with Ctrl+B) and
+watches commands with its Monitor tool. acp-client 0.1.9 showed them in the
+Chat's background tray (`acp-client::background::*`) for its built-in
+Claude Code agent, which is gone; a `claude-code` conversation (the CLI
+harness, Part 4's provider-claude-code) had no tray, and nothing in the Chat
+could see or stop what kept running.
+
+| # | Decision | Why |
+|---|---|---|
+| H26 | A harness may declare `capabilities.background`; the harness worker keeps it and `harness::harnesses::list` passes it on, as `steer` (iii's own entry declares `false`). A harness that declares it registers, internal, `<id>::background::list`, `::read`, `::stop` and `::on-changed` (`<id>` the catalogue row's `id`) with acp-client 0.1.9's wire: the same requests, items, answers, notices and rules (`rev` up on every change and never back, a restart included; output and events notices at most 4 a second per item; `list` by default what runs and what ended in the last minute; `session_id` the iii session: the conversation's, or a sub-agent's, whose transcript's items only `list`, `read` and `stop` then reach). The apps show the tray for a row with `background: true` whose four functions are listed, and build the ids from the row's `id`. `on-changed` is observable (only its worker calls it): observers filter on `input.session_id`, or `input.transcript_session_id` for a sub-agent's transcript, then call `list`. Agents cannot call `*::background::list|read|stop|on-changed` (H18's suffix list, in the harness and in code-runner; the root `iii-permissions.yaml` already denies `claude-code::*`). provider-claude-code declares it for `claude-code`: it follows each conversation's tasks from the transcript it mirrors (a Bash result's `toolUseResult.backgroundTaskId` and `backgroundOutputPath`, a Monitor result's `{taskId, timeoutMs, persistent}`, the call's command and description) and from the `.output` file Claude Code writes for each task (a shell's bytes, a monitor's lines as events); an item ends with Claude Code's `<task-notification>` (`completed`/`failed`: `exited` with the summary's or the file's exit code), a TaskStop result (`stopped`, `agent`), or the file's ending (`[exited with code N]`; `[killed]`, `timeout` near a monitor's deadline), and is `lost` when nothing writes a shell's file any more, the file is gone, a monitor's process is gone, or its deadline passed, with no ending. A sub-agent's calls are the conversation's items with the sub-agent's session as `transcript_session_id` and `subagent_session_id`. Items are saved with the conversation (`sessions.json`): after a restart the worker follows them on, reads a monitor's events again with the same `seq`s, and reads what started or ended while it was away in the part of the conversation's transcript it skips (a sub-agent's transcript is not read again), then sends a `state` notice for each item that changed once an observer is known (up to 3 s). | Parity with acp-client's tray for the harness that now runs Claude Code: the person sees what keeps running, reads its output and stops it, without asking the agent. One wire for every harness, so the apps and the ADE need no second client. Agents must not read or stop another agent's processes. |
+| H26 `stop` | provider-claude-code stops an item itself: it signals the task's own process group, `SIGTERM`, then, 3 s later and only if that same group is still found, `SIGKILL`. A shell's group is the one whose leader holds the item's `.output` open for writing (Linux `/proc/*/fd` and the descriptor's flags; macOS `lsof`), or, with the leader gone, one whose writer leads its own session; a monitor's is a session leader (pid = group = session) whose command line runs Claude Code's `eval '<command>'`, whose stdout is not a task's `.output` (a background shell with the same command), and whose environment names the conversation's Claude session (`CLAUDE_CODE_SESSION_ID`, kept on the item from its start); two candidates are an error, not a guess. It never signals the worker's own group or a group ≤ 1. The answer comes at once, `{id, state: "stopping", via: "signal"}` (`via: "pending"` while one is on its way); the item reads `stopped`, `stopped_by: "user"`, when the group is gone (whatever Claude Code reports after), or `running` again with `stop_error` when no process was found or one survived `SIGKILL` (or a restart cut the stop short: 15 s). Claude Code then tells its model the task failed (exit 143 or 144) and, if idle, runs a short turn about it, as for any task that ends by itself. | No `claude` command or API stops one task (`claude stop` ends the whole session), and asking the model to call TaskStop (acp-client's steer) costs a model step, waits for a running tool call, and depends on the model's compliance. A signal to the group Claude Code started is immediate, works mid-turn and idle, and ends the command's children too. Finding the group by the file it writes, or by its exact command in its own Claude session, never reaches another conversation's or the owner's processes. |
+
+Deviations from acp-client 0.1.9's wire, all within its shapes: `stop`
+answers `via: "signal"` (or `pending`), never `steering`, `turn` or
+`after_call` (the apps only read whether the call succeeded); a stop that
+cannot proceed (no file or command known, the item ended) is an error, and
+one that finds nothing runs the item again with `stop_error` at once, not
+after 2 minutes; `ws_url` is never set (Claude Code 2.1.346's Monitor runs
+commands only); an item survives a worker restart and keeps its output
+(acp-client marked it `lost`), and a monitor's events read again after a
+restart carry the time they were read again as `at_ms`; `list` for a
+conversation the worker does not run answers no items. Checked live with
+Claude Code 2.1.346 on a throwaway engine: a Haiku conversation's
+background shell and monitor were listed, read, followed across a restart of
+the worker and stopped, with every `on-changed` notice observed.
 
 ## Milestones
 
