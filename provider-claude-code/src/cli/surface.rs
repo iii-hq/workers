@@ -51,6 +51,47 @@ pub const SESSIONS_LIST_ID: &str = "claude-code::sessions::list";
 pub const SESSIONS_LIST_DESC: &str = "Lists the Chat conversations this worker runs in Claude \
      Code background sessions, with the command to open each in a terminal.";
 
+pub const BACKGROUND_LIST_ID: &str = "claude-code::background::list";
+pub const BACKGROUND_LIST_DESC: &str = "Internal: the background shells and monitors of a \
+     claude-code conversation (Claude Code's run_in_background Bash calls, commands moved to the \
+     background, and its Monitor tool), chat-harnesses H26: { items: [{ id, kind: shell | monitor, \
+     n, tool_call_id, transcript_session_id, subagent_session_id?, command?, ws_url?, \
+     description?, state: running | stopping | exited | stopped | lost, exit_code? (exited only, \
+     null when unknown), stopped_by? (stopped only: user | agent | timeout | null), stop_error?, \
+     started_at_ms, ended_at_ms?, deadline_ms?, stop_requested_at_ms?, last_line?, bytes, \
+     event_count? (monitors), output_gen? (shells: up when the output starts over; drop what was \
+     read), rev }], now_ms }, oldest first; now_ms is the worker's clock; rev goes up on every \
+     change of an item (apply an on-changed notice only when its rev is above the last applied). \
+     session_id is the conversation's, or a sub-agent's (its transcript's items only). Default: \
+     what runs and what ended in the last minute; all: true adds every item kept.";
+
+pub const BACKGROUND_READ_ID: &str = "claude-code::background::read";
+pub const BACKGROUND_READ_DESC: &str = "Internal: part of a background item's output; session_id \
+     is the conversation's or the sub-agent's whose transcript holds the item. A shell: { id, \
+     kind, state, exit_code?, stopped_by?, stop_error?, rev, output_gen, from, next, text, more, \
+     truncated }, bytes from the byte offset after (default: the last limit bytes); read on from \
+     next. A monitor: { id, kind, state, exit_code?, stopped_by?, stop_error?, rev, events: [{ \
+     seq, at_ms, line, stderr? }], next, more, truncated }, the events after the seq after.";
+
+pub const BACKGROUND_STOP_ID: &str = "claude-code::background::stop";
+pub const BACKGROUND_STOP_DESC: &str = "Internal: ends a background shell or monitor of the \
+     conversation: the worker signals the task's own process group (SIGTERM, then SIGKILL), \
+     never another process, with no model step. session_id is the conversation's or the \
+     sub-agent's whose transcript holds the item. Answers { id, state: stopping, via: signal | \
+     pending } at once; the item reads stopping until it ends (stopped, stopped_by user; \
+     on-changed tells), and running again, with stop_error on the item, when no process of the \
+     task could be found or stopped.";
+
+pub const BACKGROUND_ON_CHANGED_ID: &str = "claude-code::background::on-changed";
+pub const BACKGROUND_ON_CHANGED_DESC: &str = "Internal: a background shell or monitor of a \
+     claude-code conversation changed: added, new output, new monitor events, or a new state. \
+     Observers filter on input.session_id (the conversation) or input.transcript_session_id (the \
+     transcript that holds the call, a sub-agent's included). The payload is the item as \
+     claude-code::background::list answers it, plus session_id, change (added | output | events \
+     | state), now_ms (the worker's clock) and, for a monitor, its new events (at most 20) and \
+     next, the last event seq. Apply a notice only when its rev is above the last applied for \
+     that item. Output and events notices come at most 4 times a second per item.";
+
 /// No input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct NoInput {}
@@ -91,6 +132,9 @@ pub struct Capabilities {
     /// A message sent while a turn runs goes into it
     /// (`claude-code::harness::steer`).
     pub steer: bool,
+    /// The conversation's background shells and monitors
+    /// (`claude-code::background::*`, H26).
+    pub background: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -248,6 +292,259 @@ pub struct SessionRow {
     pub attach: Option<String>,
 }
 
+/// `claude-code::background::list`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BackgroundListRequest {
+    /// The conversation's iii session, or a sub-agent's in it: then only
+    /// the items whose call is in that sub-agent's transcript.
+    pub session_id: String,
+    /// Every item kept, the ended ones too; default: what runs, and what
+    /// ended in the last minute.
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// `claude-code::background::read`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BackgroundReadRequest {
+    /// The conversation's iii session, or the sub-agent's whose transcript
+    /// holds the item.
+    pub session_id: String,
+    /// Claude Code's task id.
+    pub id: String,
+    /// A shell: the byte offset to read from (default: the last `limit`
+    /// bytes). A monitor: the last event `seq` already seen (default: 0).
+    pub after: Option<u64>,
+    /// A shell: bytes, default 65536, at most 262144. A monitor: events, at
+    /// most 500.
+    pub limit: Option<u64>,
+}
+
+/// `claude-code::background::stop`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BackgroundStopRequest {
+    /// The conversation's iii session, or the sub-agent's whose transcript
+    /// holds the item.
+    pub session_id: String,
+    /// Claude Code's task id.
+    pub id: String,
+}
+
+/// The answers of `claude-code::background::{list, read, stop}` and the
+/// `on-changed` notice, for the schemas the functions register: acp-client
+/// 0.1.9's background wire (H26), with `via: signal`. The answers are
+/// built as JSON (`background::Item::json`); the tests check them against
+/// these.
+pub mod background_shape {
+    #![allow(dead_code)]
+
+    use schemars::JsonSchema;
+
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Kind {
+        Shell,
+        Monitor,
+    }
+
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum State {
+        Running,
+        /// Asked to stop; it still runs.
+        Stopping,
+        Exited,
+        Stopped,
+        /// No longer followed: its file never ended, nothing writes it any
+        /// more, or it is gone.
+        Lost,
+    }
+
+    /// Who stopped it: this worker's `stop`, the agent's own TaskStop, or
+    /// the deadline (inferred).
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum StoppedBy {
+        User,
+        Agent,
+        Timeout,
+    }
+
+    /// A background shell or monitor, as `list` answers it.
+    #[derive(JsonSchema)]
+    pub struct Item {
+        /// Claude Code's task id.
+        pub id: String,
+        pub kind: Kind,
+        /// Numbers the conversation's shells and its monitors apart (shell
+        /// 1, monitor 1).
+        pub n: u32,
+        /// The Bash or Monitor call that started it.
+        pub tool_call_id: String,
+        /// The iii session whose transcript holds that call: the
+        /// conversation's, or a sub-agent's.
+        pub transcript_session_id: String,
+        /// The sub-agent's iii session, when a sub-agent started it.
+        pub subagent_session_id: Option<String>,
+        /// Cut to 2 KiB.
+        pub command: Option<String>,
+        /// A WebSocket monitor's address, cut to 2 KiB.
+        pub ws_url: Option<String>,
+        /// Cut to 2 KiB.
+        pub description: Option<String>,
+        pub state: State,
+        /// Only when `exited`; null when unknown.
+        pub exit_code: Option<i64>,
+        /// Only when `stopped`; null when nothing says why.
+        pub stopped_by: Option<StoppedBy>,
+        /// Why the last stop failed, until the state changes again.
+        pub stop_error: Option<String>,
+        pub started_at_ms: u64,
+        pub ended_at_ms: Option<u64>,
+        /// When Claude Code stops a monitor (`timeout_ms`); a persistent
+        /// monitor and a shell have none.
+        pub deadline_ms: Option<u64>,
+        pub stop_requested_at_ms: Option<u64>,
+        /// The last line of output, or a monitor's last event, without
+        /// terminal escapes.
+        pub last_line: Option<String>,
+        /// The output `read` can serve so far.
+        pub bytes: u64,
+        /// Monitors only: the events so far.
+        pub event_count: Option<u64>,
+        /// Up on every change of the item, kept across restarts: apply a
+        /// notice only when its `rev` is above the last applied.
+        pub rev: u64,
+        /// Shells only: up each time the output starts over (its file
+        /// replaced or rewritten); a viewer drops what it read and reads
+        /// again from the start when it changes.
+        pub output_gen: Option<u64>,
+    }
+
+    /// `claude-code::background::list`'s answer.
+    #[derive(JsonSchema)]
+    pub struct ListAnswer {
+        /// Oldest first.
+        pub items: Vec<Item>,
+        /// The worker's clock.
+        pub now_ms: u64,
+    }
+
+    /// A monitor's event.
+    #[derive(JsonSchema)]
+    pub struct Event {
+        pub seq: u64,
+        pub at_ms: u64,
+        /// At most 500 characters, without terminal escapes.
+        pub line: String,
+        /// Present, and true, for a line Claude Code marked `[stderr]`.
+        pub stderr: Option<bool>,
+    }
+
+    /// What every `read` answer starts with.
+    #[derive(JsonSchema)]
+    pub struct ReadHead {
+        pub id: String,
+        pub kind: Kind,
+        pub state: State,
+        pub exit_code: Option<i64>,
+        pub stopped_by: Option<StoppedBy>,
+        pub stop_error: Option<String>,
+        pub rev: u64,
+    }
+
+    /// A shell's output from the byte offset `from` to `next`.
+    #[derive(JsonSchema)]
+    pub struct ShellRead {
+        #[serde(flatten)]
+        pub head: ReadHead,
+        /// The output's generation, as on the item.
+        pub output_gen: u64,
+        pub from: u64,
+        /// Read on from here.
+        pub next: u64,
+        /// As the command wrote it, escapes included.
+        pub text: String,
+        /// More output after `next`.
+        pub more: bool,
+        /// Output before `from` was not served.
+        pub truncated: bool,
+    }
+
+    /// A monitor's events after the `seq` asked for.
+    #[derive(JsonSchema)]
+    pub struct MonitorRead {
+        #[serde(flatten)]
+        pub head: ReadHead,
+        pub events: Vec<Event>,
+        /// The last event's `seq`: read on after it.
+        pub next: u64,
+        /// More events after `next`.
+        pub more: bool,
+        /// Events before the first served are no longer kept.
+        pub truncated: bool,
+    }
+
+    /// `claude-code::background::read`'s answer.
+    #[derive(JsonSchema)]
+    #[serde(untagged)]
+    pub enum ReadAnswer {
+        Shell(ShellRead),
+        Monitor(MonitorRead),
+    }
+
+    /// The answer of a stop is always `stopping`.
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Stopping {
+        Stopping,
+    }
+
+    /// How the stop went out.
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Via {
+        /// The worker signalled the task's process group.
+        Signal,
+        /// A stop asked before is still on its way.
+        Pending,
+    }
+
+    /// `claude-code::background::stop`'s answer.
+    #[derive(JsonSchema)]
+    pub struct StopAnswer {
+        pub id: String,
+        pub state: Stopping,
+        pub via: Via,
+    }
+
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Change {
+        Added,
+        Output,
+        Events,
+        State,
+    }
+
+    /// `claude-code::background::on-changed`'s payload: the item as `list`
+    /// answers it, and what changed.
+    #[derive(JsonSchema)]
+    pub struct Notice {
+        #[serde(flatten)]
+        pub item: Item,
+        /// The conversation's iii session.
+        pub session_id: String,
+        pub change: Change,
+        /// The worker's clock.
+        pub now_ms: u64,
+        /// A monitor's new events, at most 20.
+        pub events: Option<Vec<Event>>,
+        /// With `events`: the last event's `seq`.
+        pub next: Option<u64>,
+    }
+}
+
 /// The full catalogue, in registration order.
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
@@ -260,6 +557,22 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<NoInput, CommandList>(COMMANDS_ID, COMMANDS_DESC),
         spec::<SessionDeleted, ()>(ON_SESSION_DELETED_ID, ON_SESSION_DELETED_DESC),
         spec::<NoInput, SessionList>(SESSIONS_LIST_ID, SESSIONS_LIST_DESC),
+        spec::<BackgroundListRequest, background_shape::ListAnswer>(
+            BACKGROUND_LIST_ID,
+            BACKGROUND_LIST_DESC,
+        ),
+        spec::<BackgroundReadRequest, background_shape::ReadAnswer>(
+            BACKGROUND_READ_ID,
+            BACKGROUND_READ_DESC,
+        ),
+        spec::<BackgroundStopRequest, background_shape::StopAnswer>(
+            BACKGROUND_STOP_ID,
+            BACKGROUND_STOP_DESC,
+        ),
+        spec::<background_shape::Notice, background_shape::Notice>(
+            BACKGROUND_ON_CHANGED_ID,
+            BACKGROUND_ON_CHANGED_DESC,
+        ),
     ]
 }
 

@@ -2,13 +2,20 @@
 //! dialogs into the Chat.
 //!
 //! Each background session the worker starts gets `--settings <file>` with
-//! two hooks (merged with the person's own settings, which stay untouched):
+//! three hooks (merged with the person's own settings, which stay untouched):
 //!
 //! - PreToolUse on AskUserQuestion: the worker opens the questions as a Chat
 //!   question card and answers the hook with the person's choices in
 //!   `updatedInput.answers`, so Claude Code skips its own dialog.
 //! - PermissionRequest: a permission the terminal would ask for becomes a
 //!   security card (allow, deny).
+//! - UserPromptSubmit: Claude Code runs it for every prompt, the
+//!   `<task-notification>` it hands the model when a background task ends
+//!   included (between two steps of a running turn, too). When the person
+//!   stopped that task from the Chat, the worker answers with
+//!   `additionalContext` saying so: the notification itself reads as a
+//!   failure ("failed with exit code 144", the stop's SIGTERM). The note
+//!   reaches the model only, never the screen.
 //!
 //! The same file carries the stream proxy in its `env` block. A background
 //! session runs under Claude Code's daemon, whose environment is the one of
@@ -42,6 +49,10 @@ pub struct ProxyEnv {
     pub ca_crt: PathBuf,
 }
 
+/// Seconds Claude Code gives the UserPromptSubmit hook before it goes on
+/// without it.
+const PROMPT_HOOK_TIMEOUT_S: u64 = 10;
+
 /// Writes the settings file every background session starts with.
 pub fn write_settings(
     file: &Path,
@@ -70,11 +81,15 @@ pub fn write_settings(
             shell_word(&socket.to_string_lossy())
         );
         let hook = json!({ "type": "command", "command": command, "timeout": 86_400 });
+        // A prompt waits for its hook: this one answers at once, or not at all.
+        let prompt_hook =
+            json!({ "type": "command", "command": command, "timeout": PROMPT_HOOK_TIMEOUT_S });
         settings.insert(
             "hooks".into(),
             json!({
                 "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [hook] }],
                 "PermissionRequest": [{ "matcher": "*", "hooks": [hook] }],
+                "UserPromptSubmit": [{ "hooks": [prompt_hook] }],
             }),
         );
     }
@@ -208,6 +223,12 @@ fn with_request_id(input: &str) -> String {
     }
 }
 
+/// A UserPromptSubmit event.
+fn is_prompt_event(input: &str) -> bool {
+    serde_json::from_str::<Value>(input)
+        .is_ok_and(|event| event["hook_event_name"] == "UserPromptSubmit")
+}
+
 const RETRY_FOR: Duration = Duration::from_secs(90);
 const RETRY_EVERY: Duration = Duration::from_secs(1);
 
@@ -244,13 +265,16 @@ pub async fn run_hook_command(socket: &Path) {
     if std::io::stdin().read_to_string(&mut input).is_err() || input.trim().is_empty() {
         return;
     }
+    // A prompt is not held while the worker restarts: what its hook adds is
+    // a note, not an answer someone waits for.
+    let waits = !is_prompt_event(&input);
     let input = with_request_id(&input);
     let socket = socket.to_path_buf();
     let answer = tokio::task::spawn_blocking(move || {
         let mut result = post(&socket, &input);
         // Only a worker that took the event and then went away is waited
         // for; while it restarts, its socket refuses connections for a moment.
-        if matches!(result, Try::Dropped) {
+        if waits && matches!(result, Try::Dropped) {
             let until = Instant::now() + RETRY_FOR;
             while !matches!(result, Try::Answer(_)) && Instant::now() < until {
                 std::thread::sleep(RETRY_EVERY);
@@ -304,6 +328,26 @@ mod tests {
             "'/bin/provider-claude-code' hook --socket '/s/hook.sock'"
         );
         assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");
+        // Every prompt, a task's notification included, goes past the
+        // worker, which may add a note for the model; briefly.
+        let prompt = &v["hooks"]["UserPromptSubmit"][0];
+        assert!(prompt.get("matcher").is_none());
+        assert_eq!(
+            prompt["hooks"][0]["command"],
+            "'/bin/provider-claude-code' hook --socket '/s/hook.sock'"
+        );
+        assert_eq!(prompt["hooks"][0]["timeout"], PROMPT_HOOK_TIMEOUT_S);
+    }
+
+    #[test]
+    fn only_a_prompt_s_hook_is_not_held_through_a_restart() {
+        assert!(is_prompt_event(
+            r#"{"hook_event_name":"UserPromptSubmit","prompt":"hi"}"#
+        ));
+        assert!(!is_prompt_event(
+            r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#
+        ));
+        assert!(!is_prompt_event("not json"));
     }
 
     #[test]

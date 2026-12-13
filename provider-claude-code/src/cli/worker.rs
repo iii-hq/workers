@@ -41,6 +41,8 @@ use crate::cli::surface::{self, Capabilities, Description, SessionList, SessionR
 use crate::cli::util::{now_ms, sleep_ms};
 
 pub const POLL_MS: u64 = 250;
+/// How often the files of the background shells and monitors are read.
+const BG_TICK_MS: u64 = 500;
 /// How long a save waits for more changes before it writes.
 const SAVE_DELAY_MS: u64 = 500;
 /// The first and the longest wait before a failed save is tried again.
@@ -77,6 +79,10 @@ pub struct Worker {
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
+    /// Where this worker's background item `rev`s start (its start, in ms
+    /// since 1970): above every earlier worker's, so a `rev` never goes back
+    /// for the same item across a restart (H26).
+    pub(crate) bg_base: u64,
     /// Tests: the engine calls made, each answered `{}` instead of sent
     /// (None: sent, to an engine that is not there).
     #[cfg(test)]
@@ -146,13 +152,16 @@ impl Worker {
     // -----------------------------------------------------------------------
     // State on disk
 
-    pub async fn load_state(&self) {
+    /// Reads `sessions.json` back. The background items whose state
+    /// changed while the worker was away, as (conversation, item id).
+    pub async fn load_state(&self) -> Vec<(String, String)> {
+        let mut changed = Vec::new();
         let Ok(raw) = tokio::fs::read(self.config.state_file()).await else {
-            return;
+            return changed;
         };
         let Ok(saved) = serde_json::from_slice::<SavedState>(&raw) else {
             tracing::warn!("sessions.json unreadable; starting without the saved conversations");
-            return;
+            return changed;
         };
         let mut restored = 0;
         for saved in saved.sessions {
@@ -167,6 +176,8 @@ impl Worker {
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
             s.steers = saved.steers;
+            s.background = saved.background;
+            s.background.restore(now_ms());
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -179,6 +190,9 @@ impl Worker {
             // replayed; the messages sent into a turn that it ran meanwhile
             // are not on their way any more.
             self.steers_taken_while_away(&id);
+            for item in self.bg_catch_up(&id) {
+                changed.push((id.clone(), item));
+            }
             self.skip_to_end(&id).await;
             for child in saved.children {
                 let Some(cid) = self.new_child(&id, &child.agent_id, &child.session_id) else {
@@ -196,6 +210,7 @@ impl Worker {
             restored += 1;
         }
         tracing::info!(restored, "conversations restored");
+        changed
     }
 
     /// Saves the state soon (several changes in a row make one write).
@@ -305,6 +320,7 @@ impl Worker {
                 children,
                 deleted_children: s.deleted_children.clone(),
                 steers: s.steers.clone(),
+                background: s.background.stored(),
             });
         }
         SavedState { sessions }
@@ -363,6 +379,9 @@ impl Worker {
                 // A message sent while a turn runs is typed into Claude Code
                 // at once (`claude-code::harness::steer`, `steer.rs`).
                 steer: true,
+                // The background shells and monitors, from the transcript
+                // and the task files (`claude-code::background::*`, H26).
+                background: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -432,6 +451,18 @@ impl Worker {
             loop {
                 tick.tick().await;
                 me.liveness().await;
+            }
+        });
+        // The background shells' and monitors' files (H26).
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(BG_TICK_MS));
+            loop {
+                tick.tick().await;
+                for root in me.bg_due() {
+                    let me = me.clone();
+                    tokio::spawn(async move { me.bg_tick(&root).await });
+                }
             }
         });
     }
@@ -515,6 +546,7 @@ impl Worker {
             saving: Mutex::new(()),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
+            bg_base: now_ms(),
             #[cfg(test)]
             calls: Mutex::new(None),
         })
@@ -522,7 +554,11 @@ impl Worker {
 
     async fn boot(self: &Arc<Self>) -> Result<()> {
         let config = self.config.clone();
-        self.load_state().await;
+        let changed = self.load_state().await;
+        // The background items that ended while the worker was away are
+        // told once an observer is known.
+        let me = self.clone();
+        tokio::spawn(async move { me.bg_announce(changed).await });
 
         // Hooks: the dialogs as Chat cards.
         let on_hook: hooks::OnHook = {
@@ -807,6 +843,82 @@ fn register(worker: &Arc<Worker>) {
             }),
             surface::SESSIONS_LIST_ID,
         ),
+    );
+
+    register_background(worker);
+}
+
+/// `claude-code::background::*` (H26): the conversations' background shells
+/// and monitors, and the event of their changes. Internal, as acp-client's
+/// were; `on-changed` only this worker may call (`private`), anyone may
+/// observe.
+fn register_background(worker: &Arc<Worker>) {
+    let iii = &worker.iii;
+    iii.register_function(
+        surface::BACKGROUND_ON_CHANGED_ID,
+        typed(
+            RegisterFunction::new(|event: Value| Ok::<Value, Error>(event)),
+            surface::BACKGROUND_ON_CHANGED_ID,
+        )
+        .private()
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::BACKGROUND_LIST_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::BackgroundListRequest =
+                        serde_json::from_value(payload)
+                            .map_err(|e| Error::Handler(format!("Not a list request: {e}")))?;
+                    w.wait_resumed().await;
+                    Ok::<Value, Error>(w.bg_list(request))
+                }
+            }),
+            surface::BACKGROUND_LIST_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::BACKGROUND_READ_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::BackgroundReadRequest =
+                        serde_json::from_value(payload)
+                            .map_err(|e| Error::Handler(format!("Not a read request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.bg_read(request).await.map_err(Error::Handler)
+                }
+            }),
+            surface::BACKGROUND_READ_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::BACKGROUND_STOP_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::BackgroundStopRequest =
+                        serde_json::from_value(payload)
+                            .map_err(|e| Error::Handler(format!("Not a stop request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.bg_stop(request).await.map_err(Error::Handler)
+                }
+            }),
+            surface::BACKGROUND_STOP_ID,
+        )
+        .metadata(internal()),
     );
 }
 

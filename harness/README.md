@@ -1664,7 +1664,8 @@ answers the harnesses a conversation can run in:
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "compact": true, "stop": true,
                         "switch_from": false, "switch_to": false,
-                        "accounts": true, "retry": true, "steer": true }
+                        "accounts": true, "retry": true, "steer": true,
+                        "background": false }
     }
   ]
 }
@@ -1696,7 +1697,11 @@ Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
 `account {id, source}` (see Claude Code accounts in another harness, below).
 `retry` says it takes `harness::retry`. `steer` says a message sent while
-one of its turns runs goes into that turn (below). A capability it does not
+one of its turns runs goes into that turn (below). `background` says its
+worker keeps each conversation's background shells and monitors in
+`<id>::background::list|read|stop|on-changed`, with acp-client's wire (the
+Chat's background tray; tech-specs/2026-12-chat-harnesses H26); the harness
+only passes the flag on, and iii's own loop declares none. A capability it does not
 name is one it does not support. The others come ready first, then
 `sign_in`, `install` and `soon`, each by name.
 
@@ -1791,7 +1796,9 @@ A send is refused before anything is written, `harness/rejected` with a
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
 `::answer`, `::steer`, `::release`, `::adopt` or `::sessions` (the list of every session
-that agent has), `harness::turn::report`, `harness::ask::open`,
+that agent has), `<namespace>::background::list`, `::read`, `::stop` or
+`::on-changed` (another agent's background processes, H26),
+`harness::turn::report`, `harness::ask::open`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,
 call the agent's `adopt`).

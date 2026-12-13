@@ -49,6 +49,12 @@ export interface HarnessCapabilities {
   switch_from: boolean
   /** A chat can enter this harness. */
   switch_to: boolean
+  /**
+   * It reports a conversation's background shells and monitors through
+   * `<id>::background::{list, read, stop, on-changed}` (H26): the tray, the
+   * chips and the monitor cards, when the engine has those four functions.
+   */
+  background: boolean
 }
 
 export interface HarnessEntry {
@@ -87,6 +93,8 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   // A worker that omits them cannot switch.
   switch_from: false,
   switch_to: false,
+  // Only a harness that declares it has background work to show (H26).
+  background: false,
 }
 
 /**
@@ -139,6 +147,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
+    background: row.background === true,
   }
 }
 

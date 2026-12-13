@@ -262,6 +262,9 @@ pub struct Sess {
     /// and the copy's Claude session id is not known yet: the first hook,
     /// request or listing that names an unknown id for it is the copy's.
     pub copy_pending: bool,
+    // Conversations only.
+    /// Its background shells and monitors, its sub-agents' included (H26).
+    pub background: crate::cli::background::Tracker,
 }
 
 impl Sess {
@@ -316,6 +319,7 @@ impl Sess {
             status_checked_at: 0,
             alive_checked_at: 0,
             copy_pending: false,
+            background: Default::default(),
         }
     }
 
@@ -368,6 +372,13 @@ pub struct SavedSession {
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,
+    /// Its background shells and monitors (H26): what runs, then the
+    /// newest ended.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cli::background::Tracker::is_empty"
+    )]
+    pub background: crate::cli::background::Tracker,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -8,7 +8,9 @@
 pub mod accounts;
 pub mod ask;
 pub mod attachments;
+pub mod background;
 pub mod bg;
+pub mod bgproc;
 pub mod cards;
 pub mod catalog;
 pub mod chat;

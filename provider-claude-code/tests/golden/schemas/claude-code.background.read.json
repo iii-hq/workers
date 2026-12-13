@@ -1,0 +1,288 @@
+{
+  "description": "Internal: part of a background item's output; session_id is the conversation's or the sub-agent's whose transcript holds the item. A shell: { id, kind, state, exit_code?, stopped_by?, stop_error?, rev, output_gen, from, next, text, more, truncated }, bytes from the byte offset after (default: the last limit bytes); read on from next. A monitor: { id, kind, state, exit_code?, stopped_by?, stop_error?, rev, events: [{ seq, at_ms, line, stderr? }], next, more, truncated }, the events after the seq after.",
+  "function_id": "claude-code::background::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::background::read`'s request.",
+    "properties": {
+      "after": {
+        "description": "A shell: the byte offset to read from (default: the last `limit` bytes). A monitor: the last event `seq` already seen (default: 0).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "id": {
+        "description": "Claude Code's task id.",
+        "type": "string"
+      },
+      "limit": {
+        "description": "A shell: bytes, default 65536, at most 262144. A monitor: events, at most 500.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "description": "The conversation's iii session, or the sub-agent's whose transcript holds the item.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "session_id"
+    ],
+    "title": "BackgroundReadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "anyOf": [
+      {
+        "$ref": "#/definitions/ShellRead"
+      },
+      {
+        "$ref": "#/definitions/MonitorRead"
+      }
+    ],
+    "definitions": {
+      "Event": {
+        "description": "A monitor's event.",
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "line": {
+            "description": "At most 500 characters, without terminal escapes.",
+            "type": "string"
+          },
+          "seq": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "stderr": {
+            "description": "Present, and true, for a line Claude Code marked `[stderr]`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at_ms",
+          "line",
+          "seq"
+        ],
+        "type": "object"
+      },
+      "Kind": {
+        "enum": [
+          "shell",
+          "monitor"
+        ],
+        "type": "string"
+      },
+      "MonitorRead": {
+        "description": "A monitor's events after the `seq` asked for.",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/definitions/Event"
+            },
+            "type": "array"
+          },
+          "exit_code": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "more": {
+            "description": "More events after `next`.",
+            "type": "boolean"
+          },
+          "next": {
+            "description": "The last event's `seq`: read on after it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/definitions/State"
+          },
+          "stop_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/StoppedBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "truncated": {
+            "description": "Events before the first served are no longer kept.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "events",
+          "id",
+          "kind",
+          "more",
+          "next",
+          "rev",
+          "state",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "ShellRead": {
+        "description": "A shell's output from the byte offset `from` to `next`.",
+        "properties": {
+          "exit_code": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "from": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "more": {
+            "description": "More output after `next`.",
+            "type": "boolean"
+          },
+          "next": {
+            "description": "Read on from here.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "output_gen": {
+            "description": "The output's generation, as on the item.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/definitions/State"
+          },
+          "stop_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/StoppedBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "description": "As the command wrote it, escapes included.",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "Output before `from` was not served.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "from",
+          "id",
+          "kind",
+          "more",
+          "next",
+          "output_gen",
+          "rev",
+          "state",
+          "text",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "State": {
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "exited",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked to stop; it still runs.",
+            "enum": [
+              "stopping"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No longer followed: its file never ended, nothing writes it any more, or it is gone.",
+            "enum": [
+              "lost"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "StoppedBy": {
+        "description": "Who stopped it: this worker's `stop`, the agent's own TaskStop, or the deadline (inferred).",
+        "enum": [
+          "user",
+          "agent",
+          "timeout"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`claude-code::background::read`'s answer.",
+    "title": "ReadAnswer"
+  }
+}

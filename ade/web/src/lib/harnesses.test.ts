@@ -94,6 +94,7 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       stop: true,
       switch_from: false,
       switch_to: false,
+      background: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
     // No worker named: the id stands in, as the describe contract defaults it.
@@ -134,6 +135,39 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       switch_from: false,
       switch_to: false,
     })
+  })
+
+  it('reads the background flag (H26), false when absent, and never for iii or an unlisted harness', () => {
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          state: 'ready',
+          capabilities: { background: true, stop: true },
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          state: 'ready',
+          capabilities: { stop: true },
+        },
+        {
+          id: 'odd',
+          name: 'Odd',
+          state: 'ready',
+          capabilities: { background: 'yes' },
+        },
+      ],
+    })
+    expect(catalog.harnesses.map((h) => h.capabilities.background)).toEqual([
+      true,
+      false,
+      false,
+    ])
+    expect(ALL_HARNESS_CAPABILITIES.background).toBe(false)
+    expect(BUILT_IN_HARNESS.capabilities.background).toBe(false)
+    expect(harnessEntry(catalog, 'gone').capabilities.background).toBe(false)
   })
 
   it('reads a state it does not know as Soon, and leaves out rows without an id or seen before', () => {

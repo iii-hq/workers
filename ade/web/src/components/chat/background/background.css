@@ -1,0 +1,61 @@
+/* The background tray, its chips and the monitor card (acp-agents §3, §4).
+   Tones are the theme's status tokens, never raw hex: green only while it
+   runs (the header's online dot), red for a nonzero exit or lost, the rest
+   (stopping, exited 0, stopped) the muted ink (W2-P22). */
+
+/* Under the call row that started an item, aligned with the row's title:
+   the row's left padding, its activity mark and the gap after it. */
+.background-attachment {
+  padding: 2px 0 6px 36px;
+}
+
+.background-chip {
+  --background-chip-tone: var(--color-ink-faint);
+  background-color: color-mix(
+    in oklab,
+    var(--background-chip-tone) 11%,
+    var(--color-panel)
+  );
+  color: var(--background-chip-tone);
+}
+
+.background-chip:hover {
+  background-color: color-mix(
+    in oklab,
+    var(--background-chip-tone) 17%,
+    var(--color-panel)
+  );
+}
+
+.background-chip[data-tone="live"] {
+  --background-chip-tone: var(--color-ok);
+}
+
+.background-chip[data-tone="alert"] {
+  --background-chip-tone: var(--color-alert);
+}
+
+/* A shell's live output and a monitor's feed: the exec card's terminal
+   surface, scrolling within itself. */
+.background-terminal {
+  background: var(--color-bg);
+  box-shadow: inset 0 0 0 1px var(--color-card-edge);
+  border-radius: var(--radius-lg);
+  overscroll-behavior: contain;
+}
+
+.background-terminal__line[data-stderr="true"] {
+  color: var(--color-warn);
+}
+
+/* The monitor card's latest events: five in sight (§4.1; a row is one
+   line, `1lh`, as the list's own font sets it), the rest scrolled above
+   them. A row scrolled past the top fades in the padding rather than being
+   cut under the card's header. */
+.monitor-card__events {
+  max-height: calc(5lh + 0.75rem);
+}
+
+.monitor-card__events[data-clipped="true"] {
+  mask-image: linear-gradient(to bottom, transparent 0, black 0.375rem);
+}

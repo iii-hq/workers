@@ -365,13 +365,20 @@ impl Worker {
 
     /// A hook event from one of this worker's background sessions.
     pub async fn on_hook(self: &Arc<Self>, event: Value, abort: Abort) -> Option<Value> {
-        self.wait_resumed().await;
+        let hook = event["hook_event_name"].as_str();
+        // A prompt waits for this answer: the conversations are loaded
+        // before the hook socket opens, and that is all it needs.
+        if hook != Some("UserPromptSubmit") {
+            self.wait_resumed().await;
+        }
         let claude = event["session_id"].as_str()?;
         let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
         self.with(&id, |s| s.last_activity = now_ms());
-        let hook = event["hook_event_name"].as_str();
         let tool = event["tool_name"].as_str();
         match (hook, tool) {
+            (Some("UserPromptSubmit"), _) => {
+                self.bg_prompt_context(&id, event["prompt"].as_str().unwrap_or_default())
+            }
             (Some("PreToolUse"), Some("AskUserQuestion")) => {
                 self.ask_questions(&id, &event, abort).await
             }

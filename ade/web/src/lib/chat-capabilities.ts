@@ -21,6 +21,7 @@
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
  * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
  * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
+ * | `backgroundHarnesses` | `<harness>::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in that harness's chats (chat harnesses H26) |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -40,6 +41,7 @@
  * the answer they want with `setChatCapabilitiesForTests`.
  */
 import { useEffect, useSyncExternalStore } from 'react'
+import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatCapabilities {
@@ -73,12 +75,25 @@ export interface ChatCapabilities {
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
   sessionHarnesses: string[]
+  /**
+   * `<harness>::background::list`, `read`, `stop` and `on-changed`: the
+   * harnesses that report a conversation's background shells and monitors
+   * (chat harnesses H26). All four, since the tray calls the first three and
+   * observes the last. Internal, so only this catalogue (`include_internal`)
+   * sees them. A chat shows them only when its harness's row also declares
+   * `capabilities.background` (`backgroundHarness`).
+   */
+  backgroundHarnesses: string[]
 }
 
 /** The flags named by one function; `claudeAccounts` is three of them. */
 type FunctionCapability = Exclude<
   keyof ChatCapabilities,
-  'loaded' | 'claudeAccounts' | 'adoptHarnesses' | 'sessionHarnesses'
+  | 'loaded'
+  | 'claudeAccounts'
+  | 'adoptHarnesses'
+  | 'sessionHarnesses'
+  | 'backgroundHarnesses'
 >
 
 export const CAPABILITY_FUNCTIONS = {
@@ -115,6 +130,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   harnessModels: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
+  backgroundHarnesses: [],
 }
 
 const ADOPT_SUFFIX = '::harness::adopt'
@@ -126,6 +142,17 @@ function harnessesWith(ids: Set<string>, suffix: string): string[] {
     .filter((id) => id.endsWith(suffix))
     .map((id) => id.slice(0, -suffix.length))
     .sort()
+}
+
+/**
+ * The harnesses with all four `<harness>::background::*` functions in the
+ * catalogue, sorted: one missing (an older or partial worker) leaves it out.
+ */
+function backgroundHarnessesIn(ids: Set<string>): string[] {
+  const { list, read, stop, onChanged } = BACKGROUND_FUNCTION_SUFFIXES
+  return harnessesWith(ids, list).filter((harness) =>
+    [read, stop, onChanged].every((suffix) => ids.has(`${harness}${suffix}`)),
+  )
 }
 
 const WATCH_FN = 'ade::chat-capabilities-watch'
@@ -190,6 +217,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
+    backgroundHarnesses: backgroundHarnessesIn(ids),
   }
 }
 
