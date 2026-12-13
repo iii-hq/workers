@@ -1672,8 +1672,16 @@ answers the harnesses a conversation can run in:
 
 `iii` comes first; after it, every harness whose worker registers
 `<namespace>::harness::describe`, which answers `{ id, name, description?,
-worker?, state, detail?, capabilities? }` within 3 s (one that fails, times
-out, names a malformed id or `iii` is left out and logged). When two describe
+worker?, state, detail?, mark?, icon_svg?, capabilities? }` within 3 s (one
+that fails, times out, names a malformed id or `iii` is left out and logged).
+`mark` names the provider mark that stands for the harness, by provider id
+(`claude-code` for a harness that runs Claude Code), and `icon_svg` is the
+harness's own mark, one monochrome `<svg>` document of at most 32 KiB: the
+apps draw the mark they carry for `mark`, else the one they keep for the
+harness id, else `icon_svg`, so a new harness needs no app release to show
+its icon. A `mark` that is not a string shaped like a provider id, or an
+`icon_svg` that is not such a document, is dropped and logged; the harness
+stays listed. When two describe
 functions claim one id, the one in the namespace the id names
 (`acp-opencode::harness::describe` for `acp-opencode`) is listed, else the
 first; the other is left out and logged. `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state

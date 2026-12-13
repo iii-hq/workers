@@ -159,6 +159,8 @@ keeps its harness whatever a later `ensure` names.
     worker: string;        // the worker that runs it
     state: "ready" | "sign_in" | "install" | "soon";
     detail?: string;       // what to do about the state, at most 200
+    mark?: string;         // the provider mark that stands for it, by provider id (H20)
+    icon_svg?: string;     // its own mark: one monochrome <svg>, at most 32 KiB (H20)
     capabilities: {
       model: boolean;      // the model picker, from harness::harnesses::models
       effort: boolean; profiles: boolean; attachments: boolean;
@@ -189,6 +191,8 @@ function:
   worker?: string;         // defaults to the namespace
   state: "ready" | "sign_in" | "install" | "soon";
   detail?: string;         // "Run claude login on this computer"
+  mark?: string;           // "claude-code": the provider whose agent it runs (H20)
+  icon_svg?: string;       // its own monochrome <svg>, when the apps carry no mark for it (H20)
   capabilities?: { … };    // as in §2; missing controls are unsupported
 }
 ```
@@ -319,6 +323,7 @@ engine's own listener. A worker whose own engine URL carries a credential
 | H17 | A foreign turn always ends: by its report, by Stop (finalized by the harness after 15 s without a report), or by the harness when `<ns>::harness::turn` has been out of the registry for 30 s. | Goal 5. |
 | H18 | A send from an iii agent to a foreign harness is refused, and agents cannot call `*::harness::turn`, `*::harness::cancel`, `*::harness::answer`, `*::harness::release`, `harness::turn::report`, `harness::ask::open`, `harness::switch`, `session::set-harness` or `harness::handoff::*`. Both are enforced where the harness dispatches an agent's call (`agent_call_forbidden` and its call sites, `observe.rs:297`, `:380`, `:447-475`, `:869`, `:1624`), not inside `send`: an agent's send to another session reaches the handler as an ordinary direct call, so `send` cannot tell it from a client's. The check gains suffix matches for the four worker functions, and for `harness::send` it reads the target session's stored harness and the request's `harness`. | An iii agent must not drive an agent that runs with its own permissions. Delegation is part 3. |
 | H19 | The owning worker opens a question card with `harness::ask::open`; the answer goes to `<ns>::harness::answer`, never into a new turn. | D2. A permission answer is a reply to a pending request, not a prompt. |
+| H20 | A harness may name its icon in its description: `mark`, the id of a provider mark the clients carry (`claude-code` for a harness that runs Claude Code), and `icon_svg`, its own monochrome `<svg>` (llm-router's rule for a provider's: an `<svg>` document of at most 32 KiB). A client draws the mark it carries for `mark`, else its own map by harness id, else `icon_svg`, else its fallback; the brand colour follows the mark. The harness drops a malformed field and keeps the harness listed. | The composer is drawn from data (app D10): before this, each client picked a harness's mark from its own map by id, so a new harness (`claude-tmux`) showed the fallback until every app shipped a new map. A named mark keeps the brand colour a raw SVG cannot carry. |
 
 The decisions are copied from the acp-client design, whose references they
 keep: "the hole in section 3" is part 1's send without `harness` to a session

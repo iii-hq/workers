@@ -36,6 +36,11 @@
 - Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
   that ends a conversation's background session, the list of its terminals), whatever a
   policy says, as for `acp-client::*`; fp and code-runner refuse them too.
+- A harness names its icon in `<namespace>::harness::describe`: `mark`, the id of a
+  provider mark the apps carry (`claude-code`), and `icon_svg`, its own monochrome `<svg>`
+  (at most 32 KiB, llm-router's rule for a provider's). `harness::harnesses::list` passes
+  both on, so a new harness shows its icon without an app release. A malformed one is
+  dropped and logged; the harness stays listed.
 
 ### Fixed
 

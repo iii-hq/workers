@@ -46,13 +46,15 @@ use crate::observed::{Delivered, delivered_event};
 pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
-     description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, capabilities: \
-     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to, accounts, retry } }] }. \
-     iii (this worker's own loop) comes first, then every harness an agent worker describes with \
-     `<namespace>::harness::describe`. Only `ready` harnesses can start a conversation; one with \
-     `model` lists its models in harness::harnesses::models. One with `accounts` runs each turn on a \
-     Claude Code account the harness resolves (the conversation's `claude_account`, its project's \
-     pin, else tmux's global); one with `retry` takes harness::retry after a failed turn.";
+     description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
+     icon_svg?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
+     switch_to, accounts, retry } }] }. iii (this worker's own loop) comes first, then every harness \
+     an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses can \
+     start a conversation; one with `model` lists its models in harness::harnesses::models. One with \
+     `accounts` runs each turn on a Claude Code account the harness resolves (the conversation's \
+     `claude_account`, its project's pin, else tmux's global); one with `retry` takes harness::retry \
+     after a failed turn. `mark` names the provider mark that stands for a harness (\"claude-code\"), \
+     `icon_svg` is its own monochrome <svg>.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
@@ -133,6 +135,9 @@ const MAX_ID_LEN: usize = 64;
 const MAX_NAME_CHARS: usize = 48;
 const MAX_DESCRIPTION_CHARS: usize = 160;
 const MAX_DETAIL_CHARS: usize = 200;
+/// Largest `icon_svg` a description may carry: llm-router's bound for a
+/// provider's.
+const MAX_ICON_SVG_BYTES: usize = 32 * 1024;
 
 /// Whether a harness can start a conversation now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -223,6 +228,15 @@ pub struct HarnessEntry {
     /// What to do about the state ("Run `codex login` on this computer").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The provider mark that stands for the harness, by provider id
+    /// (`claude-code`, `openai-codex`): it runs that provider's agent. A
+    /// client that carries the mark draws it in its brand colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// The harness's own mark: one monochrome `<svg>` document, for a client
+    /// that carries none for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
     pub capabilities: HarnessCapabilities,
 }
 
@@ -252,6 +266,12 @@ struct Description {
     state: HarnessState,
     #[serde(default)]
     detail: Option<String>,
+    // Read as any JSON value: a mark or icon of the wrong type is dropped
+    // alone (H20), where a typed field would leave the harness out.
+    #[serde(default)]
+    mark: Option<Value>,
+    #[serde(default)]
+    icon_svg: Option<Value>,
     #[serde(default)]
     capabilities: HarnessCapabilities,
 }
@@ -265,6 +285,8 @@ pub fn iii_entry() -> HarnessEntry {
         worker: "harness".into(),
         state: HarnessState::Ready,
         detail: None,
+        mark: None,
+        icon_svg: None,
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
@@ -360,11 +382,19 @@ pub fn catalogue<'a>(
 ) -> HarnessesListResponse {
     let mut entries: Vec<(HarnessEntry, bool)> = Vec::new();
     for (function_id, value) in described {
+        let declared = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
+        let (declared_mark, declared_icon) = (declared("mark"), declared("icon_svg"));
         match entry_from(function_id, value) {
             Ok(entry) if entry.id == III => {
                 tracing::warn!(%function_id, "a harness cannot claim iii; description left out");
             }
             Ok(entry) => {
+                if declared_mark && entry.mark.is_none() {
+                    tracing::warn!(%function_id, "harness mark is not a provider id; left out");
+                }
+                if declared_icon && entry.icon_svg.is_none() {
+                    tracing::warn!(%function_id, "harness icon_svg is not an <svg> document within 32 KiB; left out");
+                }
                 let own = namespace_of(function_id) == entry.id;
                 match entries.iter_mut().find(|(e, _)| e.id == entry.id) {
                     None => entries.push((entry, own)),
@@ -415,6 +445,18 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         .filter(|w| !w.is_empty())
         .unwrap_or_else(|| namespace.to_string());
     let capabilities = description.capabilities;
+    let mark = description
+        .mark
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| is_harness_id(m))
+        .map(str::to_string);
+    let icon_svg = description
+        .icon_svg
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(accepted_icon_svg);
     Ok(HarnessEntry {
         id: description.id,
         name: clipped(name, MAX_NAME_CHARS),
@@ -425,8 +467,21 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
             .detail
             .map(|d| clipped(d.trim(), MAX_DETAIL_CHARS))
             .filter(|d| !d.is_empty()),
+        mark,
+        icon_svg,
         capabilities,
     })
+}
+
+/// The `<svg>` document a description gives, trimmed, when it is one and
+/// within [`MAX_ICON_SVG_BYTES`]: llm-router's rule for a provider's
+/// `icon_svg`, so the clients' guards read both alike. Anything else leaves
+/// the harness without its own mark, not out of the list.
+fn accepted_icon_svg(svg: &str) -> Option<String> {
+    let svg = svg.trim();
+    let starts_like_svg = svg.starts_with("<svg") || svg.starts_with("<?xml");
+    (starts_like_svg && svg.ends_with("</svg>") && svg.len() <= MAX_ICON_SVG_BYTES)
+        .then(|| svg.to_string())
 }
 
 /// A group of models in the picker: for `iii`, a `router::provider::list`
@@ -1499,6 +1554,114 @@ mod tests {
         );
         snapshot.internal_ids = internal.iter().map(|id| id.to_string()).collect();
         Arc::new(snapshot)
+    }
+
+    // Prevents: a harness drawn with the generic glyph because the catalogue
+    // dropped the mark it describes, a malformed mark or icon (a wrong string,
+    // a wrong type, an icon past llm-router's 32 KiB) taking the whole harness
+    // out of the list, or one dropped without a word in the log.
+    #[test]
+    fn a_description_names_its_mark_and_icon() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>"#;
+        let sized =
+            |bytes: usize| format!("<svg>{}</svg>", "x".repeat(bytes - "<svg></svg>".len()));
+        #[derive(Clone, Default)]
+        struct Logs(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Logs {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Logs::default();
+        let sink = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let listed = tracing::subscriber::with_default(subscriber, || {
+            catalogue([
+                (
+                    "claude-tmux::harness::describe",
+                    json!({ "id": "claude-tmux", "name": "Claude Code (tmux)", "state": "ready",
+                        "mark": " claude-code ", "icon_svg": format!("  {svg}\n") }),
+                ),
+                (
+                    "odd::harness::describe",
+                    json!({ "id": "odd", "name": "Odd", "state": "ready",
+                        "mark": "Claude Code", "icon_svg": "<img src=x>" }),
+                ),
+                (
+                    "typed::harness::describe",
+                    json!({ "id": "typed", "name": "Typed", "state": "ready",
+                        "mark": 7, "icon_svg": { "svg": svg } }),
+                ),
+                (
+                    "edge::harness::describe",
+                    json!({ "id": "edge", "name": "Edge", "state": "ready",
+                        "mark": null, "icon_svg": sized(MAX_ICON_SVG_BYTES) }),
+                ),
+                (
+                    "big::harness::describe",
+                    json!({ "id": "big", "name": "Big", "state": "ready",
+                        "icon_svg": sized(MAX_ICON_SVG_BYTES + 1) }),
+                ),
+            ])
+        });
+        let by_id = |id: &str| {
+            listed
+                .harnesses
+                .iter()
+                .find(|h| h.id == id)
+                .unwrap_or_else(|| panic!("{id} listed"))
+                .clone()
+        };
+        let tmux = by_id("claude-tmux");
+        assert_eq!(tmux.mark.as_deref(), Some("claude-code"));
+        assert_eq!(tmux.icon_svg.as_deref(), Some(svg));
+        for id in ["odd", "typed"] {
+            let entry = by_id(id);
+            assert_eq!((entry.mark, entry.icon_svg), (None, None), "{id}");
+        }
+        let edge = by_id("edge");
+        assert_eq!(edge.mark, None);
+        assert_eq!(edge.icon_svg.map(|s| s.len()), Some(MAX_ICON_SVG_BYTES));
+        assert_eq!(by_id("big").icon_svg, None);
+        let iii = by_id(III);
+        assert_eq!((iii.mark, iii.icon_svg), (None, None));
+        let row = serde_json::to_value(&listed.harnesses[0]).unwrap();
+        assert!(
+            row.get("mark").is_none() && row.get("icon_svg").is_none(),
+            "{row}"
+        );
+
+        // One warning per dropped field, naming its describe function; a
+        // field that is absent, null or accepted says nothing.
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let warned = |what: &str| -> Vec<&str> {
+            logs.lines()
+                .filter(|l| l.contains(what))
+                .filter_map(|l| l.split("function_id=").nth(1))
+                .filter_map(|rest| rest.split_whitespace().next())
+                .collect()
+        };
+        assert_eq!(
+            warned("harness mark is not a provider id"),
+            ["odd::harness::describe", "typed::harness::describe"],
+            "{logs}"
+        );
+        assert_eq!(
+            warned("harness icon_svg is not an <svg> document"),
+            [
+                "odd::harness::describe",
+                "typed::harness::describe",
+                "big::harness::describe"
+            ],
+            "{logs}"
+        );
     }
 
     fn acp(id: &str, name: &str) -> Value {
