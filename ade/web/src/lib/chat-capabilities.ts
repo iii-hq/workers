@@ -19,7 +19,6 @@
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
  * | `harnesses`      | `harness::harnesses::list`  | no Harness chip, marks or Settings section; every chat is iii's (chat harnesses M2) |
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
- * | `acpBackground`  | `acp-client::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in an `acp-<key>` chat (acp-agents §3, §4) |
  * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
  * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
  *
@@ -70,21 +69,13 @@ export interface ChatCapabilities {
   harnesses: boolean
   /** `harness::harnesses::models`: each harness's model list (chat harnesses D15). */
   harnessModels: boolean
-  /**
-   * `acp-client::background::list`, `read`, `stop` and `on-changed`: an
-   * acp-client that follows Claude Code's background shells and monitors
-   * (acp-agents §3, §4). All four, since the tray calls the first three and
-   * observes the last. Internal, so only this catalogue (`include_internal`)
-   * sees them.
-   */
-  acpBackground: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
   sessionHarnesses: string[]
 }
 
-/** The flags named by one function; `claudeAccounts` is three of them, `acpBackground` needs `ACP_BACKGROUND_FUNCTIONS` too. */
+/** The flags named by one function; `claudeAccounts` is three of them. */
 type FunctionCapability = Exclude<
   keyof ChatCapabilities,
   'loaded' | 'claudeAccounts' | 'adoptHarnesses' | 'sessionHarnesses'
@@ -104,16 +95,7 @@ export const CAPABILITY_FUNCTIONS = {
   autocompact: 'harness::autocompact::models',
   harnesses: 'harness::harnesses::list',
   harnessModels: 'harness::harnesses::models',
-  acpBackground: 'acp-client::background::list',
 } as const satisfies Record<FunctionCapability, string>
-
-/** Everything the background tray calls or observes (`acpBackground`). */
-export const ACP_BACKGROUND_FUNCTIONS = [
-  'acp-client::background::list',
-  'acp-client::background::read',
-  'acp-client::background::stop',
-  'acp-client::background::on-changed',
-] as const
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   loaded: false,
@@ -131,7 +113,6 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   autocompact: false,
   harnesses: false,
   harnessModels: false,
-  acpBackground: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
 }
@@ -207,7 +188,6 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     autocompact: ids.has(CAPABILITY_FUNCTIONS.autocompact),
     harnesses: ids.has(CAPABILITY_FUNCTIONS.harnesses),
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
-    acpBackground: ACP_BACKGROUND_FUNCTIONS.every((id) => ids.has(id)),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
   }

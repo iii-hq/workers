@@ -115,10 +115,10 @@ describe('a chat that continues a session from its agent’s list', () => {
     expect(
       render({
         ...continued,
-        harness: 'acp-claude',
+        harness: 'acp-codex',
         sessionMetadata: {
           ...continued.sessionMetadata,
-          external_source: 'claude-code',
+          external_source: 'codex',
         },
       }),
     ).not.toContain('data-continued-session')

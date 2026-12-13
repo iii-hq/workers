@@ -57,7 +57,6 @@ import type {
 } from '@/types/chat'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
-import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
@@ -255,22 +254,18 @@ function MessageBody({
           )
       }
       return (
-        <>
-          <FunctionCallCard
-            message={message}
-            defaultOpen={defaultOpenCalls}
-            waitingOnPerson={waitingOnPerson}
-            onLoadDetails={onLoadDetails}
-            onApprove={onApprove}
-            onDeny={onDeny}
-            onAlwaysAllow={onAlwaysAllowHandler}
-            onResolveFilesystemAccess={onResolveFilesystemAccessHandler}
-            onManageFilesystemAccess={onManageFilesystemAccess}
-            workingDir={workingDir}
-          />
-          {/* A call that left a shell or a monitor running (acp-agents §3.4, §4). */}
-          <BackgroundCallAttachment functionCallId={functionCallId} />
-        </>
+        <FunctionCallCard
+          message={message}
+          defaultOpen={defaultOpenCalls}
+          waitingOnPerson={waitingOnPerson}
+          onLoadDetails={onLoadDetails}
+          onApprove={onApprove}
+          onDeny={onDeny}
+          onAlwaysAllow={onAlwaysAllowHandler}
+          onResolveFilesystemAccess={onResolveFilesystemAccessHandler}
+          onManageFilesystemAccess={onManageFilesystemAccess}
+          workingDir={workingDir}
+        />
       )
     }
     case 'system':
