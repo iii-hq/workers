@@ -212,6 +212,8 @@ impl Worker {
             Some("assistant") => self.on_assistant(id, entry).await,
             Some("user") => self.on_user(id, entry).await,
             Some("system") => self.on_system(id, entry).await,
+            // A message sent into the turn, taken by the model at its next step.
+            Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
             _ => {}
         }
     }
@@ -424,6 +426,11 @@ impl Worker {
         if NOTES.is_match(&text) {
             return;
         }
+        // A message the Chat sent into the turn, which Claude Code runs as
+        // its next prompt: the Chat has it already.
+        if self.on_steered_prompt(id, &text).await {
+            return;
+        }
         let ours = self.with(id, |s| match &mut s.turn {
             Some(turn) if !turn.prompt_seen => {
                 // The prompt this worker pasted for the Chat's turn.
@@ -533,18 +540,24 @@ impl Worker {
     async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
-            let has_turn = self
-                .with(id, |s| {
-                    if s.turn.is_none() {
-                        // The Chat's turn for this (a typed prompt, a wake) has not started yet: it ends as soon as it does.
-                        s.ended_without_turn = true;
-                        return false;
-                    }
-                    true
-                })
-                .unwrap_or(false);
-            if has_turn {
-                self.end_turn(id, "completed", json!({}), false).await;
+            // No Chat turn: the one for this (a typed prompt, a wake) has not
+            // started yet, and ends as soon as it does.
+            match self
+                .with(id, crate::cli::steer::idle)
+                .unwrap_or(crate::cli::steer::Idle::NoTurn)
+            {
+                crate::cli::steer::Idle::NoTurn => {}
+                crate::cli::steer::Idle::End => {
+                    self.end_turn(id, "completed", json!({}), false).await
+                }
+                crate::cli::steer::Idle::Hold => {
+                    tracing::info!(session = %id, "Claude Code ended its turn before a message sent into it; the turn goes on with it")
+                }
+                crate::cli::steer::Idle::Lost(count) => {
+                    tracing::warn!(session = %id, count, "messages sent into the turn never reached Claude Code");
+                    self.notice(id, crate::cli::steer::LOST).await;
+                    self.end_turn(id, "completed", json!({}), false).await;
+                }
             }
             return;
         }
