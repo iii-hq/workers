@@ -136,7 +136,7 @@ impl Worker {
         if let Some(file) = file {
             return file.exists().then_some(file);
         }
-        transcript_file(&self.config.config_dir, &cwd, claude.as_deref()?)
+        transcript_file(&self.claude_config(id).config_dir, &cwd, claude.as_deref()?)
     }
 
     // -----------------------------------------------------------------------
@@ -160,6 +160,7 @@ impl Worker {
             s.launch = saved.launch;
             s.last_ts = saved.last_ts;
             s.account = saved.account;
+            s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
@@ -292,6 +293,7 @@ impl Worker {
                 launch: s.launch.clone(),
                 last_ts: s.last_ts.clone(),
                 account: s.account.clone(),
+                config_dir: s.config_dir.clone(),
                 children,
                 deleted_children: s.deleted_children.clone(),
             });
@@ -340,12 +342,12 @@ impl Worker {
                 stop: true,
                 compact: self.config.compact,
                 // A conversation runs on its Claude Code account (the turn's
-                // `account`), signed in by the stream proxy. Declared even
-                // with the proxy off or not started: without the account the
-                // worker could not tell a pinned conversation from a global
-                // one, and would run it on the global sign-in; with it, a
-                // pinned turn fails before Claude Code starts
-                // (`launch_refusal`).
+                // `account`): Claude Code signed in as it (`folder.rs`), the
+                // stream proxy its safety net. Declared even with the proxy
+                // off or not started: without the account the worker could
+                // not tell a pinned conversation from a global one, and would
+                // run it on the global sign-in; with it, a pinned turn fails
+                // before Claude Code starts (`launch_refusal`).
                 accounts: true,
                 // `harness::retry` re-runs a failed turn (`retry: true`).
                 retry: true,
@@ -479,10 +481,20 @@ pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
 impl Worker {
     /// A worker that follows nothing yet: not registered, not booted.
     pub(crate) fn new(iii: IIIClient, config: Config) -> Arc<Self> {
+        let accounts = Arc::new(TmuxAccounts::new(iii.clone()));
+        Self::with_accounts(iii, config, accounts)
+    }
+
+    /// [`Self::new`] with the accounts from `accounts`.
+    pub(crate) fn with_accounts(
+        iii: IIIClient,
+        config: Config,
+        accounts: Arc<dyn AccountSource>,
+    ) -> Arc<Self> {
         let (resumed, _) = tokio::sync::watch::channel(false);
         Arc::new(Worker {
-            iii: iii.clone(),
-            accounts: Arc::new(TmuxAccounts::new(iii)),
+            iii,
+            accounts,
             config,
             world: Mutex::new(World::default()),
             panes: Mutex::new(HashMap::new()),
@@ -581,9 +593,11 @@ impl Worker {
 
     /// Why Claude Code must not start (or take a prompt) for the
     /// conversation `id` now; the turn fails with it. A conversation on an
-    /// account of its own needs the stream proxy, which signs its requests:
-    /// without it they would go out on the global account's quota, so the
-    /// turn fails with that account's failure (recorded on the session).
+    /// account of its own needs the stream proxy: Claude Code runs signed in
+    /// as that account (`folder.rs`), and the proxy keeps its requests on it
+    /// while the folder does not hold it (a switch of the global account
+    /// during a turn, say), so the turn fails with that account's failure
+    /// (recorded on the session) rather than risk the global account's quota.
     pub fn launch_refusal(&self, id: &str) -> Option<String> {
         if let Some(error) = self.boot_error.get() {
             return Some(error.clone());
@@ -810,7 +824,10 @@ impl Worker {
                 claude_session_id: s.claude_session_id.clone(),
                 running: self.pane(&s.session_id).is_some(),
                 turn_id: s.turn_id(),
-                attach: s.bg.as_ref().map(|bg| format!("claude attach {bg}")),
+                attach: s.bg.as_ref().map(|bg| {
+                    let env_dir = self.config.on(s.config_dir.as_deref()).config_dir_env;
+                    crate::cli::folder::attach_command(env_dir.as_deref(), bg)
+                }),
             })
             .collect();
         serde_json::to_value(SessionList { sessions }).unwrap_or_default()
@@ -1021,6 +1038,175 @@ mod tests {
         assert_eq!(saved_ids(&w), ["a", "b"]);
         assert!(!tmp.exists());
         assert!(!w.save_pending.load(Ordering::SeqCst));
+    }
+
+    /// A worker whose tmux lists `work` (global), `personal` and `old`
+    /// (signed out), each with a folder under `accounts/` in `state_dir`.
+    fn worker_with_accounts(state_dir: &Path, global: &'static str) -> Arc<Worker> {
+        use crate::accounts::TmuxAccounts;
+        use crate::accounts::testing::FakeEngine;
+        let root = state_dir.join("accounts");
+        let engine = FakeEngine::new(move |function_id, _| match function_id {
+            crate::accounts::ACCOUNTS_LIST_FN => {
+                let accounts: Vec<Value> = ["work", "personal", "old"]
+                    .iter()
+                    .map(|id| json!({ "id": id, "dir": root.join(id), "signed_in": *id != "old" }))
+                    .collect();
+                Ok(json!({ "global": global, "accounts": accounts }))
+            }
+            other => panic!("unexpected call {other}"),
+        });
+        let config = worker(state_dir).config.clone();
+        Worker::with_accounts(
+            IIIClient::new("ws://127.0.0.1:9"),
+            config,
+            Arc::new(TmuxAccounts::new(engine)),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_conversation_runs_in_the_folder_of_its_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker_with_accounts(dir.path(), "work");
+        add(&w, "pinned", Some(("personal", "project")));
+        add(&w, "global", Some(("work", "global")));
+        add(&w, "on-the-global", Some(("work", "session")));
+        add(&w, "none", None);
+        add(&w, "gone", Some(("nobody", "project")));
+        add(&w, "signed-out", Some(("old", "session")));
+
+        // Pinned to an account that is not the global one: its folder.
+        assert_eq!(
+            w.account_folder("pinned").await.unwrap(),
+            Some(dir.path().join("accounts/personal"))
+        );
+        // The global account, a pin to the account global now, or none: the
+        // worker's own folder (~/.claude here).
+        assert_eq!(w.account_folder("global").await.unwrap(), None);
+        assert_eq!(w.account_folder("on-the-global").await.unwrap(), None);
+        assert_eq!(w.account_folder("none").await.unwrap(), None);
+        // An account tmux does not know, or one signed out: the turn fails
+        // with the account's failure card, as before.
+        let reason = w.account_folder("gone").await.unwrap_err();
+        assert!(reason.contains("\"nobody\""), "{reason}");
+        let failure = w.with("gone", |s| s.failure.clone()).flatten().unwrap();
+        assert_eq!(failure.code(), crate::cli::accounts::UNKNOWN_ACCOUNT_CODE);
+        assert!(w.account_folder("signed-out").await.is_err());
+        let failure = w
+            .with("signed-out", |s| s.failure.clone())
+            .flatten()
+            .unwrap();
+        assert!(
+            matches!(failure, Failure::Account { ref account, unknown: false, .. } if account == "old")
+        );
+
+        // The account `pinned` runs on became global: the slot now.
+        let w = worker_with_accounts(dir.path(), "personal");
+        add(&w, "pinned", Some(("personal", "project")));
+        add(&w, "on-the-old-global", Some(("work", "session")));
+        assert_eq!(w.account_folder("pinned").await.unwrap(), None);
+        assert_eq!(
+            w.account_folder("on-the-old-global").await.unwrap(),
+            Some(dir.path().join("accounts/work"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_transcript_is_read_in_the_conversations_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        add(&w, "a", None);
+        w.with("a", |s| s.claude_session_id = Some("u1".into()));
+        let in_folder = |folder: &Path| {
+            let file = folder
+                .join("projects")
+                .join(slug_for("/tmp"))
+                .join("u1.jsonl");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "{}\n").unwrap();
+            file
+        };
+        let own = in_folder(&w.config.config_dir);
+        assert_eq!(w.jsonl_path("a"), Some(own));
+        let work = dir.path().join("accounts/work");
+        w.with("a", |s| s.config_dir = Some(work.clone()));
+        // Not there yet: none, never the other folder's.
+        assert_eq!(w.jsonl_path("a"), None);
+        let moved = in_folder(&work);
+        assert_eq!(w.jsonl_path("a"), Some(moved));
+        assert_eq!(w.claude_config("a").config_dir_env, Some(work));
+    }
+
+    #[tokio::test]
+    async fn the_folder_of_each_conversation_is_saved_and_restored() {
+        use crate::cli::sess::{LAUNCH_VERSION, Launch};
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let work = dir.path().join("accounts/work");
+        add(&w, "pinned", Some(("work", "project")));
+        add(&w, "global", None);
+        w.with("pinned", |s| {
+            s.config_dir = Some(work.clone());
+            s.bg = Some("ab12cd34".into());
+            s.launch = Some(Launch {
+                version: LAUNCH_VERSION,
+                hooks: true,
+                stream: true,
+                model: None,
+                effort: None,
+                config_dir: Some(work.clone()),
+            });
+        });
+        w.save_state();
+        w.flush_state().await;
+        let raw: Value =
+            serde_json::from_slice(&std::fs::read(w.config.state_file()).unwrap()).unwrap();
+        let rows = raw["sessions"].as_array().unwrap();
+        let row = |id: &str| rows.iter().find(|r| r["session_id"] == id).unwrap().clone();
+        assert_eq!(row("pinned")["config_dir"], json!(work));
+        assert_eq!(row("pinned")["launch"]["config_dir"], json!(work));
+        // The worker's own folder is no key at all, as before.
+        assert!(row("global").get("config_dir").is_none());
+
+        // A restart finds each session in its folder's daemon again.
+        let again = worker(dir.path());
+        again.load_state().await;
+        assert_eq!(
+            again.with("pinned", |s| s.config_dir.clone()).flatten(),
+            Some(work.clone())
+        );
+        assert_eq!(
+            again
+                .with("pinned", |s| s
+                    .launch
+                    .as_ref()
+                    .and_then(|l| l.config_dir.clone()))
+                .flatten(),
+            Some(work.clone())
+        );
+        assert_eq!(
+            again.claude_config("pinned").config_dir_env,
+            Some(work.clone())
+        );
+        assert_eq!(
+            again.with("global", |s| s.config_dir.clone()).flatten(),
+            None
+        );
+        let listed = again.sessions_list();
+        let attach = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["session_id"] == "pinned")
+            .unwrap()["attach"]
+            .clone();
+        assert_eq!(
+            attach,
+            json!(format!(
+                "env CLAUDE_CONFIG_DIR={} claude attach ab12cd34",
+                work.display()
+            ))
+        );
     }
 
     #[tokio::test]

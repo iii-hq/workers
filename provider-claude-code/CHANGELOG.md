@@ -30,6 +30,37 @@
   and `working` is written only when it reads otherwise; a sub-agent that
   finishes meanwhile still ends `done`.
 
+- **A conversation pinned to a Claude Code account runs Claude Code signed
+  in as that account** (chat-harnesses H25). Claude Code used to stay signed
+  in to the global account and only its Messages API requests were re-signed,
+  so its transcript, `/status`, `/usage`, the claude.ai connectors, its other
+  endpoints and any request the proxy could not tie to a conversation went
+  out as the global account. Now a pinned account that is not the global one
+  runs in its own folder (`tmux::accounts::list`'s `dir`, asked at each turn
+  that types): every `claude` the harness runs for the conversation (`--bg`,
+  `agents`, `attach`, `stop`, `rm`, the folder-trust run) gets
+  `CLAUDE_CONFIG_DIR=<dir>`, and its transcript, sub-agents and context
+  window are read there. The global account, a pin to the account that is
+  global now, and no account run in `~/.claude` (or `harness.config_dir`) as
+  before. `sessions.json` keeps each conversation's folder (`config_dir`, and
+  the folder of its launch), so a restart finds its background session in
+  that folder's daemon.
+- When a conversation's folder changes between turns (another account, the
+  project's pin, or a switch of the global account), its idle background
+  session ends and the same conversation goes on in the new folder: the
+  transcript (and its `<uuid>/` folder) is copied there unless both share it,
+  both daemons forget the session, and it starts with every flag, keeping
+  its Claude session id. A session Claude Code reports working moves at the
+  next turn; one that cannot be stopped fails the turn instead of running
+  twice. An account tmux does not know, or one signed out, fails the turn
+  before Claude Code starts, with the same account failure card as before.
+- The stream proxy still signs a pinned conversation's Messages API
+  requests with its account's token, now a safety net for the moments its
+  folder does not hold that account.
+- The attach command the harness shows (`claude-code::sessions::list`, the
+  notice a start writes) names the folder:
+  `env CLAUDE_CONFIG_DIR=<dir> claude attach <id>`.
+
 ## 0.4.0
 
 The worker is also a Chat harness: `claude-code` runs a Chat conversation in
