@@ -50,7 +50,13 @@ pub(crate) struct Data {
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
+    /// What `*::harness::steer` answers: unset, `{"accepted":true}`;
+    /// `"error"`, an error; `"hang"`, no answer at all.
+    pub(crate) steer: Value,
 }
+
+/// What the mock engine's `rpc` answers to leave a call without a reply.
+pub(crate) const NO_REPLY: &str = "__no_reply__";
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
@@ -203,6 +209,15 @@ impl Data {
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
+            f if f.ends_with("::harness::steer") && self.steer == "hang" => Err(NO_REPLY.into()),
+            f if f.ends_with("::harness::steer") && self.steer == "error" => {
+                Err("steer crashed".into())
+            }
+            f if f.ends_with("::harness::steer") => Ok(if self.steer.is_null() {
+                json!({"accepted":true})
+            } else {
+                self.steer.clone()
+            }),
             // A harness a test describes runs its turns.
             f if f
                 .strip_suffix("::harness::turn")
@@ -276,6 +291,9 @@ impl Stack {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
+                    if matches!(&result, Err(error) if error == NO_REPLY) {
+                        continue;
+                    }
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
@@ -653,6 +671,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         worker: "fake".into(),
         accounts: false,
         retry: false,
+        steer: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -713,6 +732,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         result_error: None,
         accounts: false,
         retry: false,
+        steer: false,
         account: None,
         failure: None,
         undelivered_entry_id: None,
@@ -841,6 +861,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         result_error: None,
         accounts: false,
         retry: false,
+        steer: false,
         account: None,
         failure: None,
         undelivered_entry_id: None,
@@ -1615,6 +1636,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         result_error: None,
         accounts: false,
         retry: false,
+        steer: false,
         account: None,
         failure: None,
         undelivered_entry_id: None,
@@ -3237,3 +3259,6 @@ async fn a_held_turn_whose_message_is_gone_lets_a_send_start() {
     assert_eq!(turns[0]["turn_id"], response.turn_id.as_str());
     assert_eq!(turns[0]["message"]["content"][0]["text"], "hello");
 }
+
+#[path = "ext_turn_steer_tests.rs"]
+mod steer;

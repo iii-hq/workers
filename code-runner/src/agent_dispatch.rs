@@ -27,15 +27,16 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
-        // Another harness's turn controls, release, the adoption of a session
-        // and the list of its agent's sessions, the calls its worker makes
-        // back, the switch, the write behind it and the hand-off text: a
-        // guest must not drive an agent that runs with its own permissions,
-        // or move a chat.
+        // Another harness's turn controls (a message typed into its running
+        // turn included), release, the adoption of a session and the list of
+        // its agent's sessions, the calls its worker makes back, the switch,
+        // the write behind it and the hand-off text: a guest must not drive
+        // an agent that runs with its own permissions, or move a chat.
         || [
             "::harness::turn",
             "::harness::cancel",
             "::harness::answer",
+            "::harness::steer",
             "::harness::release",
             "::harness::adopt",
             "::harness::sessions",
