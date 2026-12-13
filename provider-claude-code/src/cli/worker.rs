@@ -5,6 +5,8 @@
 //!   background session (`claude --bg`), where the real, interactive Claude
 //!   Code runs (not the Agent SDK): claude.ai connectors such as Claude
 //!   Design, slash commands, the same version and login as the terminal.
+//!   One sent while Claude Code works is typed into the running turn at
+//!   once, as in the terminal (`steer.rs`, H24).
 //! - Everything Claude Code writes to its session transcript
 //!   (`~/.claude/projects/<cwd>/<session>.jsonl`) is copied into the Chat:
 //!   assistant text, thinking, tool calls and their results; token by token
@@ -18,7 +20,7 @@
 //!   with `--model` and `--effort`, attachments are saved and named in the
 //!   prompt, and output that starts without a prompt opens a turn of its own.
 //!
-//! Contract: tech-specs/2026-12-chat-harnesses (sections 6 to 9).
+//! Contract: tech-specs/2026-12-chat-harnesses (sections 6 to 9, H24).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
