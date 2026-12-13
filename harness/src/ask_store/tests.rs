@@ -1751,6 +1751,68 @@ async fn a_failed_relay_needs_you_again() {
     server.abort();
 }
 
+// Prevents: a card that spins "applying" forever when its worker never
+// says how the answer landed: after RELAY_STALE_MS the harness fails the
+// relay, and the person is told.
+#[tokio::test]
+async fn an_applying_relay_that_goes_quiet_fails() {
+    use crate::needs_you::ItemKind;
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let since = applying.relay.as_ref().unwrap().at_ms;
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    // A watch armed for an older state does nothing.
+    assert_eq!(
+        relay_went_quiet(&deps, "s", "q", since - 1).await.unwrap(),
+        None
+    );
+
+    let failed = relay_went_quiet(&deps, "s", "q", since)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = failed.relay.clone().unwrap();
+    assert_eq!(
+        (
+            state.state,
+            state.detail.as_deref(),
+            state.attach.as_deref(),
+            state.choice.as_deref()
+        ),
+        (
+            RelayState::Failed,
+            Some(RELAY_STALE_DETAIL),
+            None,
+            Some("Allow once")
+        )
+    );
+    assert_eq!(get(&deps, "s", "q").await.unwrap(), failed);
+    assert_eq!(db.lock().unwrap().relay_events.len(), 2);
+    assert_eq!(needs_you(&deps)[0].kind, ItemKind::RelayFailed);
+
+    // The worker's own later state still lands, and ends any watch.
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    assert!(!deps.ask_timers.is_armed("ask-relay:s/q"));
+    assert!(needs_you(&deps).is_empty());
+
+    // A restart watches a relay left applying.
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    deps.ask_timers.cancel("ask-relay:s/q");
+    recover(&deps).await.unwrap();
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    server.abort();
+}
+
 // Prevents: "The agent didn't take your answer" when the harness knows the
 // agent's name from its catalogue.
 #[tokio::test]

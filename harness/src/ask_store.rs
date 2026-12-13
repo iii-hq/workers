@@ -25,6 +25,12 @@ pub const RELAY_DESC: &str = "Internal: the worker a card's answer went to repor
 pub const MAX_RELAY_TEXT_BYTES: usize = 2_048;
 /// Longest `attach` command, in bytes: one line, no control characters.
 pub const MAX_ATTACH_BYTES: usize = 512;
+/// How long a relay may stay `applying` with no further state before the
+/// harness calls it `failed` ([`RELAY_STALE_DETAIL`]).
+pub const RELAY_STALE_MS: i64 = 120_000;
+/// The `detail` of a relay the harness failed because its worker went
+/// quiet.
+pub const RELAY_STALE_DETAIL: &str = "no update from the provider";
 
 /// How an answer is reaching the asking worker's agent
 /// (permission-requests D16).
@@ -970,9 +976,79 @@ pub async fn relay(
             ..before.clone()
         };
         if cas(deps, Some(&before), &next).await? {
+            watch_relay(deps, &next);
             deps.events.emit_ask_relay(&next).await;
             crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
             return Ok(next);
+        }
+    }
+}
+
+fn relay_watch_id(entry: &Entry) -> String {
+    format!("ask-relay:{}", entry.key())
+}
+
+/// Watch an `applying` relay: unless its worker reports another state
+/// within [`RELAY_STALE_MS`], it becomes `failed` ([`relay_went_quiet`]),
+/// so the card stops spinning and the person is told. Any other state
+/// ends the watch.
+// ponytail: in-process, re-armed from the store at boot (recover).
+fn watch_relay(deps: &Deps, entry: &Entry) {
+    let id = relay_watch_id(entry);
+    let Some(since) = entry
+        .relay
+        .as_ref()
+        .filter(|relay| relay.state == RelayState::Applying)
+        .map(|relay| relay.at_ms)
+    else {
+        deps.ask_timers.cancel(&id);
+        return;
+    };
+    let worker = deps.clone();
+    let (session, question) = (entry.session_id.clone(), entry.question_id.clone());
+    deps.ask_timers
+        .arm(id, since.saturating_add(RELAY_STALE_MS), async move {
+            if let Err(error) = relay_went_quiet(&worker, &session, &question, since).await {
+                tracing::warn!(session_id = %session, question_id = %question, %error, "could not fail a relay that went quiet");
+            }
+        });
+}
+
+/// Fail the relay of a card still `applying` since `since`: `failed` with
+/// [`RELAY_STALE_DETAIL`], the choice kept, no `attach` (the harness knows
+/// no terminal). Announced like a worker's relay state. `None` when the
+/// card moved on meanwhile.
+pub(crate) async fn relay_went_quiet(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    since: i64,
+) -> Result<Option<Entry>, HarnessError> {
+    loop {
+        let Some(before) = find(deps, session_id, question_id).await? else {
+            return Ok(None);
+        };
+        let Some(relay) = before
+            .relay
+            .as_ref()
+            .filter(|relay| relay.state == RelayState::Applying && relay.at_ms == since)
+        else {
+            return Ok(None);
+        };
+        let next = Entry {
+            relay: Some(Relay {
+                state: RelayState::Failed,
+                at_ms: AgentMessage::now_ms(),
+                choice: relay.choice.clone(),
+                attach: None,
+                detail: Some(RELAY_STALE_DETAIL.into()),
+            }),
+            ..before.clone()
+        };
+        if cas(deps, Some(&before), &next).await? {
+            deps.events.emit_ask_relay(&next).await;
+            crate::needs_you::note_ask(deps, session_id, question_id).await;
+            return Ok(Some(next));
         }
     }
 }
@@ -1118,6 +1194,7 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
             .cancel(&format!("ask-expiry:{}", entry.key()));
         deps.ask_timers
             .cancel(&format!("ask-retry:{}", entry.key()));
+        deps.ask_timers.cancel(&relay_watch_id(&entry));
         // Retry a racing reserve/close so session deletion never leaves a row.
         loop {
             let value = crate::state::state_get(
@@ -1316,10 +1393,12 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
         if !deps.session().await.exists(&entry.session_id).await? {
             purge(deps, &entry.session_id).await?;
         } else if entry.state == AskState::Answering {
+            watch_relay(deps, &entry);
             if let Err(error) = deliver(deps, entry).await {
                 tracing::warn!(%error, "ask recovery delivery failed; retry armed");
             }
         } else {
+            watch_relay(deps, &entry);
             arm(deps, &entry);
         }
     }
