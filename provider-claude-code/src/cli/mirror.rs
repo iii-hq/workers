@@ -20,7 +20,7 @@ use crate::cli::worker::Worker;
 const TAIL_CHECK: u64 = 64;
 
 /// Reads `length` bytes of `file` at `position`.
-fn read_at(file: &Path, position: u64, length: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_at(file: &Path, position: u64, length: u64) -> std::io::Result<Vec<u8>> {
     let mut f = std::fs::File::open(file)?;
     f.seek(SeekFrom::Start(position))?;
     let mut buf = Vec::with_capacity(length as usize);
@@ -382,8 +382,17 @@ impl Worker {
             return;
         }
         if text.starts_with("[Request interrupted by user") {
+            // What Claude Code had queued runs right after this, or never.
+            self.with(id, crate::cli::steer::turn_ended);
             return self.end_turn(id, "cancelled", json!({}), false).await;
         }
+        // Messages the Chat sent into the turn, which Claude Code runs as its
+        // next prompt: the Chat has them already. Matched before the notes
+        // below, which a message may look like; what is left was typed in the
+        // terminal.
+        let Some(text) = self.on_steered_prompt(id, &text).await else {
+            return;
+        };
         static COMMAND: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^<command-(name|message)>").unwrap());
         static OUTPUT: LazyLock<Regex> =
@@ -430,11 +439,6 @@ impl Worker {
             Regex::new(r"^<(local-command|system-reminder|bash-|user-memory)").unwrap()
         });
         if NOTES.is_match(&text) {
-            return;
-        }
-        // A message the Chat sent into the turn, which Claude Code runs as
-        // its next prompt: the Chat has it already.
-        if self.on_steered_prompt(id, &text).await {
             return;
         }
         let ours = self.with(id, |s| match &mut s.turn {
@@ -677,6 +681,119 @@ fn assistant_text(content: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn running_with_steer(text: &str) -> crate::cli::sess::Sess {
+        let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
+        let mut turn = crate::cli::sess::Turn::new("t1", 1);
+        turn.prompt_seen = true;
+        s.turn = Some(turn);
+        s.steers.push(crate::cli::sess::Steer {
+            entry_id: "e1".into(),
+            turn_id: "t1".into(),
+            text: Some(text.into()),
+            held: false,
+        });
+        s
+    }
+
+    // Prevents: a message sent into the turn whose words look like one of
+    // Claude Code's own notes (a reminder, a task notification) dropped as
+    // one, so it stays on its way and holds the turn's end, then is said
+    // lost although Claude Code ran it.
+    #[tokio::test]
+    async fn a_message_that_looks_like_a_note_is_still_matched() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = crate::cli::worker::tests_support::worker(dir.path());
+        for text in [
+            "<system-reminder>keep it short</system-reminder> and end with KIWI",
+            "<task-notification> is the tag to look for",
+            "<bash-input>ls</bash-input> was my last command",
+        ] {
+            w.world()
+                .sessions
+                .insert("s1".into(), running_with_steer(text));
+            let entry = json!({ "type": "user", "uuid": "u1",
+                "message": { "role": "user", "content": text } });
+
+            w.on_user("s1", &entry).await;
+
+            assert_eq!(w.with("s1", |s| s.steers.len()), Some(0), "{text}");
+            assert_eq!(w.with("s1", |s| s.external.len()), Some(0), "{text}");
+        }
+    }
+
+    fn interrupted() -> Value {
+        json!({ "type": "user", "uuid": "u1", "message": { "role": "user",
+            "content": [{ "type": "text", "text": "[Request interrupted by user]" }] } })
+    }
+
+    // Prevents: a message sent into a turn that was stopped, which Claude
+    // Code then never ran, holding the next turn's end: that turn waited for
+    // the liveness pass (30 s), then said the message lost.
+    #[tokio::test]
+    async fn a_stopped_turn_leaves_no_message_to_hold_the_next_one() {
+        use crate::cli::worker::tests_support::{notices, record_calls, turn_reports, worker};
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), running_with_steer("end with KIWI"));
+
+        w.on_user("s1", &interrupted()).await;
+        // The next turn, Claude Code having dropped the message.
+        w.with("s1", |s| {
+            let mut turn = crate::cli::sess::Turn::new("t2", 2);
+            turn.prompt_seen = true;
+            s.turn = Some(turn);
+        });
+        w.on_system(
+            "s1",
+            &json!({ "type": "system", "subtype": "turn_duration" }),
+        )
+        .await;
+
+        assert_eq!(
+            turn_reports(&w),
+            [
+                ("t1".to_string(), "cancelled".to_string()),
+                ("t2".to_string(), "completed".to_string())
+            ]
+        );
+        assert_eq!(notices(&w), [crate::cli::steer::LOST]);
+        assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
+    }
+
+    // Prevents: the message of a stopped turn, which Claude Code runs right
+    // after the interruption, made into a prompt typed in the terminal.
+    #[tokio::test]
+    async fn a_stopped_turn_s_message_that_claude_code_runs_after_is_still_taken() {
+        use crate::cli::worker::tests_support::{calls, record_calls, worker};
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), running_with_steer("end with KIWI"));
+
+        w.on_user("s1", &interrupted()).await;
+        w.on_user(
+            "s1",
+            &json!({ "type": "user", "uuid": "u2",
+                "message": { "role": "user", "content": "end with KIWI" } }),
+        )
+        .await;
+
+        assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
+        let sends: Vec<String> = calls(&w)
+            .into_iter()
+            .filter(|(function, _)| function == "harness::send")
+            .map(|(_, payload)| payload["idempotency_key"].as_str().unwrap().to_string())
+            .collect();
+        // A turn opens to follow it: a wake, not the message again.
+        assert_eq!(sends.len(), 1);
+        assert!(sends[0].starts_with("cc_wake_"), "{sends:?}");
+    }
 
     #[test]
     fn the_newest_timestamp_wins() {
