@@ -24,10 +24,19 @@
   session ends and the same conversation goes on in the new folder: the
   transcript (and its `<uuid>/` folder) is copied there unless both share it,
   both daemons forget the session, and it starts with every flag, keeping
-  its Claude session id. A session Claude Code reports working moves at the
-  next turn; one that cannot be stopped fails the turn instead of running
-  twice. An account tmux does not know, or one signed out, fails the turn
-  before Claude Code starts, with the same account failure card as before.
+  its Claude session id. Nothing either folder had is lost: a copy there
+  that holds the whole conversation and more is kept, and one that went
+  another way is set aside as `<uuid>.jsonl.diverged-<ms>`. The old session
+  must have ended and the transcript must be there before any daemon forgets
+  it, so a step that fails leaves the conversation where it was, to move at
+  the next turn, never running twice. An account tmux does not know, or one
+  signed out, fails the turn before Claude Code starts, with the same
+  account failure card as before.
+- A turn never stops a session Claude Code is busy in (working, or waiting
+  on a question or a permission: a `blocked` job with an `idle` status), for
+  a move or for another model, effort or setup: the message goes to the
+  running session, and the restart waits for a turn that finds it idle.
+  Before, another model or effort stopped a session that was still working.
 - The stream proxy still signs a pinned conversation's Messages API
   requests with its account's token, now a safety net for the moments its
   folder does not hold that account.

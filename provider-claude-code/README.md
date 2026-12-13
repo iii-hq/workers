@@ -277,10 +277,21 @@ it changed (another account picked, the project's pin changed, or a switch
 of the global account moved the sign-ins), the background session, if idle,
 ends and the same conversation goes on in the new folder: its transcript is
 copied there unless the account shares its conversations with `~/.claude`,
-and the Claude session id stays the same. A session Claude Code reports
-working moves at the next turn. Claude Code keeps one background service
-per folder, so a conversation on an account opens in a terminal with that
-folder too (`claude-code::sessions::list` gives the command):
+and the Claude session id stays the same. Nothing either folder had is lost:
+a copy there that holds the whole conversation and more (it went on there)
+is the one it goes on from, and one that went another way is kept beside it
+as `<id>.jsonl.diverged-<time>`. A step that fails (the old session still
+running, a copy that cannot be written) fails the turn and leaves the
+conversation where it was, to move at the next one.
+
+Claude Code is never stopped while it is busy in the session (working, or
+waiting on a question or a permission): neither a move nor another model or
+effort restarts it then. The message goes to the running session as it is,
+and the restart waits for a turn that finds it idle.
+
+Claude Code keeps one background service per folder, so a conversation on
+an account opens in a terminal with that folder too
+(`claude-code::sessions::list` gives the command):
 
 ```bash
 env CLAUDE_CONFIG_DIR=~/.local/share/iii/claude-accounts/work claude attach 1a2b3c4d
@@ -385,6 +396,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
 | a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again through the tmux worker, then try again |
 | a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it nothing would keep the account's requests on it while its folder does not hold it | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
-| a conversation pinned to an account fails with `Could not start Claude Code: … has a longer copy of this conversation …` | the conversation moved to an account's folder that already has a longer copy of it (it went on there some other way) | resume it there by hand, or delete that copy, then try again |
+| a file `<id>.jsonl.diverged-<time>` beside a conversation in a Claude Code account's folder | the conversation moved there while that folder had a copy of it that went another way (a `claude --resume` there, or an older worker); the Chat's copy took its place | nothing to do; it holds the other copy whole, to read or delete |
+| a conversation that changed account fails with `… could not be moved out of …` | Claude Code still ran its background session in the old folder after it was stopped, or could not list it | try again; the conversation stays where it was until it moves |
 | `claude attach <id>` says there is no such session | the conversation runs in a Claude Code account's folder, whose background service is its own | use the command `claude-code::sessions::list` gives (`env CLAUDE_CONFIG_DIR=… claude attach <id>`) |
 | which account a request went out as | — | `RUST_LOG=provider_claude_code::cli::accounts=debug` logs `the Messages API answered` with the conversation, its account and the `organization` that answered (never a token). A transcript's `session-owner` entries name the organization the conversation was started on: Claude Code keeps them when the conversation moves to another account's folder |
