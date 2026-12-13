@@ -80,6 +80,10 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::harness::commands",
             "claude-code::on-session-deleted",
             "claude-code::sessions::list",
+            "claude-code::background::list",
+            "claude-code::background::read",
+            "claude-code::background::stop",
+            "claude-code::background::on-changed",
         ]
     );
 }

@@ -265,10 +265,79 @@ What the Chat gets:
 - **Restarts.** The harness keeps its conversations in its folder; background
   sessions keep running while the worker restarts, and an open card is picked
   up again.
+- **Background shells and monitors** (chat-harnesses H26): what Claude Code
+  leaves running (a Bash call with `run_in_background`, a command moved to
+  the background with Ctrl+B, the Monitor tool) is listed, read and stopped
+  from the Chat's background tray. See below.
 
 A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
+
+### Background shells and monitors
+
+The harness declares `capabilities.background` and registers, internal,
+`claude-code::background::list`, `::read`, `::stop` and `::on-changed`, with
+acp-client 0.1.9's wire (the Chat's background tray reads either). Claude
+Code starts and owns the processes; the worker follows them from the
+conversation's transcript, which it already mirrors, and from the `.output`
+file Claude Code writes for each task on this host
+(`<TMPDIR or /tmp>/claude-<uid>/<folder>/<Claude session>/tasks/<id>.output`):
+
+- **Items.** A Bash result whose `toolUseResult` names a `backgroundTaskId`
+  and `backgroundOutputPath` is a shell (`run_in_background`, or a command
+  moved to the background, `backgroundedByUser`); a Monitor result
+  (`{taskId, timeoutMs, persistent}`) is a monitor. Command and description
+  come from the call, `tool_call_id` is its id (the Chat's `function_call`),
+  `deadline_ms` a monitor's `timeoutMs`. A sub-agent's calls count too: the
+  item belongs to the conversation, with the sub-agent's session as
+  `transcript_session_id` and `subagent_session_id`.
+- **The end.** Whichever comes first: Claude Code's `<task-notification>`
+  with a `<status>` (`completed` or `failed`: `exited`, with the summary's
+  exit code, else the file's), a TaskStop result (`stopped`, by `agent`), or
+  the file's ending after a blank line (`[exited with code N]`; `[killed]`:
+  `stopped`, by `timeout` near a monitor's deadline). `lost`: a shell whose
+  file nobody writes any more, or which is gone, with no ending; a monitor
+  past its deadline, or whose process is gone, with no ending.
+- **Output.** The file is read every 0.5 s, 256 KiB at a time, off the
+  async runtime: a shell's bytes (`read` serves them, the last 256 KiB kept
+  for when the file is gone), a monitor's lines as events (the last 500, a
+  `[stderr] ` line with `stderr: true`). A monitor whose file is not found
+  in 2 s takes its events from the notifications (`<event>`). Only a regular
+  file named `<id>.output` in a `tasks` folder is opened, never through a
+  link, and never a FIFO.
+- **Stop.** `stop` signals the task's own process group: `SIGTERM`, then,
+  3 s later and only if the same group is still there, `SIGKILL`. A shell's
+  group is the one whose leader holds that `.output` open for writing; a
+  monitor's is the session leader running Claude Code's `eval '<command>'`
+  with the conversation's `CLAUDE_CODE_SESSION_ID`, not writing a task's
+  `.output` (two such, no stop). It
+  never signals the worker's own group, nor anything else. The answer comes
+  at once, `{id, state: "stopping", via: "signal"}` (`pending` while one is
+  on its way); the item reads `stopped`, by `user`, once the group is gone,
+  or `running` again with `stop_error` when nothing could be found or
+  stopped. Claude Code then hands its model the task's notification,
+  which reads as a failure ("failed with exit code 144"), and, if idle,
+  runs a short turn about it, as it does for any task that ends. The
+  worker's UserPromptSubmit hook, which Claude Code runs for that
+  notification too (idle or between two steps of a turn), adds a note for
+  the model (`additionalContext`, never shown): the person stopped that
+  task from the Chat, it did not fail, and it is not to be started again
+  unless the person asks. The Chat's line for that turn reads
+  `Background command "<description>" was stopped from the Chat.` No
+  `claude` command stops one task (Claude Code's own stop is a key in its
+  task dialog), and a message asking the model to call TaskStop would cost
+  a model step and wait for the turn.
+- **Notices.** `on-changed` (observable, only this worker calls it) carries
+  the item, `session_id` (the conversation), `change` (`added`, `output`,
+  `events`, `state`) and `now_ms`, and a monitor's new events; output and
+  events at most 4 times a second per item. `rev` goes up on every change
+  and never back, a restart included.
+- **Restarts.** Items are saved with their conversation in `sessions.json`
+  (what runs, then the 50 newest ended): a restarted worker follows them on
+  from their files, reads a monitor's events again with the same `seq`s, and
+  reads in the part of the transcript it skips what started or ended
+  meanwhile; it then sends a `state` notice for each item that changed.
 
 ### Accounts
 
@@ -357,8 +426,9 @@ worker types it in Claude Code. `/claude-compact` reaches Claude Code's
 
 The harness leaves the person's Claude Code settings untouched: each
 background session starts with `--settings <state_dir>/claude-settings.json`,
-which Claude Code merges with them, carrying the hooks for the cards and the
-proxy's environment. On Windows the worker is the provider alone.
+which Claude Code merges with them, carrying the hooks for the cards and for
+a background task the person stopped (UserPromptSubmit, 10 s, never held
+through a restart), and the proxy's environment. On Windows the worker is the provider alone.
 
 ## Running
 

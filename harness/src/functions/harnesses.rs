@@ -48,13 +48,16 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer } }] }. iii (this worker's own loop) comes first, then every \
+     switch_to, accounts, retry, steer, background } }] }. iii (this worker's own loop) comes first, \
+     then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
      with `accounts` runs each turn on a Claude Code account the harness resolves (the conversation's \
      `claude_account`, its project's pin, else tmux's global); one with `retry` takes harness::retry \
      after a failed turn; one with `steer` takes a message sent while its turn runs into that turn \
-     (harness::send answers merged: true), else the message waits in the queue. `mark` names the \
+     (harness::send answers merged: true), else the message waits in the queue; one with \
+     `background` lists the conversation's background shells and monitors in \
+     `<id>::background::list|read|stop|on-changed` (H26). `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
@@ -113,6 +116,17 @@ pub const ANSWER_SUFFIX: &str = "::harness::answer";
 /// What a harness that declares `steer` registers to take a message sent
 /// while its turn runs into that turn (chat-harnesses H24).
 pub const STEER_SUFFIX: &str = "::harness::steer";
+
+/// What a harness that declares `background` registers for the
+/// conversation's background shells and monitors (chat-harnesses H26): the
+/// person's tray calls them; agents may not (they would read and stop another
+/// agent's processes).
+pub const BACKGROUND_SUFFIXES: [&str; 4] = [
+    "::background::list",
+    "::background::read",
+    "::background::stop",
+    "::background::on-changed",
+];
 
 /// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
 pub const RELEASE_SUFFIX: &str = "::harness::release";
@@ -225,6 +239,13 @@ pub struct HarnessCapabilities {
     /// for the turn to end.
     #[serde(default)]
     pub steer: bool,
+    /// The conversation's background shells and monitors, in
+    /// `<id>::background::list|read|stop|on-changed` with acp-client's wire
+    /// (chat-harnesses H26): the Chat shows its background tray when the
+    /// four are listed. This harness keeps the flag and passes it on; iii's
+    /// own loop has none.
+    #[serde(default)]
+    pub background: bool,
 }
 
 /// One harness in the catalogue.
@@ -314,6 +335,7 @@ pub fn iii_entry() -> HarnessEntry {
             accounts: true,
             retry: true,
             steer: true,
+            background: false,
         },
     }
 }
@@ -1261,7 +1283,10 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
-        assert!(LIST_DESC.contains("stop, switch_from, switch_to, accounts, retry, steer }"));
+        assert!(
+            LIST_DESC
+                .contains("stop, switch_from, switch_to, accounts, retry, steer, background }")
+        );
     }
 
     // Prevents: a harness that runs Claude Code accounts or takes a retry
@@ -1321,6 +1346,28 @@ mod tests {
         ]);
         assert!(found["claude-code"].steer);
         assert!(!found["codex"].steer);
+    }
+
+    // Prevents: the background tray offered for a harness whose worker does
+    // not keep its background items, or hidden for one that does (H26).
+    #[test]
+    fn background_is_passed_on_from_the_description() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "background": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        // iii's own loop has none.
+        assert!(!list.harnesses[0].capabilities.background);
+        assert!(list.harnesses[1].capabilities.background);
+        assert!(!list.harnesses[2].capabilities.background);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["background"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["background"], true);
+        assert_eq!(wire["harnesses"][2]["capabilities"]["background"], false);
+        assert!(LIST_DESC.contains("`<id>::background::list|read|stop|on-changed`"));
     }
 
     #[test]
