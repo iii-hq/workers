@@ -480,6 +480,7 @@ mod tests {
             proxy_port: 0,
             compact: false,
             debug: false,
+            others_content: Vec::new(),
         };
         (dir, config)
     }

@@ -604,17 +604,18 @@ impl Worker {
             crate::cli::cards::TRUST_PREFIX,
             crate::cli::util::random_hex(6)
         );
-        let request = crate::cli::ask::trust_card(&cwd);
+        let outside = self.outside_projects(&cwd).await;
+        let trust = crate::cli::folder::trust_object(&cwd, outside, now_ms());
+        let request = crate::cli::ask::trust_card(&trust);
         let answer = self
             .open_card(id, &question, request, crate::cli::hooks::Abort::default())
             .await;
         // The asking turn ended when the card opened. A message that answered
         // it runs as a turn already; an answer on the card opens a wake next.
         let answering = self.with(id, |s| s.turn_id()).flatten();
-        let allowed = answer.as_ref().is_some_and(|a| {
-            !a.cancelled
-                && crate::cli::ask::chosen(&card_answer_json(a)) == Some(crate::cli::ask::TRUST)
-        });
+        let allowed = answer
+            .as_ref()
+            .is_some_and(|a| !a.cancelled && crate::cli::ask::trusts(&card_answer_json(a)));
         let fail = |reason: String| async move {
             if self.with(id, |s| s.turn.is_some()) == Some(true) {
                 self.end_turn(id, "failed", json!({ "reason": reason }), false)
@@ -673,6 +674,33 @@ impl Worker {
                 None
             }
         }
+    }
+
+    /// Whether `cwd` is under none of the harness's saved folders and Chat
+    /// projects (contract §2); false when the harness cannot say.
+    async fn outside_projects(&self, cwd: &str) -> bool {
+        let folders = self.call("harness::folders::list", json!({}), 5_000).await;
+        let projects = self
+            .call("harness::projects::list", json!({ "version": 2 }), 5_000)
+            .await;
+        let (Ok(folders), Ok(projects)) = (folders, projects) else {
+            return false;
+        };
+        let mut roots: Vec<String> = folders["folders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["path"].as_str().map(str::to_string))
+            .collect();
+        roots.extend(
+            projects["projects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|p| p["folders"].as_array().cloned().unwrap_or_default())
+                .filter_map(|f| f.as_str().map(str::to_string)),
+        );
+        crate::cli::folder::outside_all(cwd, &roots)
     }
 
     /// Ends the running turn. `keep_cards`: the turn ends because a card
@@ -748,11 +776,20 @@ impl Worker {
         if !keep_cards {
             // A card the turn leaves open has nobody left to answer it, also one
             // a previous worker opened (the harness keeps it open after the turn).
+            // Claude Code gone, its hook went with it; anything else stopped the turn.
+            let gone = extra["error_kind"] == "agent_exited";
+            let reason = if gone {
+                crate::cli::cards::WITHDRAW_HOOK_GONE
+            } else {
+                crate::cli::cards::WITHDRAW_TURN_STOPPED
+            };
+            let stopped = status == "cancelled";
             for (question, mut pending) in asks {
-                self.withdraw_card(id, &question);
+                self.withdraw_card(id, &question, reason, None);
                 if let Some(tx) = pending.tx.take() {
                     let _ = tx.send(Some(crate::cli::sess::CardAnswer {
                         cancelled: true,
+                        stopped,
                         ..Default::default()
                     }));
                 }
@@ -768,7 +805,7 @@ impl Worker {
                             && e["turn_id"] == tid.as_str()
                             && let Some(q) = e["question_id"].as_str()
                         {
-                            me.withdraw_card(&sid, q);
+                            me.withdraw_card(&sid, q, reason, None);
                         }
                     }
                 }

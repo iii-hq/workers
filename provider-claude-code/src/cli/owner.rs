@@ -488,6 +488,7 @@ esac
             proxy_port: 0,
             compact: false,
             debug: false,
+            others_content: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));

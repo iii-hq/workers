@@ -1,0 +1,37 @@
+{
+  "recorded": "Claude Code 2.1.346, claude --bg --permission-mode manual, API key (apiKeyHelper) and ANTHROPIC_BASE_URL on a scripted fake upstream, 2026-12-13; paths normalized to /home/dev",
+  "dialog": [
+    "Yes",
+    "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)",
+    "No"
+  ],
+  "hook": {
+    "session_id": "56ce4ebf-0d1b-4091-813e-5f9137eca728",
+    "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-acme-web/56ce4ebf-0d1b-4091-813e-5f9137eca728.jsonl",
+    "cwd": "/home/dev/acme/acme-web",
+    "prompt_id": "3a2494c9-b334-4f63-8b60-d7ba5bf7f9a6",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-opus-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "/home/dev/acme/acme-web/src/billing.ts",
+      "old_string": "const RETRIES = 3;",
+      "new_string": "const RETRIES = 5;",
+      "replace_all": false
+    },
+    "permission_suggestions": [
+      {
+        "type": "setMode",
+        "mode": "acceptEdits",
+        "destination": "session"
+      }
+    ]
+  }
+}

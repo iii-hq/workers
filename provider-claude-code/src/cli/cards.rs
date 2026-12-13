@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::hooks::Abort;
+use crate::cli::permission::{self, Decision, Place, Request};
 use crate::cli::sess::{CardAnswer, Pending};
 use crate::cli::turns::card_answer_json;
 use crate::cli::util::{now_ms, sleep_ms};
@@ -16,6 +17,11 @@ const ASK_FN: &str = "harness::ask";
 const ASK_WAITING: &str = "Waiting for the person's answer.";
 /// Question ids of folder-trust cards.
 pub const TRUST_PREFIX: &str = "cc_trust_";
+/// Question ids of terminal cards (D18).
+pub const TERM_PREFIX: &str = "cc_term_";
+pub const WITHDRAW_IN_TERMINAL: &str = "answered_in_terminal";
+pub const WITHDRAW_TURN_STOPPED: &str = "turn_stopped";
+pub const WITHDRAW_HOOK_GONE: &str = "hook_gone";
 
 fn card_id(prefix: &str, id: Option<&str>) -> String {
     let raw = id
@@ -36,11 +42,15 @@ fn delivered(entry: &Value) -> bool {
 }
 
 impl Worker {
-    pub fn withdraw_card(&self, id: &str, question: &str) {
-        self.call_void(
-            "harness::ask::withdraw",
-            json!({ "session_id": id, "question_id": question }),
-        );
+    /// Withdraws the card `question`, saying why (permission-requests §6.2):
+    /// `answered_in_terminal` (with `detail` `allowed` or `denied` when
+    /// known), `turn_stopped`, or `hook_gone` (the hook, or the worker, went away).
+    pub fn withdraw_card(&self, id: &str, question: &str, reason: &str, detail: Option<&str>) {
+        let mut payload = json!({ "session_id": id, "question_id": question, "reason": reason });
+        if let Some(detail) = detail {
+            payload["detail"] = json!(detail);
+        }
+        self.call_void("harness::ask::withdraw", payload);
     }
 
     /// Folder-trust cards an earlier worker left open: nothing waits for
@@ -59,7 +69,7 @@ impl Worker {
                 && question.starts_with(TRUST_PREFIX)
             {
                 tracing::info!(%question, "withdrawing a folder-trust card left open");
-                self.withdraw_card(id, question);
+                self.withdraw_card(id, question, WITHDRAW_HOOK_GONE, None);
             }
         }
     }
@@ -157,6 +167,7 @@ impl Worker {
         request: &Value,
         details: &Value,
     ) {
+        let details = merged_details(details, request);
         let timestamp = now_ms();
         self.write(
             "session::append",
@@ -197,6 +208,23 @@ impl Worker {
         question: &str,
         request: Value,
         abort: Abort,
+    ) -> Option<CardAnswer> {
+        self.open_card_watching(id, question, request, abort, None)
+            .await
+    }
+
+    /// [`Self::open_card`]; with `tool`, a permission card that the person
+    /// may answer in the terminal instead: Claude Code shows its dialog while
+    /// the hook waits, and goes on without the hook's answer once the
+    /// dialog is answered there (2.1.346), so the dialog closing withdraws
+    /// the card (`answered_in_terminal`) and answers None.
+    pub async fn open_card_watching(
+        self: &Arc<Self>,
+        id: &str,
+        question: &str,
+        request: Value,
+        abort: Abort,
+        tool: Option<&str>,
     ) -> Option<CardAnswer> {
         let mut asking_turn: Option<String> = None;
         let (tx, rx) = oneshot::channel();
@@ -266,14 +294,37 @@ impl Worker {
         {
             self.end_turn(id, "completed", json!({}), true).await;
         }
+        let watch = async {
+            match tool {
+                Some(tool) => self.answered_in_terminal(id, tool).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             answer = rx => answer.ok().flatten(),
             _ = abort.wait() => {
                 if self.settle(id, question, None) {
-                    self.withdraw_card(id, question);
+                    self.withdraw_card(id, question, WITHDRAW_HOOK_GONE, None);
                 }
                 None
             }
+            detail = watch => {
+                if self.settle(id, question, None) {
+                    tracing::info!(%question, ?detail, "permission answered in the terminal");
+                    self.withdraw_card(id, question, WITHDRAW_IN_TERMINAL, detail);
+                    self.wake_after_terminal(id);
+                }
+                None
+            }
+        }
+    }
+
+    /// Claude Code goes on after an answer given in its terminal: a turn
+    /// follows it when none runs (the asking turn ended when the card opened).
+    pub fn wake_after_terminal(self: &Arc<Self>, id: &str) {
+        if self.with(id, |s| s.turn.is_none()) == Some(true) {
+            let (me, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move { me.wake(&id, "Answered in the terminal.").await });
         }
     }
 
@@ -315,7 +366,12 @@ impl Worker {
             Ok(_) => true,
             Err(error) => {
                 tracing::warn!(%error, "harness::ask::answer failed; answering the hook directly");
-                self.withdraw_card(id, &question);
+                self.withdraw_card(
+                    id,
+                    &question,
+                    "other",
+                    Some("The Chat could not record the answer."),
+                );
                 false
             }
         };
@@ -349,7 +405,11 @@ impl Worker {
             },
             answer_text: payload["answer_text"].as_str().map(str::to_string),
             dismissed: payload["dismissed"] == true,
-            cancelled: false,
+            by: payload["by"]["user"]
+                .as_str()
+                .or_else(|| payload["by"]["channel"].as_str())
+                .map(str::to_string),
+            ..Default::default()
         };
         if !self.settle(&id, question, Some(answer)) {
             return json!({ "delivered": false });
@@ -383,6 +443,7 @@ impl Worker {
                 self.ask_questions(&id, &event, abort).await
             }
             (Some("PermissionRequest"), Some(t)) if t != "AskUserQuestion" => {
+                let _flight = InFlight::new(self, &id);
                 self.ask_permission(&id, &event, abort).await
             }
             _ => None,
@@ -435,67 +496,168 @@ impl Worker {
         }))
     }
 
-    /// A permission the terminal would ask for: a security card, allow or deny.
+    /// Where the conversation `id` asks: what a permission card measures against.
+    pub fn place(&self, id: &str) -> Place {
+        let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
+        Place {
+            cwd,
+            home: crate::cli::config::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            host: host_name(),
+            dirs: self.added_dirs(id),
+            others_content: self.config.others_content.clone(),
+        }
+    }
+
+    /// `{session_id, name}` of the sub-agent `agent` (a hook's `agent_id`).
+    fn subagent_of(&self, agent: &str) -> Option<Value> {
+        let child = self.world().by_agent.get(agent).cloned()?;
+        let name = self
+            .with(&child, |s| s.title.clone())
+            .flatten()
+            .unwrap_or_else(|| "Sub-agent".into());
+        Some(json!({ "session_id": child, "name": name }))
+    }
+
+    /// A permission the terminal would ask for (contract §1, §4): allowed at
+    /// once by a conversation rule the ledger holds (D13), else a v2
+    /// security card whose answer is the hook's decision.
     async fn ask_permission(
         self: &Arc<Self>,
         id: &str,
         event: &Value,
         abort: Abort,
     ) -> Option<Value> {
-        let tool = event["tool_name"].as_str().unwrap_or("tool");
-        let input = if event["tool_input"].is_object() {
-            event["tool_input"].clone()
-        } else {
-            json!({})
-        };
-        let label = crate::cli::labels::describe_call(tool, &input, &self.label_ctx(id))
-            .unwrap_or_else(|| tool.to_string());
+        let mut req = Request::from_event(event, now_ms());
+        if let Some(agent) = event["agent_id"].as_str() {
+            req.subagent = self.subagent_of(agent);
+        }
+        let tool = req.tool.clone();
+        if let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions) {
+            entries.extend(self.undo_entries(id));
+            tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
+            return Some(permission::hook_output(&Decision::AllowOnce, &entries));
+        }
+        let perm = permission::object(&req, &self.place(id));
+        let plain = perm["plain"].as_str().unwrap_or(&tool).to_string();
+        let request = permission::card(&perm);
         let question = card_id(
             "cc_p",
-            event["tool_use_id"]
-                .as_str()
-                .or_else(|| event[crate::cli::hooks::REQUEST_ID].as_str()),
+            req.tool_use_id.as_deref().or(req.request_id.as_deref()),
         );
         let answer = self
-            .open_card(
-                id,
-                &question,
-                crate::cli::ask::permission_card(&label, tool),
-                abort,
-            )
+            .open_card_watching(id, &question, request.clone(), abort, Some(&tool))
             .await?;
-        let choice = if answer.cancelled {
-            crate::cli::ask::PermissionChoice::Deny { message: None }
+        let decision = if answer.cancelled {
+            Decision::Cancelled {
+                stopped: answer.stopped,
+            }
         } else {
-            crate::cli::ask::permission_choice(&card_answer_json(&answer))
+            revalidate(
+                permission::decide(&request, &card_answer_json(&answer)),
+                &req.suggestions,
+            )
         };
         if !answer.cancelled {
+            self.record_rule(id, &decision, answer.by.as_deref(), &question);
             // Claude Code may not take it from the hook (`permit.rs`).
-            let (me, id, question, tool, label, choice) = (
+            let (me, id, question, tool, plain, decision) = (
                 self.clone(),
                 id.to_string(),
                 question.clone(),
-                tool.to_string(),
-                label.clone(),
-                choice.clone(),
+                tool.clone(),
+                plain.clone(),
+                decision.clone(),
             );
             tokio::spawn(async move {
-                me.relay_permission(&id, &question, &tool, &label, choice)
+                me.relay_permission(&id, &question, &tool, &plain, decision)
                     .await
             });
         }
-        let decision = match choice {
-            crate::cli::ask::PermissionChoice::Allow => json!({ "behavior": "allow" }),
-            crate::cli::ask::PermissionChoice::Deny { message } => json!({
-                "behavior": "deny",
-                "message": message.unwrap_or_else(|| "The person denied this in the Chat.".into()),
-            }),
+        let extra = if decision.allows() {
+            self.undo_entries(id)
+        } else {
+            Vec::new()
         };
-        tracing::info!(%tool, decision = %decision["behavior"], "permission answered in the Chat");
-        Some(
-            json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }),
-        )
+        let output = permission::hook_output(&decision, &extra);
+        tracing::info!(%tool, decision = %output["hookSpecificOutput"]["decision"]["behavior"], choice = %decision.choice(), "permission answered in the Chat");
+        Some(output)
     }
+}
+
+/// Counts a session's PermissionRequest hook (or relay) in flight while it lives.
+pub struct InFlight {
+    worker: Arc<Worker>,
+    id: String,
+}
+
+impl InFlight {
+    pub fn new(worker: &Arc<Worker>, id: &str) -> Self {
+        worker.with(id, |s| s.hooks_in_flight += 1);
+        Self {
+            worker: worker.clone(),
+            id: id.to_string(),
+        }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.worker.with(&self.id, |s| {
+            s.hooks_in_flight = s.hooks_in_flight.saturating_sub(1)
+        });
+    }
+}
+
+/// An Always choice whose entries are no longer all among the request's
+/// suggestions (a card answered for another request) allows once
+/// (contract §4).
+fn revalidate(decision: Decision, suggestions: &[Value]) -> Decision {
+    if let Decision::Always { updates, .. } = &decision {
+        let offered: Vec<String> = suggestions.iter().map(permission::canonical).collect();
+        if !updates
+            .iter()
+            .all(|u| offered.contains(&permission::canonical(u)))
+        {
+            tracing::info!(
+                "an Always choice no longer matches the request's suggestions: allowed once"
+            );
+            return Decision::AllowOnce;
+        }
+    }
+    decision
+}
+
+/// The engine computer's host name.
+pub fn host_name() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    let name = if ok {
+        String::from_utf8_lossy(&buf[..end]).into_owned()
+    } else {
+        String::new()
+    };
+    if name.is_empty() {
+        "this computer".into()
+    } else {
+        name
+    }
+}
+
+/// The card's `function_result.details`: the harness's AskResponse, with
+/// the card's v2 object (`permission`, `trust` or `terminal`) when an older
+/// harness dropped it (permission-requests D10, §1.6).
+pub fn merged_details(details: &Value, request: &Value) -> Value {
+    let mut out = details.clone();
+    if let Some(map) = out.as_object_mut() {
+        for key in ["permission", "trust", "terminal"] {
+            if !request[key].is_null() && map.get(key).is_none_or(Value::is_null) {
+                map.insert(key.into(), request[key].clone());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -516,5 +678,274 @@ mod tests {
         assert!(!delivered(
             &json!({ "state": "answered", "outcome": "not_delivered" })
         ));
+    }
+
+    use std::path::Path;
+    use std::time::Duration;
+
+    use crate::cli::permission::{ALWAYS_PROJECT, ALWAYS_SESSION, DENY};
+    use crate::cli::sess::{Sess, Turn};
+    use crate::cli::worker::tests_support;
+
+    // Prevents: a new app finding no `permission` in the transcript on an
+    // older harness that drops it from its answer (D10), or the harness's
+    // own copy overwritten.
+    #[test]
+    fn the_transcript_card_carries_the_v2_object() {
+        let request = json!({ "questions": [], "permission": { "v": 2, "kind": "shell" } });
+        let merged = merged_details(
+            &json!({ "status": "awaiting_answer", "question_id": "cc_p_1" }),
+            &request,
+        );
+        assert_eq!(merged["permission"]["kind"], "shell");
+        assert_eq!(merged["status"], "awaiting_answer");
+        let kept = merged_details(
+            &json!({ "permission": { "v": 2, "kind": "edit" } }),
+            &request,
+        );
+        assert_eq!(kept["permission"]["kind"], "edit");
+        assert!(
+            merged_details(&json!({}), &json!({ "questions": [] }))
+                .get("trust")
+                .is_none()
+        );
+    }
+
+    // Prevents: an Always answer for another request (a card answered after
+    // a restart) sending entries Claude Code did not suggest (contract §4).
+    #[test]
+    fn an_always_choice_is_checked_against_the_request() {
+        let rule = json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }], "behavior": "allow", "destination": "session" });
+        let always = Decision::Always {
+            scope: "session".into(),
+            label: ALWAYS_SESSION.into(),
+            updates: vec![rule.clone()],
+            text: "Bash(npm test *)".into(),
+            plain: String::new(),
+        };
+        let mut suggested = rule.clone();
+        suggested["destination"] = json!("localSettings");
+        assert_eq!(revalidate(always.clone(), &[suggested]), always);
+        assert_eq!(revalidate(always, &[]), Decision::AllowOnce);
+    }
+
+    /// A worker following `c1` (Claude session `u1`) in `<root>/acme-web`,
+    /// with a turn running, its engine calls recorded.
+    fn worker(root: &Path) -> Arc<Worker> {
+        let w = tests_support::worker(&root.join("state"));
+        let cwd = root.join("acme-web");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut s = Sess::new("c1", &cwd.to_string_lossy());
+        s.claude_session_id = Some("u1".into());
+        s.started = true;
+        s.turn = Some(Turn::new("t1", now_ms()));
+        w.world().sessions.insert("c1".into(), s);
+        w.mark_resumed();
+        tests_support::record_calls(&w);
+        w
+    }
+
+    /// The recorded Bash request, from Claude session `u1` in `cwd`.
+    fn bash_event(cwd: &str, request_id: &str) -> Value {
+        let file = format!(
+            "{}/tests/fixtures/permission/bash.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut event: Value =
+            serde_json::from_str::<Value>(&std::fs::read_to_string(file).unwrap()).unwrap()["hook"]
+                .clone();
+        event["session_id"] = json!("u1");
+        event["cwd"] = json!(cwd);
+        event[crate::cli::hooks::REQUEST_ID] = json!(request_id);
+        event
+    }
+
+    fn calls_to(w: &Worker, function: &str) -> Vec<Value> {
+        tests_support::calls(w)
+            .into_iter()
+            .filter(|(f, _)| f == function)
+            .map(|(_, p)| p)
+            .collect()
+    }
+
+    /// Runs the hook for `event` until its card waits.
+    async fn asked(w: &Arc<Worker>, event: Value) -> tokio::task::JoinHandle<Option<Value>> {
+        let hook = {
+            let w = w.clone();
+            tokio::spawn(async move { w.on_hook(event, Abort::default()).await })
+        };
+        for _ in 0..100 {
+            if w.with("c1", |s| !s.asks.is_empty()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
+        hook
+    }
+
+    // Prevents: a v2 card's choice landing as another decision in Claude
+    // Code (contract §4), its rule not recorded, or its relay left
+    // `applying`.
+    #[tokio::test]
+    async fn a_permission_card_answered_always_in_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        let opened = calls_to(&w, "harness::ask::open");
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0]["question_id"], "cc_p_r1");
+        let request = &opened[0]["request"];
+        assert_eq!(request["permission"]["plain"], "Run npm test in acme-web");
+        assert_eq!(
+            request["questions"][0]["options"][2]["label"],
+            ALWAYS_PROJECT
+        );
+        let answer = w
+            .on_answer(json!({
+                "session_id": "c1", "question_id": "cc_p_r1",
+                "answers": [{ "header": "Permission", "choice": ALWAYS_PROJECT }],
+                "dismissed": false, "by": { "channel": "chat", "user": "Pixel · 3f2a" },
+            }))
+            .await;
+        assert_eq!(answer, json!({ "delivered": true }));
+        let output = hook.await.unwrap().unwrap();
+        assert_eq!(
+            output["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "allow", "updatedPermissions": [{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }], "behavior": "allow", "destination": "localSettings" }] })
+        );
+        // The transcript's card carries the object (D10).
+        let until = now_ms() + 2_000;
+        loop {
+            let card = calls_to(&w, "session::append")
+                .into_iter()
+                .find(|p| p["entry_id"] == "e_t1_cc_p_r1");
+            if let Some(card) = card {
+                assert_eq!(card["message"]["details"]["permission"]["kind"], "shell");
+                break;
+            }
+            assert!(now_ms() < until, "no transcript card");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Who and when, beside the settings file Claude Code writes.
+        let records =
+            crate::cli::rules::load(&crate::cli::rules::project_file(&w.config.state_dir, &cwd));
+        assert_eq!(records.rules[0].text, "Bash(npm test *)");
+        assert_eq!(records.rules[0].by.as_deref(), Some("Pixel · 3f2a"));
+        // No pane: Claude Code took it from the hook.
+        let until = now_ms() + 2_000;
+        while calls_to(&w, "harness::ask::relay").len() < 2 && now_ms() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let relays: Vec<(Value, Value)> = calls_to(&w, "harness::ask::relay")
+            .into_iter()
+            .map(|p| (p["state"].clone(), p["choice"].clone()))
+            .collect();
+        assert_eq!(
+            relays,
+            [
+                (json!("applying"), json!(ALWAYS_PROJECT)),
+                (json!("applied"), json!(ALWAYS_PROJECT)),
+            ]
+        );
+    }
+
+    // Prevents: a conversation rule asking again after a restart, a resume
+    // or a copy (P10): the next request it covers is allowed with no card.
+    #[tokio::test]
+    async fn a_conversation_rule_is_armed_again_with_no_card() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.on_answer(json!({
+            "session_id": "c1", "question_id": "cc_p_r1",
+            "answers": [{ "choice": ALWAYS_SESSION }],
+        }))
+        .await;
+        let first = hook.await.unwrap().unwrap();
+        assert_eq!(
+            first["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["destination"],
+            "session"
+        );
+        // Claude Code restarted: it asks again, and the ledger answers.
+        let again = w
+            .on_hook(bash_event(&cwd, "r2"), Abort::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            again["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "allow", "updatedPermissions": [{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }], "behavior": "allow", "destination": "session" }] })
+        );
+        assert_eq!(
+            calls_to(&w, "harness::ask::open").len(),
+            1,
+            "no second card"
+        );
+    }
+
+    // Prevents: a deny's note lost, or Stop while the card waits letting
+    // Claude Code go on (contract §4: deny with interrupt).
+    #[tokio::test]
+    async fn a_deny_carries_the_note_and_stop_interrupts() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.on_answer(json!({
+            "session_id": "c1", "question_id": "cc_p_r1",
+            "answers": [{ "choice": DENY, "other": "Run only the billing tests" }],
+        }))
+        .await;
+        let denied = hook.await.unwrap().unwrap();
+        assert_eq!(
+            denied["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "deny", "message": "Run only the billing tests", "interrupt": false })
+        );
+
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        let hook = asked(&w, bash_event(&cwd, "r3")).await;
+        // The card's turn ended when it opened; the person stops the next.
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        w.end_turn("c1", "cancelled", json!({}), false).await;
+        let stopped = hook.await.unwrap().unwrap();
+        assert_eq!(
+            stopped["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "deny", "message": crate::cli::permission::STOPPED, "interrupt": true })
+        );
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert!(
+            withdrawn
+                .iter()
+                .any(|p| p["question_id"] == "cc_p_r3" && p["reason"] == "turn_stopped"),
+            "{withdrawn:?}"
+        );
+    }
+
+    // Prevents: a card withdrawn without a reason when Claude Code's hook
+    // went away (hook_gone, §6.2).
+    #[tokio::test]
+    async fn a_hook_that_went_away_withdraws_its_card() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let abort = Abort::default();
+        let hook = {
+            let (w, abort) = (w.clone(), abort.clone());
+            let event = bash_event(&cwd, "r1");
+            tokio::spawn(async move { w.on_hook(event, abort).await })
+        };
+        for _ in 0..100 {
+            if w.with("c1", |s| !s.asks.is_empty()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        abort.fire();
+        assert_eq!(hook.await.unwrap(), None);
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+        assert_eq!(withdrawn[0]["reason"], "hook_gone");
     }
 }

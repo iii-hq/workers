@@ -4,6 +4,32 @@
 
 ### Added
 
+- **Permission cards v2** (permission-requests, chat-harnesses H27–H29): a
+  `PermissionRequest` opens a card whose request carries a `permission` object
+  (kind, plain line, details, risk marks and level, choices) built from the
+  hook's input; Always choices echo Claude Code's `permission_suggestions`
+  (`session` for "This conversation", all of them; `localSettings` for "This
+  project", the rules). The answer maps to the hook's decision (allow once,
+  allow with `updatedPermissions`, deny with the note and `interrupt: false`,
+  Stop → deny with an interrupt), v1 labels still taken. The relay reports
+  `applying` then `applied` or `failed` (with the attach command) through
+  `harness::ask::relay`; `claude-code::permissions::retry-relay` tries again.
+  Cards are withdrawn with a reason (`answered_in_terminal` when the person
+  answered Claude Code's own dialog, `turn_stopped`, `hook_gone`); a dialog
+  with no card opens a `cc_term_` terminal card; notices carry
+  `data.question_id`; the transcript card carries the object.
+- **Permission rules** (permission-requests D13–D15):
+  `claude-code::permissions::list` and `::remove`, `capabilities.permissions`.
+  A ledger keeps the conversation rules the Chat allowed and arms them again
+  after a restart, a resume or a copy; a removed one is undone with the next
+  allow and a restart at idle. Project rules are removed from
+  `.claude/settings.local.json` atomically, failing with `rule_changed` when
+  the file changed since the list. `harness.permissions.others_content_patterns`
+  configures which MCP tools read other people's words.
+- **Trust card v2**: the folder's `found` (hooks, MCP servers, CLAUDE.md),
+  `fresh_clone` and `outside_projects` (harness folders and Chat projects);
+  "Trust folder" (v1 "Trust" still taken).
+
 - **Background shells and monitors** (chat-harnesses H26): the harness declares
   `capabilities.background` and registers `claude-code::background::list`, `::read`,
   `::stop` and `::on-changed` (internal), with acp-client 0.1.9's wire, so the Chat's

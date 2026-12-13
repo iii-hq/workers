@@ -232,7 +232,7 @@ What the Chat gets:
   transcript fills in anything it missed. Nothing is logged: no header, body or
   token.
 - **Cards.** AskUserQuestion becomes a question card, and a permission Claude
-  Code would ask for in the terminal an allow/deny card. A card can be
+  Code would ask for in the terminal a permission card (below). A card can be
   answered on the card or by the next message; a message that names one of the
   options chooses it.
 - **Sub-agents.** Each one is a read-only child conversation, `working` while
@@ -273,6 +273,47 @@ What the Chat gets:
 A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
+
+### Permission cards and rules
+
+A `PermissionRequest` opens a `cc_p_` card whose request carries a
+`permission` object (v2, permission-requests contract §1): its kind, a plain
+line ("Run npm test in acme-web"), details (the command, the diff, the file's
+first lines, the URL, the MCP arguments), risk marks (`runs_command`,
+`outside_project`, `network`, `shared_change`, `others_content`,
+`destructive`; high when any of the first set is there) and the choices:
+Allow once, the Always choices Claude Code suggested, Deny. "This
+conversation" echoes every suggestion with destination `session` (Claude
+Code's own "don't ask again" applies them all); "This project" echoes the
+`addRules` ones with `localSettings` (`.claude/settings.local.json`). The
+generic question has the same labels, so any app can answer; the object is
+also merged into the transcript card. A deny goes back with the person's note
+and `interrupt: false`; Stop while the card waits denies with an interrupt.
+
+The worker reports how the answer reached Claude Code with
+`harness::ask::relay`: `applying`, then `applied`, or `failed` with the
+`claude attach` command when it could answer neither through the hook nor in
+the terminal (`claude-code::permissions::retry-relay` tries again). An answer
+given in Claude Code's terminal instead withdraws the card
+(`answered_in_terminal`); a dialog Claude Code waits on with no card opens a
+`cc_term_` card after 3 s ("Done", "Stop the turn"). Notices about a card
+carry `data.question_id`.
+
+Conversation rules live in Claude Code's session only, so the worker keeps a
+ledger per conversation (`<state_dir>/rules/<session_id>.json`): after a
+restart, a resume or a copy, a request whose suggestions hold a ledger rule is
+allowed again at once, with no card. `claude-code::permissions::list`
+answers the conversation's rules in four groups (this conversation, this
+project's `settings.local.json`, the team's `.claude/settings.json`, the
+global `settings.json`); `::remove` edits `settings.local.json` atomically
+(serde_json writes its keys sorted), or marks a conversation rule
+`removing`, undoes it with the next allow and restarts the session at its next
+idle point. A folder Claude Code does not trust yet opens a trust card (v2:
+what the folder sets up, a fresh clone, outside your projects).
+
+Background sessions start in Claude Code's auto mode, whose classifier does
+not run on an API key: actions are refused there with no PermissionRequest.
+Set `claude_args: ["--permission-mode", "manual"]` to get cards.
 
 ### Background shells and monitors
 
@@ -416,6 +457,9 @@ harness:
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: false           # true: the Chat's /compact reaches Claude Code
+  permissions:
+    others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
+                           # MCP tool name parts that read other people's words (others_content)
 ```
 
 `compact: true` declares `capabilities.compact`: a harness that passes

@@ -382,59 +382,39 @@ pub fn answers_with_attachments(request: &Value, words: &str, attached: &str) ->
     answers
 }
 
-pub const ALLOW: &str = "Allow";
-pub const DENY: &str = "Deny";
-
-/// The security card for a permission Claude Code would ask for in the terminal.
-pub fn permission_card(label: &str, tool_name: &str) -> Value {
-    let what = if label.is_empty() { tool_name } else { label };
-    json!({
-        "questions": [
-            {
-                "header": "Permission",
-                "question": format!("Claude Code asks for permission: {what}"),
-                "options": [
-                    { "label": ALLOW, "description": "This time only" },
-                    { "label": DENY, "description": "Claude Code goes on without it" },
-                ],
-            },
-        ],
-        "about": { "class": "security" },
-    })
-}
-
-/// The person's choice on a permission card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PermissionChoice {
-    Allow,
-    /// A deny, with the person's words when they wrote some instead of choosing.
-    Deny {
-        message: Option<String>,
-    },
-}
-
-pub const TRUST: &str = "Trust";
+pub const TRUST: &str = "Trust folder";
+/// v1 trust cards' label, still taken (contract §1.6).
+pub const TRUST_V1: &str = "Trust";
 pub const DONT_TRUST: &str = "Don't trust";
 
-/// The card for a folder Claude Code does not trust yet: the question its
-/// terminal asks the first time it opens there. The answer is kept by Claude
-/// Code for the folder, so it is not a "this time only" choice.
-pub fn trust_card(cwd: &str) -> Value {
+/// The card for a folder Claude Code does not trust yet (contract §2): the
+/// question its terminal asks the first time it opens there, and the
+/// `trust` object ([`crate::cli::folder::trust_object`]). The answer is
+/// kept by Claude Code for the folder, so it is not a "this time only" choice.
+pub fn trust_card(trust: &Value) -> Value {
+    let display = trust["display"].as_str().unwrap_or_default();
     json!({
         "questions": [
             {
                 "header": "Folder",
                 "question": format!(
-                    "Trust the folder {cwd}? Claude Code asks this the first time it opens in a folder: once trusted, it can read, edit and run files there."
+                    "Trust {display}? Claude Code asks this the first time it opens in a folder: once trusted, it can read, edit and run files there."
                 ),
+                "multi_select": false,
                 "options": [
                     { "label": TRUST, "description": "Also applies to later conversations in this folder and to the terminal" },
                     { "label": DONT_TRUST, "description": "Claude Code does not open in this folder" },
                 ],
             },
         ],
-        "about": { "class": "security" },
+        "about": { "class": "security", "why": format!("Folder trust: {}", trust["path"].as_str().unwrap_or_default()) },
+        "trust": trust,
     })
+}
+
+/// Whether a trust card's answer trusts the folder ("Trust folder", v1 "Trust").
+pub fn trusts(answer: &Value) -> bool {
+    matches!(chosen(answer), Some(TRUST) | Some(TRUST_V1))
 }
 
 /// The option chosen on a one-question card, if the person chose one (a
@@ -455,25 +435,6 @@ pub fn chosen(answer: &Value) -> Option<&str> {
         choice => choice,
     }
     .and_then(Value::as_str)
-}
-
-/// The person's choice on a permission card: allow, deny, or their words (a deny with a reason).
-pub fn permission_choice(answer: &Value) -> PermissionChoice {
-    if js::truthy(answer.get("dismissed")) {
-        return PermissionChoice::Deny { message: None };
-    }
-    if chosen(answer) == Some(ALLOW) {
-        return PermissionChoice::Allow;
-    }
-    let item = match answer.get("answers") {
-        Some(Value::Array(items)) => items.first(),
-        _ => None,
-    };
-    let words = js::or_empty(item.and_then(|i| i.get("other")));
-    let words = js::trim(&words);
-    PermissionChoice::Deny {
-        message: (!words.is_empty()).then(|| words.to_string()),
-    }
 }
 
 #[cfg(test)]
@@ -675,12 +636,13 @@ mod tests {
     #[test]
     fn an_attachment_note_leaves_the_picks_alone() {
         let note = "Attachments sent from the Chat that could not be delivered (the person was told to send them again):\n- a.pdf";
-        let permission = permission_card("Running ls", "Bash");
+        let permission = v2_card();
         assert_eq!(
-            permission_choice(
-                &json!({ "answers": answers_with_attachments(&permission, "Allow", note) })
+            crate::cli::permission::decide(
+                &permission,
+                &json!({ "answers": answers_with_attachments(&permission, "Allow once", note) })
             ),
-            PermissionChoice::Allow
+            crate::cli::permission::Decision::AllowOnce
         );
         // Free text carries the note to Claude Code.
         assert_eq!(
@@ -859,11 +821,11 @@ mod tests {
 
     #[test]
     fn a_message_naming_the_only_question_s_option_chooses_it() {
-        let card = permission_card("Running ls", "Bash");
+        let card = v2_card();
         for (words, expected) in [
             (
-                "allow",
-                json!({ "header": "Permission", "choice": "Allow" }),
+                "allow once",
+                json!({ "header": "Permission", "choice": "Allow once" }),
             ),
             (
                 "  Deny. ",
@@ -876,28 +838,43 @@ mod tests {
         ] {
             assert_eq!(answers_from_message(&card, words), vec![expected]);
         }
+        // A v1 word typed as the message still allows.
         assert_eq!(
-            permission_choice(&json!({ "answers": answers_from_message(&card, "Allow") })),
-            PermissionChoice::Allow
+            crate::cli::permission::decide(
+                &card,
+                &json!({ "answers": answers_from_message(&card, "Allow") })
+            ),
+            crate::cli::permission::Decision::AllowOnce
         );
     }
 
     #[test]
     fn the_trust_card_says_the_answer_stays() {
-        let card = trust_card("/w/app");
+        let card = trust_card(&json!({ "v": 2, "path": "/home/dev/w/app", "display": "~/w/app" }));
         let q = &card["questions"][0];
         assert!(
             q["question"]
                 .as_str()
                 .unwrap()
-                .starts_with("Trust the folder /w/app?")
+                .starts_with("Trust ~/w/app?")
         );
         assert_eq!(q["options"][0]["label"], TRUST);
         assert_eq!(q["options"][1]["label"], DONT_TRUST);
         assert_eq!(card["about"]["class"], "security");
+        assert_eq!(card["trust"]["path"], "/home/dev/w/app");
+        // The v1 label and the v2 one both trust.
+        assert!(trusts(
+            &json!({ "answers": [{ "header": "Folder", "choice": "Trust" }] })
+        ));
+        assert!(trusts(
+            &json!({ "answers": [{ "choice": "Trust folder" }] })
+        ));
+        assert!(!trusts(
+            &json!({ "answers": [{ "choice": "Don't trust" }] })
+        ));
         assert_eq!(
             chosen(&json!({ "answers": [{ "header": "Folder", "choice": "Trust" }] })),
-            Some(TRUST)
+            Some(TRUST_V1)
         );
         assert_eq!(
             chosen(&json!({ "dismissed": true, "answers": [{ "choice": "Trust" }] })),
@@ -906,61 +883,17 @@ mod tests {
         assert_eq!(chosen(&json!({ "answers": [{ "other": "yes" }] })), None);
     }
 
-    #[test]
-    fn the_permission_card_and_its_choice() {
-        assert_eq!(
-            permission_card("Running ls", "Bash"),
-            json!({
-                "questions": [{
-                    "header": "Permission",
-                    "question": "Claude Code asks for permission: Running ls",
-                    "options": [
-                        { "label": "Allow", "description": "This time only" },
-                        { "label": "Deny", "description": "Claude Code goes on without it" },
-                    ],
-                }],
-                "about": { "class": "security" },
-            })
-        );
-        assert_eq!(
-            permission_card("", "Bash")["questions"][0]["question"],
-            "Claude Code asks for permission: Bash"
-        );
-        let deny = PermissionChoice::Deny { message: None };
-        for (answer, expected) in [
-            (
-                json!({ "answers": [{ "choice": "Allow" }] }),
-                PermissionChoice::Allow,
-            ),
-            (
-                json!({ "answers": [{ "choices": ["Allow"] }] }),
-                PermissionChoice::Allow,
-            ),
-            (
-                json!({ "answers": [{ "choice": null, "choices": ["Allow"] }] }),
-                PermissionChoice::Allow,
-            ),
-            (json!({ "answers": [{ "choice": "Deny" }] }), deny.clone()),
-            (
-                json!({ "dismissed": true, "answers": [{ "choice": "Allow" }] }),
-                deny.clone(),
-            ),
-            (json!({ "answers": [] }), deny.clone()),
-            (json!({}), deny.clone()),
-            (
-                json!({ "answers": [{ "other": "  no, use another one  " }] }),
-                PermissionChoice::Deny {
-                    message: Some("no, use another one".into()),
-                },
-            ),
-            (
-                json!({ "answers": [{ "choice": "Deny", "other": "a reason" }] }),
-                PermissionChoice::Deny {
-                    message: Some("a reason".into()),
-                },
-            ),
-        ] {
-            assert_eq!(permission_choice(&answer), expected, "{answer}");
-        }
+    /// A v2 permission card with no Always (`ls` has no suggestions).
+    fn v2_card() -> Value {
+        let req = crate::cli::permission::Request {
+            tool: "Bash".into(),
+            input: json!({ "command": "ls" }),
+            ..Default::default()
+        };
+        let place = crate::cli::permission::Place {
+            cwd: "/w/app".into(),
+            ..Default::default()
+        };
+        crate::cli::permission::card(&crate::cli::permission::object(&req, &place))
     }
 }

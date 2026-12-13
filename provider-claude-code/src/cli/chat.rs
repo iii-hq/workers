@@ -48,6 +48,16 @@ impl Worker {
 
     /// Fire and forget.
     pub fn call_void(&self, function_id: &str, payload: Value) {
+        #[cfg(test)]
+        if let Some(calls) = self
+            .calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            calls.push((function_id.to_string(), payload));
+            return;
+        }
         let iii = self.iii.clone();
         let function_id = function_id.to_string();
         tokio::spawn(async move {
@@ -92,10 +102,21 @@ impl Worker {
     }
 
     pub async fn notice(&self, id: &str, message: &str) {
+        self.notice_about(id, message, None).await
+    }
+
+    /// A notice about the card `question`, tagged `data.question_id`: an
+    /// app that shows the card's relay state hides it (permission-requests
+    /// §6.3); an older app reads it.
+    pub async fn notice_about(&self, id: &str, message: &str, question: Option<&str>) {
+        let mut data = json!({ "reason": "info", "message": message });
+        if let Some(question) = question {
+            data["question_id"] = json!(question);
+        }
         let mut payload = json!({
             "session_id": id,
             "entry_id": format!("cc_n_{}_{}", now_ms(), random_hex(3)),
-            "custom": { "custom_type": "notice", "data": { "reason": "info", "message": message } },
+            "custom": { "custom_type": "notice", "data": data },
         });
         let origin = self.origin_of(id);
         if !origin.is_null() {

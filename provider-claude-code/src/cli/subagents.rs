@@ -591,6 +591,7 @@ mod tests {
             proxy_port: 0,
             compact: false,
             debug: false,
+            others_content: Vec::new(),
         };
         let worker = Worker::new(iii, config);
         worker

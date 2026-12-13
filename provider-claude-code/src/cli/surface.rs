@@ -92,6 +92,111 @@ pub const BACKGROUND_ON_CHANGED_DESC: &str = "Internal: a background shell or mo
      next, the last event seq. Apply a notice only when its rev is above the last applied for \
      that item. Output and events notices come at most 4 times a second per item.";
 
+pub const PERMISSIONS_LIST_ID: &str = "claude-code::permissions::list";
+pub const PERMISSIONS_LIST_DESC: &str = "Internal: the permission rules that apply to a \
+     claude-code conversation (permission-requests D3, D15), in four groups: session (This \
+     conversation: the rules the Chat allowed for it, kept by Claude Code until its session \
+     ends; state active | removing), local (This project · this machine: \
+     .claude/settings.local.json), team (.claude/settings.json, read-only) and global (the \
+     conversation's Claude Code folder's settings.json, read-only). Each rule: { id, text, \
+     plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app? }. Also mode (the \
+     conversation's Claude Code permission mode) and directories (its added folders).";
+
+pub const PERMISSIONS_REMOVE_ID: &str = "claude-code::permissions::remove";
+pub const PERMISSIONS_REMOVE_DESC: &str = "Internal: removes a permission rule that \
+     claude-code::permissions::list named. A local rule leaves settings.local.json at once \
+     (every other key kept; state removed). A conversation rule reads removing until Claude \
+     Code's session restarts without it at its next idle point (state removing), or is removed \
+     at once when Claude Code is not running. Errors: not_removable (team or global rules), \
+     rule_changed (the file changed since the list: read it again), not_found.";
+
+pub const PERMISSIONS_RETRY_RELAY_ID: &str = "claude-code::permissions::retry-relay";
+pub const PERMISSIONS_RETRY_RELAY_DESC: &str = "Internal: gives a permission card's answer to \
+     Claude Code's terminal again after its relay failed (the card's Try again). Answers { \
+     state: applied | failed }; the card's relay state follows through harness::ask::relay. \
+     Error not_found when no answer to that card waits to be given.";
+
+/// `claude-code::permissions::list`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PermissionsListRequest {
+    /// The conversation's iii session (a sub-agent's names its parent's rules).
+    pub session_id: String,
+}
+
+/// `claude-code::permissions::remove`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PermissionsRemoveRequest {
+    pub session_id: String,
+    /// The rule's id from `claude-code::permissions::list`.
+    pub id: String,
+}
+
+/// `claude-code::permissions::retry-relay`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RetryRelayRequest {
+    pub session_id: String,
+    /// The permission card's question id.
+    pub question_id: String,
+}
+
+/// The answers of `claude-code::permissions::*`, for the schemas the
+/// functions register (built as JSON by `rules.rs` and `permit.rs`).
+pub mod permissions_shape {
+    #![allow(dead_code)]
+
+    use schemars::JsonSchema;
+
+    #[derive(JsonSchema)]
+    pub struct Rule {
+        pub id: String,
+        pub text: String,
+        pub plain: Option<String>,
+        /// allow | deny | ask
+        pub behavior: String,
+        /// A conversation rule: active | removing.
+        pub state: Option<String>,
+        /// Who allowed it from the Chat (the device label).
+        pub by: Option<String>,
+        pub at_ms: Option<u64>,
+        /// A local rule the Chat did not add.
+        pub outside_app: Option<bool>,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct Group {
+        /// session | local | team | global
+        #[serde(rename = "where")]
+        pub where_: String,
+        pub title: String,
+        pub subtitle: String,
+        /// The settings file (local, team, global).
+        pub file: Option<String>,
+        pub removable: bool,
+        pub rules: Vec<Rule>,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct ListAnswer {
+        pub groups: Vec<Group>,
+        /// default | acceptEdits | plan | auto | bypassPermissions
+        pub mode: String,
+        pub directories: Vec<String>,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct RemoveAnswer {
+        pub removed: bool,
+        /// removed | removing
+        pub state: String,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct RetryAnswer {
+        /// applied | failed
+        pub state: String,
+    }
+}
+
 /// No input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct NoInput {}
@@ -135,6 +240,9 @@ pub struct Capabilities {
     /// The conversation's background shells and monitors
     /// (`claude-code::background::*`, H26).
     pub background: bool,
+    /// Permission cards v2, their relay states and the rules screen
+    /// (`claude-code::permissions::*`, permission-requests §7.3).
+    pub permissions: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -572,6 +680,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<background_shape::Notice, background_shape::Notice>(
             BACKGROUND_ON_CHANGED_ID,
             BACKGROUND_ON_CHANGED_DESC,
+        ),
+        spec::<PermissionsListRequest, permissions_shape::ListAnswer>(
+            PERMISSIONS_LIST_ID,
+            PERMISSIONS_LIST_DESC,
+        ),
+        spec::<PermissionsRemoveRequest, permissions_shape::RemoveAnswer>(
+            PERMISSIONS_REMOVE_ID,
+            PERMISSIONS_REMOVE_DESC,
+        ),
+        spec::<RetryRelayRequest, permissions_shape::RetryAnswer>(
+            PERMISSIONS_RETRY_RELAY_ID,
+            PERMISSIONS_RETRY_RELAY_DESC,
         ),
     ]
 }

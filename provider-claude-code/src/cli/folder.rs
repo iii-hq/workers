@@ -105,6 +105,164 @@ pub fn attach_command(env_dir: Option<&Path>, bg: &str) -> String {
     }
 }
 
+/// How young a clone is "fresh" (contract §2).
+pub const FRESH_CLONE_MS: u64 = 60 * 60 * 1000;
+
+/// What a folder sets up for Claude Code (contract §2's `found`): hooks in
+/// its settings files, MCP servers in `.mcp.json`, a `CLAUDE.md`.
+pub fn trust_found(dir: &Path) -> Vec<serde_json::Value> {
+    let read = |rel: &str| -> Option<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(dir.join(rel)).ok()?).ok()
+    };
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let mut out = Vec::new();
+    for rel in [".claude/settings.json", ".claude/settings.local.json"] {
+        let Some(settings) = read(rel) else {
+            continue;
+        };
+        let hooks: usize = settings["hooks"]
+            .as_object()
+            .into_iter()
+            .flat_map(|events| events.values())
+            .flat_map(|groups| groups.as_array().cloned().unwrap_or_default())
+            .map(|group| group["hooks"].as_array().map_or(0, Vec::len))
+            .sum();
+        let what = if hooks > 0 {
+            plural(hooks, "hook", "hooks")
+        } else {
+            "settings, no hooks".into()
+        };
+        out.push(serde_json::json!({ "file": rel, "what": what }));
+    }
+    if let Some(mcp) = read(".mcp.json") {
+        let names: Vec<String> = mcp["mcpServers"]
+            .as_object()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let what = format!(
+            "{}{}",
+            plural(names.len(), "MCP server", "MCP servers"),
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", names.join(", "))
+            }
+        );
+        out.push(serde_json::json!({ "file": ".mcp.json", "what": what }));
+    }
+    if dir.join("CLAUDE.md").is_file() {
+        out.push(serde_json::json!({ "file": "CLAUDE.md", "what": "instructions for Claude" }));
+    }
+    out
+}
+
+/// `origin`'s host and path in a git config (`github.com/acme/web`).
+fn origin_remote(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_origin = line.replace(' ', "") == "[remote\"origin\"]";
+            continue;
+        }
+        if !in_origin {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "url" {
+            continue;
+        }
+        let url = value.trim();
+        let rest = match url.split_once("://") {
+            Some((_, rest)) => rest.to_string(),
+            // scp-like: git@github.com:acme/web.git
+            None => url.replacen(':', "/", 1),
+        };
+        let rest = rest.rsplit_once('@').map_or(rest.as_str(), |(_, r)| r);
+        let rest = rest.trim_end_matches('/');
+        let rest = rest.strip_suffix(".git").unwrap_or(rest);
+        return (!rest.is_empty()).then(|| rest.to_string());
+    }
+    None
+}
+
+/// `{cloned_ms, remote}` when the folder is a git clone younger than
+/// [`FRESH_CLONE_MS`] (its `.git`'s birth, else its `config`'s last change).
+pub fn fresh_clone(dir: &Path, now: u64) -> Option<serde_json::Value> {
+    let git = dir.join(".git");
+    let meta = std::fs::metadata(&git).ok()?;
+    let born = meta
+        .created()
+        .or_else(|_| std::fs::metadata(git.join("config")).and_then(|m| m.modified()))
+        .ok()?;
+    let cloned_ms = born.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+    if now.saturating_sub(cloned_ms) > FRESH_CLONE_MS {
+        return None;
+    }
+    let remote = std::fs::read_to_string(git.join("config"))
+        .ok()
+        .and_then(|c| origin_remote(&c));
+    Some(serde_json::json!({ "cloned_ms": cloned_ms, "remote": remote }))
+}
+
+/// The `trust` object of a folder's trust card (contract §2).
+pub fn trust_object(cwd: &str, outside_projects: bool, now: u64) -> serde_json::Value {
+    let dir = Path::new(cwd);
+    let ctx = crate::cli::labels::LabelCtx {
+        cwd: None,
+        home: home_dir().map(|h| h.to_string_lossy().into_owned()),
+    };
+    let fresh = fresh_clone(dir, now);
+    let mut marks = vec![serde_json::json!({
+        "mark": "folder_trust", "tone": "caution",
+        "text": "Trusting lets Claude Code run what this folder sets up.",
+    })];
+    if let Some(fresh) = &fresh {
+        let text = if outside_projects {
+            "New here, and outside your projects".to_string()
+        } else {
+            match fresh["remote"].as_str() {
+                Some(remote) => format!("New here: cloned from {remote} within the hour."),
+                None => "New here: cloned within the hour.".into(),
+            }
+        };
+        marks.insert(
+            0,
+            serde_json::json!({ "mark": "fresh_clone", "tone": "danger", "text": text }),
+        );
+    }
+    serde_json::json!({
+        "v": 2,
+        "path": cwd,
+        "display": crate::cli::labels::request_path(cwd, &ctx),
+        "first_time": true,
+        "fresh_clone": fresh,
+        "outside_projects": outside_projects,
+        "found": trust_found(dir),
+        "risk": { "level": "high", "marks": marks },
+        "choices": [
+            { "id": "trust", "label": crate::cli::ask::TRUST, "kind": "trust" },
+            { "id": "dont_trust", "label": crate::cli::ask::DONT_TRUST, "kind": "dont_trust" },
+        ],
+    })
+}
+
+/// Whether `cwd` is under none of `roots` (absolute folders).
+pub fn outside_all(cwd: &str, roots: &[String]) -> bool {
+    let cwd = Path::new(cwd);
+    !roots
+        .iter()
+        .filter(|r| !r.is_empty())
+        .any(|r| cwd.starts_with(Path::new(r)))
+}
+
 /// Whether `dir` is the slot, `~/.claude`: never named in
 /// `CLAUDE_CONFIG_DIR` (Claude Code would keep `.claude.json` inside it).
 fn is_slot(dir: &Path) -> bool {
@@ -653,6 +811,7 @@ mod tests {
             proxy_port: 0,
             compact: false,
             debug: false,
+            others_content: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));
@@ -862,5 +1021,102 @@ mod tests {
         assert!(!is_slot(
             &home.join(".local/share/iii/claude-accounts/work")
         ));
+    }
+
+    // Prevents: a trust card that hides what the folder would have Claude
+    // Code run (contract §2's `found`: hooks, MCP servers, CLAUDE.md).
+    #[test]
+    fn a_trust_card_names_what_the_folder_sets_up() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::write(
+            dir.join(".claude/settings.json"),
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"a"},{"type":"command","command":"b"}]}],"Stop":[{"hooks":[{"type":"command","command":"c"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".claude/settings.local.json"),
+            r#"{"permissions":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers":{"acme-db":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("CLAUDE.md"), "# Acme").unwrap();
+        assert_eq!(
+            trust_found(dir),
+            [
+                serde_json::json!({ "file": ".claude/settings.json", "what": "3 hooks" }),
+                serde_json::json!({ "file": ".claude/settings.local.json", "what": "settings, no hooks" }),
+                serde_json::json!({ "file": ".mcp.json", "what": "1 MCP server: acme-db" }),
+                serde_json::json!({ "file": "CLAUDE.md", "what": "instructions for Claude" }),
+            ]
+        );
+        assert!(trust_found(&dir.join("missing")).is_empty());
+    }
+
+    // Prevents: a clone made minutes ago (a link someone sent) trusted like
+    // the person's own project, or an old repository called fresh.
+    #[test]
+    fn a_fresh_clone_is_marked() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(
+            dir.join(".git/config"),
+            "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://example.com/x.git\n[remote \"origin\"]\n\turl = git@github.com:acme/web.git\n",
+        )
+        .unwrap();
+        let now = crate::cli::util::now_ms();
+        let fresh = fresh_clone(dir, now).expect("fresh");
+        assert_eq!(fresh["remote"], "github.com/acme/web");
+        assert!(fresh_clone(dir, now + FRESH_CLONE_MS + 60_000).is_none());
+        assert!(fresh_clone(&dir.join("nope"), now).is_none());
+        let trust = trust_object(&dir.to_string_lossy(), true, now);
+        assert_eq!(trust["v"], 2);
+        assert_eq!(trust["risk"]["level"], "high");
+        assert_eq!(trust["risk"]["marks"][0]["mark"], "fresh_clone");
+        assert_eq!(trust["risk"]["marks"][0]["tone"], "danger");
+        assert_eq!(
+            trust["risk"]["marks"][0]["text"],
+            "New here, and outside your projects"
+        );
+        assert_eq!(trust["risk"]["marks"][1]["mark"], "folder_trust");
+        assert_eq!(trust["choices"][0]["label"], "Trust folder");
+        let old = trust_object(&dir.to_string_lossy(), false, now + FRESH_CLONE_MS + 60_000);
+        assert!(old["fresh_clone"].is_null());
+        assert_eq!(old["risk"]["marks"].as_array().unwrap().len(), 1);
+        assert_eq!(old["risk"]["level"], "high");
+    }
+
+    #[test]
+    fn origin_remotes_read_as_host_and_path() {
+        for (url, expected) in [
+            ("https://github.com/acme/web.git", "github.com/acme/web"),
+            (
+                "https://user:token@gitlab.com/acme/web",
+                "gitlab.com/acme/web",
+            ),
+            ("ssh://git@github.com/acme/web.git/", "github.com/acme/web"),
+            ("git@github.com:acme/web.git", "github.com/acme/web"),
+        ] {
+            let config = format!("[remote \"origin\"]\n\turl = {url}\n");
+            assert_eq!(origin_remote(&config).as_deref(), Some(expected), "{url}");
+        }
+        assert_eq!(origin_remote("[core]\n"), None);
+    }
+
+    // Prevents: a folder inside a Chat project or a saved folder read as
+    // "outside your projects", or a sibling with the same prefix read as inside.
+    #[test]
+    fn outside_projects_compares_whole_folders() {
+        let roots = vec!["/home/dev/acme".to_string(), "/srv/site".to_string()];
+        assert!(!outside_all("/home/dev/acme/acme-web", &roots));
+        assert!(!outside_all("/srv/site", &roots));
+        assert!(outside_all("/home/dev/acme-old", &roots));
+        assert!(outside_all("/tmp/x", &[]));
     }
 }

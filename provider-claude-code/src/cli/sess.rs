@@ -121,6 +121,20 @@ pub struct CardAnswer {
     pub dismissed: bool,
     /// The turn ended (or the conversation went away) before the answer.
     pub cancelled: bool,
+    /// Cancelled because the person stopped the turn.
+    pub stopped: bool,
+    /// Who answered (`by.user` of `<ns>::harness::answer`, the device label).
+    pub by: Option<String>,
+}
+
+/// A permission answer the worker could not give in Claude Code's terminal
+/// (`permit.rs`): kept for `claude-code::permissions::retry-relay`.
+#[derive(Debug, Clone)]
+pub struct FailedRelay {
+    pub question: String,
+    pub tool: String,
+    pub label: String,
+    pub decision: crate::cli::permission::Decision,
 }
 
 pub struct Pending {
@@ -265,6 +279,14 @@ pub struct Sess {
     // Conversations only.
     /// Its background shells and monitors, its sub-agents' included (H26).
     pub background: crate::cli::background::Tracker,
+    /// Permission answers left in the terminal, newest last (at most 8).
+    pub failed_relays: Vec<FailedRelay>,
+    /// PermissionRequest hooks waiting for an answer (no terminal card meanwhile).
+    pub hooks_in_flight: u32,
+    /// The open terminal card (`cc_term_…`) and the dialog it is about.
+    pub term_card: Option<(String, String)>,
+    /// Since when the pane shows a dialog no card is about.
+    pub dialog_since: Option<(u64, String)>,
 }
 
 impl Sess {
@@ -320,6 +342,10 @@ impl Sess {
             alive_checked_at: 0,
             copy_pending: false,
             background: Default::default(),
+            failed_relays: Vec::new(),
+            hooks_in_flight: 0,
+            term_card: None,
+            dialog_since: None,
         }
     }
 
