@@ -65,6 +65,10 @@
 - `/compact` sent to a foreign harness whose capabilities name `compact` goes to its worker
   as the turn's message, and its agent compacts its own conversation. A harness that does
   not name it still refuses it with `unsupported_by_harness`.
+- `harness::link-card` with another ticket on a root session that already links one
+  replaces the link instead of refusing (`already links ticket`), so a later goal's run
+  shows its own card in the Runs view. The same ticket again still writes nothing, and the
+  root's other metadata is kept. Questions accepted earlier keep the card they took.
 
 ### Fixed
 
