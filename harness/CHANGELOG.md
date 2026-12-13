@@ -10,18 +10,24 @@
   entry, `harness::ask::list` and the ask events; a model's `harness::ask` has no such fields.
   `<ns>::harness::answer` also gets `by` (`by.user`, the answering device). The new internal
   `harness::ask::relay` lets the worker an answer went to say how it reached its agent
-  (`applying`, `applied`, `failed` with `attach`): the entry keeps `relay` and
-  `harness::on-ask-relay` fires, never a second settle. Its caller must be the worker
-  `engine::functions::info` names for `<deliver_to>::harness::answer`, in a call of its own;
-  anything else is `ask.relay_not_owner`. `harness::ask::withdraw` takes `reason`
-  (`answered_in_terminal`, `turn_stopped`, `hook_gone`; an unknown one is kept as `other`) and
-  `detail`, kept as `withdraw`; a turn the harness ends withdraws its cards with `turn_stopped` or
-  `hook_gone`. The internal `harness::needs-you::list` and the private, closed
-  `harness::on-needs-you {item_id, root_session_id, op, revision}` give what waits on a person:
-  open cards (`permission`, `question`, `trust`, `terminal`), failed relays (`relay_failed`) and
-  approval-gate's held calls (`approval`), rebuilt at start and reconciled with
-  `approval::list-pending` on every engine worker change. Agents can call none of the new
-  functions.
+  (`applying`, `applied`, `failed` with `attach`, one line of at most 512 bytes): the entry
+  keeps `relay` and `harness::on-ask-relay` fires, never a second settle. Its caller must be the
+  connection that registered `<deliver_to>::harness::answer` (the engine-stamped
+  `caller.worker_id`, checked with `engine::workers::info`), in a call of its own; anything else
+  is `ask.relay_not_owner`. A relay left `applying` for 120 s becomes `failed` ("no update from
+  the provider"). `harness::ask::withdraw` takes `reason` (`answered_in_terminal`,
+  `turn_stopped`, `hook_gone`; an unknown one is kept as `other`) and `detail`, kept as
+  `withdraw`; a turn the harness ends withdraws that turn's cards with `hook_gone` when its
+  worker is gone, else `turn_stopped`. The internal `harness::needs-you::list` and the private,
+  closed `harness::on-needs-you {item_id, root_session_id, op, revision}` give what waits on a
+  person: open cards (`permission`, `question`, `trust`, `terminal`), failed relays
+  (`relay_failed`) and approval-gate's held calls (`approval`), rebuilt at start and reconciled
+  with `approval::list-pending` on every engine worker change and every minute (a gate that is
+  gone holds nothing). A permission item is high risk when its provider says so or a D19 high
+  mark is present; `quick` answers only a normal-risk card with one question. Item ids are
+  `ny_q_<n>_<session>.<question>` and `ny_a_<n>_<session>.<call>`; the revision's high-water
+  mark is kept in state (`harness_needs_you`), so a restart counts on past it. Agents can call
+  none of the new functions.
 
 ### Fixed
 

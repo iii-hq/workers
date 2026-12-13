@@ -1076,8 +1076,10 @@ harness worker withdrawing its own card says why: `reason` is
 `turn_stopped` or `hook_gone`; a reason this harness does not know is kept as
 `other`, so the card still closes. The entry keeps them as
 `withdraw: {reason, detail}` (`detail` at most 2,048 bytes). When the harness
-itself ends a worker's turn, it withdraws the turn's open cards with
-`turn_stopped` (Stop's deadline) or `hook_gone` (the worker went away).
+itself ends a worker's turn, it withdraws that turn's open cards (another
+turn's stay open) with `hook_gone` when the liveness check found the worker
+gone, and `turn_stopped` for any other end (Stop's deadline, a failed start,
+a refused account).
 
 `harness::ask::list { session_id?, state?, limit?, cursor? }` lists durable
 entries, including closed ones. Pages sort by `session_id/question_id`; `limit`
@@ -1842,15 +1844,21 @@ These internal functions serve the owning worker:
   detail? }`: says how an answered card's answer reached the agent:
   `applying` (the worker took it, typically from its answer handler, while
   the card is still `answering`), `applied`, or `failed` with `attach`, the
-  command that opens the agent's terminal. The entry keeps
+  command that opens the agent's terminal (one line of at most 512 bytes, no
+  control characters, else `harness/invalid_request`; the apps run only
+  commands shaped like their provider's). The entry keeps
   `relay { state, at_ms, choice, attach?, detail? }` (`choice` defaults to the
-  last state's, then the answer's first choice; texts at most 2,048 bytes),
-  then `harness::on-ask-relay` fires. Only the worker the answer went to may
-  call it: the engine-stamped caller (`caller.worker_name`, iii 0.27+) must be
-  the worker `engine::functions::info` names for
-  `<deliver_to>::harness::answer`, in a call of its own (not an observer's
-  activation), for a card that is `answered` or has its answer in delivery.
-  Anything else answers `harness/rejected` with code `ask.relay_not_owner`.
+  last state's, then the answer's first choice; `choice` and `detail` at most
+  2,048 bytes), then `harness::on-ask-relay` fires. Only the worker the answer
+  went to may call it: the engine stamps the calling connection on the call
+  (`caller.worker_id`, `caller.worker_name`, iii 0.27+), and the worker
+  `engine::workers::info` finds under that name in the harness's namespace
+  must be that same connection and register `<deliver_to>::harness::answer`;
+  the call must be its own (not an observer's activation), for a card that is
+  `answered` or has its answer in delivery. Anything else answers
+  `harness/rejected` with code `ask.relay_not_owner`. A relay left `applying`
+  for 120 s with no other state becomes `failed` with `detail`
+  `no update from the provider` and no `attach`.
 - `harness::handoff::render { session_id, before_entry_id }`: the
   conversation before `before_entry_id` as text, for an agent session that
   starts on a chat with history. Answers `{ text, omitted: { count,
@@ -1953,25 +1961,33 @@ summary, risk, subagent?, quick? }`:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
-| `permission` | an open or answering card with `permission` | `permission.plain` | `permission.risk.level`; `quick` (two complete `harness::ask::answer` calls, `allow_once` and `deny` labels) only at `normal` |
+| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two complete `harness::ask::answer` calls, `allow_once` and `deny` labels) only at `normal`, for a card with one question |
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
-| `relay_failed` | an answered card whose `relay.state` is `failed` | `Claude Code didn't take your answer` (`The agent …` for other harnesses) | `normal`, none |
-| `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny only for a record marked `ordinary: true`, which the gate does not set today |
+| `relay_failed` | an answered card whose `relay.state` is `failed` | `‹agent› didn't take your answer`, the agent's catalogue name (`Claude Code`) when known, else `The agent` | `normal`, none |
+| `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny (with the record's `namespace`) only for a record marked `ordinary: true`, which the gate does not set today |
 
-Ids are `ny_<session_id>.<question_id>` for a card (shared by its
-`relay_failed` item) and `ny_appr_<session_id>.<function_call_id>` for a held
-call. `title` is the root session's title, `harness` the session's stored
+Ids are `ny_q_<n>_<session_id>.<question_id>` for a card (shared by its
+`relay_failed` item) and `ny_a_<n>_<session_id>.<function_call_id>` for a held
+call, `<n>` being the session id's length in bytes, so no two items share an
+id. `title` is the root session's title, `harness` the session's stored
 harness (else the card's worker namespace, else `iii`), and `subagent` the
-card's `permission.subagent`, else the asking session when it is not the root.
+card's `permission.subagent`, else the asking session when it is not the root;
+a tree a failed session lookup gave is looked up again on the next write.
 The index is in memory: rebuilt from the ask store before `harness::on-ready`,
 kept after every ask entry write and by the gate's events (observed through
 the internal target `harness::needs-you::on-approval`, which acts only on an
-observer's activation), and reconciled with `approval::list-pending` at boot
-and on every engine worker change. Each change bumps `revision`, seeded from
-the clock at boot so it keeps growing across restarts, and fires
-`harness::on-needs-you`; a write that changes nothing fires nothing.
+observer's activation, matched by exact function id), and reconciled with
+`approval::list-pending` at boot, on every engine worker change and every
+minute. A gate that is not registered holds nothing, so its items clear; a
+list cut at its page cap (20 pages of 500) only adds and updates items. A
+resolved call keeps a late created event or listing out for 10 minutes. Each
+change bumps `revision`, which starts at the clock or past the high-water mark
+kept in state (`harness_needs_you`/`revision`), whichever is higher, so it
+keeps growing across restarts, and fires `harness::on-needs-you`; a write that
+changes nothing fires nothing. Events may arrive out of revision order:
+consumers re-read `harness::needs-you::list`.
 
 ### Hook points
 

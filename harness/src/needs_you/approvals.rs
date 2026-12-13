@@ -1,8 +1,9 @@
 //! The Needs-you index's approval items: calls approval-gate holds for a
 //! person. Its events are fire-and-forget, at-most-once and unordered, so
 //! the live events keep the items current and `approval::list-pending` (the
-//! gate's reconciliation read) corrects them at boot and on every engine
-//! worker change (the gate restarting, or coming up after the harness).
+//! gate's reconciliation read) corrects them at boot, on every engine worker
+//! change (the gate restarting, or coming up after the harness) and every
+//! [`RECONCILE_EVERY`]. A gate that is gone holds nothing: its items clear.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,21 +27,25 @@ pub const ON_APPROVAL_ID: &str = "harness::needs-you::on-approval";
 const PAGE: u64 = 500;
 /// The most pages a reconcile reads.
 const MAX_PAGES: usize = 20;
+/// How often the approval items are reconciled with the gate when no
+/// engine worker change asks for it sooner.
+pub const RECONCILE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Apply one approval event the gate called: `created` sets the held
 /// call's item, `resolved` clears it.
 pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
-    let event_name = function_id.rsplit("::").next().unwrap_or_default();
-    match event_name {
-        "on-pending-created" => {
+    match function_id {
+        CREATED_FN => {
             let Some(draft) = approval_draft(event) else {
                 return;
             };
             let item = place(deps, draft).await;
-            let change = deps.needs_you.approval_created(item);
+            let change = deps
+                .needs_you
+                .approval_created(item, AgentMessage::now_ms());
             super::announce(deps, change).await;
         }
-        "on-pending-resolved" => {
+        RESOLVED_FN => {
             let (Some(session_id), Some(function_call_id)) = (
                 event.get("session_id").and_then(Value::as_str),
                 event.get("function_call_id").and_then(Value::as_str),
@@ -57,11 +62,33 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
     }
 }
 
-/// Every record the gate holds, across pages. `None` when the gate is not
-/// there or the read failed: the items stay as they are.
-async fn pending(deps: &Deps) -> Option<Vec<Value>> {
+/// What the gate holds, as read.
+pub(crate) struct Pending {
+    pub records: Vec<Value>,
+    /// Every page was read: an item missing from `records` is resolved.
+    pub complete: bool,
+}
+
+/// Whether a call failed because the function is not registered.
+fn not_registered(error: &Error) -> bool {
+    match error {
+        Error::Remote { code, .. } => {
+            code.eq_ignore_ascii_case("not_found") || code == "function_not_found"
+        }
+        _ => false,
+    }
+}
+
+/// Every record the gate holds, across pages. A gate that is not there
+/// holds nothing (complete and empty). `None` when the read failed: the
+/// items stay as they are.
+async fn pending(deps: &Deps) -> Option<Pending> {
+    let absent = Pending {
+        records: Vec::new(),
+        complete: true,
+    };
     if deps.function_known_absent(LIST_PENDING_FN).await {
-        return None;
+        return Some(absent);
     }
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
     let mut records = Vec::new();
@@ -82,6 +109,8 @@ async fn pending(deps: &Deps) -> Option<Vec<Value>> {
             .await;
         let page = match page {
             Ok(page) => page,
+            // Gone between the registry snapshot and the call.
+            Err(error) if not_registered(&error) && cursor.is_none() => return Some(absent),
             Err(error) => {
                 tracing::debug!(%error, "needs-you: approval::list-pending failed");
                 return None;
@@ -96,43 +125,62 @@ async fn pending(deps: &Deps) -> Option<Vec<Value>> {
             .filter(|next| !next.is_empty() && cursor.as_deref() != Some(*next))
             .map(str::to_owned);
         if cursor.is_none() {
-            return Some(records);
+            return Some(Pending {
+                records,
+                complete: true,
+            });
         }
     }
     tracing::warn!(
         pages = MAX_PAGES,
-        "needs-you: approval::list-pending has more pages than read"
+        "needs-you: approval::list-pending has more pages than read; no approval item clears"
     );
-    Some(records)
+    Some(Pending {
+        records,
+        complete: false,
+    })
 }
 
 /// Make the approval items what the gate holds now, leaving those a live
-/// event changed meanwhile.
+/// event changed meanwhile. A truncated read only adds and updates items.
 pub async fn reconcile(deps: &Deps) {
     let started = deps.needs_you.generation();
-    let Some(records) = pending(deps).await else {
+    let Some(pending) = pending(deps).await else {
         return;
     };
     let mut items: BTreeMap<String, Item> = BTreeMap::new();
-    for record in &records {
+    for record in &pending.records {
         if let Some(draft) = approval_draft(record) {
             let item = place(deps, draft).await;
             items.insert(item.id.clone(), item);
         }
     }
     let count = items.len();
-    for event in deps.needs_you.reconcile_approvals(started, items) {
-        deps.events.emit_needs_you(&event).await;
+    let events = deps.needs_you.reconcile_approvals(
+        started,
+        items,
+        pending.complete,
+        AgentMessage::now_ms(),
+    );
+    for event in events {
+        super::announce(deps, Some(event)).await;
     }
     tracing::debug!(count, "needs-you: approval items reconciled with the gate");
 }
 
-/// Reconcile once now, then once per engine worker change (coalesced).
+/// Reconcile once now, then on every engine worker change (coalesced) and
+/// at least every [`RECONCILE_EVERY`].
 pub async fn run(deps: Arc<Deps>) {
     loop {
         reconcile(&deps).await;
-        deps.kicks.needs_you.notified().await;
+        next_round(&deps.kicks.needs_you).await;
     }
+}
+
+/// Until the next reconcile: an engine worker change (`kick`), or
+/// [`RECONCILE_EVERY`] without one.
+pub(crate) async fn next_round(kick: &tokio::sync::Notify) {
+    let _ = tokio::time::timeout(RECONCILE_EVERY, kick.notified()).await;
 }
 
 /// Only the engine's delivery of an observed approval event reaches the

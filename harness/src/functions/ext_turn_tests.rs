@@ -2036,6 +2036,42 @@ async fn ask_open_refuses_a_stale_turn_or_an_iii_session() {
     assert!(cards(&stack).await.is_empty());
 }
 
+// Prevents: a card read as "Claude Code's hook is gone" when its turn only
+// failed to start or was refused: hook_gone is the liveness check's end
+// alone.
+#[test]
+fn only_a_gone_worker_withdraws_with_hook_gone() {
+    use crate::ask_store::WithdrawReason::{HookGone, TurnStopped};
+    let end = |status: TurnStatus, notice: Option<&str>| TurnEnd {
+        status,
+        reason: None,
+        result_error: None,
+        error_notice: notice.map(str::to_owned),
+        context: None,
+        harness_ended: true,
+        failure: None,
+        phase: None,
+        detail: None,
+        undelivered: false,
+    };
+    assert_eq!(
+        withdraw_reason(&end(TurnStatus::Failed, Some("harness_worker_gone"))),
+        HookGone
+    );
+    for (status, notice) in [
+        (TurnStatus::Failed, Some("harness_start_failed")),
+        (TurnStatus::Failed, Some("account_unavailable")),
+        (TurnStatus::Failed, None),
+        (TurnStatus::Cancelled, None),
+    ] {
+        assert_eq!(
+            withdraw_reason(&end(status, notice)),
+            TurnStopped,
+            "{status:?} {notice:?}"
+        );
+    }
+}
+
 // Prevents: a card left open forever when the harness ends a turn its
 // worker cannot end itself, so it cannot withdraw its own card.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2043,26 +2079,37 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
     let open = |turn: &str| ask_open_req(turn, json!({}));
     let settled = |stack: &Stack| stack.calls(crate::events::ON_ASK_SETTLED_FN);
 
-    // The worker is gone for 30 s.
+    // The worker is gone for 30 s. An earlier turn's card is not this
+    // end's to withdraw.
     let stack = Stack::new().await;
     foreign_session(&stack);
     put(&stack, &running("t1")).await;
-    crate::ask_store::accept_with(
-        &stack.deps,
-        "s1",
-        "t1",
-        "q",
-        &open("t1").request.ask,
-        Some("acp-fake".into()),
-    )
-    .await
-    .unwrap();
+    for (turn, question) in [("t0", "earlier"), ("t1", "q")] {
+        crate::ask_store::accept_with(
+            &stack.deps,
+            "s1",
+            turn,
+            question,
+            &open(turn).request.ask,
+            Some("acp-fake".into()),
+        )
+        .await
+        .unwrap();
+    }
     liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
     let gone = liveness_pass(&stack.deps, T + 30_000, ABSENCE_GRACE_MS).await;
     assert_eq!(gone.finalized, 1);
+    let states: Vec<(String, crate::ask_store::AskState)> = cards(&stack)
+        .await
+        .into_iter()
+        .map(|card| (card.question_id, card.state))
+        .collect();
     assert_eq!(
-        cards(&stack).await[0].state,
-        crate::ask_store::AskState::Withdrawn
+        states,
+        [
+            ("earlier".into(), crate::ask_store::AskState::Open),
+            ("q".into(), crate::ask_store::AskState::Withdrawn)
+        ]
     );
     assert_eq!(settled(&stack).len(), 1);
     assert_eq!(settled(&stack)[0]["outcome"], "withdrawn");

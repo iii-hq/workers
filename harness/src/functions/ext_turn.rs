@@ -1306,14 +1306,7 @@ async fn settle(
             .await;
     }
     if end.harness_ended {
-        // Stop's deadline cancelled it; otherwise its worker went away
-        // (the liveness check) and its agent stopped asking.
-        let reason = if end.status == TurnStatus::Cancelled {
-            crate::ask_store::WithdrawReason::TurnStopped
-        } else {
-            crate::ask_store::WithdrawReason::HookGone
-        };
-        withdraw_worker_cards(deps, session_id, reason).await;
+        withdraw_worker_cards(deps, session_id, turn_id, withdraw_reason(&end)).await;
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = if holds_queue(&done) {
@@ -1499,13 +1492,26 @@ fn error_notice(code: &str, end: &TurnEnd, done: &ExtTurnRecord) -> Value {
     notice
 }
 
-/// Withdraw the session's open worker cards when the harness ended the turn
-/// without its worker, which can no longer withdraw them itself, saying why
-/// (`turn_stopped`, `hook_gone`). A failure is only logged: the turn still
-/// ends.
+/// Why the harness withdraws the cards of a turn it ended: `hook_gone` when
+/// the turn's worker went away (the liveness check's
+/// `harness_worker_gone`), whose agent stopped asking; `turn_stopped` for
+/// every other end (Stop's deadline, a failed start, a refused account).
+pub(crate) fn withdraw_reason(end: &TurnEnd) -> crate::ask_store::WithdrawReason {
+    if end.error_notice.as_deref() == Some("harness_worker_gone") {
+        crate::ask_store::WithdrawReason::HookGone
+    } else {
+        crate::ask_store::WithdrawReason::TurnStopped
+    }
+}
+
+/// Withdraw turn `turn_id`'s open worker cards when the harness ended the
+/// turn without its worker, which can no longer withdraw them itself,
+/// saying why ([`withdraw_reason`]). Another turn's cards are left alone.
+/// A failure is only logged: the turn still ends.
 async fn withdraw_worker_cards(
     deps: &Deps,
     session_id: &str,
+    turn_id: &str,
     reason: crate::ask_store::WithdrawReason,
 ) {
     use crate::ask_store::{AskState, ListRequest, WithdrawRequest};
@@ -1527,7 +1533,10 @@ async fn withdraw_worker_cards(
             return;
         }
     };
-    for entry in entries.into_iter().filter(|e| e.deliver_to.is_some()) {
+    for entry in entries
+        .into_iter()
+        .filter(|e| e.deliver_to.is_some() && e.turn_id == turn_id)
+    {
         let req = WithdrawRequest {
             session_id: entry.session_id,
             question_id: entry.question_id,

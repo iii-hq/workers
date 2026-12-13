@@ -20,9 +20,17 @@ pub const RELAY_DESC: &str = "Internal: the worker a card's answer went to repor
      reached its agent (applying, applied, failed), so every client follows it on the card. Only that \
      worker may call it, for an answered card; anything else is refused with ask.relay_not_owner.";
 
-/// Longest `choice`, `attach` or `detail` a relay state or a withdrawal
-/// keeps, in bytes.
+/// Longest `choice` or `detail` a relay state or a withdrawal keeps, in
+/// bytes.
 pub const MAX_RELAY_TEXT_BYTES: usize = 2_048;
+/// Longest `attach` command, in bytes: one line, no control characters.
+pub const MAX_ATTACH_BYTES: usize = 512;
+/// How long a relay may stay `applying` with no further state before the
+/// harness calls it `failed` ([`RELAY_STALE_DETAIL`]).
+pub const RELAY_STALE_MS: i64 = 120_000;
+/// The `detail` of a relay the harness failed because its worker went
+/// quiet.
+pub const RELAY_STALE_DETAIL: &str = "no update from the provider";
 
 /// How an answer is reaching the asking worker's agent
 /// (permission-requests D16).
@@ -249,10 +257,12 @@ pub struct RelayRequest {
 }
 
 /// Who calls `harness::ask::relay`, as the engine stamps it from the calling
-/// connection (iii 0.27+: `caller.worker_name`), and whether the call is an
-/// observer's activation rather than the worker's own call.
+/// connection (iii 0.27+: `caller.worker_id` is the connection's id and
+/// `caller.worker_name` its name, whatever the SDK asserted), and whether
+/// the call is an observer's activation rather than the worker's own call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayCaller {
+    pub worker_id: Option<String>,
     pub worker_name: Option<String>,
     pub activation: bool,
 }
@@ -261,11 +271,12 @@ impl RelayCaller {
     /// The current invocation's caller.
     pub fn current() -> Self {
         let ctx = iii_sdk::current_invocation();
+        let activation = ctx.as_ref().is_some_and(|ctx| ctx.activation.is_some());
+        let caller = ctx.and_then(|ctx| ctx.caller);
         Self {
-            activation: ctx.as_ref().is_some_and(|ctx| ctx.activation.is_some()),
-            worker_name: ctx
-                .and_then(|ctx| ctx.caller)
-                .and_then(|caller| caller.worker_name),
+            activation,
+            worker_id: caller.as_ref().and_then(|caller| caller.worker_id.clone()),
+            worker_name: caller.and_then(|caller| caller.worker_name),
         }
     }
 }
@@ -787,6 +798,24 @@ fn check_relay_text(field: &str, value: &str) -> Result<(), HarnessError> {
     Ok(())
 }
 
+/// A relay's `attach`: one line of at most [`MAX_ATTACH_BYTES`], with no
+/// control characters. The apps run it in a terminal, so nothing else
+/// rides along (and they run only commands shaped like their provider's).
+fn check_attach(value: &str) -> Result<(), HarnessError> {
+    if value.len() > MAX_ATTACH_BYTES {
+        return Err(invalid(format!(
+            "attach must be at most {MAX_ATTACH_BYTES} bytes (got {})",
+            value.len()
+        )));
+    }
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
+        return Err(invalid(
+            "attach must be one line of text, with no control characters",
+        ));
+    }
+    Ok(())
+}
+
 /// How long the owner lookup of `harness::ask::relay` may take.
 const RELAY_OWNER_TIMEOUT_MS: u64 = 5_000;
 
@@ -800,45 +829,79 @@ fn relay_not_owner(req: &RelayRequest, why: impl Into<String>) -> HarnessError {
     )
 }
 
-/// The worker the engine names as the one that registered `function_id`
-/// (`engine::functions::info`'s `worker_name`), in this harness's
-/// namespace. `None` when it is not registered.
-async fn registrant(deps: &Deps, function_id: &str) -> Result<Option<String>, HarnessError> {
+/// The engine's record of the worker connected as `name` in this harness's
+/// namespace: its connection id and the functions it registered
+/// (`engine::workers::info`). `None` when no such worker is connected.
+async fn connected_worker(
+    deps: &Deps,
+    name: &str,
+) -> Result<Option<(String, Vec<String>)>, HarnessError> {
+    let namespace = crate::clients::engine::own_namespace();
     let request = iii_sdk::protocol::CallRequest {
-        function_id: "engine::functions::info".into(),
-        payload: json!({
-            "function_id": function_id,
-            "namespace": crate::clients::engine::own_namespace(),
-        }),
+        function_id: "engine::workers::info".into(),
+        payload: json!({ "name": name, "namespace": namespace }),
         action: None,
         timeout_ms: Some(RELAY_OWNER_TIMEOUT_MS),
     };
     let timeout = std::time::Duration::from_millis(RELAY_OWNER_TIMEOUT_MS);
     match tokio::time::timeout(timeout, deps.iii.call(request)).await {
-        Ok(Ok(info)) => Ok(info
-            .get("worker_name")
-            .and_then(Value::as_str)
-            .map(str::to_owned)),
+        Ok(Ok(info)) => {
+            let Some(id) = info["worker"]["id"].as_str() else {
+                return Ok(None);
+            };
+            let functions = info["functions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|f| f["namespace"].as_str().is_none_or(|ns| ns == namespace))
+                .filter_map(|f| f["function_id"].as_str().map(str::to_owned))
+                .collect();
+            Ok(Some((id.to_owned(), functions)))
+        }
         Ok(Err(iii_sdk::errors::Error::Remote { code, .. }))
-            if code.eq_ignore_ascii_case("not_found") || code == "function_not_found" =>
+            if code.eq_ignore_ascii_case("not_found") =>
         {
             Ok(None)
         }
         Ok(Err(error)) => Err(HarnessError::Dependency(format!(
-            "engine::functions::info {function_id}: {error}"
+            "engine::workers::info {name}: {error}"
         ))),
         Err(_) => Err(HarnessError::Dependency(format!(
-            "engine::functions::info {function_id} timed out"
+            "engine::workers::info {name} timed out"
         ))),
     }
+}
+
+/// Whether `caller` is the connection that registered `answer_fn` in this
+/// harness's namespace: the worker the engine knows by the caller's name
+/// there must be the caller's own connection (same id), and must register
+/// `answer_fn`. A name alone is no proof: names are unique per namespace
+/// only, and another namespace's worker may carry the same one.
+async fn is_registrant(
+    deps: &Deps,
+    caller: &RelayCaller,
+    answer_fn: &str,
+) -> Result<bool, HarnessError> {
+    let (Some(id), Some(name), false) = (
+        caller.worker_id.as_deref(),
+        caller.worker_name.as_deref(),
+        caller.activation,
+    ) else {
+        return Ok(false);
+    };
+    Ok(connected_worker(deps, name)
+        .await?
+        .is_some_and(|(worker, functions)| {
+            worker == id && functions.iter().any(|f| f == answer_fn)
+        }))
 }
 
 /// `harness::ask::relay`: keep how an answered card's answer is reaching
 /// the worker's agent, and announce it (`harness::on-ask-relay`), never as
 /// a second settle. Only the worker the answer went to may say: the
-/// engine-stamped caller must be the worker that registered the entry's
-/// `<deliver_to>::harness::answer`, called by itself (not an observer's
-/// activation). The card must be answered, or have its answer in delivery
+/// engine-stamped caller must be the connection that registered the
+/// entry's `<deliver_to>::harness::answer`, called by itself (not an
+/// observer's activation). The card must be answered, or have its answer in delivery
 /// (a worker reports `applying` from its answer handler). A failed relay
 /// is something that needs the person (the Needs-you index).
 pub async fn relay(
@@ -846,14 +909,13 @@ pub async fn relay(
     req: RelayRequest,
     caller: RelayCaller,
 ) -> Result<Entry, HarnessError> {
-    for (field, value) in [
-        ("choice", &req.choice),
-        ("attach", &req.attach),
-        ("detail", &req.detail),
-    ] {
+    for (field, value) in [("choice", &req.choice), ("detail", &req.detail)] {
         if let Some(value) = value {
             check_relay_text(field, value)?;
         }
+    }
+    if let Some(attach) = &req.attach {
+        check_attach(attach)?;
     }
     let first = find(deps, &req.session_id, &req.question_id)
         .await?
@@ -864,18 +926,12 @@ pub async fn relay(
             "This card is the iii harness's own: no worker relays its answer.",
         ));
     };
-    let Some(worker) = caller.worker_name.as_deref().filter(|_| !caller.activation) else {
-        return Err(relay_not_owner(
-            &req,
-            "Only the worker the answer went to may report its relay state, by its own call.",
-        ));
-    };
     let answer_fn = format!("{namespace}{}", crate::functions::harnesses::ANSWER_SUFFIX);
-    if registrant(deps, &answer_fn).await?.as_deref() != Some(worker) {
+    if !is_registrant(deps, &caller, &answer_fn).await? {
         return Err(relay_not_owner(
             &req,
             format!(
-                "Only the worker that registers {answer_fn} may report this card's relay state."
+                "Only the worker that registers {answer_fn} may report this card's relay state, by its own call."
             ),
         ));
     }
@@ -920,9 +976,79 @@ pub async fn relay(
             ..before.clone()
         };
         if cas(deps, Some(&before), &next).await? {
+            watch_relay(deps, &next);
             deps.events.emit_ask_relay(&next).await;
             crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
             return Ok(next);
+        }
+    }
+}
+
+fn relay_watch_id(entry: &Entry) -> String {
+    format!("ask-relay:{}", entry.key())
+}
+
+/// Watch an `applying` relay: unless its worker reports another state
+/// within [`RELAY_STALE_MS`], it becomes `failed` ([`relay_went_quiet`]),
+/// so the card stops spinning and the person is told. Any other state
+/// ends the watch.
+// ponytail: in-process, re-armed from the store at boot (recover).
+fn watch_relay(deps: &Deps, entry: &Entry) {
+    let id = relay_watch_id(entry);
+    let Some(since) = entry
+        .relay
+        .as_ref()
+        .filter(|relay| relay.state == RelayState::Applying)
+        .map(|relay| relay.at_ms)
+    else {
+        deps.ask_timers.cancel(&id);
+        return;
+    };
+    let worker = deps.clone();
+    let (session, question) = (entry.session_id.clone(), entry.question_id.clone());
+    deps.ask_timers
+        .arm(id, since.saturating_add(RELAY_STALE_MS), async move {
+            if let Err(error) = relay_went_quiet(&worker, &session, &question, since).await {
+                tracing::warn!(session_id = %session, question_id = %question, %error, "could not fail a relay that went quiet");
+            }
+        });
+}
+
+/// Fail the relay of a card still `applying` since `since`: `failed` with
+/// [`RELAY_STALE_DETAIL`], the choice kept, no `attach` (the harness knows
+/// no terminal). Announced like a worker's relay state. `None` when the
+/// card moved on meanwhile.
+pub(crate) async fn relay_went_quiet(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    since: i64,
+) -> Result<Option<Entry>, HarnessError> {
+    loop {
+        let Some(before) = find(deps, session_id, question_id).await? else {
+            return Ok(None);
+        };
+        let Some(relay) = before
+            .relay
+            .as_ref()
+            .filter(|relay| relay.state == RelayState::Applying && relay.at_ms == since)
+        else {
+            return Ok(None);
+        };
+        let next = Entry {
+            relay: Some(Relay {
+                state: RelayState::Failed,
+                at_ms: AgentMessage::now_ms(),
+                choice: relay.choice.clone(),
+                attach: None,
+                detail: Some(RELAY_STALE_DETAIL.into()),
+            }),
+            ..before.clone()
+        };
+        if cas(deps, Some(&before), &next).await? {
+            deps.events.emit_ask_relay(&next).await;
+            crate::needs_you::note_ask(deps, session_id, question_id).await;
+            return Ok(Some(next));
         }
     }
 }
@@ -1068,6 +1194,7 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
             .cancel(&format!("ask-expiry:{}", entry.key()));
         deps.ask_timers
             .cancel(&format!("ask-retry:{}", entry.key()));
+        deps.ask_timers.cancel(&relay_watch_id(&entry));
         // Retry a racing reserve/close so session deletion never leaves a row.
         loop {
             let value = crate::state::state_get(
@@ -1266,10 +1393,12 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
         if !deps.session().await.exists(&entry.session_id).await? {
             purge(deps, &entry.session_id).await?;
         } else if entry.state == AskState::Answering {
+            watch_relay(deps, &entry);
             if let Err(error) = deliver(deps, entry).await {
                 tracing::warn!(%error, "ask recovery delivery failed; retry armed");
             }
         } else {
+            watch_relay(deps, &entry);
             arm(deps, &entry);
         }
     }
