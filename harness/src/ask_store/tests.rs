@@ -26,8 +26,9 @@ struct Store {
     /// A relay state the worker reports while its answer is being handed
     /// over: set on the stored entry when `acp-fake::harness::answer` runs.
     relay_on_answer: Option<Value>,
-    /// The worker `engine::functions::info` names for a function; unset, the
-    /// function is not registered.
+    /// The worker that registered a function, by its name: what
+    /// `engine::workers::info` answers, with `conn-<name>` as the
+    /// connection id. Unset, the function is not registered.
     registrants: BTreeMap<String, String>,
     /// `session::get`'s `meta` by session, in place of the default.
     sessions: BTreeMap<String, Value>,
@@ -174,17 +175,24 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     }
                     "session::set-meta" => json!({}),
                     "harness::turn" => json!({}),
-                    "engine::functions::info" => {
-                        match db
+                    "engine::workers::info" => {
+                        let name = data["name"].as_str().unwrap_or_default();
+                        assert_eq!(data["namespace"], "default", "the harness's namespace");
+                        let functions: Vec<Value> = db
                             .registrants
-                            .get(data["function_id"].as_str().unwrap_or_default())
-                        {
-                            Some(worker) => json!({"function_id": data["function_id"],
-                                "worker_name": worker}),
-                            None => {
-                                not_found = true;
-                                Value::Null
-                            }
+                            .iter()
+                            .filter(|(_, worker)| worker.as_str() == name)
+                            .map(|(function_id, _)| {
+                                json!({"function_id": function_id,
+                                "namespace": "default", "worker_name": name})
+                            })
+                            .collect();
+                        if functions.is_empty() {
+                            not_found = true;
+                            Value::Null
+                        } else {
+                            json!({"worker": {"name": name, "id": format!("conn-{name}"),
+                                "namespace": "default"}, "functions": functions, "observers": []})
                         }
                     }
                     "approval::list-pending" => {
@@ -1244,6 +1252,7 @@ async fn answer_texts_keep_only_settled_answers_of_the_session() {
 
 fn owner() -> RelayCaller {
     RelayCaller {
+        worker_id: Some("conn-acp-worker".into()),
         worker_name: Some("acp-worker".into()),
         activation: false,
     }
@@ -1421,14 +1430,36 @@ async fn only_the_owning_worker_relays_an_answered_card() {
 
     db.lock().unwrap().worker_answer = json!({"delivered": true});
     answer(&deps, permission_answer("q")).await.unwrap();
+    // `decoy` is connected, and registers another worker's functions.
+    db.lock()
+        .unwrap()
+        .registrants
+        .insert("decoy::harness::answer".into(), "decoy".into());
     for caller in [
         RelayCaller {
+            worker_id: Some("conn-other-worker".into()),
             worker_name: Some("other-worker".into()),
-            activation: false,
+            ..owner()
         },
         RelayCaller {
-            worker_name: Some("acp-worker".into()),
+            worker_id: Some("conn-decoy".into()),
+            worker_name: Some("decoy".into()),
+            ..owner()
+        },
+        RelayCaller {
             activation: true,
+            ..owner()
+        },
+        // The provider's name on another connection: a worker of another
+        // namespace may carry it.
+        RelayCaller {
+            worker_id: Some("conn-elsewhere".into()),
+            ..owner()
+        },
+        // No engine-stamped connection id.
+        RelayCaller {
+            worker_id: None,
+            ..owner()
         },
         RelayCaller::default(),
     ] {
@@ -1464,6 +1495,41 @@ async fn only_the_owning_worker_relays_an_answered_card() {
 
     assert!(get(&deps, "s", "q").await.unwrap().relay.is_none());
     assert!(db.lock().unwrap().relay_events.is_empty());
+    server.abort();
+}
+
+// Prevents: an "Open terminal" button that runs more than one command line:
+// `attach` with a newline, a control character or a script's length.
+#[tokio::test]
+async fn attach_is_one_short_line() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let failed = |attach: String| RelayRequest {
+        attach: Some(attach),
+        ..relay_req("q", RelayState::Failed)
+    };
+    for attach in [
+        "claude attach 4f2c\nrm -rf ~".to_string(),
+        "claude attach 4f2c\r".to_string(),
+        "claude attach \u{1b}[2J".to_string(),
+        "tmux attach -t\u{0}x".to_string(),
+        "   ".to_string(),
+        "x".repeat(MAX_ATTACH_BYTES + 1),
+    ] {
+        let error = relay(&deps, failed(attach.clone()), owner())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, HarnessError::InvalidRequest(m) if m.starts_with("attach must be")),
+            "{attach:?}: {error}"
+        );
+    }
+    assert!(get(&deps, "s", "q").await.unwrap().relay.is_none());
+    let longest = "x".repeat(MAX_ATTACH_BYTES);
+    let kept = relay(&deps, failed(longest.clone()), owner())
+        .await
+        .unwrap();
+    assert_eq!(kept.relay.unwrap().attach, Some(longest));
     server.abort();
 }
 
