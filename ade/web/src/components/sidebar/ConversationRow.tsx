@@ -339,7 +339,7 @@ export function ConversationRow({
           title={`${harnessMark.name} runs this chat`}
           data-harness-mark={harnessMark.id}
         >
-          <HarnessMark harnessId={harnessMark.id} name={harnessMark.name} />
+          <HarnessMark harness={harnessMark} />
         </span>
       ) : glyph.Icon ? (
         <span

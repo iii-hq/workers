@@ -4323,7 +4323,7 @@ export function ChatView({
                 data-chat-harness-mark={harness.id}
                 className="flex shrink-0 items-center text-ink-faint"
               >
-                <HarnessMark harnessId={harness.id} name={harness.name} />
+                <HarnessMark harness={harness} />
               </span>
             ) : null}
             <h2

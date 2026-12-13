@@ -17,6 +17,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
+import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
 
 /** The harness a session without one runs on (D6), and the catalogue's default. */
@@ -56,6 +57,14 @@ export interface HarnessEntry {
   state: HarnessState
   /** What to do about the state ("Run claude login on this computer"). */
   detail?: string
+  /**
+   * The provider mark that stands for the harness (`claude-code`): it runs
+   * that provider's agent. Drawn in its brand colour when this console
+   * carries it.
+   */
+  mark?: string
+  /** The harness's own mark, one monochrome `<svg>`, for a mark this console doesn't carry. */
+  icon_svg?: string
   capabilities: HarnessCapabilities
 }
 
@@ -101,6 +110,20 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+/** A provider id, shaped like a worker name (H3). */
+const MARK_ID = /^[a-z][a-z0-9-]{0,63}$/
+
+function markOf(value: unknown): string | undefined {
+  const mark = text(value)
+  return mark && MARK_ID.test(mark) ? mark : undefined
+}
+
+function iconSvgOf(value: unknown): string | undefined {
+  return typeof value === 'string' && normalizeProviderIconSvg(value)
+    ? value.trim()
+    : undefined
+}
+
 function capabilitiesOf(value: unknown): HarnessCapabilities {
   const row =
     value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
@@ -119,8 +142,9 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
 /**
  * The rows of a `harness::harnesses::list` answer. A row without an id is
  * left out, an unknown state reads as `soon` (a newer harness's state this
- * console can't act on), a missing control as unsupported. The default is
- * the answer's, else iii.
+ * console can't act on), a missing control as unsupported, and a `mark` or
+ * `icon_svg` this console can't use as absent. The default is the answer's,
+ * else iii.
  */
 export function parseHarnessCatalog(response: unknown): HarnessCatalog {
   const body =
@@ -137,6 +161,8 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
       if (!id || seen.has(id)) continue
       seen.add(id)
       const state = text(row.state)
+      const mark = markOf(row.mark)
+      const iconSvg = iconSvgOf(row.icon_svg)
       harnesses.push({
         id,
         name: text(row.name) ?? id,
@@ -147,6 +173,8 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
             ? (state as HarnessState)
             : 'soon',
         ...(text(row.detail) ? { detail: text(row.detail) } : {}),
+        ...(mark ? { mark } : {}),
+        ...(iconSvg ? { icon_svg: iconSvg } : {}),
         capabilities: capabilitiesOf(row.capabilities),
       })
     }

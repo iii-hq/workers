@@ -152,6 +152,34 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     ])
   })
 
+  it('reads a harness’s mark and own icon, and leaves out ones it can’t use', () => {
+    const svg = '<svg viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>'
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        { id: 'iii', name: 'iii', state: 'ready' },
+        {
+          id: 'claude-tmux',
+          name: 'Claude Code (tmux)',
+          state: 'ready',
+          mark: 'claude-code',
+          icon_svg: `  ${svg}\n`,
+        },
+        {
+          id: 'odd',
+          name: 'Odd',
+          state: 'ready',
+          mark: 'Claude Code',
+          icon_svg: '<img src=x>',
+        },
+      ],
+    })
+    const [iii, tmux, odd] = catalog.harnesses
+    expect([iii.mark, iii.icon_svg]).toEqual([undefined, undefined])
+    expect([tmux.mark, tmux.icon_svg]).toEqual(['claude-code', svg])
+    expect(odd).toMatchObject({ id: 'odd', state: 'ready' })
+    expect('mark' in odd || 'icon_svg' in odd).toBe(false)
+  })
+
   it('falls back to iii alone when the answer lists nothing', () => {
     expect(parseHarnessCatalog(null)).toBe(BUILT_IN_CATALOG)
     expect(parseHarnessCatalog({ harnesses: [] })).toBe(BUILT_IN_CATALOG)
