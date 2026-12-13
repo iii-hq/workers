@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::cli::bg::{self, Started};
 use crate::cli::config::{NS, PROVIDER};
-use crate::cli::folder::{FolderStep, attach_command, folder_step};
+use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
@@ -90,6 +90,8 @@ impl Worker {
     /// person set as a default changes. A session that stopped (Claude Code
     /// stops idle ones after a while) is continued as it was. A session
     /// whose account runs in another folder now moves there (`folder.rs`).
+    /// None of these restarts stops a session Claude Code is busy in: the
+    /// turn types into it as it is, and the restart waits.
     pub async fn ensure_claude(
         self: &Arc<Self>,
         id: &str,
@@ -133,17 +135,6 @@ impl Worker {
                 .is_some(),
             _ => false,
         };
-        let working = match (&bg_id, running && folder != wanted) {
-            (Some(bg_id), true) => self.claude_works(&config, bg_id).await,
-            _ => false,
-        };
-        let wanted = match folder_step(folder.as_deref(), wanted.as_deref(), working) {
-            FolderStep::Wait => {
-                tracing::info!(session = %id, "Claude Code is working: it moves to the folder of the conversation's account at the next turn");
-                folder.clone()
-            }
-            FolderStep::Stay | FolderStep::Move => wanted,
-        };
         let moving = folder != wanted;
         // The daemon of the folder it starts in keeps its saved options. A
         // move has the new folder's daemon forget the session, so it starts
@@ -163,7 +154,21 @@ impl Worker {
         let fits_setup = launch
             .as_ref()
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
-        if running && fits_flags && fits_setup && fits_folder {
+        let fits = fits_flags && fits_setup && fits_folder;
+        // Restarting (for another folder, model, effort or setup) stops the
+        // session: never while Claude Code is busy in it.
+        let busy = match &bg_id {
+            Some(bg_id) if running && !fits => self.claude_busy(&config, bg_id).await,
+            _ => false,
+        };
+        let step = start_step(running, fits, busy);
+        if step == Start::Keep {
+            tracing::info!(
+                session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
+                "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
+            );
+        }
+        if matches!(step, Start::Attach | Start::Keep) {
             if let Some(bg_id) = &bg_id {
                 let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
                 // A launch that gave up waiting for the prompt left its pane
