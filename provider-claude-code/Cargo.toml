@@ -62,6 +62,9 @@ webpki-roots = "1"
 [target.'cfg(unix)'.dev-dependencies]
 http-body-util = { version = "0.1", features = ["channel"] }
 tempfile = "3"
+# An isolated engine for the harness's Chat writes (src/cli/subagents.rs
+# tests); iii-sdk already depends on it, so the lock gains no package.
+tokio-tungstenite = "0.28"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

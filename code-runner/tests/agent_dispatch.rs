@@ -35,6 +35,8 @@ const FORBIDDEN: &[&str] = &[
     "acp-x::harness::turn",
     "acp-x::harness::cancel",
     "acp-x::harness::answer",
+    "acp-x::harness::steer",
+    "claude-code::harness::steer",
     "acp-x::harness::release",
     "acp-x::harness::adopt",
     "acp-x::harness::sessions",

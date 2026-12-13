@@ -195,6 +195,16 @@ pub fn shows_prompt(screen: &str) -> bool {
     screen.contains('❯') || screen.contains("? for shortcuts")
 }
 
+/// Claude Code shows a dialog or a menu (a permission question without the
+/// hooks, a picker), or a command's screen: Enter would choose in it, so
+/// nothing is typed while it shows.
+pub fn shows_dialog(screen: &str) -> bool {
+    static DIALOG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)Do you want|Enter to (confirm|select)|❯ \d+\.").unwrap()
+    });
+    DIALOG.is_match(screen) || screen_of(screen).is_some()
+}
+
 /// Claude Code waits at its prompt: no work, no dialog.
 pub fn idle_screen(screen: &str) -> bool {
     static BUSY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -302,5 +312,19 @@ mod tests {
         assert!(idle_screen("──\n❯ \n──\n⏵⏵ auto mode on"));
         assert!(!idle_screen("✻ Thinking… (esc to interrupt)\n❯ "));
         assert!(!idle_screen("Do you want to proceed?\n❯ 1. Yes\n  2. No"));
+    }
+
+    // Prevents: a message sent while Claude Code works typed into a dialog,
+    // whose Enter would choose an option for the person.
+    #[test]
+    fn a_dialog_or_a_screen_takes_no_typing() {
+        assert!(shows_dialog("Do you want to proceed?\n❯ 1. Yes\n  2. No"));
+        assert!(shows_dialog("Select model\n❯ 1. Opus\n  Enter to confirm"));
+        assert!(shows_dialog(
+            "▔▔▔▔▔▔▔▔▔▔▔▔\n  Status\n  Model: Opus\n  esc to close\n"
+        ));
+        assert!(!shows_dialog(
+            "⏺ Reading 3 files…\n✻ Working… (esc to interrupt)\n❯ "
+        ));
     }
 }

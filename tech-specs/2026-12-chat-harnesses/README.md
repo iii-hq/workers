@@ -159,11 +159,16 @@ keeps its harness whatever a later `ensure` names.
     worker: string;        // the worker that runs it
     state: "ready" | "sign_in" | "install" | "soon";
     detail?: string;       // what to do about the state, at most 200
+    mark?: string;         // the provider mark that stands for it, by provider id (H20)
+    icon_svg?: string;     // its own mark: one monochrome <svg>, at most 32 KiB (H20)
     capabilities: {
       model: boolean;      // the model picker, from harness::harnesses::models
       effort: boolean; profiles: boolean; attachments: boolean;
-      compact: boolean; stop: boolean;
+      compact: boolean;    // /compact; a foreign harness gets it as the turn's message (H21)
+      stop: boolean;
       switch_from: boolean; switch_to: boolean;  // harness::switch (H7)
+      accounts: boolean; retry: boolean;         // H22, H23
+      steer: boolean;      // a send while a turn runs goes into that turn (H24)
     };
   }>;
 }
@@ -189,6 +194,8 @@ function:
   worker?: string;         // defaults to the namespace
   state: "ready" | "sign_in" | "install" | "soon";
   detail?: string;         // "Run claude login on this computer"
+  mark?: string;           // "claude-code": the provider whose agent it runs (H20)
+  icon_svg?: string;       // its own monochrome <svg>, when the apps carry no mark for it (H20)
   capabilities?: { … };    // as in §2; missing controls are unsupported
 }
 ```
@@ -314,11 +321,13 @@ engine's own listener. A worker whose own engine URL carries a credential
 |---|---|---|
 | H13 | The harness of a send is the request's `harness`, else the session's stored `SessionMeta.harness`, else iii. The stored field is read raw, without the `metadata.agent` fallback. | Closes the hole in section 3. Sessions that agent workers wrote before (`metadata.agent` only) keep today's behaviour until their worker joins. The harness's session client has no reader for the raw field today (`meta()` is private, `ensure()` answers it with the fallback applied, `clients/session.rs:424-464`, `:583-591`), so it gains one. Every path that starts an iii turn on an existing session refuses a foreign one explicitly: `send`, `send::inject` (`send.rs:971`, safe today only because it needs a `TurnRecord`) and `send::deliver` from spawn (`subagent.rs:836`). |
 | H14 | A harness is routable when its describing namespace also registers `<ns>::harness::turn`, and only from the namespace its id names (`acp-<key>::` for `acp-<key>`). The harness worker keeps a map from harness id to namespace, filled by catalogue reads and dropped when the registry changes; a miss costs one catalogue read. A description of another namespace's id stays in the list, as in part 1, but is never routed: `claude::` describing `claude-code` is list-only, and when the self-named namespace also describes the id, the list shows that one. | A send never calls every describe function, and no other registrant can take a harness's conversations, Stop or card answers by describing its id. |
-| H15 | The harness worker owns a foreign turn's record: idempotency, session creation, the user message, the turn id, the queue, `set-status`, the turn events, `status` and `stop`. The owning worker owns the agent and writes everything the agent says. | One implementation for every client and every harness. Two writers never append at the same time: the harness appends only between turns. |
+| H15 | The harness worker owns a foreign turn's record: idempotency, session creation, the user message, the turn id, the queue, `set-status`, the turn events, `status` and `stop`. The owning worker owns the agent and writes everything the agent says. | One implementation for every client and every harness. Two writers never append at the same time: the harness appends only between turns (and, since H24, the message a steerable worker took into its turn). |
 | H16 | The owning worker reports the end of a turn with `harness::turn::report`. A turn the harness already finalized answers `stale`: the worker then cancels the agent's prompt, stops its process if the cancel is not honoured in 10 s, and writes nothing more for that turn. | The event functions are private to the harness, and a stopped turn must stay stopped. |
 | H17 | A foreign turn always ends: by its report, by Stop (finalized by the harness after 15 s without a report), or by the harness when `<ns>::harness::turn` has been out of the registry for 30 s. | Goal 5. |
 | H18 | A send from an iii agent to a foreign harness is refused, and agents cannot call `*::harness::turn`, `*::harness::cancel`, `*::harness::answer`, `*::harness::release`, `harness::turn::report`, `harness::ask::open`, `harness::switch`, `session::set-harness` or `harness::handoff::*`. Both are enforced where the harness dispatches an agent's call (`agent_call_forbidden` and its call sites, `observe.rs:297`, `:380`, `:447-475`, `:869`, `:1624`), not inside `send`: an agent's send to another session reaches the handler as an ordinary direct call, so `send` cannot tell it from a client's. The check gains suffix matches for the four worker functions, and for `harness::send` it reads the target session's stored harness and the request's `harness`. | An iii agent must not drive an agent that runs with its own permissions. Delegation is part 3. |
 | H19 | The owning worker opens a question card with `harness::ask::open`; the answer goes to `<ns>::harness::answer`, never into a new turn. | D2. A permission answer is a reply to a pending request, not a prompt. |
+| H20 | A harness may name its icon in its description: `mark`, the id of a provider mark the clients carry (`claude-code` for a harness that runs Claude Code), and `icon_svg`, its own monochrome `<svg>` (llm-router's rule for a provider's: an `<svg>` document of at most 32 KiB). A client draws the mark it carries for `mark`, else its own map by harness id, else `icon_svg`, else its fallback; the brand colour follows the mark. The harness drops a malformed field and keeps the harness listed. | The composer is drawn from data (app D10): before this, each client picked a harness's mark from its own map by id, so a new harness (`claude-tmux`) showed the fallback until every app shipped a new map. A named mark keeps the brand colour a raw SVG cannot carry. |
+| H21 | `/compact` sent to a foreign harness whose capabilities name `compact` goes to it as the turn's message, like any prompt; its agent compacts its own conversation. To a harness that does not name it, the send is refused with `unsupported_by_harness` as before. `harness::compact` (the function) stays iii's. | An agent with its own context (Claude Code's `/compact`) can be asked from the Chat's `/` menu and the apps' composer as in iii, and the capability means the same in every harness. |
 
 The decisions are copied from the acp-client design, whose references they
 keep: "the hole in section 3" is part 1's send without `harness` to a session
@@ -350,7 +359,8 @@ withdraws its card. The agent's `plan` updates show as one item per turn. An
 agent that advertises `auth/status` is asked whether it is signed in when it
 is probed. A first message that starts with `/` goes without the iii note.
 Claude Code runs through its ACP adapter, documented in
-`acp-client/README.md`.
+`acp-client/README.md` (until 2026-12-13: see the note at the end of this
+section).
 
 An agent's command is looked up on the agent PATH: the worker's own `PATH`,
 then the absolute folders the person's login shell adds (read once at boot
@@ -381,6 +391,14 @@ that is not ready and has no running process or turn, except a built-in that
 failed its probe and whose file has not changed (for Claude Code through
 `npx`, the file of `claude`).
 
+> **Note, 2026-12-13.** acp-client no longer runs Claude Code. The `claude`
+> built-in, its `npx` fallback and the tracking of Claude Code's background
+> shells and monitors (`acp-client::background::*`) are removed. An entry that
+> runs Claude Code's ACP adapter is refused under any key, with a warning and
+> an issue in `acp-client::agents::list`. Claude Code is now the `claude-code`
+> harness of the provider-claude-code worker (H22, H23). The text above is kept
+> as it was designed.
+
 ### 6. Sending to another harness
 
 ```typescript
@@ -392,6 +410,7 @@ failed its probe and whose file has not changed (for Claude Code through
 // harness/rejected {"code":"harness_mismatch","session_id","harness","requested"}
 //                                                                    the request names another harness than the session's
 // harness/rejected {"code":"unsupported_by_harness","harness","what":"compact"}   /compact on a foreign harness
+//                                                                    whose capabilities do not name compact (H21)
 // agent_send_unsupported                                             an iii agent's send to a foreign harness (H18),
 //                                                                    refused where the harness dispatches the agent's call
 
@@ -436,6 +455,14 @@ describe function:
 { session_id, turn_id, question_id, answers, answer_text, dismissed } -> { delivered: boolean }
 // answers is [] for a dismissal. Only delivered: true settles the card as answered; false, an error or a
 // timeout settles it as not delivered. It never falls back to a send.
+
+// <ns>::harness::steer: a harness with `steer` (H24): a send while the turn runs, into that turn; within 3 s
+{ session_id, turn_id, harness,
+  message,            // the user AgentMessage, as a turn gets it (attachments included)
+  user_entry_id,      // the entry the harness appends for it once the worker takes it
+} -> { accepted: boolean, reason?: string }
+// Answered before the worker hands the message to its agent. Only accepted: true takes it: the harness
+// then appends it and answers the send merged: true. false, an error or a timeout leaves it to the queue.
 
 // <ns>::harness::release: give up the chat before harness::switch moves it, within 15 s; busy answers at once
 { session_id } -> { status: "released" } | { status: "busy", reason: "turn" | "subagent" }
@@ -494,7 +521,7 @@ compare-and-set:
   context?: { used, size },
   model?, provider?, thinking_level?, cwd?,   // the turn's inputs
   reason?, result_error?,
-  accounts?, retry?,           // the harness declared them when the turn started (H22, H23)
+  accounts?, retry?, steer?,   // the harness declared them when the turn started (H22, H23, H24)
   account?: { id, source, project_id? },      // the turn's Claude Code account, or the pinned one that is gone
   failure?: { code, retryable, details? } }   // a failed turn's failure: decided by the harness, or reported
 ```
@@ -507,7 +534,8 @@ idempotency key answers the first response again; then `session::ensure` (or
 `create`) with `harness: <id>`. While a turn runs, the message becomes a
 durable queue row carrying its own model, provider, thinking level and
 folder, `harness::on-message-queued` fires and the answer says
-`queued: true`; nothing is appended. Otherwise the harness appends the user
+`queued: true`; nothing is appended. A turn whose harness declared `steer`
+is offered the message first (H24). Otherwise the harness appends the user
 message, writes the running record, sets the session `working` ("waiting for
 <name>"), emits `harness::on-turn-started` and calls `<ns>::harness::turn`.
 
@@ -541,6 +569,7 @@ The timers:
 | Stop deadline: a stopped turn without a report ends as cancelled | 15 s |
 | `<ns>::harness::cancel` may take | 10 s (logged only) |
 | `<ns>::harness::answer` may take | 10 s, then the card is not delivered |
+| `<ns>::harness::steer` takes a send into the running turn (H24) | 3 s, then the message is queued |
 | `<ns>::harness::turn` out of the registry before its running turns end as failed ("<name> stopped: the <worker> worker is not running.") | 30 s |
 | The liveness pass | at boot, on every registry change and started foreign turn, and once a minute |
 
@@ -575,6 +604,38 @@ sessions) spends the same accounts, so it declares two more capabilities.
 | H23 | A harness that declares `capabilities.retry` takes `harness::retry`: when the session's last foreign turn failed, the harness starts a new turn with `retry: true`, no `message` and no `user_entry_id`, the failed turn's model, provider, thinking level and folder, and a newly resolved account (H22); nothing is appended to the transcript, since the worker continues the conversation itself. A turn the harness refused before its worker ran (H22), one its worker did not take, or one its worker reports `undelivered` (it failed before typing the message), never handed over the person's message: its retry hands that message over instead (`message` and `user_entry_id` of the entry already in the transcript, no `retry`), so the worker never continues a conversation that has not heard it. After such a refusal, or an `undelivered` end the worker reports with a `failure`, the session's later queued messages stay queued (the turn's completion is `terminal`) until the retry's turn ends, so they reach the worker in order. A send or a notification that arrives meanwhile is queued behind that turn too, as behind a running one (the send answers `queued`), and the harness starts the retry's turn itself, with the refused message, so it neither takes the turn record that keeps the refused message nor runs before it; that turn's end starts the queue in order. A start refused again holds the queue again and the new message stays queued: the harness starts the refused message once per send or notification, never again on its refusal. A refused message gone from the transcript holds nothing: the new message starts at once. A send from the harness's own worker (the engine's caller is the worker the harness's describe names: a prompt typed in its terminal, output its agent started by itself) also starts at once, since its agent already runs it; the held message then stays in the transcript with its error and is not handed over by itself. A failure with no `failure` (a start the worker did not take, say) goes on with the queue, since the Chat offers a retry only on the cards it draws for a failure's code. A running turn is `busy`; a last turn that did not fail, or none, is `nothing_to_retry`. Any other foreign harness still answers `unsupported_by_harness`. | "Continue in" after a usage limit moves the conversation to another account without a message the person did not write. |
 
 iii's own entry in the catalogue declares both.
+
+A harness that runs Claude Code itself has to run it signed in as that
+account, not only sign its model requests: the transcript, `/status`,
+`/usage`, the claude.ai connectors and every other request are Claude Code's
+own (provider-claude-code 0.4.0 re-signed only the Messages API, and the rest
+went out as the global account).
+
+| # | Decision | Why |
+|---|---|---|
+| H25 | provider-claude-code runs each `claude-code` conversation's Claude Code in the folder of the turn's account (H22): a pinned account that is not the global one in the folder `tmux::accounts::list` names for it (`dir`, `CLAUDE_CONFIG_DIR`), anything else (the global account, a pin to the account that is global now, no account) in `~/.claude` with the variable unset, or the worker's `harness.config_dir`. The folder comes from tmux at each turn that types into Claude Code, not from the turn's payload: no contract change, and a switch of the global account moves sign-ins between turns. Every `claude` of the conversation (`--bg`, `agents`, `attach`, `stop`, `rm`, the trust run) goes through that folder, whose daemon is the only one that knows its background session, and the worker keeps the folder per conversation. A changed folder moves the idle session between turns; a session Claude Code is busy in (working, or waiting on the person) is never stopped, for a move or another model: the turn types into it and the change waits. A move checks the old session ended, then carries the transcript (unless shared; a copy there that holds more is kept, one that went another way is set aside, never overwritten), and only then do both daemons forget the session; it resumes under the same Claude session id with every flag, and a step that fails leaves the conversation where it was. An unknown or signed-out account fails the turn before Claude Code starts (`harness.unknown_account`, `harness.accounts_unavailable`). The stream proxy keeps signing a pinned conversation's Messages API requests with its account's token, a safety net for the moments the folder does not hold it. | The account the Chat shows is the account Claude Code uses, for everything, and no request ever goes out as another one. |
+
+## Part 4: a message sent while another harness works (the harness release after 1.17.0)
+
+In iii's own loop a message sent while a turn runs goes into that turn: the
+loop reads it at its next step and the send answers `merged: true`. Claude
+Code's terminal does the same: what is typed while it works is queued and
+handed to the model at its next step. A conversation that runs in Claude Code
+from the Chat (provider-claude-code's `claude-code`) queued the message in
+the harness instead (H15, section 9), so it waited for the whole turn, often
+minutes of tool calls.
+
+| # | Decision | Why |
+|---|---|---|
+| H24 | A harness may declare `capabilities.steer`; the turn record keeps it from the turn's start, as `accounts` and `retry`. A `harness::send` for a session whose foreign turn runs (and ran before the send: not one the send itself starts, H23), whose record declared `steer`, which is not being stopped, with no message queued before it, and not sent by the harness's own worker (H23's caller check: its agent already runs that work), calls `<ns>::harness::steer {session_id, turn_id, harness, message, user_entry_id}` under the session's lock with a 3 s timeout, before anything is appended. `{accepted: true}`: the harness appends the message now (the same entry id a turn would get: `e_idem_<key>` or a new `e_<uuid>`, with no origin) and answers the send like iii's steering, `merged: true` with the running `turn_id`, with no event beyond the append (none fires for iii's merge either). `{accepted: false}`, an error or a timeout: the message is queued as before (`queued: true`, `harness::on-message-queued`). A repeat of the send's idempotency key answers the first response and steers nothing. Notifications (`inject`) are never steered: they wait for the turn. Agents cannot call `*::harness::steer` (H18's suffix list, in the harness and in code-runner). The worker answers before it hands the message to its agent, refuses whatever its agent cannot take now, and makes the agent's own copy of the message neither a second transcript row nor a turn. In provider-claude-code: the message is typed into the session at once (attachments as a turn types them); refused while the turn has not shown its own prompt, is being stopped, runs a slash command, while Claude Code starts or shows a dialog, for a sub-agent's conversation, and while a question card waits (its answer then arrives as a turn of its own, `Plan::Answer`, as the apps expect a card's answer to). Each message taken is kept until Claude Code's transcript shows it, matched by its text: a `queued_command` attachment (the model took it at a step), or a user entry when Claude Code's turn ended first and it runs the message as its next prompt; a `turn_duration` that finds one on its way holds the Chat turn once, so a message taken as Claude Code goes idle runs in the same turn, once. After a Stop Claude Code runs it after the interruption, as queued messages run after a Stop (Claude Code 2.1.346: `dequeue`, `[Request interrupted by user]`, then the message as a prompt), and a turn opens to follow it; one still on its way after an interruption holds no later turn end. Messages are typed one after another in the order taken; a prompt that has several of them, or some of them among lines typed in the terminal, is matched line by line (the other lines go on as a terminal prompt), and before the checks for Claude Code's own notes (a message may start like one). They are saved with the conversation (`sessions.json`): at the start, what Claude Code took or ran while the worker was away is matched in the skipped part of the transcript, and one never typed is said lost. One that can no longer reach Claude Code (a new or restarted session, an exit, an idle end) is said in the Chat. | Parity with iii's steering and with Claude Code's own terminal: the person corrects or adds to the work while it runs, and the agent reads it at its next step, not after the whole turn. The harness appends only what its worker took, after the worker answers, so a refused message never shows ahead of its turn, and the Chat transcript is still written by one side at a time for each entry (session-manager chains it after the worker's entries so far). |
+
+The worker answers before its agent has the message, so the residual risks
+are narrow: a worker that takes the message but answers after the 3 s (the
+harness queued it meanwhile) hands it over twice, and an append that fails
+after the worker took it fails the send although the agent has the message.
+A message Claude Code's transcript never shows (Claude Code restarted, the
+typing failed) is said in the Chat ("did not reach it; send it again") and
+given up at the next turn end or idle check.
 
 ## Milestones
 

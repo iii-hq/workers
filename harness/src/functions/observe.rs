@@ -622,19 +622,22 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         .any(|prefix| function_id.starts_with(prefix))
 }
 
-/// `<ns>::harness::turn|cancel|answer|release|adopt|sessions`: what this
-/// harness or the import (`adopt`) calls in the worker that runs a foreign
-/// conversation, and what the ADE's import dialog calls in another harness's
-/// worker (`sessions`, which lists that agent's own sessions). This harness's
-/// own `harness::turn` has no namespace before it, so it never matches.
+/// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what
+/// this harness or the import (`adopt`) calls in the worker that runs a
+/// foreign conversation (`steer` types a message into its running turn), and
+/// what the ADE's import dialog calls in another harness's worker
+/// (`sessions`, which lists that agent's own sessions). This harness's own
+/// `harness::turn` has no namespace before it, so it never matches.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
-        ADOPT_SUFFIX, ANSWER_SUFFIX, CANCEL_SUFFIX, RELEASE_SUFFIX, SESSIONS_SUFFIX, TURN_SUFFIX,
+        ADOPT_SUFFIX, ANSWER_SUFFIX, CANCEL_SUFFIX, RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX,
+        TURN_SUFFIX,
     };
     [
         TURN_SUFFIX,
         CANCEL_SUFFIX,
         ANSWER_SUFFIX,
+        STEER_SUFFIX,
         RELEASE_SUFFIX,
         ADOPT_SUFFIX,
         SESSIONS_SUFFIX,
@@ -3223,6 +3226,7 @@ pub(crate) mod tests {
         "acp-x::harness::turn",
         "claude::harness::cancel",
         "a::harness::answer",
+        "acp-x::harness::steer",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         "acp-client::agents::probe",
@@ -3449,6 +3453,8 @@ pub(crate) mod tests {
             "acp-x::harness::turn",
             "claude::harness::cancel",
             "a::harness::answer",
+            "acp-x::harness::steer",
+            "claude-code::harness::steer",
             "harness::turn::report",
             "harness::ask::open",
             "acp-client::agents::probe",
@@ -3464,6 +3470,7 @@ pub(crate) mod tests {
         assert!(is_foreign_harness_control("claude::harness::release"));
         assert!(is_foreign_harness_control("claude::harness::adopt"));
         assert!(is_foreign_harness_control("acp-x::harness::sessions"));
+        assert!(is_foreign_harness_control("acp-x::harness::steer"));
         // This harness's own turn step is not another harness's control.
         assert!(!is_foreign_harness_control("harness::turn"));
         assert!(!agent_call_forbidden("harness::turn"));

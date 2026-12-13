@@ -235,11 +235,28 @@ What the Chat gets:
   Code would ask for in the terminal an allow/deny card. A card can be
   answered on the card or by the next message; a message that names one of the
   options chooses it.
-- **Sub-agents.** Each one is a read-only child conversation; when it ends,
-  Claude Code goes on by itself, as a turn of its own.
+- **Sub-agents.** Each one is a read-only child conversation, `working` while
+  the sub-agent writes (written again if something else changed it) and `done`
+  when it ends; Claude Code then goes on by itself, as a turn of its own.
 - **Model and effort.** The models are this provider's (`claude-code/…`). A
   switch restarts the session as a copy that carries the whole conversation
   (Claude Code keeps the options a background session started with).
+- **Messages while it works.** A message sent while Claude Code works goes
+  into the running turn, as in Claude Code's terminal: it is typed into the
+  session at once, Claude Code queues it and its model reads it at its next
+  step, and the Chat shows it sent (`merged`), not queued
+  (`claude-code::harness::steer`, chat-harnesses H24). The Chat transcript has
+  it once, where it was sent. When Claude Code finishes before it takes it,
+  it runs the message as its next prompt and the turn goes on until that one
+  ends; after a Stop it runs it after the interruption, in a turn of its own.
+  While a card waits for its answer, while Claude Code starts or shows a
+  dialog, before the turn's own message has reached it and during a slash
+  command, the message waits in the harness's queue for the turn to end
+  instead (a card's answer then arrives as a turn of its own). A slash
+  command always runs as a turn of its own. Messages on their way are saved
+  with the conversation, so a restart of the worker does not show them
+  twice; one that cannot reach Claude Code any more (it started again, the
+  worker stopped before typing it) is said in the Chat.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
@@ -259,21 +276,61 @@ With the tmux worker holding the Claude Code accounts, a `claude-code`
 conversation runs on the account the Chat chose for it, as iii's own turns
 do: the conversation's account, else its project's pinned account, else the
 global one. The harness worker resolves it for each turn and names it in the
-turn (`account {id, source}`). Claude Code stays signed in to the global
-account (`~/.claude`, which tmux keeps on the global one), so a conversation
-on the global account goes out as Claude Code sends it and follows the global
-account when it moves. A conversation on another account goes out with that
-account's token: the stream proxy replaces the sign-in of its requests to the
-Messages API with the token tmux serves for it, never another account's.
+turn (`account {id, source}`), and Claude Code runs signed in as that
+account:
+
+- **Another account than the global one** runs in that account's folder,
+  the one tmux keeps its sign-in in (`tmux::accounts::list`'s `dir`):
+  every `claude` the harness runs for the conversation gets
+  `CLAUDE_CONFIG_DIR=<dir>`. Its transcript, `/status`, `/usage`, the
+  claude.ai connectors (Claude Design among them) and every request Claude
+  Code makes are that account's.
+- **The global account**, a pin to the account that is global now, or no
+  account at all runs in `~/.claude` (or `harness.config_dir`), as Claude
+  Code does in a terminal, and follows the global account when it moves.
+
+The folder is decided again at each turn that types into Claude Code. When
+it changed (another account picked, the project's pin changed, or a switch
+of the global account moved the sign-ins), the background session, if idle,
+ends and the same conversation goes on in the new folder: its transcript is
+copied there unless the account shares its conversations with `~/.claude`,
+and the Claude session id stays the same. Nothing either folder had is lost:
+a copy there that holds the whole conversation and more (it went on there)
+is the one it goes on from, and one that went another way is kept beside it
+as `<id>.jsonl.diverged-<time>`. A step that fails (the old session still
+running, a copy that cannot be written) fails the turn and leaves the
+conversation where it was, to move at the next one.
+
+Claude Code is never stopped while it is busy in the session (working, or
+waiting on a question or a permission): neither a move nor another model or
+effort restarts it then. The message goes to the running session as it is,
+and the restart waits for a turn that finds it idle.
+
+Claude Code keeps one background service per folder, so a conversation on
+an account opens in a terminal with that folder too
+(`claude-code::sessions::list` gives the command):
+
+```bash
+env CLAUDE_CONFIG_DIR=~/.local/share/iii/claude-accounts/work claude attach 1a2b3c4d
+```
+
+An account's folder keeps its own answers to the folder-trust question: a
+project folder trusted in `~/.claude` asks again (as a card) the first time
+a conversation on another account opens there.
+
+The stream proxy stays as a safety net: a pinned conversation's requests to
+the Messages API still carry the token tmux serves for its account (the same
+account when the folder holds it), which keeps them on that account in the
+moments the folder does not (a switch of the global account during a turn,
+a turn that follows a prompt typed in the terminal, a `harness.config_dir` of
+its own); never another account's token. An account tmux does not know, or
+one signed out, fails the turn before Claude Code starts.
 
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the
-Chat shows its limit card: continue in another account, or try again once the
-limit resets (`harness::retry`, which tells Claude Code to continue).
-
-Only the Messages API is signed per account. Claude Code's claude.ai
-connectors (Claude Design among them) and its own account screens (`/status`,
-`/usage`) still use the global account.
+Chat shows its limit card: continue in another account (the conversation
+moves to that account's folder), or try again once the limit resets
+(`harness::retry`, which tells Claude Code to continue).
 
 ## Configuration
 
@@ -285,12 +342,18 @@ harness:
   enabled: true            # false: the worker is the provider alone
   claude: ~/.local/bin/claude
   claude_args: []          # e.g. ["--permission-mode", "manual"] (background sessions start in auto)
-  config_dir: ~/.claude    # Claude Code's folder; when set, also passed as CLAUDE_CONFIG_DIR
+  config_dir: ~/.claude    # Claude Code's folder for the global account; when set, also passed as CLAUDE_CONFIG_DIR
   state_dir: ~/.local/state/provider-claude-code
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: false           # true: the Chat's /compact reaches Claude Code
 ```
+
+`compact: true` declares `capabilities.compact`: a harness that passes
+`/compact` on to a harness declaring it (chat-harnesses H21; harness 1.17.0
+still refuses it) sends the Chat's `/compact` as the turn's message, and the
+worker types it in Claude Code. `/claude-compact` reaches Claude Code's
+`/compact` either way.
 
 The harness leaves the person's Claude Code settings untouched: each
 background session starts with `--settings <state_dir>/claude-settings.json`,
@@ -354,6 +417,9 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | install or update Claude Code, or set `harness.claude` |
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
-| a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux gave no token for that account when Claude Code sent a request | sign in to the account again through the tmux worker, then try again |
-| a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it the account's requests would go out on the global sign-in | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
-| which account a request went out as | — | `RUST_LOG=provider_claude_code::cli::accounts=debug` logs `the Messages API answered` with the conversation, its account and the `organization` that answered (never a token) |
+| a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again through the tmux worker, then try again |
+| a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it nothing would keep the account's requests on it while its folder does not hold it | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
+| a file `<id>.jsonl.diverged-<time>` beside a conversation in a Claude Code account's folder | the conversation moved there while that folder had a copy of it that went another way (a `claude --resume` there, or an older worker); the Chat's copy took its place | nothing to do; it holds the other copy whole, to read or delete |
+| a conversation that changed account fails with `… could not be moved out of …` | Claude Code still ran its background session in the old folder after it was stopped, or could not list it | try again; the conversation stays where it was until it moves |
+| `claude attach <id>` says there is no such session | the conversation runs in a Claude Code account's folder, whose background service is its own | use the command `claude-code::sessions::list` gives (`env CLAUDE_CONFIG_DIR=… claude attach <id>`) |
+| which account a request went out as | — | `RUST_LOG=provider_claude_code::cli::accounts=debug` logs `the Messages API answered` with the conversation, its account and the `organization` that answered (never a token). A transcript's `session-owner` entries name the organization the conversation was started on: Claude Code keeps them when the conversation moves to another account's folder |

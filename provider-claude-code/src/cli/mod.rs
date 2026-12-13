@@ -3,7 +3,7 @@
 //! `worker.rs`. It shares this worker with the llm-router provider: the
 //! models it lists and the replies it writes are the provider's
 //! (`claude-code`), and a conversation runs on its Claude Code account
-//! (`accounts.rs`).
+//! (`accounts.rs`), signed in as it (`folder.rs`).
 
 pub mod accounts;
 pub mod ask;
@@ -13,6 +13,7 @@ pub mod cards;
 pub mod catalog;
 pub mod chat;
 pub mod config;
+pub mod folder;
 pub mod hooks;
 mod js;
 pub mod labels;
@@ -20,6 +21,7 @@ pub mod mirror;
 pub mod pane;
 pub mod proxy;
 pub mod sess;
+pub mod steer;
 pub mod stream;
 pub mod subagents;
 pub mod surface;

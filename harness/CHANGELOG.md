@@ -33,12 +33,45 @@
     (a Claude Code usage limit is `llm.usage_limit` with its window, reset and account),
     which `harness::status` answers as the turn's `failure`, and `undelivered: true` when
     the worker failed before it handed the message to its agent (the retry hands it over).
+- A message sent while another harness works goes into its running turn
+  (tech-specs/2026-12-chat-harnesses H24). A harness can declare `capabilities.steer`
+  (iii declares it); the turn record keeps it from the turn's start. A `harness::send` for
+  a running turn of such a harness that is not being stopped, with nothing queued before
+  it and not sent by the harness's own worker, is offered to
+  `<namespace>::harness::steer { session_id, turn_id, harness, message, user_entry_id }`
+  (3 s) before it would be queued; when the worker takes it, the message is appended then
+  and the send answers `merged: true` with the running `turn_id`, as iii's steering does.
+  A refusal, an error or a timeout queues it as before; notifications still wait for the
+  turn. Agents cannot call `*::harness::steer` (the H18 guard, here and in code-runner).
 - Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
   that ends a conversation's background session, the list of its terminals), whatever a
   policy says, as for `acp-client::*`; fp and code-runner refuse them too.
+- A harness names its icon in `<namespace>::harness::describe`: `mark`, the id of a
+  provider mark the apps carry (`claude-code`), and `icon_svg`, its own monochrome `<svg>`
+  (at most 32 KiB, llm-router's rule for a provider's). `harness::harnesses::list` passes
+  both on, so a new harness shows its icon without an app release. A malformed one is
+  dropped and logged; the harness stays listed.
+
+### Changed
+
+- `/compact` sent to a foreign harness whose capabilities name `compact` goes to its worker
+  as the turn's message, and its agent compacts its own conversation. A harness that does
+  not name it still refuses it with `unsupported_by_harness`.
 
 ### Fixed
 
+- A Claude Code sub-agent no longer shows as failed while it runs. provider-claude-code
+  0.4.0 stores each sub-agent's child conversation with `harness: "claude-code"` and
+  `metadata.agent`, and no foreign turn record of its own; the status repair (any read of
+  a `working` session: `harness::status`, Stop, the boot sweep, the foreign-turn liveness
+  pass) took it for a foreign conversation whose turn was lost and wrote `error` ("This
+  conversation's turn was lost: the harness has no record of it.") over every live
+  sub-agent. A session whose status another agent worker owns (`metadata.agent`) is now
+  left alone whatever harness it names; a conversation the apps start in another harness
+  (no `metadata.agent`) still ends as lost, and an iii session still goes back to `idle`.
+  A sub-agent already left in `error` stays so until it finishes (`done`), unless the
+  provider-claude-code with the matching fix writes `working` back on its next transcript
+  line.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the

@@ -1,5 +1,94 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Messages while Claude Code works** (chat-harnesses H24): the harness declares
+  `capabilities.steer` and registers `claude-code::harness::steer`. A message the Chat
+  sends while a turn runs is typed into the session at once, as Claude Code's terminal
+  does, so its model reads it at its next step; with harness support for `steer` the send
+  answers `merged: true` instead of waiting in the queue for the whole turn. The worker
+  answers before it types and refuses, leaving the message to the harness's queue, when
+  the turn is not the running one, is being stopped or has not shown its own prompt yet,
+  runs a slash command, Claude Code is starting or shows a dialog, the conversation is a
+  sub-agent's, or a question card waits for its answer (which then arrives as a turn of
+  its own). Claude Code's copy of the message (a `queued_command` attachment, or its next
+  prompt when its turn ended first) is matched by its text, so the Chat shows it once and
+  opens no "typed in the terminal" turn for it; a turn end that finds one on its way holds
+  the turn once, and after a Stop a turn opens to follow it. Messages are typed in the
+  order they were sent, matched also when Claude Code runs them in one prompt with lines
+  typed in its terminal (those lines open their own turn) or when they look like one of
+  Claude Code's notes, and saved with the conversation, so a worker that restarts (a
+  deploy) still recognizes them instead of showing them a second time. One that never
+  reaches Claude Code (Claude Code started again or exited, the worker stopped before
+  typing it, a Stop it dropped) is said in the Chat, and holds no later turn's end. An
+  older harness never calls it: messages wait in its queue, as before.
+
+### Fixed
+
+- A model's context window (`context_window` in `claude-code::harness::models`,
+  the size the Chat's meter reads) is where Claude Code auto-compacts that model,
+  resolved as Claude Code 2.1.346 does: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the
+  settings' `env` block first (`400000`, `400k`, `1m`, `1,000,000`; below
+  100,000 reads 100,000), then the model's own `modelSettings` entry (its id, an
+  alias such as `haiku`, or its `[1m]` key; `"auto"` is the model's full
+  window, over a top-level value), then the top-level `autoCompactWindow`, else
+  the model's full 1M; whole numbers of at least 100,000 only, and never above
+  the model's 1M. Before, only a per-model number counted: a Sonnet 5.5 or Fable
+  5.2 conversation read 1M on a machine whose settings set the variable to
+  400,000 (Claude Code compacts it at 400k), a top-level `autoCompactWindow` was
+  never read, and a string such as `"300000"` counted though Claude Code ignores
+  it. The QA's Haiku 5.5 (400k here, 1M on the VPS) was right on both: each
+  machine's settings say so.
+- A running sub-agent whose child conversation reads another status than
+  `working` (harness 1.17.0 wrote `error`, "This conversation's turn was lost",
+  over every live sub-agent) reads `working` again on its next transcript
+  line, and `done` when it finishes as before. While a sub-agent's transcript
+  grows, its stored status is read back (`session::get`) at most every 10 s,
+  and `working` is written only when it reads otherwise; a sub-agent that
+  finishes meanwhile still ends `done`.
+
+- **A conversation pinned to a Claude Code account runs Claude Code signed
+  in as that account** (chat-harnesses H25). Claude Code used to stay signed
+  in to the global account and only its Messages API requests were re-signed,
+  so its transcript, `/status`, `/usage`, the claude.ai connectors, its other
+  endpoints and any request the proxy could not tie to a conversation went
+  out as the global account. Now a pinned account that is not the global one
+  runs in its own folder (`tmux::accounts::list`'s `dir`, asked at each turn
+  that types): every `claude` the harness runs for the conversation (`--bg`,
+  `agents`, `attach`, `stop`, `rm`, the folder-trust run) gets
+  `CLAUDE_CONFIG_DIR=<dir>`, and its transcript, sub-agents and context
+  window are read there. The global account, a pin to the account that is
+  global now, and no account run in `~/.claude` (or `harness.config_dir`) as
+  before. `sessions.json` keeps each conversation's folder (`config_dir`, and
+  the folder of its launch), so a restart finds its background session in
+  that folder's daemon.
+- When a conversation's folder changes between turns (another account, the
+  project's pin, or a switch of the global account), its idle background
+  session ends and the same conversation goes on in the new folder: the
+  transcript (and its `<uuid>/` folder) is copied there unless both share it,
+  both daemons forget the session, and it starts with every flag, keeping
+  its Claude session id. Nothing either folder had is lost: a copy there
+  that holds the whole conversation and more is kept, and one that went
+  another way is set aside as `<uuid>.jsonl.diverged-<ms>`. The old session
+  must have ended and the transcript must be there before any daemon forgets
+  it, so a step that fails leaves the conversation where it was, to move at
+  the next turn, never running twice. An account tmux does not know, or one
+  signed out, fails the turn before Claude Code starts, with the same
+  account failure card as before.
+- A turn never stops a session Claude Code is busy in (working, or waiting
+  on a question or a permission: a `blocked` job with an `idle` status), for
+  a move or for another model, effort or setup: the message goes to the
+  running session, and the restart waits for a turn that finds it idle.
+  Before, another model or effort stopped a session that was still working.
+- The stream proxy still signs a pinned conversation's Messages API
+  requests with its account's token, now a safety net for the moments its
+  folder does not hold that account.
+- The attach command the harness shows (`claude-code::sessions::list`, the
+  notice a start writes) names the folder:
+  `env CLAUDE_CONFIG_DIR=<dir> claude attach <id>`.
+
 ## 0.4.0
 
 The worker is also a Chat harness: `claude-code` runs a Chat conversation in

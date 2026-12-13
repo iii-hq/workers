@@ -30,6 +30,11 @@ pub const ANSWER_ID: &str = "claude-code::harness::answer";
 pub const ANSWER_DESC: &str =
     "Internal: a question card's answer, back to Claude Code through its hook.";
 
+pub const STEER_ID: &str = "claude-code::harness::steer";
+pub const STEER_DESC: &str = "Internal: a message sent while a Chat turn runs, typed into Claude \
+     Code at once so its model reads it at its next step (chat-harnesses H24); refused, the \
+     harness queues it for after the turn.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -83,6 +88,9 @@ pub struct Capabilities {
     pub accounts: bool,
     /// `harness::retry` re-runs a failed turn.
     pub retry: bool,
+    /// A message sent while a turn runs goes into it
+    /// (`claude-code::harness::steer`).
+    pub steer: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -121,6 +129,31 @@ pub struct TurnRequest {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TurnResponse {
     pub accepted: bool,
+}
+
+/// A message sent while the turn `turn_id` runs.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SteerRequest {
+    pub session_id: String,
+    pub turn_id: String,
+    /// The conversation's harness (`claude-code`).
+    pub harness: String,
+    /// The person's message, as a turn gets it (attachments included).
+    pub message: Value,
+    /// The transcript entry the harness appends for `message` once it is
+    /// taken.
+    pub user_entry_id: String,
+}
+
+/// Whether the message went into the turn.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SteerResponse {
+    /// Taken: it is typed into Claude Code now. Otherwise the harness
+    /// queues it.
+    pub accepted: bool,
+    /// Why it was not taken, for the logs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The turn to stop.
@@ -209,7 +242,9 @@ pub struct SessionRow {
     pub running: bool,
     /// The Chat turn running in it.
     pub turn_id: Option<String>,
-    /// The command that opens it in a terminal: `claude attach <id>`.
+    /// The command that opens it in a terminal: `claude attach <id>`, after
+    /// `env CLAUDE_CONFIG_DIR=<folder>` when it runs in a Claude Code
+    /// account's folder (or the harness's `config_dir`).
     pub attach: Option<String>,
 }
 
@@ -220,6 +255,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<TurnRequest, TurnResponse>(TURN_ID, TURN_DESC),
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
+        spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
         spec::<NoInput, ModelList>(MODELS_ID, MODELS_DESC),
         spec::<NoInput, CommandList>(COMMANDS_ID, COMMANDS_DESC),
         spec::<SessionDeleted, ()>(ON_SESSION_DELETED_ID, ON_SESSION_DELETED_DESC),
@@ -261,5 +297,17 @@ mod tests {
         .unwrap();
         assert!(turn.retry && turn.message.is_none());
         assert_eq!(turn.account.unwrap().id, "work");
+    }
+
+    #[test]
+    fn a_steer_reads_as_the_harness_sends_it() {
+        let steer: SteerRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s1", "turn_id": "t1", "harness": "claude-code",
+            "message": { "role": "user", "content": [{ "type": "text", "text": "hi" }] },
+            "user_entry_id": "e_1", "_caller_worker_id": "harness"
+        }))
+        .unwrap();
+        assert_eq!(steer.user_entry_id, "e_1");
+        assert_eq!(steer.message["content"][0]["text"], "hi");
     }
 }

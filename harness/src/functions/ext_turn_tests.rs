@@ -50,7 +50,13 @@ pub(crate) struct Data {
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
+    /// What `*::harness::steer` answers: unset, `{"accepted":true}`;
+    /// `"error"`, an error; `"hang"`, no answer at all.
+    pub(crate) steer: Value,
 }
+
+/// What the mock engine's `rpc` answers to leave a call without a reply.
+pub(crate) const NO_REPLY: &str = "__no_reply__";
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
@@ -203,6 +209,15 @@ impl Data {
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
+            f if f.ends_with("::harness::steer") && self.steer == "hang" => Err(NO_REPLY.into()),
+            f if f.ends_with("::harness::steer") && self.steer == "error" => {
+                Err("steer crashed".into())
+            }
+            f if f.ends_with("::harness::steer") => Ok(if self.steer.is_null() {
+                json!({"accepted":true})
+            } else {
+                self.steer.clone()
+            }),
             // A harness a test describes runs its turns.
             f if f
                 .strip_suffix("::harness::turn")
@@ -276,6 +291,9 @@ impl Stack {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
+                    if matches!(&result, Err(error) if error == NO_REPLY) {
+                        continue;
+                    }
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
@@ -592,6 +610,53 @@ async fn compact_is_refused_on_a_foreign_harness() {
     assert!(stack.calls("session::append").is_empty());
 }
 
+// Prevents: `/compact` refused on a harness whose agent compacts its own
+// conversation and says so in its capabilities, or the capability opening
+// iii's own compaction (`harness::compact`) on that harness's transcript.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compact_goes_to_a_foreign_harness_that_takes_it() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().describe.insert(
+        "acp-fake".into(),
+        json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+            "capabilities":{"compact":true}}),
+    );
+
+    let response = handle(
+        &stack.deps,
+        request(json!({
+            "session_id": "s1", "message": "/compact keep the plan", "idempotency_key": "k1"
+        })),
+    )
+    .await
+    .unwrap();
+
+    assert!(response.accepted);
+    assert!(response.compaction.is_none());
+    let appended = stack.appended("s1");
+    assert_eq!(appended.len(), 1);
+    assert_eq!(appended[0]["entry_id"], "e_idem_k1");
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["message"], appended[0]["message"]);
+    assert_eq!(
+        turns[0]["message"]["content"][0]["text"],
+        "/compact keep the plan"
+    );
+
+    let function = crate::functions::compact::handle(
+        &stack.deps,
+        serde_json::from_value(json!({ "session_id": "s1", "model": "m" })).unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        function.rejected_code().as_deref(),
+        Some("unsupported_by_harness")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_harness_that_differs_is_a_mismatch() {
     let stack = Stack::new().await.with_fake_worker().await;
@@ -653,6 +718,8 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         worker: "fake".into(),
         accounts: false,
         retry: false,
+        compact: false,
+        steer: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -713,6 +780,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         result_error: None,
         accounts: false,
         retry: false,
+        steer: false,
         account: None,
         failure: None,
         undelivered_entry_id: None,
@@ -841,6 +909,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         result_error: None,
         accounts: false,
         retry: false,
+        steer: false,
         account: None,
         failure: None,
         undelivered_entry_id: None,
@@ -1615,6 +1684,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         result_error: None,
         accounts: false,
         retry: false,
+        steer: false,
         account: None,
         failure: None,
         undelivered_entry_id: None,
@@ -1745,6 +1815,30 @@ async fn the_pass_settles_a_working_foreign_session_without_a_record() {
         stack.calls("session::set-status"),
         vec![json!({ "session_id": "s1", "status": "error", "reason": LOST_TURN_REASON })]
     );
+}
+
+// Prevents: every live claude-code sub-agent ended as a lost turn by the
+// minute pass. A child stores its agent's harness, has no record of its own,
+// and its agent owns its status (`metadata.agent`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pass_leaves_a_working_sub_agent_child_alone() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.working = true;
+        data.metadata = json!({
+            "agent": "claude-code", "parent_session_id": "parent", "spawned_by": "agent",
+            "read_only": true, "claude_agent_id": "a1",
+        });
+    }
+
+    for now in [T, T + 60_000] {
+        let pass = liveness_pass(&stack.deps, now, ABSENCE_GRACE_MS).await;
+        assert_eq!(pass.finalized, 0);
+    }
+
+    assert!(stack.calls("session::set-status").is_empty());
 }
 
 // Prevents: an agent that runs on after its conversation was deleted.
@@ -3237,3 +3331,6 @@ async fn a_held_turn_whose_message_is_gone_lets_a_send_start() {
     assert_eq!(turns[0]["turn_id"], response.turn_id.as_str());
     assert_eq!(turns[0]["message"]["content"][0]["text"], "hello");
 }
+
+#[path = "ext_turn_steer_tests.rs"]
+mod steer;

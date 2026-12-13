@@ -143,6 +143,7 @@ import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   ALL_HARNESS_CAPABILITIES,
+  compactIsCommand,
   DEFAULT_HARNESS_ID,
   harnessEntry,
   harnessSwitchBlock,
@@ -247,13 +248,6 @@ import {
   filesystemDecisionText,
 } from './approval-announcements'
 import { ByAgentPill } from './ByAgentPill'
-import { isAcpHarness } from './background/background-items'
-import {
-  BackgroundStoreContext,
-  useBackgroundStore,
-} from './background/background-store'
-import { ConversationBackground } from './background/ConversationBackground'
-import { useShowBackgroundCall } from './background/use-show-background-call'
 import {
   type AsideRequest,
   type AsideTab,
@@ -673,7 +667,7 @@ export function ChatView({
   })
   harnessSendRef.current = {
     harness: harnessUi ? harnessId : undefined,
-    compact: harnessControls.compact,
+    compact: compactIsCommand(harnessId, harnessControls),
   }
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
@@ -1023,24 +1017,6 @@ export function ChatView({
   // a turn is in flight, and dedupe-by-functionCallId must see them.
   const messagesRef = useRef(conversation.messages)
   messagesRef.current = conversation.messages
-
-  // Claude Code's background shells and monitors, as acp-client follows them
-  // (acp-agents §3, §4): the tray above the composer, the chip on the call
-  // that started a shell, the live card under a Monitor call. A store outside
-  // React's tree: this view holds it and never redraws on a notice; the tray,
-  // each chip and each card read their own slice.
-  const backgroundStore = useBackgroundStore({
-    sessionId: conversation.id,
-    enabled:
-      realBackend &&
-      chatCaps.acpBackground &&
-      !side &&
-      conversation.draft !== true &&
-      isAcpHarness(conversation.harness),
-    // A sub-agent's transcript (its harness is the agent's, `metadata.agent`):
-    // acp-client answers for its own items and tags their notices with it.
-    transcript: conversation.parentId !== undefined,
-  })
 
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
@@ -2482,7 +2458,8 @@ export function ChatView({
       // `/compact` starts no turn (the harness runs it as a compaction), so
       // the row is flagged `command` and never marks the session working.
       // Text after the command is one-shot guidance for the summariser.
-      // `/compact` is a command only on a harness that takes it (D10).
+      // `/compact` is a command only in iii; another harness that takes it
+      // gets it as its turn's message, like any prompt (H21).
       const compact = harnessSendRef.current.compact
         ? parseCompactCommand(trimmed)
         : null
@@ -3567,23 +3544,6 @@ export function ChatView({
   const chatFocusIdRef = useRef<number | null>(null)
   chatFocusIdRef.current = chatFocus?.id ?? null
 
-  /* "Show in transcript" from a background item's view (acp-agents §3.3):
-     its call, on a loaded page or one above, or a sub-agent's transcript. */
-  const loadOlderForBackground = useMemo(() => {
-    const load = conversationsCtx?.loadOlderMessages
-    return load ? () => load(conversation.id) : undefined
-  }, [conversationsCtx?.loadOlderMessages, conversation.id])
-  const showBackgroundCall = useShowBackgroundCall({
-    sessionId: conversation.id,
-    messages: conversation.messages,
-    hasMore: conversation.history?.hasMore === true,
-    loadingOlder: loadingOlderHistory,
-    historyError: conversation.history?.error,
-    loadOlder: loadOlderForBackground,
-    openConversation: conversationsCtx?.openConversationInPanel,
-    focus: setQuoteFocusId,
-  })
-
   /* "Show in conversation" from the context pane (chat-projects §1.3.6): a
      loaded row is landed on at once; an entry above the loaded window asks
      for the pages back to it (the older-pages read), once, then lands. */
@@ -4323,7 +4283,7 @@ export function ChatView({
                 data-chat-harness-mark={harness.id}
                 className="flex shrink-0 items-center text-ink-faint"
               >
-                <HarnessMark harnessId={harness.id} name={harness.name} />
+                <HarnessMark harness={harness} />
               </span>
             ) : null}
             <h2
@@ -4501,73 +4461,67 @@ export function ChatView({
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
                   <LockedAccountContext.Provider value={lockedAccount}>
                     <ReplyHarnessContext.Provider value={replyHarness}>
-                      <BackgroundStoreContext.Provider value={backgroundStore}>
-                        <MessageList
-                          messages={shownMessages}
-                          header={
-                            side && shownMessages.length === 0
-                              ? side.empty
-                              : continuedEmpty
-                                ? continuedLine
-                                : undefined
-                          }
-                          agentName={conversation.agentProfile?.name}
-                          sessionId={conversation.id}
-                          spawnContext={{
-                            title: conversation.title,
-                            model: effectiveModel,
-                            appearance: conversation.subagentAppearance,
-                          }}
-                          transcriptHydrated={conversation.hydrated !== false}
-                          isThinking={isThinking || showWaitingOnAnswer}
-                          waitingOnPerson={showWaitingOnAnswer}
-                          turnVisualPhase={turnVisualState.phase}
-                          turnKey={turnVisualState.turnKey}
-                          thinkingDetail={
-                            showWaitingOnAnswer
-                              ? WAITING_ON_ANSWER_LABEL
-                              : conversation.status === 'working' &&
-                                  conversation.statusReason
-                                ? conversation.statusReason
-                                : (phaseDetail ?? waitingFallback)
-                          }
-                          density={density}
-                          onResolveApproval={resolveApproval}
-                          onAlwaysAllow={handleAlwaysAllow}
-                          onResolveFilesystemAccess={handleFilesystemResolve}
-                          onManageFilesystemAccess={
-                            handleManageFilesystemAccess
-                          }
-                          onConfigureProvider={handleConfigureProvider}
-                          ownModelList={ownModelList}
-                          workingDir={conversation.workingDir ?? null}
-                          onWorkingDirChange={
-                            workingDirEnabled
-                              ? handleWorkingDirChange
+                      <MessageList
+                        messages={shownMessages}
+                        header={
+                          side && shownMessages.length === 0
+                            ? side.empty
+                            : continuedEmpty
+                              ? continuedLine
                               : undefined
-                          }
-                          defaultWorkingDir={defaultWorkingDir}
-                          worktreePicker={
-                            worktreeEnabled
-                              ? { enabled: true, onPick: handlePickWorktree }
-                              : undefined
-                          }
-                          observersById={observersById}
-                          awaitingQuestionIds={awaitingQuestionIds}
-                          onQuestionsOffscreen={handleQuestionsOffscreen}
-                          focusMessageId={quoteFocusId ?? focusMessageId}
-                          onFocusMessageHandled={() => {
-                            setQuoteFocusId(null)
-                            handleFocusMessageHandled()
-                          }}
-                          history={side ? undefined : conversation.history}
-                          onLoadOlder={side ? undefined : handleLoadOlder}
-                          onLoadActivityEntries={handleLoadActivityEntries}
-                          onShowObservers={
-                            asideEnabled ? showObservers : undefined
-                          }
-                        />
-                      </BackgroundStoreContext.Provider>
+                        }
+                        agentName={conversation.agentProfile?.name}
+                        sessionId={conversation.id}
+                        spawnContext={{
+                          title: conversation.title,
+                          model: effectiveModel,
+                          appearance: conversation.subagentAppearance,
+                        }}
+                        transcriptHydrated={conversation.hydrated !== false}
+                        isThinking={isThinking || showWaitingOnAnswer}
+                        waitingOnPerson={showWaitingOnAnswer}
+                        turnVisualPhase={turnVisualState.phase}
+                        turnKey={turnVisualState.turnKey}
+                        thinkingDetail={
+                          showWaitingOnAnswer
+                            ? WAITING_ON_ANSWER_LABEL
+                            : conversation.status === 'working' &&
+                                conversation.statusReason
+                              ? conversation.statusReason
+                              : (phaseDetail ?? waitingFallback)
+                        }
+                        density={density}
+                        onResolveApproval={resolveApproval}
+                        onAlwaysAllow={handleAlwaysAllow}
+                        onResolveFilesystemAccess={handleFilesystemResolve}
+                        onManageFilesystemAccess={handleManageFilesystemAccess}
+                        onConfigureProvider={handleConfigureProvider}
+                        ownModelList={ownModelList}
+                        workingDir={conversation.workingDir ?? null}
+                        onWorkingDirChange={
+                          workingDirEnabled ? handleWorkingDirChange : undefined
+                        }
+                        defaultWorkingDir={defaultWorkingDir}
+                        worktreePicker={
+                          worktreeEnabled
+                            ? { enabled: true, onPick: handlePickWorktree }
+                            : undefined
+                        }
+                        observersById={observersById}
+                        awaitingQuestionIds={awaitingQuestionIds}
+                        onQuestionsOffscreen={handleQuestionsOffscreen}
+                        focusMessageId={quoteFocusId ?? focusMessageId}
+                        onFocusMessageHandled={() => {
+                          setQuoteFocusId(null)
+                          handleFocusMessageHandled()
+                        }}
+                        history={side ? undefined : conversation.history}
+                        onLoadOlder={side ? undefined : handleLoadOlder}
+                        onLoadActivityEntries={handleLoadActivityEntries}
+                        onShowObservers={
+                          asideEnabled ? showObservers : undefined
+                        }
+                      />
                     </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>
                 </SideChatRepliesContext.Provider>
@@ -4582,13 +4536,6 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-[760px]">
               {modelSwitchPanel}
-              {/* An ACP sub-agent's transcript is read-only, and its
-                  background items are its own: their tray, and the view its
-                  chips and monitor cards open. */}
-              <ConversationBackground
-                store={backgroundStore}
-                onShowInTranscript={showBackgroundCall}
-              />
               <p className="text-sm text-ink-faint">
                 This conversation is read-only.
               </p>
@@ -4615,10 +4562,6 @@ export function ChatView({
                   onOpen={conversationsCtx.openConversationInPanel}
                 />
               ) : null}
-              <ConversationBackground
-                store={backgroundStore}
-                onShowInTranscript={showBackgroundCall}
-              />
               {queuedStrip.length > 0 ? (
                 <section
                   className="mb-1 rounded-xl bg-surface"

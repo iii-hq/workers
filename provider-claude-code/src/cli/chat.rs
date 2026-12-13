@@ -25,6 +25,16 @@ impl Worker {
         payload: Value,
         timeout_ms: u64,
     ) -> anyhow::Result<Value> {
+        #[cfg(test)]
+        if let Some(calls) = self
+            .calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            calls.push((function_id.to_string(), payload));
+            return Ok(serde_json::json!({}));
+        }
         self.iii
             .call(CallRequest {
                 function_id: function_id.to_string(),

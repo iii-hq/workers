@@ -1664,7 +1664,7 @@ answers the harnesses a conversation can run in:
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "compact": true, "stop": true,
                         "switch_from": false, "switch_to": false,
-                        "accounts": true, "retry": true }
+                        "accounts": true, "retry": true, "steer": true }
     }
   ]
 }
@@ -1672,21 +1672,32 @@ answers the harnesses a conversation can run in:
 
 `iii` comes first; after it, every harness whose worker registers
 `<namespace>::harness::describe`, which answers `{ id, name, description?,
-worker?, state, detail?, capabilities? }` within 3 s (one that fails, times
-out, names a malformed id or `iii` is left out and logged). When two describe
+worker?, state, detail?, mark?, icon_svg?, capabilities? }` within 3 s (one
+that fails, times out, names a malformed id or `iii` is left out and logged).
+`mark` names the provider mark that stands for the harness, by provider id
+(`claude-code` for a harness that runs Claude Code), and `icon_svg` is the
+harness's own mark, one monochrome `<svg>` document of at most 32 KiB: the
+apps draw the mark they carry for `mark`, else the one they keep for the
+harness id, else `icon_svg`, so a new harness needs no app release to show
+its icon. A `mark` that is not a string shaped like a provider id, or an
+`icon_svg` that is not such a document, is dropped and logged; the harness
+stays listed. When two describe
 functions claim one id, the one in the namespace the id names
 (`acp-opencode::harness::describe` for `acp-opencode`) is listed, else the
 first; the other is left out and logged. `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
 reads as `soon`); only `ready` can start a conversation. `capabilities` lists
 what the harness supports: the composer controls `model` (the model picker),
-`effort`, `profiles`, `attachments`, `compact` and `stop`, and `switch_from`
+`effort`, `profiles`, `attachments`, `compact` (`/compact`: iii compacts its
+own transcript; another harness gets the command as its turn's message, and
+its agent compacts) and `stop`, and `switch_from`
 and `switch_to`, whether a chat can leave or enter it with `harness::switch`
 (iii sets neither yet). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
 `account {id, source}` (see Claude Code accounts in another harness, below).
-`retry` says it takes `harness::retry`. A capability it does not name is one
-it does not support. The others come ready first, then
+`retry` says it takes `harness::retry`. `steer` says a message sent while
+one of its turns runs goes into that turn (below). A capability it does not
+name is one it does not support. The others come ready first, then
 `sign_in`, `install` and `soon`, each by name.
 
 The model list belongs to the harness. `harness::harnesses::models { harness? }`
@@ -1742,7 +1753,19 @@ events; the owning worker runs the agent, writes what it says to the
 transcript and ends the turn with `harness::turn::report`. A send without
 `options` runs in the session's `metadata.fs_scope.root`; with no folder in
 either, in `default_filesystem_root`, as an iii chat does. A session such a
-send creates stores its folder there. The contract is in
+send creates stores its folder there.
+
+A send while such a turn runs is queued for after it (`queued: true`),
+unless the harness declared `steer` when the turn started: then it goes into
+the running turn, as a send into an iii turn does (chat-harnesses H24). The
+harness calls `<namespace>::harness::steer { session_id, turn_id, harness,
+message, user_entry_id }` (internal) with a 3 s timeout, under the session's
+lock and before anything is appended; when the worker answers
+`{ accepted: true }` the message is appended and the send answers
+`merged: true` with the running `turn_id`, like iii's steering. A refusal, an
+error or a timeout queues it as before. A turn being stopped, a message
+queued before this one, a send from the harness's own worker and a
+notification are never steered. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
 [what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),
@@ -1760,13 +1783,14 @@ A send is refused before anything is written, `harness/rejected` with a
   `metadata.agent`). Its message says the chat's harness can be switched
   from the harness selector (`harness::switch`), or, for an iii chat, to
   start a new chat.
-- `unsupported_by_harness` `{ harness, what }`: `harness::compact`
-  (`/compact`) on a session another harness runs, or `harness::retry` on one
-  whose harness does not declare `retry`.
+- `unsupported_by_harness` `{ harness, what }`: `harness::compact` on a
+  session another harness runs, `harness::retry` on one whose harness does
+  not declare `retry`, or `/compact` sent to a harness whose capabilities do
+  not name `compact`.
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
-`::answer`, `::release`, `::adopt` or `::sessions` (the list of every session
+`::answer`, `::steer`, `::release`, `::adopt` or `::sessions` (the list of every session
 that agent has), `harness::turn::report`, `harness::ask::open`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,

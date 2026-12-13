@@ -23,6 +23,11 @@ pub struct Launch {
     pub stream: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The Claude Code account folder it was started in, whose daemon keeps
+    /// its saved options (none: the worker's own folder). Another folder's
+    /// daemon does not know it: it starts there with every flag again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<PathBuf>,
 }
 
 /// What a Chat turn wants `claude` to run with.
@@ -50,6 +55,10 @@ pub struct Turn {
     /// reports it `undelivered`, so the harness's retry hands it over again
     /// (chat-harnesses H23).
     pub untyped: bool,
+    /// Claude Code ended its turn while a message sent into this one
+    /// ([`Steer`]) was on its way: Claude Code runs it next, and this turn
+    /// goes on until that ends.
+    pub held: bool,
 }
 
 impl Turn {
@@ -64,8 +73,32 @@ impl Turn {
             idle_since: None,
             stopping: false,
             untyped: false,
+            held: false,
         }
     }
+}
+
+/// A message the Chat sent into the running turn (chat-harnesses H24),
+/// typed (or about to be) into Claude Code and not seen in its transcript
+/// yet. Claude Code takes it at its next model step (a `queued_command`
+/// attachment), or, when its turn ended first, runs it as its next prompt
+/// (a user entry): either way it is matched by its text, so the Chat, which
+/// has the message already, gets no second row and no turn of its own.
+/// Saved with the conversation: a worker that restarts before Claude Code
+/// runs it still knows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Steer {
+    /// The message's transcript entry.
+    pub entry_id: String,
+    /// The turn that took it.
+    pub turn_id: String,
+    /// What was typed; None while its attachments are saved (nothing is
+    /// typed yet).
+    pub text: Option<String>,
+    /// Claude Code's turn ended (a `turn_duration`, an interruption) since
+    /// it was typed: Claude Code runs it right away, or never.
+    #[serde(default)]
+    pub held: bool,
 }
 
 /// An assistant message being mirrored from the transcript (blocks may come
@@ -145,6 +178,10 @@ pub struct Sess {
     /// The Claude Code account the harness named for the last turn
     /// (`accounts.rs`); none runs as Claude Code's own sign-in.
     pub account: Option<crate::cli::accounts::SessAccount>,
+    /// The folder Claude Code runs in for this conversation (`folder.rs`):
+    /// its account's, or none for the worker's own. Its transcript, and its
+    /// background session's daemon, are there.
+    pub config_dir: Option<PathBuf>,
     // Runtime only.
     /// Why the running turn fails, noticed before it ends.
     pub failure: Option<crate::cli::accounts::Failure>,
@@ -162,6 +199,12 @@ pub struct Sess {
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Messages sent into the running turn that Claude Code has not shown
+    /// in its transcript yet, oldest first.
+    pub steers: Vec<Steer>,
+    /// Types them one after another, in the order they were taken: two
+    /// typed at once would mix, and Claude Code reads them in typing order.
+    pub typing: Chain,
     /// Chat turns on the way for something that already runs in Claude Code
     /// (a prompt typed in the terminal, a wake): idempotency keys, oldest first.
     pub external: VecDeque<String>,
@@ -209,6 +252,9 @@ pub struct Sess {
     pub done_at: u64,
     pub title: Option<String>,
     pub ready: bool,
+    /// When the conversation's stored status was last read back, or set to
+    /// `working` (`keep_child_working`).
+    pub status_checked_at: u64,
 }
 
 impl Sess {
@@ -222,6 +268,7 @@ impl Sess {
             started: false,
             launch: None,
             account: None,
+            config_dir: None,
             failure: None,
             partial: Vec::new(),
             busy: false,
@@ -229,6 +276,8 @@ impl Sess {
             unsent: None,
             typed_entry: None,
             launching: Default::default(),
+            steers: Vec::new(),
+            typing: Chain::new(),
             external: VecDeque::new(),
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
@@ -257,6 +306,7 @@ impl Sess {
             done_at: 0,
             title: None,
             ready: false,
+            status_checked_at: 0,
         }
     }
 
@@ -300,10 +350,15 @@ pub struct SavedSession {
     pub last_ts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::cli::accounts::SessAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<PathBuf>,
     #[serde(default)]
     pub children: Vec<SavedChild>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_children: Vec<String>,
+    /// Messages sent into the turn that Claude Code had not shown yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steers: Vec<Steer>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

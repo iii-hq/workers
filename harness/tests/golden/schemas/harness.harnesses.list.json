@@ -23,7 +23,7 @@
           },
           "compact": {
             "default": false,
-            "description": "The `/compact` command.",
+            "description": "The `/compact` command. iii compacts its own transcript; another harness that names it gets `/compact` as its turn's message and its agent compacts. Without it, `harness::send` refuses `/compact`.",
             "type": "boolean"
           },
           "effort": {
@@ -44,6 +44,11 @@
           "retry": {
             "default": false,
             "description": "`harness::retry` re-runs the conversation's failed last turn: the worker is handed a turn with `retry: true` and no message, and continues the conversation on a newly resolved account.",
+            "type": "boolean"
+          },
+          "steer": {
+            "default": false,
+            "description": "A message sent while a turn runs reaches that turn at its agent's next model step, as iii's own steering does: the harness hands it to `<namespace>::harness::steer` and, when the worker takes it, appends it to the transcript and answers the send `merged: true`. Without it, or when the worker does not take it, the message waits in the queue for the turn to end.",
             "type": "boolean"
           },
           "stop": {
@@ -81,9 +86,23 @@
               "null"
             ]
           },
+          "icon_svg": {
+            "description": "The harness's own mark: one monochrome `<svg>` document, for a client that carries none for it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "What a session records as its `harness` (a worker name; `iii` for this worker's own loop).",
             "type": "string"
+          },
+          "mark": {
+            "description": "The provider mark that stands for the harness, by provider id (`claude-code`, `openai-codex`): it runs that provider's agent. A client that carries the mark draws it in its brand colour.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "description": "The name on screen (\"iii\", \"Claude Code\").",
