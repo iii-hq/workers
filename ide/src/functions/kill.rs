@@ -12,7 +12,7 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
     // failures below use S216 (the exec/fs "other io" code).
     let handle = jobs::get(&req.job_id)
         .await
-        .ok_or_else(|| ExecError::new("S211", format!("no such job: {}", req.job_id)))?;
+        .ok_or_else(|| crate::functions::status::no_such_job(&req.job_id))?;
 
     let mut h = handle.lock().await;
     if h.record.status != JobStatus::Running {
@@ -124,6 +124,11 @@ mod missing_job_tests {
         // Assert the TYPED ExecError carries the S-code, not a JSON string.
         assert_eq!(err.code, "S211");
         assert!(err.message.contains("no such job"));
+        // Same text as shell::status: says where the record went.
+        assert_eq!(
+            err.message,
+            crate::functions::status::no_such_job("job-does-not-exist").message
+        );
     }
 
     /// Pin the wire contract: the handler's `Err` lifts to

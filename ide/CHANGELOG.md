@@ -171,6 +171,16 @@
 
 ### Changed
 
+- **A `C211` from `coder::*` names where the protected paths are listed.**
+  The text a missing path and a protected path share now ends with
+  "Protected-path globs are in coder::info non_accessible_globs; if this path
+  matches one, tell the person why." An agent refused an env file went looking
+  for the path instead of saying the file is protected. Both cases still read
+  byte-identically, and the code stays `C211`.
+- **A `shell::status` or `shell::kill` `S211` says where the job went.** After
+  `no such job: <id>` the message adds that job records live in this worker's
+  memory: a record is forgotten `job_retention_secs` after its job ends (1 h by
+  default), and every record is forgotten when the worker restarts.
 - **iii observe v2 (iii-sdk 0.26.0).** The worker's event sources are
   private functions whose handler returns the event, observed with
   `iii.observe` (agents use `harness::observe`): `shell::on-changed` (args
