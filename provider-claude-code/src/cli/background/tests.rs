@@ -947,3 +947,38 @@ fn a_quiet_monitor_whose_process_is_gone_is_lost() {
     assert_eq!(tick(&mut t, 35_200).len(), 1);
     assert_eq!(t.items[0].state, State::Lost);
 }
+
+#[test]
+fn every_probe_file_is_read_to_its_ending() {
+    // (task, kind, state, exit code, stopped by, events or bytes)
+    let cases = [
+        ("bxkblepyy", Kind::Shell, State::Exited, Some(0), None, 46),
+        ("bh7t7ms5q", Kind::Shell, State::Exited, Some(0), None, 141),
+        ("blgzxeeqx", Kind::Shell, State::Exited, Some(144), None, 6),
+        // TaskStop's `[killed]`, with no stop of the worker's under way.
+        ("bwijvox72", Kind::Shell, State::Stopped, None, None, 0),
+        ("bqyv311lg", Kind::Monitor, State::Exited, Some(0), None, 5),
+        (
+            "b4a23pe3f",
+            Kind::Monitor,
+            State::Exited,
+            Some(144),
+            None,
+            28,
+        ),
+    ];
+    for (id, kind, state, code, by, size) in cases {
+        let path = format!("{FIXTURES}/{id}.output");
+        let mut t = running(kind, id, Some(Path::new(&path)));
+        assert_eq!(tick(&mut t, 1_000).len(), 1, "{id}");
+        let item = &t.items[0];
+        assert_eq!(item.state, state, "{id}");
+        assert_eq!(item.exit_code, code, "{id}");
+        assert_eq!(item.stopped_by.as_deref(), by, "{id}");
+        let got = match kind {
+            Kind::Shell => item.bytes(),
+            Kind::Monitor => item.event_count,
+        };
+        assert_eq!(got, size, "{id}");
+    }
+}
