@@ -4,6 +4,14 @@
 
 ### Added
 
+- Background shells and monitors of another harness (tech-specs/2026-12-chat-harnesses H26).
+  A harness can declare `capabilities.background` in its `<namespace>::harness::describe`
+  (`false` when absent; iii declares `false`): its worker keeps each conversation's
+  background shells and monitors in `<id>::background::list|read|stop|on-changed`, with
+  acp-client's wire. The catalogue keeps the flag and `harness::harnesses::list` passes it
+  on, as `steer`; the apps show the Chat's background tray for a row that has it and whose
+  four functions are listed. Agents cannot call `*::background::list|read|stop|on-changed`
+  (H18's suffix list): they read and stop another agent's processes.
 - Claude Code accounts in another harness (tech-specs/2026-12-chat-harnesses H22, H23).
   A harness can declare `capabilities.accounts` and `capabilities.retry` in its
   `<namespace>::harness::describe` (both `false` when absent; iii declares both).
