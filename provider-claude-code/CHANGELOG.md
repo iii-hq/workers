@@ -18,6 +18,12 @@
   the process that writes the shell's file or by the monitor's command and Claude Code
   session, never another process, and answers `via: "signal"`. Items are saved with the
   conversation and followed again after a restart, including what ended meanwhile.
+  Claude Code reports a task stopped that way as a failure ("failed with exit code
+  144"), so the background sessions' settings gain a UserPromptSubmit hook: when the
+  prompt Claude Code hands its model carries the notification of a task the person
+  stopped from the Chat, the worker adds a note for the model (`additionalContext`) that
+  the person stopped it, it did not fail and it is not to be started again unless asked,
+  and the Chat's line for that turn says the task was stopped from the Chat.
 - **Messages while Claude Code works** (chat-harnesses H24): the harness declares
   `capabilities.steer` and registers `claude-code::harness::steer`. A message the Chat
   sends while a turn runs is typed into the session at once, as Claude Code's terminal

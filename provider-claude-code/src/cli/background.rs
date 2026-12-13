@@ -89,6 +89,8 @@ const DIRS_KEPT: usize = 8;
 pub const TEXT_CAP: usize = 2048;
 const LINE_CHARS: usize = 200;
 const STOP_ERROR_CHARS: usize = 300;
+/// How much of a description or command names a task in a note.
+const LABEL_CHARS: usize = 120;
 const TASK_ID_MAX: usize = 64;
 const STDERR_PREFIX: &str = "[stderr] ";
 
@@ -661,6 +663,50 @@ impl Item {
         self.stop_requested_at_ms = None;
         self.stop_by_user = false;
         self.stop_error = Some(single_line(error, STOP_ERROR_CHARS));
+    }
+
+    /// Stopped, or being stopped, by this worker's `stop`: by the person,
+    /// from the Chat.
+    fn stopped_from_chat(&self) -> bool {
+        self.stop_by_user
+            || (self.state == State::Stopped && self.stopped_by.as_deref() == Some("user"))
+    }
+
+    /// The task as the model and the Chat know it: its description, else
+    /// its command.
+    fn label(&self) -> String {
+        let what = self
+            .description
+            .as_deref()
+            .or(self.command.as_deref())
+            .unwrap_or(&self.id);
+        single_line(what, LABEL_CHARS)
+    }
+
+    /// What the model is told with the notification of a task the person
+    /// stopped from the Chat, which reads as a failure (the stop's SIGTERM
+    /// is "exit code 144").
+    fn stop_note(&self) -> String {
+        let what = match self.kind {
+            Kind::Shell => "command",
+            Kind::Monitor => "monitor",
+        };
+        format!(
+            "The person stopped the background {what} \"{}\" (task {}) themselves, from the Chat. \
+             It did not fail: the failure or exit code its notification reports comes from that stop. \
+             Do not start it again unless the person asks.",
+            self.label(),
+            self.id
+        )
+    }
+
+    /// The Chat's line for that notification, in place of Claude Code's.
+    fn stopped_line(&self) -> String {
+        let what = match self.kind {
+            Kind::Shell => "Background command",
+            Kind::Monitor => "Monitor",
+        };
+        format!("{what} \"{}\" was stopped from the Chat.", self.label())
     }
 
     fn notice_due(&self, now: u64) -> Option<&'static str> {
@@ -2162,6 +2208,64 @@ impl Worker {
             }
         });
         Ok(json!({"id": req.id, "state": "stopping", "via": "signal"}))
+    }
+
+    /// A prompt's `UserPromptSubmit` hook: a prompt that carries the
+    /// `<task-notification>` of a task the person stopped from the Chat
+    /// gets a note for the model (`additionalContext`) that the person
+    /// stopped it, so the model neither reports a failure nor starts it
+    /// again. Claude Code has no stop of its own a worker can reach: the
+    /// `stop` signals the task's processes, and Claude Code reports the
+    /// exit (144) as a failure, then answers it in a turn.
+    pub fn bg_prompt_context(&self, id: &str, prompt: &str) -> Option<Value> {
+        let found = notifications(prompt);
+        if found.is_empty() {
+            return None;
+        }
+        let notes = self.with(id, |s| {
+            let mut ids: Vec<&str> = Vec::new();
+            let mut notes = Vec::new();
+            // A task's ending, not a monitor's event (Claude Code runs the
+            // hook for each queued notification): one note per task.
+            for n in found.iter().filter(|n| n.status.is_some()) {
+                if ids.contains(&n.task_id.as_str()) {
+                    continue;
+                }
+                ids.push(&n.task_id);
+                if let Some(item) = s.background.item(&n.task_id)
+                    && item.stopped_from_chat()
+                {
+                    notes.push(item.stop_note());
+                }
+            }
+            notes
+        })?;
+        if notes.is_empty() {
+            return None;
+        }
+        tracing::info!(session = %id, count = notes.len(), "telling Claude Code the person stopped a background task");
+        Some(json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": notes.join("\n"),
+            },
+        }))
+    }
+
+    /// The Chat's line for a `<task-notification>` prompt whose task the
+    /// person stopped from the Chat (Claude Code's says "failed with exit
+    /// code 144"); None for any other.
+    pub fn bg_chat_summary(&self, id: &str, text: &str) -> Option<String> {
+        let first = notifications(text)
+            .into_iter()
+            .next()
+            .filter(|n| n.status.is_some())?;
+        self.with(id, |s| {
+            s.background
+                .item(&first.task_id)
+                .filter(|i| i.stopped_from_chat())
+                .map(Item::stopped_line)
+        })?
     }
 
     /// After the boot: a `state` notice for each item whose state changed

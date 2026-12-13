@@ -982,3 +982,209 @@ fn every_probe_file_is_read_to_its_ending() {
         assert_eq!(got, size, "{id}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A stop from the Chat, as the model and the Chat hear of it
+
+/// The prompt Claude Code hands the model (and its UserPromptSubmit hook)
+/// when `longsleep` ends: the probe's notification, "failed with exit code
+/// 144" after its group got SIGTERM.
+fn longsleep_notification() -> String {
+    let entry = &entries()[27];
+    assert_eq!(entry["type"], "user");
+    let text = entry["message"]["content"].as_str().unwrap().to_string();
+    assert!(text.contains("<status>failed</status>"), "{text}");
+    assert!(text.contains("exit code 144"), "{text}");
+    text
+}
+
+/// Claude Code 2.1.346's UserPromptSubmit hook input for `prompt`, as the
+/// probe logged it (paths renamed).
+fn prompt_hook(prompt: &str) -> Value {
+    json!({
+        "session_id": "11111111-2222-3333-4444-555555555555",
+        "transcript_path": "/home/me/.claude/projects/-home-me-app/11111111-2222-3333-4444-555555555555.jsonl",
+        "cwd": "/home/me/app",
+        "prompt_id": "4fe0bbbd-bf43-411d-ba5e-8df2117e4b26",
+        "permission_mode": "auto",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": prompt,
+    })
+}
+
+/// A worker that saw the probe up to `longsleep` running.
+fn with_longsleep_running(dir: &Path) -> Arc<Worker> {
+    let w = worker(dir);
+    record_calls(&w);
+    with_conversation(&w, "s1", Tracker::default());
+    for entry in entries().into_iter().take(26) {
+        w.bg_entry("s1", &entry);
+    }
+    assert_eq!(
+        w.with("s1", |s| s.background.item("blgzxeeqx").map(|i| i.state)),
+        Some(Some(State::Running))
+    );
+    w
+}
+
+async fn hook(w: &Arc<Worker>, event: Value) -> Option<Value> {
+    w.on_hook(event, crate::cli::hooks::Abort::default()).await
+}
+
+// Prevents: a task the person stopped from the Chat reaching the model as
+// "Background command … failed with exit code 144" alone, so the model said
+// it failed and offered to start it again.
+#[tokio::test]
+async fn the_model_hears_that_the_person_stopped_the_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = with_longsleep_running(dir.path());
+    let notification = longsleep_notification();
+    // The stop is under way when Claude Code reports the exit.
+    w.with("s1", |s| {
+        s.background
+            .item_mut("blgzxeeqx")
+            .unwrap()
+            .begin_stop(now_ms(), 1)
+    });
+    let answer = hook(&w, prompt_hook(&notification)).await.unwrap();
+    assert_eq!(
+        answer["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    let note = answer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for words in [
+        "The person stopped the background command \"longsleep\" (task blgzxeeqx)",
+        "from the Chat",
+        "It did not fail",
+        "Do not start it again unless the person asks",
+    ] {
+        assert!(note.contains(words), "{note}");
+    }
+    // Once the notification is in the transcript, the item is the person's
+    // stop, and a prompt that carries it again gets the same note.
+    w.bg_entry("s1", &entries()[26]);
+    w.bg_entry("s1", &entries()[27]);
+    let item = w
+        .with("s1", |s| s.background.item("blgzxeeqx").unwrap().json())
+        .unwrap();
+    assert_eq!(item["state"], "stopped");
+    assert_eq!(item["stopped_by"], "user");
+    let again = hook(&w, prompt_hook(&notification)).await.unwrap();
+    assert_eq!(again["hookSpecificOutput"]["additionalContext"], note);
+    // The Chat's line says the same.
+    assert_eq!(
+        w.bg_chat_summary("s1", &notification).as_deref(),
+        Some("Background command \"longsleep\" was stopped from the Chat.")
+    );
+}
+
+#[tokio::test]
+async fn other_prompts_and_endings_get_no_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = with_longsleep_running(dir.path());
+    let notification = longsleep_notification();
+    // A task that ended without the Chat's stop: Claude Code's words stand.
+    assert_eq!(hook(&w, prompt_hook(&notification)).await, None);
+    assert_eq!(w.bg_chat_summary("s1", &notification), None);
+    // A prompt with no notification, and a conversation the worker does not run.
+    assert_eq!(hook(&w, prompt_hook("say hi")).await, None);
+    w.with("s1", |s| {
+        s.background
+            .item_mut("blgzxeeqx")
+            .unwrap()
+            .begin_stop(now_ms(), 1)
+    });
+    let mut elsewhere = prompt_hook(&notification);
+    elsewhere["session_id"] = json!("99999999-2222-3333-4444-555555555555");
+    assert_eq!(hook(&w, elsewhere).await, None);
+    // A stop that found nothing to stop: the task runs on, as Claude Code
+    // will report it.
+    w.with("s1", |s| {
+        s.background
+            .item_mut("blgzxeeqx")
+            .unwrap()
+            .resume("No process of this task was found to stop.", 1)
+    });
+    assert_eq!(hook(&w, prompt_hook(&notification)).await, None);
+}
+
+// Prevents: the note repeated with each of a stopped monitor's queued
+// events, as Claude Code runs the hook for every queued notification (seen
+// live: four copies for one monitor).
+#[tokio::test]
+async fn a_stopped_monitor_s_events_get_no_note_its_ending_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = worker(dir.path());
+    record_calls(&w);
+    with_conversation(&w, "s1", Tracker::default());
+    for entry in entries().into_iter().take(30) {
+        w.bg_entry("s1", &entry);
+    }
+    w.with("s1", |s| {
+        s.background
+            .item_mut("b4a23pe3f")
+            .unwrap()
+            .begin_stop(now_ms(), 1)
+    });
+    let text = |i: usize| {
+        entries()[i]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let event = text(31);
+    assert!(event.contains("<event>hb</event>"), "{event}");
+    assert_eq!(hook(&w, prompt_hook(&event)).await, None);
+    assert_eq!(w.bg_chat_summary("s1", &event), None);
+    let ending = text(35);
+    assert!(ending.contains("script failed (exit 144)"), "{ending}");
+    // Both in one prompt, as Claude Code may coalesce them: one note.
+    let answer = hook(&w, prompt_hook(&format!("{event}\n{ending}")))
+        .await
+        .unwrap();
+    let note = answer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        note.starts_with(
+            "The person stopped the background monitor \"heartbeat\" (task b4a23pe3f)"
+        ),
+        "{note}"
+    );
+    assert_eq!(note.matches("The person stopped").count(), 1, "{note}");
+    assert_eq!(
+        w.bg_chat_summary("s1", &ending).as_deref(),
+        Some("Monitor \"heartbeat\" was stopped from the Chat.")
+    );
+}
+
+// Prevents: the Chat's own line for that turn reading "failed with exit
+// code 144" while the person had stopped the task.
+#[tokio::test]
+async fn the_chat_says_the_person_stopped_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = with_longsleep_running(dir.path());
+    w.with("s1", |s| {
+        s.background
+            .item_mut("blgzxeeqx")
+            .unwrap()
+            .begin_stop(now_ms(), 1)
+    });
+    w.on_user("s1", &entries()[27]).await;
+    let woke: Vec<String> = calls(&w)
+        .into_iter()
+        .filter(|(f, _)| f == "harness::send")
+        .filter_map(|(_, p)| {
+            p["message"]["content"][0]["text"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(
+        woke,
+        ["Background command \"longsleep\" was stopped from the Chat."]
+    );
+}

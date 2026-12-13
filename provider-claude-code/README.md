@@ -316,10 +316,18 @@ file Claude Code writes for each task on this host
   at once, `{id, state: "stopping", via: "signal"}` (`pending` while one is
   on its way); the item reads `stopped`, by `user`, once the group is gone,
   or `running` again with `stop_error` when nothing could be found or
-  stopped. Claude Code then tells its model the task failed (exit 143 or
-  144) and, if idle, runs a short turn about it, as it does for any task
-  that ends. No `claude` command stops one task, and a message asking the
-  model to call TaskStop would cost a model step and wait for the turn.
+  stopped. Claude Code then hands its model the task's notification,
+  which reads as a failure ("failed with exit code 144"), and, if idle,
+  runs a short turn about it, as it does for any task that ends. The
+  worker's UserPromptSubmit hook, which Claude Code runs for that
+  notification too (idle or between two steps of a turn), adds a note for
+  the model (`additionalContext`, never shown): the person stopped that
+  task from the Chat, it did not fail, and it is not to be started again
+  unless the person asks. The Chat's line for that turn reads
+  `Background command "<description>" was stopped from the Chat.` No
+  `claude` command stops one task (Claude Code's own stop is a key in its
+  task dialog), and a message asking the model to call TaskStop would cost
+  a model step and wait for the turn.
 - **Notices.** `on-changed` (observable, only this worker calls it) carries
   the item, `session_id` (the conversation), `change` (`added`, `output`,
   `events`, `state`) and `now_ms`, and a monitor's new events; output and
@@ -418,8 +426,9 @@ worker types it in Claude Code. `/claude-compact` reaches Claude Code's
 
 The harness leaves the person's Claude Code settings untouched: each
 background session starts with `--settings <state_dir>/claude-settings.json`,
-which Claude Code merges with them, carrying the hooks for the cards and the
-proxy's environment. On Windows the worker is the provider alone.
+which Claude Code merges with them, carrying the hooks for the cards and for
+a background task the person stopped (UserPromptSubmit, 10 s, never held
+through a restart), and the proxy's environment. On Windows the worker is the provider alone.
 
 ## Running
 

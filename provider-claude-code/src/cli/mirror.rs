@@ -365,7 +365,7 @@ impl Worker {
         }
     }
 
-    async fn on_user(self: &Arc<Self>, id: &str, entry: &Value) {
+    pub(crate) async fn on_user(self: &Arc<Self>, id: &str, entry: &Value) {
         if entry["isMeta"] == true
             || entry["isCompactSummary"] == true
             || entry["isVisibleInTranscriptOnly"] == true
@@ -408,7 +408,9 @@ impl Worker {
         }
         // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
         if text.starts_with("<task-notification") {
-            let summary = task_summary(&text);
+            let summary = self
+                .bg_chat_summary(id, &text)
+                .unwrap_or_else(|| task_summary(&text));
             let (turn, just_woke, said) = self
                 .with(id, |s| {
                     let just = s
