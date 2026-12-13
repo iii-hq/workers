@@ -1,0 +1,57 @@
+[workspace]
+
+[package]
+name = "push-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Push notifications to the owner's devices through a push relay: device registrations, end-to-end encryption (AES-256-GCM), deliveries through a queue with retries (push-client::*)."
+
+[[bin]]
+name = "push-client"
+path = "src/main.rs"
+
+[lib]
+name = "push_client"
+path = "src/lib.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+# Shared plumbing for the builtin `configuration` worker (seeding, retries,
+# NOT_FOUND semantics, serialized hot-reload).
+iii-config-client = { path = "../crates/config-client" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+schemars = "0.8"
+anyhow = "1"
+async-trait = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+base64 = "0.22"
+# One crypto library for everything: AES-256-GCM, SHA-256, the nonces' random
+# source and TLS (rustls on aws-lc-rs), the same stack as the `push` worker.
+aws-lc-rs = "1"
+# The HTTPS client to the push relay, and only to the hosts the configuration
+# allows. reqwest gets a preconfigured rustls config, so it never picks a
+# crypto provider of its own.
+reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "rustls-tls-manual-roots-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "test-util"] }
+futures-util = "0.3"
+tokio-tungstenite = "0.28"
+wiremock = "0.6"
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
