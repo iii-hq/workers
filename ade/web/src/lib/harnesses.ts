@@ -38,7 +38,10 @@ export interface HarnessCapabilities {
   profiles: boolean
   /** Attaching files and images. */
   attachments: boolean
-  /** `/compact`. */
+  /**
+   * `/compact` in the composer: iii runs it as its compaction; another
+   * harness gets it as its turn's message, and its agent compacts (H21).
+   */
   compact: boolean
   /** Stopping a running turn. */
   stop: boolean
@@ -224,6 +227,20 @@ export function harnessEntry(
 /** Whether the selector lets a person start a conversation on it. */
 export function harnessPickable(entry: HarnessEntry): boolean {
   return entry.state === 'ready'
+}
+
+/**
+ * Whether `/compact` typed in a conversation on `harnessId` is iii's
+ * compaction command: a `command` row, no turn, never queued. Only on iii:
+ * another harness that takes it (`capabilities.compact`) gets it as its
+ * turn's message like any prompt, so it shows, queues and runs as one
+ * (chat harnesses H21).
+ */
+export function compactIsCommand(
+  harnessId: string,
+  capabilities: HarnessCapabilities,
+): boolean {
+  return harnessId === DEFAULT_HARNESS_ID && capabilities.compact
 }
 
 /**

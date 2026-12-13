@@ -3,6 +3,7 @@ import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_CATALOG,
   BUILT_IN_HARNESS,
+  compactIsCommand,
   conversationHarnessId,
   getHarnessCatalog,
   harnessEntry,
@@ -178,6 +179,15 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect([tmux.mark, tmux.icon_svg]).toEqual(['claude-code', svg])
     expect(odd).toMatchObject({ id: 'odd', state: 'ready' })
     expect('mark' in odd || 'icon_svg' in odd).toBe(false)
+  })
+
+  it('runs /compact as iii’s command only in iii; another harness gets it as a prompt (H21)', () => {
+    const takes = { ...ALL_HARNESS_CAPABILITIES }
+    const refuses = { ...ALL_HARNESS_CAPABILITIES, compact: false }
+    expect(compactIsCommand('iii', takes)).toBe(true)
+    expect(compactIsCommand('claude-code', takes)).toBe(false)
+    expect(compactIsCommand('claude-code', refuses)).toBe(false)
+    expect(compactIsCommand('iii', refuses)).toBe(false)
   })
 
   it('falls back to iii alone when the answer lists nothing', () => {
