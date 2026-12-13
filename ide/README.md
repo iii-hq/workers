@@ -82,6 +82,7 @@ default_timeout_ms: 30000    # applied when the caller omits timeout_ms (code de
 max_output_bytes: 1048576    # 1 MiB; stdout/stderr past this set *_truncated
 env:
   inherit: true              # forward the worker's env to children; per-call dangerous keys still blocked
+  # a command does not inherit III_URL, III_COMPOSE_NAMESPACE, III_COMPOSE_FILE, III_COMPOSE_DIR or III_CONFIG_NAME (its `iii` finds its own project's engine); pass III_URL in the call's `env` or list the key in allow to hand it one
   # with inherit: false, git over SSH needs SSH_AUTH_SOCK in allow, which gives every child command the agent's keys: add it only if that is intended
   allow: [PATH, HOME, LANG, LC_ALL, TERM]  # forwarded when inherit is false, along with the engine's telemetry opt-outs (III_TELEMETRY_ENABLED, III_TELEMETRY_DEV, CI markers); has no effect on per-call `env` (deny-only — dangerous keys never settable)
 
@@ -180,6 +181,8 @@ const result = await iii.call({
 
 console.log(result)
 ```
+
+A script like this started through `shell::exec` or `shell::exec_bg` does not see the worker's `III_URL`, so it falls back to `ws://127.0.0.1:49134`: pass `III_URL` in that call's `env` (or list it in `env.allow`) to point it at an engine.
 
 The example runs on the host. The same payload retargets at a microVM with `target: { kind: 'sandbox', sandbox_id: '<uuid>' }`. The other entry points are `shell::exec_bg`, `shell::status`, `shell::kill`, `shell::list`, `shell::config-status`, plus the `shell::fs::*` family (`ls`, `stat`, `read`, `write`, `grep`, `sed`, `mkdir`, `rm`, `chmod`, `mv`).
 

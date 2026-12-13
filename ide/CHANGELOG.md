@@ -255,6 +255,16 @@
 
 ### Fixed
 
+- **A command no longer inherits the engine the worker was started for.**
+  With `env.inherit: true` (the shipped config), a `shell::exec` or
+  `shell::exec_bg` command got the `III_URL`, `III_COMPOSE_NAMESPACE`,
+  `III_COMPOSE_FILE`, `III_COMPOSE_DIR` and `III_CONFIG_NAME` Compose gave
+  the worker, so a project's own `iii compose --up` attached to the running
+  engine and started none. A command now gets none of them, and an `iii`
+  without `--engine` finds its working folder's compose file, else
+  `ws://127.0.0.1:49134`. To reach an engine on purpose, pass `III_URL` in
+  the call's `env`, or list the key in `env.allow`. The console terminal is
+  unchanged.
 - **`shell::exec` returns when the command exits, even if it left a process
   running.** A command that started something in the background (`bash -c
   "cd app && nohup node index.mjs > /tmp/w.log 2>&1 & sleep 3; cat
