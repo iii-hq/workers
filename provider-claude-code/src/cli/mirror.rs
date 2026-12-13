@@ -208,6 +208,8 @@ impl Worker {
         }) else {
             return;
         };
+        // Background shells and monitors (H26), a sub-agent's too.
+        self.bg_entry(id, entry);
         if is_child {
             return self.handle_child_entry(id, entry).await;
         }

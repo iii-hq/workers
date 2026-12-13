@@ -255,6 +255,9 @@ pub struct Sess {
     /// When the conversation's stored status was last read back, or set to
     /// `working` (`keep_child_working`).
     pub status_checked_at: u64,
+    // Conversations only.
+    /// Its background shells and monitors, its sub-agents' included (H26).
+    pub background: crate::cli::background::Tracker,
 }
 
 impl Sess {
@@ -307,6 +310,7 @@ impl Sess {
             title: None,
             ready: false,
             status_checked_at: 0,
+            background: Default::default(),
         }
     }
 
@@ -359,6 +363,13 @@ pub struct SavedSession {
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,
+    /// Its background shells and monitors (H26): what runs, then the
+    /// newest ended.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cli::background::Tracker::is_empty"
+    )]
+    pub background: crate::cli::background::Tracker,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

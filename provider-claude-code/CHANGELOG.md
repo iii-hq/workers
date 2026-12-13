@@ -4,6 +4,20 @@
 
 ### Added
 
+- **Background shells and monitors** (chat-harnesses H26): the harness declares
+  `capabilities.background` and registers `claude-code::background::list`, `::read`,
+  `::stop` and `::on-changed` (internal), with acp-client 0.1.9's wire, so the Chat's
+  background tray works for `claude-code` conversations. The worker follows each
+  conversation's background Bash calls (`run_in_background`, or moved there with Ctrl+B)
+  and Monitor calls from the transcript it mirrors (a sub-agent's included, as
+  `transcript_session_id`) and from the `.output` file Claude Code writes for each task:
+  a shell's output, a monitor's lines as events, the end from Claude Code's
+  `<task-notification>`, a TaskStop result or the file's ending, and `lost` when nothing
+  writes a shell's file, a monitor's process is gone or its deadline passed. `stop`
+  signals the task's own process group (`SIGTERM`, then `SIGKILL` 3 s later), found by
+  the process that writes the shell's file or by the monitor's command and Claude Code
+  session, never another process, and answers `via: "signal"`. Items are saved with the
+  conversation and followed again after a restart, including what ended meanwhile.
 - **Messages while Claude Code works** (chat-harnesses H24): the harness declares
   `capabilities.steer` and registers `claude-code::harness::steer`. A message the Chat
   sends while a turn runs is typed into the session at once, as Claude Code's terminal

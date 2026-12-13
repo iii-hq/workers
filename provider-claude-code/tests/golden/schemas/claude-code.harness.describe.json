@@ -20,6 +20,10 @@
           "attachments": {
             "type": "boolean"
           },
+          "background": {
+            "description": "The conversation's background shells and monitors (`claude-code::background::*`, H26).",
+            "type": "boolean"
+          },
           "compact": {
             "description": "`/compact` runs Claude Code's own (`harness.compact`).",
             "type": "boolean"
@@ -45,6 +49,7 @@
         "required": [
           "accounts",
           "attachments",
+          "background",
           "compact",
           "effort",
           "model",
