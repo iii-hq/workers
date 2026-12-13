@@ -592,6 +592,53 @@ async fn compact_is_refused_on_a_foreign_harness() {
     assert!(stack.calls("session::append").is_empty());
 }
 
+// Prevents: `/compact` refused on a harness whose agent compacts its own
+// conversation and says so in its capabilities, or the capability opening
+// iii's own compaction (`harness::compact`) on that harness's transcript.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compact_goes_to_a_foreign_harness_that_takes_it() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().describe.insert(
+        "acp-fake".into(),
+        json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+            "capabilities":{"compact":true}}),
+    );
+
+    let response = handle(
+        &stack.deps,
+        request(json!({
+            "session_id": "s1", "message": "/compact keep the plan", "idempotency_key": "k1"
+        })),
+    )
+    .await
+    .unwrap();
+
+    assert!(response.accepted);
+    assert!(response.compaction.is_none());
+    let appended = stack.appended("s1");
+    assert_eq!(appended.len(), 1);
+    assert_eq!(appended[0]["entry_id"], "e_idem_k1");
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["message"], appended[0]["message"]);
+    assert_eq!(
+        turns[0]["message"]["content"][0]["text"],
+        "/compact keep the plan"
+    );
+
+    let function = crate::functions::compact::handle(
+        &stack.deps,
+        serde_json::from_value(json!({ "session_id": "s1", "model": "m" })).unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        function.rejected_code().as_deref(),
+        Some("unsupported_by_harness")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_harness_that_differs_is_a_mismatch() {
     let stack = Stack::new().await.with_fake_worker().await;
@@ -653,6 +700,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         worker: "fake".into(),
         accounts: false,
         retry: false,
+        compact: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),

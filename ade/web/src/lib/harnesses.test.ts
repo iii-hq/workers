@@ -3,6 +3,7 @@ import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_CATALOG,
   BUILT_IN_HARNESS,
+  compactIsCommand,
   conversationHarnessId,
   getHarnessCatalog,
   harnessEntry,
@@ -150,6 +151,43 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       ['iii', 'ready', 'iii'],
       ['next', 'soon', 'Next'],
     ])
+  })
+
+  it('reads a harness’s mark and own icon, and leaves out ones it can’t use', () => {
+    const svg = '<svg viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>'
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        { id: 'iii', name: 'iii', state: 'ready' },
+        {
+          id: 'claude-tmux',
+          name: 'Claude Code (tmux)',
+          state: 'ready',
+          mark: 'claude-code',
+          icon_svg: `  ${svg}\n`,
+        },
+        {
+          id: 'odd',
+          name: 'Odd',
+          state: 'ready',
+          mark: 'Claude Code',
+          icon_svg: '<img src=x>',
+        },
+      ],
+    })
+    const [iii, tmux, odd] = catalog.harnesses
+    expect([iii.mark, iii.icon_svg]).toEqual([undefined, undefined])
+    expect([tmux.mark, tmux.icon_svg]).toEqual(['claude-code', svg])
+    expect(odd).toMatchObject({ id: 'odd', state: 'ready' })
+    expect('mark' in odd || 'icon_svg' in odd).toBe(false)
+  })
+
+  it('runs /compact as iii’s command only in iii; another harness gets it as a prompt (H21)', () => {
+    const takes = { ...ALL_HARNESS_CAPABILITIES }
+    const refuses = { ...ALL_HARNESS_CAPABILITIES, compact: false }
+    expect(compactIsCommand('iii', takes)).toBe(true)
+    expect(compactIsCommand('claude-code', takes)).toBe(false)
+    expect(compactIsCommand('claude-code', refuses)).toBe(false)
+    expect(compactIsCommand('iii', refuses)).toBe(false)
   })
 
   it('falls back to iii alone when the answer lists nothing', () => {

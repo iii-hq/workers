@@ -293,6 +293,12 @@ harness:
   compact: false           # true: the Chat's /compact reaches Claude Code
 ```
 
+`compact: true` declares `capabilities.compact`: a harness that passes
+`/compact` on to a harness declaring it (chat-harnesses H21; harness 1.17.0
+still refuses it) sends the Chat's `/compact` as the turn's message, and the
+worker types it in Claude Code. `/claude-compact` reaches Claude Code's
+`/compact` either way.
+
 The harness leaves the person's Claude Code settings untouched: each
 background session starts with `--settings <state_dir>/claude-settings.json`,
 which Claude Code merges with them, carrying the hooks for the cards and the

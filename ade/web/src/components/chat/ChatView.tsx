@@ -143,6 +143,7 @@ import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   ALL_HARNESS_CAPABILITIES,
+  compactIsCommand,
   DEFAULT_HARNESS_ID,
   harnessEntry,
   harnessSwitchBlock,
@@ -666,7 +667,7 @@ export function ChatView({
   })
   harnessSendRef.current = {
     harness: harnessUi ? harnessId : undefined,
-    compact: harnessControls.compact,
+    compact: compactIsCommand(harnessId, harnessControls),
   }
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
@@ -2457,7 +2458,8 @@ export function ChatView({
       // `/compact` starts no turn (the harness runs it as a compaction), so
       // the row is flagged `command` and never marks the session working.
       // Text after the command is one-shot guidance for the summariser.
-      // `/compact` is a command only on a harness that takes it (D10).
+      // `/compact` is a command only in iii; another harness that takes it
+      // gets it as its turn's message, like any prompt (H21).
       const compact = harnessSendRef.current.compact
         ? parseCompactCommand(trimmed)
         : null
@@ -4281,7 +4283,7 @@ export function ChatView({
                 data-chat-harness-mark={harness.id}
                 className="flex shrink-0 items-center text-ink-faint"
               >
-                <HarnessMark harnessId={harness.id} name={harness.name} />
+                <HarnessMark harness={harness} />
               </span>
             ) : null}
             <h2

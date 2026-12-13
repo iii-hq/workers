@@ -1672,14 +1672,24 @@ answers the harnesses a conversation can run in:
 
 `iii` comes first; after it, every harness whose worker registers
 `<namespace>::harness::describe`, which answers `{ id, name, description?,
-worker?, state, detail?, capabilities? }` within 3 s (one that fails, times
-out, names a malformed id or `iii` is left out and logged). When two describe
+worker?, state, detail?, mark?, icon_svg?, capabilities? }` within 3 s (one
+that fails, times out, names a malformed id or `iii` is left out and logged).
+`mark` names the provider mark that stands for the harness, by provider id
+(`claude-code` for a harness that runs Claude Code), and `icon_svg` is the
+harness's own mark, one monochrome `<svg>` document of at most 32 KiB: the
+apps draw the mark they carry for `mark`, else the one they keep for the
+harness id, else `icon_svg`, so a new harness needs no app release to show
+its icon. A `mark` that is not a string shaped like a provider id, or an
+`icon_svg` that is not such a document, is dropped and logged; the harness
+stays listed. When two describe
 functions claim one id, the one in the namespace the id names
 (`acp-opencode::harness::describe` for `acp-opencode`) is listed, else the
 first; the other is left out and logged. `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
 reads as `soon`); only `ready` can start a conversation. `capabilities` lists
 what the harness supports: the composer controls `model` (the model picker),
-`effort`, `profiles`, `attachments`, `compact` and `stop`, and `switch_from`
+`effort`, `profiles`, `attachments`, `compact` (`/compact`: iii compacts its
+own transcript; another harness gets the command as its turn's message, and
+its agent compacts) and `stop`, and `switch_from`
 and `switch_to`, whether a chat can leave or enter it with `harness::switch`
 (iii sets neither yet). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
@@ -1760,9 +1770,10 @@ A send is refused before anything is written, `harness/rejected` with a
   `metadata.agent`). Its message says the chat's harness can be switched
   from the harness selector (`harness::switch`), or, for an iii chat, to
   start a new chat.
-- `unsupported_by_harness` `{ harness, what }`: `harness::compact`
-  (`/compact`) on a session another harness runs, or `harness::retry` on one
-  whose harness does not declare `retry`.
+- `unsupported_by_harness` `{ harness, what }`: `harness::compact` on a
+  session another harness runs, `harness::retry` on one whose harness does
+  not declare `retry`, or `/compact` sent to a harness whose capabilities do
+  not name `compact`.
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,

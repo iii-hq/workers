@@ -155,9 +155,11 @@ pub fn effort_for(thinking_level: &str) -> Option<&'static str> {
 /// - a screen in the terminal (`status`, `usage`, `mcp`…): the worker copies
 ///   the screen into the Chat and closes it.
 ///
-/// `claude-compact` is Claude Code's `/compact`: the harness keeps the name
-/// `/compact` for iii and refuses it for another harness, so the Chat sends it
-/// under this name and the worker types `/compact` in the pane.
+/// `claude-compact` is Claude Code's `/compact` under a name every harness
+/// lets through: the Chat's own `/compact` reaches this worker only with
+/// `harness.compact` on and a harness that passes it on (chat-harnesses H21);
+/// otherwise the harness refuses it. The worker types `/compact` in the pane
+/// for either.
 ///
 /// Left out on purpose: the ones that need the terminal or change the person's
 /// setup for every session (`/model`, `/effort`: the Chat's pickers; `/clear`

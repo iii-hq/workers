@@ -153,6 +153,10 @@ impl ExtTurnRecord {
             worker: self.worker.clone(),
             accounts: self.accounts,
             retry: self.retry,
+            // A running turn's target only reaches its worker again (the
+            // queued messages after it); whether a send may carry
+            // `/compact` was settled when it was accepted.
+            compact: false,
         }
     }
 }
