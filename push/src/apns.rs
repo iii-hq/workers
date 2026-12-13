@@ -5,9 +5,10 @@
 //! is 50 minutes old (APNs refuses tokens older than an hour and throttles
 //! refreshes more frequent than every 20 minutes). When APNs still answers
 //! `403 ExpiredProviderToken`, the token that failed is dropped and the send
-//! is tried once more with a new one; that is the only retry here.
+//! is tried once more with a new one; that is the only retry here. Any other
+//! `403` is APNs refusing this worker's setup: the error `SETUP_INVALID`.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -18,7 +19,7 @@ use crate::clock::SharedClock;
 use crate::config::{ApnsConfig, trim_origin};
 use crate::error::PushError;
 use crate::http::{read_capped, transport_reason};
-use crate::outcome;
+use crate::outcome::{self, Verdict};
 use crate::secrets::SecretCache;
 use crate::types::{ApnsPushType, ApnsSendRequest, ApnsSendResult, Outcome};
 
@@ -33,6 +34,10 @@ pub const MAX_COLLAPSE_ID_BYTES: usize = 64;
 const MAX_TOPIC_BYTES: usize = 255;
 /// Device tokens are 32 bytes today; Apple says the length may change.
 const TOKEN_HEX_LEN: std::ops::RangeInclusive<usize> = 8..=200;
+/// An `expiration_s` below this (2001-09-09) is a duration, not a time.
+pub const MIN_EXPIRATION_S: u64 = 1_000_000_000;
+/// How far in the past an `expiration_s` may be, for clock skew.
+pub const EXPIRATION_SKEW_S: u64 = 60;
 
 /// What a client is built from; a configuration change that leaves it equal
 /// keeps the client and its token.
@@ -95,12 +100,28 @@ struct Signer {
     issued: Option<Issued>,
 }
 
+/// A value behind the key reference that is not a usable key.
+struct Refused {
+    fingerprint: [u8; 32],
+    message: String,
+}
+
+#[derive(Default)]
+struct Keys {
+    signer: Option<Signer>,
+    /// The last value that did not parse, while it is the one served. A
+    /// working signer, if any, keeps signing meanwhile.
+    refused: Option<Refused>,
+}
+
 pub struct ApnsClient {
     settings: ApnsSettings,
-    http: reqwest::Client,
+    /// Swapped when only `request_timeout_ms` changes, so the provider token
+    /// survives.
+    http: RwLock<reqwest::Client>,
     secrets: Arc<SecretCache>,
     clock: SharedClock,
-    signer: Mutex<Option<Signer>>,
+    keys: Mutex<Keys>,
 }
 
 impl ApnsClient {
@@ -112,10 +133,10 @@ impl ApnsClient {
     ) -> Self {
         Self {
             settings,
-            http,
+            http: RwLock::new(http),
             secrets,
             clock,
-            signer: Mutex::new(None),
+            keys: Mutex::new(Keys::default()),
         }
     }
 
@@ -123,38 +144,80 @@ impl ApnsClient {
         &self.settings
     }
 
+    /// Use `http` from the next request on; the provider token stays.
+    pub fn set_http(&self, http: reqwest::Client) {
+        *self.http.write().unwrap_or_else(|p| p.into_inner()) = http;
+    }
+
+    fn http(&self) -> reqwest::Client {
+        self.http.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     /// Age of the provider token in use, if any.
     pub async fn jwt_age_s(&self) -> Option<u64> {
-        let slot = self.signer.lock().await;
-        let issued = slot.as_ref()?.issued.as_ref()?;
+        let keys = self.keys.lock().await;
+        let issued = keys.signer.as_ref()?.issued.as_ref()?;
         Some(self.clock.now_s().saturating_sub(issued.iat))
     }
 
+    /// Why the value behind the key reference is not used, when it is not.
+    pub async fn key_error(&self) -> Option<String> {
+        let keys = self.keys.lock().await;
+        keys.refused.as_ref().map(|refused| refused.message.clone())
+    }
+
     /// The provider token for the next request, and its `iat`. A new key
-    /// (the secret rotated) gets a new signer; a token is reused until
-    /// [`JWT_REFRESH_S`].
+    /// (the secret rotated) gets a new signer; a new value that is not a key
+    /// leaves the working signer in place, and is reported. A token is reused
+    /// until [`JWT_REFRESH_S`].
     async fn bearer(&self) -> Result<(String, u64), PushError> {
         let pem = self.secrets.get(&self.settings.key_ref).await?;
         let fingerprint = pem.fingerprint();
         let now = self.clock.now_s();
-        let mut slot = self.signer.lock().await;
-        if slot
+        let mut keys = self.keys.lock().await;
+        let current = keys
+            .signer
             .as_ref()
-            .is_none_or(|signer| signer.fingerprint != fingerprint)
-        {
-            let key = EncodingKey::from_ec_pem(pem.expose().as_bytes()).map_err(|_| {
-                PushError::invalid(format!(
-                    "{} is not an APNs auth key (a PKCS#8 EC P-256 .p8 file)",
-                    self.settings.key_ref
-                ))
-            })?;
-            *slot = Some(Signer {
-                fingerprint,
-                key,
-                issued: None,
-            });
+            .is_some_and(|signer| signer.fingerprint == fingerprint);
+        let known_bad = keys
+            .refused
+            .as_ref()
+            .is_some_and(|refused| refused.fingerprint == fingerprint);
+        if current {
+            keys.refused = None;
+        } else if !known_bad {
+            match EncodingKey::from_ec_pem(pem.expose().as_bytes()) {
+                Ok(key) => {
+                    keys.signer = Some(Signer {
+                        fingerprint,
+                        key,
+                        issued: None,
+                    });
+                    keys.refused = None;
+                }
+                Err(_) => {
+                    let message = format!(
+                        "{} is not an APNs auth key (a PKCS#8 EC P-256 .p8 file)",
+                        self.settings.key_ref
+                    );
+                    tracing::error!(
+                        key = self.settings.key_ref,
+                        keeping_previous = keys.signer.is_some(),
+                        "{message}"
+                    );
+                    keys.refused = Some(Refused {
+                        fingerprint,
+                        message,
+                    });
+                }
+            }
         }
-        let signer = slot.as_mut().expect("set above");
+        let refused = keys.refused.as_ref().map(|r| r.message.clone());
+        let Some(signer) = keys.signer.as_mut() else {
+            return Err(PushError::invalid(refused.unwrap_or_else(|| {
+                format!("{} gave no key", self.settings.key_ref)
+            })));
+        };
         if let Some(issued) = &signer.issued
             && now >= issued.iat
             && now - issued.iat < JWT_REFRESH_S
@@ -184,8 +247,8 @@ impl ApnsClient {
     /// drop it, unless another send replaced it already (so concurrent
     /// failures make one new token, not one each).
     async fn expire(&self, iat: u64) {
-        let mut slot = self.signer.lock().await;
-        if let Some(signer) = slot.as_mut()
+        let mut keys = self.keys.lock().await;
+        if let Some(signer) = keys.signer.as_mut()
             && signer
                 .issued
                 .as_ref()
@@ -196,7 +259,7 @@ impl ApnsClient {
     }
 
     pub async fn send(&self, request: &ApnsSendRequest) -> Result<ApnsSendResult, PushError> {
-        if let Some(refused) = check(request) {
+        if let Some(refused) = check(request, self.clock.now_s()) {
             return Ok(refused);
         }
         let base = match request.environment {
@@ -205,11 +268,11 @@ impl ApnsClient {
         };
         let url = format!("{base}/3/device/{}", request.token);
         let body = serde_json::to_vec(&request.payload).expect("a JSON object serializes");
+        let http = self.http();
         let mut refreshed = false;
         loop {
             let (jwt, iat) = self.bearer().await?;
-            let mut builder = self
-                .http
+            let mut builder = http
                 .post(&url)
                 .header(AUTHORIZATION, format!("bearer {jwt}"))
                 .header("apns-push-type", request.push_type.as_str())
@@ -247,14 +310,23 @@ impl ApnsClient {
                 self.expire(iat).await;
                 continue;
             }
-            if status == 403 {
-                tracing::warn!(
-                    reason = reason.as_deref().unwrap_or_default(),
-                    "APNs refused the provider token or the topic; check apns.team_id, apns.key_id and the key"
-                );
-            }
+            let outcome = match outcome::apns(status, reason.as_deref()) {
+                Verdict::Outcome(outcome) => outcome,
+                Verdict::Setup => {
+                    let reason = reason.as_deref().unwrap_or("no reason");
+                    tracing::error!(
+                        status,
+                        reason,
+                        "APNs refused this worker's setup; check apns.team_id, apns.key_id, the key and the app's topic"
+                    );
+                    return Err(PushError::setup(format!(
+                        "APNs refused this worker's setup ({status} {reason}): check apns.team_id, apns.key_id, the key and that the key's team may push to {}",
+                        request.topic
+                    )));
+                }
+            };
             return Ok(ApnsSendResult {
-                outcome: outcome::apns(status, reason.as_deref()),
+                outcome,
                 status,
                 reason,
                 retry_after_s,
@@ -264,42 +336,40 @@ impl ApnsClient {
     }
 }
 
-/// What APNs would refuse, refused here without a request: `status: 0` and
-/// APNs' own reason. A malformed token is `unregistered` (APNs answers
-/// `BadDeviceToken`), the rest `rejected`. The mock mode runs the same check.
-pub fn check(request: &ApnsSendRequest) -> Option<ApnsSendResult> {
+/// What APNs would refuse, refused here without a request: `status: 0`, the
+/// outcome `rejected` and APNs' own reason (`InvalidExpiration` for an
+/// `expiration_s` that is a duration or already past). The mock mode runs
+/// the same check.
+pub fn check(request: &ApnsSendRequest, now_s: u64) -> Option<ApnsSendResult> {
+    let refuse = |reason: &str| Some(ApnsSendResult::new(Outcome::Rejected, 0, Some(reason)));
     let token = &request.token;
     if !TOKEN_HEX_LEN.contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Some(ApnsSendResult::new(
-            Outcome::Unregistered,
-            0,
-            Some("BadDeviceToken"),
-        ));
+        return refuse("BadDeviceToken");
     }
     let topic = &request.topic;
     if topic.is_empty() {
-        return Some(ApnsSendResult::new(
-            Outcome::Rejected,
-            0,
-            Some("MissingTopic"),
-        ));
+        return refuse("MissingTopic");
     }
     if topic.len() > MAX_TOPIC_BYTES
         || !topic
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
     {
-        return Some(ApnsSendResult::new(Outcome::Rejected, 0, Some("BadTopic")));
+        return refuse("BadTopic");
     }
     if let Some(collapse_id) = &request.collapse_id
         && (collapse_id.len() > MAX_COLLAPSE_ID_BYTES
             || !collapse_id.bytes().all(|b| (0x20..=0x7e).contains(&b)))
     {
-        return Some(ApnsSendResult::new(
-            Outcome::Rejected,
-            0,
-            Some("BadCollapseId"),
-        ));
+        return refuse("BadCollapseId");
+    }
+    // 0 is APNs' "deliver once, don't store". A small number is a TTL passed
+    // by mistake; a time already gone would be dropped by APNs unseen.
+    if let Some(expiration) = request.expiration_s
+        && expiration != 0
+        && (expiration < MIN_EXPIRATION_S || expiration.saturating_add(EXPIRATION_SKEW_S) < now_s)
+    {
+        return refuse("InvalidExpiration");
     }
     let limit = if request.push_type == ApnsPushType::Voip {
         MAX_VOIP_PAYLOAD_BYTES
@@ -310,11 +380,7 @@ pub fn check(request: &ApnsSendRequest) -> Option<ApnsSendResult> {
         .map(|b| b.len())
         .unwrap_or(usize::MAX);
     if size > limit {
-        return Some(ApnsSendResult::new(
-            Outcome::Rejected,
-            0,
-            Some("PayloadTooLarge"),
-        ));
+        return refuse("PayloadTooLarge");
     }
     None
 }
@@ -324,6 +390,8 @@ mod tests {
     use super::*;
     use crate::types::{ApnsEnvironment, ApnsPriority};
     use serde_json::{Map, Value, json};
+
+    const NOW: u64 = 1_765_630_000;
 
     fn request() -> ApnsSendRequest {
         ApnsSendRequest {
@@ -352,28 +420,28 @@ mod tests {
 
     #[test]
     fn a_good_request_passes() {
-        assert_eq!(check(&request()), None);
+        assert_eq!(check(&request(), NOW), None);
     }
 
     #[test]
     fn payload_size_is_checked_per_push_type() {
         let mut request = request();
         request.payload = payload_of(MAX_PAYLOAD_BYTES);
-        assert_eq!(check(&request), None, "exactly 4096 bytes is allowed");
+        assert_eq!(check(&request, NOW), None, "exactly 4096 bytes is allowed");
         request.payload = payload_of(MAX_PAYLOAD_BYTES + 1);
-        let refused = check(&request).unwrap();
+        let refused = check(&request, NOW).unwrap();
         assert_eq!(
             (refused.outcome, refused.status, refused.reason.as_deref()),
             (Outcome::Rejected, 0, Some("PayloadTooLarge"))
         );
         request.push_type = ApnsPushType::Voip;
-        assert_eq!(check(&request), None, "VoIP allows 5120 bytes");
+        assert_eq!(check(&request, NOW), None, "VoIP allows 5120 bytes");
         request.payload = payload_of(MAX_VOIP_PAYLOAD_BYTES + 1);
-        assert!(check(&request).is_some());
+        assert!(check(&request, NOW).is_some());
     }
 
     #[test]
-    fn a_malformed_token_is_unregistered_and_never_reaches_the_url() {
+    fn a_malformed_token_is_rejected_and_never_reaches_the_url() {
         for token in [
             "",
             "abc",
@@ -383,8 +451,8 @@ mod tests {
         ] {
             let mut request = request();
             request.token = token.to_owned();
-            let refused = check(&request).unwrap();
-            assert_eq!(refused.outcome, Outcome::Unregistered, "{token}");
+            let refused = check(&request, NOW).unwrap();
+            assert_eq!(refused.outcome, Outcome::Rejected, "{token}");
             assert_eq!(refused.reason.as_deref(), Some("BadDeviceToken"));
         }
     }
@@ -394,28 +462,52 @@ mod tests {
         let mut bad_topic = request();
         bad_topic.topic = "dev.iii\r\nx: y".into();
         assert_eq!(
-            check(&bad_topic).unwrap().reason.as_deref(),
+            check(&bad_topic, NOW).unwrap().reason.as_deref(),
             Some("BadTopic")
         );
         bad_topic.topic = String::new();
         assert_eq!(
-            check(&bad_topic).unwrap().reason.as_deref(),
+            check(&bad_topic, NOW).unwrap().reason.as_deref(),
             Some("MissingTopic")
         );
         let mut suffixed = request();
         suffixed.topic = "dev.iii.push-type.liveactivity".into();
-        assert_eq!(check(&suffixed), None);
+        assert_eq!(check(&suffixed, NOW), None);
         let mut long = request();
         long.collapse_id = Some("c".repeat(65));
         assert_eq!(
-            check(&long).unwrap().reason.as_deref(),
+            check(&long, NOW).unwrap().reason.as_deref(),
             Some("BadCollapseId")
         );
         long.collapse_id = Some("é".into());
         assert_eq!(
-            check(&long).unwrap().reason.as_deref(),
+            check(&long, NOW).unwrap().reason.as_deref(),
             Some("BadCollapseId")
         );
+    }
+
+    #[test]
+    fn an_expiration_must_be_a_time_still_ahead() {
+        let mut request = request();
+        for (expiration, refused) in [
+            (Some(0), false),
+            (None, false),
+            (Some(NOW + 3_600), false),
+            (Some(NOW - EXPIRATION_SKEW_S), false),
+            (Some(NOW - EXPIRATION_SKEW_S - 1), true),
+            (Some(3_600), true),
+            (Some(MIN_EXPIRATION_S - 1), true),
+        ] {
+            request.expiration_s = expiration;
+            let answer = check(&request, NOW);
+            assert_eq!(answer.is_some(), refused, "{expiration:?}");
+            if let Some(answer) = answer {
+                assert_eq!(
+                    (answer.outcome, answer.status, answer.reason.as_deref()),
+                    (Outcome::Rejected, 0, Some("InvalidExpiration"))
+                );
+            }
+        }
     }
 
     #[test]

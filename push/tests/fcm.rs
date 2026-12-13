@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use push::clock::ManualClock;
-use push::error::{CREDENTIALS_INVALID, NOT_CONFIGURED};
+use push::error::{CREDENTIALS_INVALID, NOT_CONFIGURED, SETUP_INVALID};
 use push::fcm::{FcmClient, FcmSettings, REFRESH_MARGIN_S, SCOPE};
 use push::http::{TrustAnchors, google_client};
-use push::secrets::{SecretCache, StaticResolver};
+use push::secrets::{ResolveFuture, Resolver, SecretCache, SecretValue, StaticResolver};
 use push::types::{FcmSendRequest, Outcome};
 use serde_json::{Value, json};
 use support::{CLIENT_EMAIL, FCM_ACCOUNT_REF, Jwt, PRIVATE_KEY_ID, service_account};
@@ -254,7 +254,7 @@ async fn a_401_gets_a_new_token_and_one_retry() {
 }
 
 #[tokio::test]
-async fn a_second_401_is_retry_and_a_third_party_auth_error_is_rejected_at_once() {
+async fn a_second_401_is_retry_and_a_third_party_auth_error_is_a_setup_error_at_once() {
     let rig = fcm_rig().await;
     mount_tokens(&rig.server).await;
     Mock::given(method("POST"))
@@ -282,9 +282,13 @@ async fn a_second_401_is_retry_and_a_third_party_auth_error_is_rejected_at_once(
         ))
         .mount(&rig.server)
         .await;
-    let result = rig.client.send(&fcm_request()).await.unwrap();
-    assert_eq!(result.outcome, Outcome::Rejected);
-    assert_eq!(result.reason.as_deref(), Some("THIRD_PARTY_AUTH_ERROR"));
+    let error = rig.client.send(&fcm_request()).await.unwrap_err();
+    assert_eq!(error.code, SETUP_INVALID);
+    assert!(
+        error.message.contains("THIRD_PARTY_AUTH_ERROR"),
+        "{}",
+        error.message
+    );
     assert_eq!(tokens.load(Ordering::SeqCst), 1, "no new token for it");
     assert_eq!(requests_to(&rig.server, SEND_PATH).await.len(), 1);
 }
@@ -299,12 +303,6 @@ async fn fcm_errors_map_to_outcomes_with_retry_after() {
             None,
         ),
         (
-            fcm_error(403, "PERMISSION_DENIED", Some("SENDER_ID_MISMATCH"), false),
-            Outcome::Unregistered,
-            Some("SENDER_ID_MISMATCH"),
-            None,
-        ),
-        (
             fcm_error(400, "INVALID_ARGUMENT", Some("INVALID_ARGUMENT"), true),
             Outcome::Unregistered,
             Some("INVALID_ARGUMENT"),
@@ -314,12 +312,6 @@ async fn fcm_errors_map_to_outcomes_with_retry_after() {
             fcm_error(400, "INVALID_ARGUMENT", Some("INVALID_ARGUMENT"), false),
             Outcome::Rejected,
             Some("INVALID_ARGUMENT"),
-            None,
-        ),
-        (
-            fcm_error(404, "NOT_FOUND", None, false),
-            Outcome::Rejected,
-            Some("NOT_FOUND"),
             None,
         ),
         (
@@ -452,4 +444,86 @@ async fn a_broken_service_account_is_an_error_without_its_key() {
     assert!(!error.message.contains("U0VDUkVU"));
     assert!(rig.server.received_requests().await.unwrap().is_empty());
     let _ = &service_account().private_pem;
+}
+
+#[tokio::test]
+async fn fcm_refusing_the_account_is_an_error_and_kills_no_token() {
+    let rig = fcm_rig().await;
+    for (reply, reason) in [
+        (
+            fcm_error(403, "PERMISSION_DENIED", Some("SENDER_ID_MISMATCH"), false),
+            "SENDER_ID_MISMATCH",
+        ),
+        (
+            fcm_error(403, "PERMISSION_DENIED", None, false),
+            "PERMISSION_DENIED",
+        ),
+        (fcm_error(404, "NOT_FOUND", None, false), "NOT_FOUND"),
+    ] {
+        rig.server.reset().await;
+        mount_tokens(&rig.server).await;
+        Mock::given(method("POST"))
+            .and(path(SEND_PATH))
+            .respond_with(reply)
+            .mount(&rig.server)
+            .await;
+        let error = rig.client.send(&fcm_request()).await.unwrap_err();
+        assert_eq!(error.code, SETUP_INVALID, "{reason}");
+        assert!(error.message.contains(reason), "{}", error.message);
+        assert!(!error.message.contains("APA91b"), "no device token in it");
+    }
+}
+
+/// A reference whose value the test can change.
+struct Swappable(Arc<std::sync::Mutex<String>>);
+
+impl Resolver for Swappable {
+    fn resolve<'a>(&'a self, _: &'a str) -> ResolveFuture<'a> {
+        let value = self.0.lock().unwrap().clone();
+        Box::pin(async move { Ok(SecretValue::new(value)) })
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_rotated_account_keeps_the_working_one_and_says_so() {
+    let server = MockServer::start().await;
+    let tokens = mount_tokens(&server).await;
+    Mock::given(method("POST"))
+        .and(path(SEND_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"name": "n"})))
+        .mount(&server)
+        .await;
+    let value = Arc::new(std::sync::Mutex::new(service_account().json.clone()));
+    let client = FcmClient::new(
+        FcmSettings {
+            project_id: Some("iii-push".into()),
+            service_account_ref: FCM_ACCOUNT_REF.into(),
+            base_url: server.uri(),
+            oauth_url: format!("{}/token", server.uri()),
+        },
+        google_client(Duration::from_secs(5), &TrustAnchors::default()).unwrap(),
+        Arc::new(SecretCache::with_ttl(
+            Swappable(value.clone()),
+            Duration::ZERO,
+        )),
+        ManualClock::at_s(T0),
+    );
+    client.send(&fcm_request()).await.unwrap();
+    *value.lock().unwrap() =
+        r#"{"type":"service_account","private_key":"U0VDUkVU","client_email":"x@y"}"#.into();
+
+    let result = client.send(&fcm_request()).await.unwrap();
+
+    assert_eq!(
+        result.outcome,
+        Outcome::Sent,
+        "the previous account still serves"
+    );
+    assert_eq!(tokens.load(Ordering::SeqCst), 1, "and its access token");
+    let error = client.key_error().await.expect("the bad value is reported");
+    assert!(error.contains(FCM_ACCOUNT_REF), "{error}");
+    assert!(!error.contains("U0VDUkVU"), "never the value: {error}");
+    *value.lock().unwrap() = service_account().json.clone();
+    client.send(&fcm_request()).await.unwrap();
+    assert_eq!(client.key_error().await, None, "the good value clears it");
 }

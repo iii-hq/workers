@@ -197,6 +197,10 @@ pub struct FakeApns {
     seen: Arc<Mutex<Vec<Seen>>>,
     responder: Arc<Mutex<Responder>>,
     connections: Arc<AtomicUsize>,
+    /// Bumped to make every open connection send GOAWAY and close.
+    goaway: tokio::sync::watch::Sender<u64>,
+    /// The open connections' tasks, to drop them without a word.
+    open: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
     task: JoinHandle<()>,
 }
 
@@ -225,9 +229,15 @@ impl FakeApns {
         let responder: Arc<Mutex<Responder>> =
             Arc::new(Mutex::new(Box::new(|_: &Seen| Reply::ok("apns-id-0"))));
         let connections = Arc::new(AtomicUsize::new(0));
+        let (goaway, goaway_rx) = tokio::sync::watch::channel(0u64);
+        let open = Arc::new(Mutex::new(Vec::new()));
         let task = tokio::spawn({
-            let (seen, responder, connections) =
-                (seen.clone(), responder.clone(), connections.clone());
+            let (seen, responder, connections, open) = (
+                seen.clone(),
+                responder.clone(),
+                connections.clone(),
+                open.clone(),
+            );
             async move {
                 loop {
                     let Ok((tcp, _)) = listener.accept().await else {
@@ -235,8 +245,9 @@ impl FakeApns {
                     };
                     let (acceptor, seen, responder) =
                         (acceptor.clone(), seen.clone(), responder.clone());
+                    let mut goaway = goaway_rx.clone();
                     connections.fetch_add(1, Ordering::SeqCst);
-                    tokio::spawn(async move {
+                    let connection = tokio::spawn(async move {
                         let Ok(tls) = acceptor.accept(tcp).await else {
                             return;
                         };
@@ -276,10 +287,19 @@ impl FakeApns {
                                 )
                             }
                         });
-                        let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                            .serve_connection(TokioIo::new(tls), service)
-                            .await;
+                        let connection =
+                            hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                                .serve_connection(TokioIo::new(tls), service);
+                        tokio::pin!(connection);
+                        tokio::select! {
+                            _ = connection.as_mut() => {}
+                            _ = goaway.changed() => {
+                                connection.as_mut().graceful_shutdown();
+                                let _ = connection.await;
+                            }
+                        }
                     });
+                    open.lock().unwrap().push(connection.abort_handle());
                 }
             }
         });
@@ -289,7 +309,22 @@ impl FakeApns {
             seen,
             responder,
             connections,
+            goaway,
+            open,
             task,
+        }
+    }
+
+    /// Every open connection sends GOAWAY and closes, as APNs does before
+    /// it restarts.
+    pub fn goaway(&self) {
+        self.goaway.send_modify(|n| *n += 1);
+    }
+
+    /// Every open connection drops without a word, as a lost network does.
+    pub fn drop_connections(&self) {
+        for connection in self.open.lock().unwrap().drain(..) {
+            connection.abort();
         }
     }
 

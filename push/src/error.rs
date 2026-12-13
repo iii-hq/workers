@@ -1,7 +1,9 @@
-//! Errors a send answers with instead of an outcome: the message never
-//! reached the provider because this worker's own configuration or
-//! credentials are missing or wrong. A caller with a queue retries them; they
-//! are never the message's fault, so they are not `rejected`.
+//! Errors a send answers with instead of an outcome: the message did not go
+//! through because this worker's own configuration or credentials are
+//! missing or wrong, whether this worker found out or the provider said so.
+//! A caller with a queue retries them until the setup is fixed; they are
+//! never the message's fault, so they are not `rejected`, and never the
+//! device's, so they are not `unregistered`.
 
 use std::fmt;
 
@@ -13,6 +15,12 @@ pub const CREDENTIALS_UNAVAILABLE: &str = "CREDENTIALS_UNAVAILABLE";
 /// The APNs key or the FCM service account does not parse, or Google's token
 /// endpoint refused the service account.
 pub const CREDENTIALS_INVALID: &str = "CREDENTIALS_INVALID";
+/// The provider refused this worker's setup for the send: APNs `403` other
+/// than `ExpiredProviderToken` (a wrong team or key id, a revoked key) and
+/// `400 TopicDisallowed`; FCM `THIRD_PARTY_AUTH_ERROR`, `SENDER_ID_MISMATCH`,
+/// a `403` (a missing role) and a `404` without `UNREGISTERED` (a wrong
+/// project id).
+pub const SETUP_INVALID: &str = "SETUP_INVALID";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushError {
@@ -38,6 +46,13 @@ impl PushError {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self {
             code: CREDENTIALS_INVALID,
+            message: message.into(),
+        }
+    }
+
+    pub fn setup(message: impl Into<String>) -> Self {
+        Self {
+            code: SETUP_INVALID,
             message: message.into(),
         }
     }

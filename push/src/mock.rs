@@ -2,17 +2,27 @@
 //! live mode; one that passes them is recorded (the last [`HISTORY`]
 //! messages, for `push::mock::sent`) and answers the next outcome
 //! `push::mock::script` queued for its provider, else `sent`. An
-//! `unregistered` answer calls `push::on-token-dead` as in live mode.
+//! `unregistered` answer calls `push::on-token-dead` as in live mode. A
+//! record keeps the token's hash and last 6 characters, never the token. A
+//! mode switch empties the record and the script.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use crate::events::token_sha256;
 use crate::types::{
-    ApnsSendRequest, ApnsSendResult, FcmSendRequest, FcmSendResult, MockScriptRequest,
-    MockScriptResponse, MockSent, MockSentRequest, MockSentResponse, Outcome, Provider,
-    ScriptedOutcome,
+    ApnsSendRequest, ApnsSendResult, FcmSendRequest, FcmSendResult, MockApns, MockFcm,
+    MockScriptRequest, MockScriptResponse, MockSent, MockSentRequest, MockSentResponse, Outcome,
+    Provider, ScriptedOutcome,
 };
+
+/// How much of a token a record keeps, to tell devices apart in a test.
+pub const TOKEN_TAIL_CHARS: usize = 6;
+
+fn token_tail(token: &str) -> String {
+    let skip = token.chars().count().saturating_sub(TOKEN_TAIL_CHARS);
+    token.chars().skip(skip).collect()
+}
 
 /// Messages kept for `push::mock::sent`; older ones are dropped.
 pub const HISTORY: usize = 1_000;
@@ -73,8 +83,8 @@ impl MockBackend {
         provider: Provider,
         token: &str,
         at_ms: u64,
-        apns: Option<ApnsSendRequest>,
-        fcm: Option<FcmSendRequest>,
+        apns: Option<MockApns>,
+        fcm: Option<MockFcm>,
     ) -> Answer {
         let mut inner = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let scripted = inner.script(provider).pop_front();
@@ -96,6 +106,7 @@ impl MockBackend {
             at_ms,
             provider,
             token_sha256: token_sha256(token),
+            token_tail: token_tail(token),
             apns,
             fcm,
             outcome,
@@ -117,7 +128,7 @@ impl MockBackend {
             Provider::Apns,
             &request.token,
             at_ms,
-            Some(request.clone()),
+            Some(MockApns::from(request)),
             None,
         );
         ApnsSendResult {
@@ -137,7 +148,7 @@ impl MockBackend {
             &request.token,
             at_ms,
             None,
-            Some(request.clone()),
+            Some(MockFcm::from(request)),
         );
         FcmSendResult {
             name: (answer.outcome == Outcome::Sent)
@@ -147,6 +158,11 @@ impl MockBackend {
             reason: answer.reason,
             retry_after_s: answer.retry_after_s,
         }
+    }
+
+    /// Forget every record and every scripted outcome (a mode switch).
+    pub fn reset(&self) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Inner::default();
     }
 
     /// `push::mock::sent`.
@@ -241,8 +257,9 @@ mod tests {
         assert_eq!(second.name.as_deref(), Some("projects/mock/messages/2"));
         let sent = mock.sent(&MockSentRequest::default()).sent;
         assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0].apns.as_ref().unwrap().token, "aa11");
+        assert_eq!(sent[0].apns.as_ref().unwrap().topic, "dev.iii");
         assert_eq!(sent[0].token_sha256, token_sha256("aa11"));
+        assert_eq!(sent[0].token_tail, "aa11", "a short token is kept whole");
         assert_eq!(sent[1].fcm.as_ref().unwrap().message["data"]["k"], "alert");
         assert_eq!((sent[0].seq, sent[1].seq), (1, 2));
     }
@@ -286,6 +303,36 @@ mod tests {
         );
         assert_eq!(throttled.reason.as_deref(), Some("TooManyRequests"));
         assert_eq!(mock.apns_send(&apns("aa"), 0).outcome, Outcome::Sent);
+    }
+
+    #[test]
+    fn a_record_keeps_only_the_tokens_hash_and_tail() {
+        let mock = MockBackend::default();
+        let token = "0123456789abcdef".repeat(4);
+        mock.apns_send(&apns(&token), 1);
+        mock.fcm_send(&fcm("fcm-registration-token:APA91bTAIL42"), 2);
+        let sent = mock.sent(&MockSentRequest::default()).sent;
+        assert_eq!(sent[0].token_tail, "abcdef");
+        assert_eq!(sent[1].token_tail, "TAIL42");
+        let text = serde_json::to_string(&sent).unwrap();
+        assert!(!text.contains(&token), "{text}");
+        assert!(!text.contains("APA91b"), "{text}");
+    }
+
+    #[test]
+    fn reset_forgets_records_and_scripts() {
+        let mock = MockBackend::default();
+        mock.apns_send(&apns("aa"), 1);
+        mock.script(&script(
+            Provider::Apns,
+            vec![scripted(Outcome::Retry)],
+            false,
+        ));
+        mock.reset();
+        assert!(mock.sent(&MockSentRequest::default()).sent.is_empty());
+        assert_eq!(mock.apns_send(&apns("aa"), 2).outcome, Outcome::Sent);
+        let sent = mock.sent(&MockSentRequest::default()).sent;
+        assert_eq!(sent[0].seq, 1, "the sequence starts over");
     }
 
     #[test]

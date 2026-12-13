@@ -1,6 +1,10 @@
 //! `push::on-token-dead`: a private event this worker calls after every
 //! `unregistered` outcome, so a token store can drop the token without
 //! parsing results. It carries the token's SHA-256, never the token.
+//!
+//! The call is fire-and-forget. A lost one corrects itself: the next send to
+//! that token is `unregistered` again and announces it again, and a caller
+//! that acts on the outcome itself needs no event at all.
 
 use std::sync::{Arc, Mutex};
 

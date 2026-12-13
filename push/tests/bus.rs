@@ -179,6 +179,8 @@ async fn registrations_carry_the_contract_flags_and_closed_schemas() {
     }
     let internal = worker.engine.registered("push::on-secret-change").await;
     assert_eq!(internal["metadata"]["internal"], true);
+    assert_eq!(internal["observable"], false);
+    assert_eq!(internal["request_format"]["additionalProperties"], false);
     let observe = worker
         .engine
         .find(|f| f["type"] == "observe" && f.to_string().contains("secrets::on-changed"))
@@ -256,7 +258,8 @@ async fn mock_mode_records_scripts_and_announces_dead_tokens() {
     let malformed = worker
         .invoke("push::apns::send", apns_send("not-hex"))
         .await;
-    assert_eq!(malformed["result"]["outcome"], "unregistered");
+    assert_eq!(malformed["result"]["outcome"], "rejected");
+    assert_eq!(malformed["result"]["reason"], "BadDeviceToken");
     assert_eq!(malformed["result"]["status"], 0);
 
     let fcm = worker.invoke("push::fcm::send", fcm_send()).await;
@@ -274,6 +277,16 @@ async fn mock_mode_records_scripts_and_announces_dead_tokens() {
     assert_eq!(entries[1]["outcome"], "unregistered");
     assert_eq!(entries[1]["apns"]["topic"], "dev.iii");
     assert!(entries[1]["apns"].get("_caller_worker_id").is_none());
+    assert!(entries[1]["apns"].get("token").is_none());
+    assert_eq!(entries[1]["token_sha256"], token_sha256(APNS_TOKEN));
+    assert_eq!(
+        entries[1]["token_tail"],
+        &APNS_TOKEN[APNS_TOKEN.len() - 6..]
+    );
+    assert!(
+        !all.to_string().contains(APNS_TOKEN),
+        "never the whole token"
+    );
     let apns_only = worker
         .invoke(
             "push::mock::sent",
@@ -335,15 +348,17 @@ async fn live_fcm_reads_its_service_account_through_secrets_and_again_after_a_ch
     worker.invoke("push::fcm::send", fcm_send()).await;
     assert_eq!(worker.resolves.load(Ordering::SeqCst), 1, "cached");
 
-    let changed = worker
-        .invoke(
-            "push::on-secret-change",
-            json!({"observer_id": "obs-1", "activation_id": "act-1", "function_id": "secrets::on-changed",
-                   "invocation_id": "inv-1", "status": "success", "started_at_ms": 1, "duration_ms": 0.5,
-                   "output": {"name": "FCM_SERVICE_ACCOUNT", "ref": FCM_ACCOUNT_REF, "action": "updated",
-                              "updated_at": 1}}),
-        )
-        .await;
+    let envelope = json!({"observer_id": "obs-1", "activation_id": "act-1", "function_id": "secrets::on-changed",
+           "invocation_id": "inv-1", "status": "success", "started_at_ms": 1, "duration_ms": 0.5,
+           "namespace": "default", "caller": {"worker_name": "secrets"},
+           "output": {"name": "FCM_SERVICE_ACCOUNT", "ref": FCM_ACCOUNT_REF, "action": "rotated",
+                      "fingerprint": "00ff", "updated_at": "2026-12-13T19:00:00Z"}});
+    let mut unknown = envelope.clone();
+    unknown["output"]["value"] = json!("leak");
+    let refused = worker.invoke("push::on-secret-change", unknown).await;
+    assert!(refused["error"].is_object(), "a closed envelope: {refused}");
+    assert_eq!(worker.resolves.load(Ordering::SeqCst), 1, "nothing evicted");
+    let changed = worker.invoke("push::on-secret-change", envelope).await;
     assert_eq!(changed["result"]["evicted"], true);
     let sent = worker.invoke("push::fcm::send", fcm_send()).await;
     assert_eq!(sent["result"]["outcome"], "sent");

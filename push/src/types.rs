@@ -309,6 +309,10 @@ pub struct ApnsStatus {
     pub configured: bool,
     /// Age of the provider token in use; `null` before the first send.
     pub jwt_age_s: Option<u64>,
+    /// Why the value behind `apns.key` is not used (it does not parse); a
+    /// working key from before keeps signing meanwhile. Never the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -318,6 +322,11 @@ pub struct FcmStatus {
     pub configured: bool,
     /// Age of the OAuth access token in use; `null` before the first send.
     pub token_age_s: Option<u64>,
+    /// Why the value behind `fcm.service_account` is not used (it does not
+    /// parse); a working account from before keeps serving meanwhile. Never
+    /// the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_error: Option<String>,
 }
 
 /// `push::mock::sent`.
@@ -342,7 +351,8 @@ pub struct MockSentResponse {
     pub sent: Vec<MockSent>,
 }
 
-/// One message that reached the mock provider.
+/// One message that reached the mock provider. The device token is kept
+/// only as its hash and its last characters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MockSent {
@@ -350,18 +360,68 @@ pub struct MockSent {
     pub seq: u64,
     pub at_ms: u64,
     pub provider: Provider,
+    /// Lowercase hex SHA-256 of the token, as `push::on-token-dead` names it.
     pub token_sha256: String,
-    /// The `push::apns::send` input, for an APNs message.
+    /// The token's last 6 characters (fewer for a shorter token).
+    pub token_tail: String,
+    /// The `push::apns::send` input without the token, for an APNs message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apns: Option<ApnsSendRequest>,
-    /// The `push::fcm::send` input, for an FCM message.
+    pub apns: Option<MockApns>,
+    /// The `push::fcm::send` input without the token, for an FCM message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fcm: Option<FcmSendRequest>,
+    pub fcm: Option<MockFcm>,
     /// What the send answered.
     pub outcome: Outcome,
     pub status: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// A `push::apns::send` input as the mock keeps it: everything but the token.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MockApns {
+    pub topic: String,
+    pub environment: ApnsEnvironment,
+    pub push_type: ApnsPushType,
+    pub priority: ApnsPriority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapse_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiration_s: Option<u64>,
+    pub payload: Map<String, Value>,
+}
+
+impl From<&ApnsSendRequest> for MockApns {
+    fn from(request: &ApnsSendRequest) -> Self {
+        Self {
+            topic: request.topic.clone(),
+            environment: request.environment,
+            push_type: request.push_type,
+            priority: request.priority,
+            collapse_id: request.collapse_id.clone(),
+            expiration_s: request.expiration_s,
+            payload: request.payload.clone(),
+        }
+    }
+}
+
+/// A `push::fcm::send` input as the mock keeps it: everything but the token.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MockFcm {
+    pub message: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub validate_only: bool,
+}
+
+impl From<&FcmSendRequest> for MockFcm {
+    fn from(request: &FcmSendRequest) -> Self {
+        Self {
+            message: request.message.clone(),
+            validate_only: request.validate_only,
+        }
+    }
 }
 
 /// `push::mock::script`: the next outcomes of one provider, in order. A
@@ -493,16 +553,19 @@ mod tests {
             apns: ApnsStatus {
                 configured: false,
                 jwt_age_s: None,
+                key_error: None,
             },
             fcm: FcmStatus {
                 configured: true,
                 token_age_s: Some(5),
+                key_error: Some("env://SA has no client_email".into()),
             },
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
             json!({"mode": "live", "apns": {"configured": false, "jwt_age_s": null},
-                   "fcm": {"configured": true, "token_age_s": 5}})
+                   "fcm": {"configured": true, "token_age_s": 5,
+                           "key_error": "env://SA has no client_email"}})
         );
     }
 

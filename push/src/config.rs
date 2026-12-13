@@ -72,11 +72,14 @@ pub struct ApnsConfig {
     /// The `.p8` auth key's contents: `secret://NAME` or `env://NAME`.
     #[schemars(regex(pattern = r"^(secret|env)://[A-Za-z_][A-Za-z0-9_.-]{0,127}$"))]
     pub key: String,
-    /// Default `https://api.push.apple.com`.
+    /// Tests only: a loopback origin in place of `https://api.push.apple.com`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^https?://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]{1,5})?/?$"))]
     pub base_url_production: Option<String>,
-    /// Default `https://api.sandbox.push.apple.com`.
+    /// Tests only: a loopback origin in place of
+    /// `https://api.sandbox.push.apple.com`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^https?://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]{1,5})?/?$"))]
     pub base_url_sandbox: Option<String>,
 }
 
@@ -91,13 +94,17 @@ pub struct FcmConfig {
     /// account needs the role Firebase Cloud Messaging API Admin.
     #[schemars(regex(pattern = r"^(secret|env)://[A-Za-z_][A-Za-z0-9_.-]{0,127}$"))]
     pub service_account: String,
-    /// Default `https://fcm.googleapis.com`.
+    /// Tests only: a loopback origin in place of `https://fcm.googleapis.com`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^https?://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]{1,5})?/?$"))]
     pub base_url: Option<String>,
-    /// Google's token endpoint, also the assertion's `aud`. Default
-    /// `https://oauth2.googleapis.com/token`; the service account's own
-    /// `token_uri` is not used.
+    /// Tests only: a loopback URL in place of Google's token endpoint
+    /// (`https://oauth2.googleapis.com/token`, also the assertion's `aud`).
+    /// The service account's own `token_uri` is never used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(
+        pattern = r"^https?://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]{1,5})?(/[^#]*)?$"
+    ))]
     pub oauth_url: Option<String>,
 }
 
@@ -147,7 +154,7 @@ impl PushConfig {
                 base_url("fcm.base_url", url)?;
             }
             if let Some(url) = &fcm.oauth_url {
-                endpoint_url("fcm.oauth_url", url)?;
+                override_url("fcm.oauth_url", url)?;
             }
         }
         Ok(())
@@ -178,32 +185,42 @@ pub fn project_id(value: &str) -> Result<(), String> {
     }
 }
 
-/// An origin (scheme, host, port), with no path, query or fragment.
+/// An origin (scheme, loopback host, port), with no path, query or fragment.
 fn base_url(field: &str, value: &str) -> Result<(), String> {
-    let url = endpoint_url(field, value)?;
+    let url = override_url(field, value)?;
     if url.path() != "/" || url.query().is_some() {
         return Err(format!(
-            "{field} must be an origin like https://host:port, without a path"
+            "{field} must be an origin like http://127.0.0.1:port, without a path"
         ));
     }
     Ok(())
 }
 
-/// An `https` URL, or `http` to a loopback host (a fake server in a test).
-fn endpoint_url(field: &str, value: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(value).map_err(|e| format!("{field} is not a URL: {e}"))?;
+/// The hosts an override may point at: a fake server on this machine. The
+/// provider's credentials go to whatever URL is configured, so production
+/// always uses Apple's and Google's own hosts.
+const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "[::1]", "localhost"];
+
+/// An `http` or `https` URL to a loopback host (a fake server in a test).
+fn override_url(field: &str, value: &str) -> Result<reqwest::Url, String> {
+    let refuse = || {
+        format!(
+            "{field} may only point at 127.0.0.1, [::1] or localhost (a test server); \
+             leave it out to use the provider's own host"
+        )
+    };
+    let url = reqwest::Url::parse(value).map_err(|_| refuse())?;
     let host = url.host_str().unwrap_or_default();
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    let loopback = bare.eq_ignore_ascii_case("localhost")
-        || bare
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    let ok_scheme = url.scheme() == "https" || (url.scheme() == "http" && loopback);
-    if !ok_scheme || url.host().is_none() || url.fragment().is_some() || !url.username().is_empty()
+    let loopback = LOOPBACK_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed));
+    if !loopback
+        || !matches!(url.scheme(), "http" | "https")
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
     {
-        return Err(format!(
-            "{field} must be an https URL (http only to a loopback host)"
-        ));
+        return Err(refuse());
     }
     Ok(url)
 }
@@ -282,34 +299,59 @@ mod tests {
     }
 
     #[test]
-    fn base_urls_are_https_origins_or_loopback_http() {
+    fn overrides_only_point_at_loopback() {
         for good in [
-            "https://api.push.apple.com",
             "https://127.0.0.1:49667/",
             "http://127.0.0.1:49668",
             "http://localhost:8080",
+            "https://LOCALHOST",
             "http://[::1]:9",
         ] {
             let mut value = live();
+            value["apns"]["base_url_production"] = json!(good);
             value["apns"]["base_url_sandbox"] = json!(good);
             value["fcm"]["base_url"] = json!(good);
             PushConfig::from_json(&value).unwrap_or_else(|e| panic!("{good}: {e}"));
         }
         for bad in [
-            "http://api.push.apple.com",
-            "https://api.push.apple.com/3/device",
-            "https://host?x=1",
+            "https://api.push.apple.com",
+            "https://fcm.googleapis.com",
+            "https://attacker.example",
+            "http://127.0.0.2:9",
+            "http://127.0.0.1.attacker.example",
+            "https://127.0.0.1:9/3/device",
+            "http://127.0.0.1:9?x=1",
             "ftp://127.0.0.1",
-            "https://user@host",
+            "https://user@127.0.0.1",
             "not a url",
         ] {
-            let mut value = live();
-            value["fcm"]["base_url"] = json!(bad);
-            assert!(PushConfig::from_json(&value).is_err(), "{bad}");
+            for path in [
+                "/apns/base_url_production",
+                "/apns/base_url_sandbox",
+                "/fcm/base_url",
+            ] {
+                let mut value = live();
+                let section = if path.starts_with("/apns") {
+                    "apns"
+                } else {
+                    "fcm"
+                };
+                value[section][path.rsplit('/').next().unwrap()] = json!(bad);
+                let error = PushConfig::from_json(&value).unwrap_err();
+                assert!(
+                    error.contains(path.rsplit('/').next().unwrap()),
+                    "{bad}: {error}"
+                );
+            }
         }
         let mut value = live();
         value["fcm"]["oauth_url"] = json!("http://127.0.0.1:49668/token");
         PushConfig::from_json(&value).unwrap();
+        value["fcm"]["oauth_url"] = json!("https://oauth2.googleapis.com/token");
+        assert!(
+            PushConfig::from_json(&value).is_err(),
+            "even Google's own host"
+        );
     }
 
     #[test]
@@ -336,5 +378,16 @@ mod tests {
             REFERENCE_PATTERN
         );
         assert!(definitions["ApnsConfig"]["properties"]["team_id"]["pattern"].is_string());
+        for (definition, field) in [
+            ("ApnsConfig", "base_url_production"),
+            ("ApnsConfig", "base_url_sandbox"),
+            ("FcmConfig", "base_url"),
+            ("FcmConfig", "oauth_url"),
+        ] {
+            let pattern = definitions[definition]["properties"][field]["pattern"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{field} has a pattern"));
+            assert!(pattern.contains("127"), "{field}: {pattern}");
+        }
     }
 }

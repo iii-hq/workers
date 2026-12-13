@@ -1,29 +1,37 @@
-//! How each provider answer becomes an [`Outcome`]. Pure functions, so the
+//! How each provider answer becomes a [`Verdict`]: an [`Outcome`] for the
+//! caller, or [`Verdict::Setup`], a refusal of this worker's own setup that
+//! the send answers as the error `SETUP_INVALID`. Pure functions, so the
 //! whole table is tested without a network.
 //!
 //! APNs (status, `reason`):
 //!
-//! | Answer | Outcome |
+//! | Answer | Verdict |
 //! |---|---|
 //! | 200 | `sent` |
 //! | 410 (`Unregistered`, `ExpiredToken`) | `unregistered` |
-//! | 400 `BadDeviceToken`, 400 `DeviceTokenNotForTopic` | `unregistered` |
 //! | 400 `IdleTimeout`, 403 `ExpiredProviderToken` (after the one refresh), 429, 5xx | `retry` |
-//! | 413 and any other 4xx | `rejected` |
+//! | any other 403 (`InvalidProviderToken`, `MissingProviderToken`, `UnrelatedKeyIdInToken`, `BadCertificate`, `BadCertificateEnvironment`, `Forbidden`), 400 `TopicDisallowed` | setup error |
+//! | 400 `BadDeviceToken`, 400 `DeviceTokenNotForTopic`, 413 and any other 4xx | `rejected` |
 //!
 //! FCM (status, `FcmError.errorCode`, else `error.status`):
 //!
-//! | Answer | Outcome |
+//! | Answer | Verdict |
 //! |---|---|
 //! | 200 | `sent` |
-//! | `UNREGISTERED`, `SENDER_ID_MISMATCH` | `unregistered` |
+//! | `UNREGISTERED` | `unregistered` |
 //! | `INVALID_ARGUMENT` naming the token (`message.token`) | `unregistered` |
 //! | `QUOTA_EXCEEDED`, `UNAVAILABLE`, `INTERNAL`, 429, 5xx, 401 (after the one refresh) | `retry` |
-//! | `THIRD_PARTY_AUTH_ERROR`, any other `INVALID_ARGUMENT` and any other 4xx | `rejected` |
+//! | `THIRD_PARTY_AUTH_ERROR`, `SENDER_ID_MISMATCH`, any other 403, a 404 without `UNREGISTERED` | setup error |
+//! | any other `INVALID_ARGUMENT` and any other 4xx | `rejected` |
 //!
-//! Only an explicit `UNREGISTERED` code kills an FCM token: a bare 404 or 403
-//! (a wrong project id, a missing role) is `rejected`, so a configuration
-//! mistake never marks every device dead.
+//! Only the provider's word that a token is gone makes it `unregistered`:
+//! APNs `410`, FCM `UNREGISTERED` or an `INVALID_ARGUMENT` on the token
+//! itself. `BadDeviceToken` and `DeviceTokenNotForTopic` are `rejected`,
+//! since the environment and topic come from the caller and may be the
+//! wrong ones; a caller may still decide a token is dead after repeated
+//! ones. Answers about the account (a wrong key, team, project, role or
+//! sender) are setup errors, so a configuration mistake never marks every
+//! device dead and never drops every message.
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use serde_json::Value;
@@ -33,16 +41,26 @@ use crate::types::Outcome;
 /// A `Retry-After` longer than a day is taken as a day.
 const MAX_RETRY_AFTER_S: u64 = 86_400;
 
-/// The outcome of an APNs answer other than a network failure.
-pub fn apns(status: u16, reason: Option<&str>) -> Outcome {
-    match (status, reason.unwrap_or_default()) {
+/// What a provider answer means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Outcome(Outcome),
+    /// The provider refused this worker's setup: the send answers the error
+    /// `SETUP_INVALID`, so a queue keeps the message.
+    Setup,
+}
+
+/// The verdict on an APNs answer other than a network failure.
+pub fn apns(status: u16, reason: Option<&str>) -> Verdict {
+    let outcome = match (status, reason.unwrap_or_default()) {
         (200, _) => Outcome::Sent,
         (410, _) => Outcome::Unregistered,
-        (400, "BadDeviceToken" | "DeviceTokenNotForTopic") => Outcome::Unregistered,
         (400, "IdleTimeout") | (403, "ExpiredProviderToken") => Outcome::Retry,
+        (403, _) | (400, "TopicDisallowed") => return Verdict::Setup,
         (429, _) | (500..=599, _) => Outcome::Retry,
         _ => Outcome::Rejected,
-    }
+    };
+    Verdict::Outcome(outcome)
 }
 
 /// `reason` from an APNs error body (`{"reason": "...", "timestamp": ...}`).
@@ -104,7 +122,8 @@ impl FcmError {
         self.code.clone().or_else(|| self.status.clone())
     }
 
-    fn says(&self, wanted: &str) -> bool {
+    /// The FCM code or Google's status is `wanted`.
+    pub fn says(&self, wanted: &str) -> bool {
         self.code.as_deref() == Some(wanted) || self.status.as_deref() == Some(wanted)
     }
 
@@ -115,25 +134,23 @@ impl FcmError {
     }
 }
 
-/// The outcome of an FCM answer other than a network failure.
-pub fn fcm(status: u16, error: &FcmError) -> Outcome {
+/// The verdict on an FCM answer other than a network failure.
+pub fn fcm(status: u16, error: &FcmError) -> Verdict {
     if status == 200 {
-        return Outcome::Sent;
+        return Verdict::Outcome(Outcome::Sent);
     }
-    if error.code.as_deref() == Some("UNREGISTERED")
-        || error.code.as_deref() == Some("SENDER_ID_MISMATCH")
-    {
-        return Outcome::Unregistered;
+    if error.code.as_deref() == Some("UNREGISTERED") {
+        return Verdict::Outcome(Outcome::Unregistered);
+    }
+    if error.says("SENDER_ID_MISMATCH") || error.says("THIRD_PARTY_AUTH_ERROR") {
+        return Verdict::Setup;
     }
     if error.says("INVALID_ARGUMENT") {
-        return if error.names_token {
+        return Verdict::Outcome(if error.names_token {
             Outcome::Unregistered
         } else {
             Outcome::Rejected
-        };
-    }
-    if error.says("THIRD_PARTY_AUTH_ERROR") {
-        return Outcome::Rejected;
+        });
     }
     if error.says("QUOTA_EXCEEDED")
         || error.says("UNAVAILABLE")
@@ -142,9 +159,14 @@ pub fn fcm(status: u16, error: &FcmError) -> Outcome {
         || status == 429
         || (500..=599).contains(&status)
     {
-        return Outcome::Retry;
+        return Verdict::Outcome(Outcome::Retry);
     }
-    Outcome::Rejected
+    // A 403 without a code: the service account lacks the role. A 404
+    // without UNREGISTERED: the project does not exist.
+    if matches!(status, 403 | 404) {
+        return Verdict::Setup;
+    }
+    Verdict::Outcome(Outcome::Rejected)
 }
 
 /// `Retry-After` in seconds (the delta-seconds form; APNs and FCM use it).
@@ -165,47 +187,54 @@ mod tests {
     use reqwest::header::HeaderValue;
     use serde_json::json;
 
+    const SENT: Verdict = Verdict::Outcome(Outcome::Sent);
+    const UNREGISTERED: Verdict = Verdict::Outcome(Outcome::Unregistered);
+    const RETRY: Verdict = Verdict::Outcome(Outcome::Retry);
+    const REJECTED: Verdict = Verdict::Outcome(Outcome::Rejected);
+    const SETUP: Verdict = Verdict::Setup;
+
     #[test]
     fn every_apns_reason_maps() {
-        let table: &[(u16, &str, Outcome)] = &[
-            (200, "", Outcome::Sent),
-            (400, "BadCollapseId", Outcome::Rejected),
-            (400, "BadDeviceToken", Outcome::Unregistered),
-            (400, "BadExpirationDate", Outcome::Rejected),
-            (400, "BadMessageId", Outcome::Rejected),
-            (400, "BadPriority", Outcome::Rejected),
-            (400, "BadTopic", Outcome::Rejected),
-            (400, "DeviceTokenNotForTopic", Outcome::Unregistered),
-            (400, "DuplicateHeaders", Outcome::Rejected),
-            (400, "IdleTimeout", Outcome::Retry),
-            (400, "InvalidPushType", Outcome::Rejected),
-            (400, "MissingDeviceToken", Outcome::Rejected),
-            (400, "MissingTopic", Outcome::Rejected),
-            (400, "PayloadEmpty", Outcome::Rejected),
-            (400, "TopicDisallowed", Outcome::Rejected),
-            (403, "BadCertificate", Outcome::Rejected),
-            (403, "BadCertificateEnvironment", Outcome::Rejected),
-            (403, "ExpiredProviderToken", Outcome::Retry),
-            (403, "Forbidden", Outcome::Rejected),
-            (403, "InvalidProviderToken", Outcome::Rejected),
-            (403, "MissingProviderToken", Outcome::Rejected),
-            (403, "UnrelatedKeyIdInToken", Outcome::Rejected),
-            (404, "BadPath", Outcome::Rejected),
-            (405, "MethodNotAllowed", Outcome::Rejected),
-            (410, "ExpiredToken", Outcome::Unregistered),
-            (410, "Unregistered", Outcome::Unregistered),
-            (413, "PayloadTooLarge", Outcome::Rejected),
-            (429, "TooManyProviderTokenUpdates", Outcome::Retry),
-            (429, "TooManyRequests", Outcome::Retry),
-            (500, "InternalServerError", Outcome::Retry),
-            (503, "ServiceUnavailable", Outcome::Retry),
-            (503, "Shutdown", Outcome::Retry),
+        let table: &[(u16, &str, Verdict)] = &[
+            (200, "", SENT),
+            (400, "BadCollapseId", REJECTED),
+            (400, "BadDeviceToken", REJECTED),
+            (400, "BadExpirationDate", REJECTED),
+            (400, "BadMessageId", REJECTED),
+            (400, "BadPriority", REJECTED),
+            (400, "BadTopic", REJECTED),
+            (400, "DeviceTokenNotForTopic", REJECTED),
+            (400, "DuplicateHeaders", REJECTED),
+            (400, "IdleTimeout", RETRY),
+            (400, "InvalidPushType", REJECTED),
+            (400, "MissingDeviceToken", REJECTED),
+            (400, "MissingTopic", REJECTED),
+            (400, "PayloadEmpty", REJECTED),
+            (400, "TopicDisallowed", SETUP),
+            (403, "BadCertificate", SETUP),
+            (403, "BadCertificateEnvironment", SETUP),
+            (403, "ExpiredProviderToken", RETRY),
+            (403, "Forbidden", SETUP),
+            (403, "InvalidProviderToken", SETUP),
+            (403, "MissingProviderToken", SETUP),
+            (403, "UnrelatedKeyIdInToken", SETUP),
+            (404, "BadPath", REJECTED),
+            (405, "MethodNotAllowed", REJECTED),
+            (410, "ExpiredToken", UNREGISTERED),
+            (410, "Unregistered", UNREGISTERED),
+            (413, "PayloadTooLarge", REJECTED),
+            (429, "TooManyProviderTokenUpdates", RETRY),
+            (429, "TooManyRequests", RETRY),
+            (500, "InternalServerError", RETRY),
+            (503, "ServiceUnavailable", RETRY),
+            (503, "Shutdown", RETRY),
         ];
-        for (status, reason, outcome) in table {
-            assert_eq!(apns(*status, Some(reason)), *outcome, "{status} {reason}");
+        for (status, reason, verdict) in table {
+            assert_eq!(apns(*status, Some(reason)), *verdict, "{status} {reason}");
         }
-        assert_eq!(apns(502, None), Outcome::Retry);
-        assert_eq!(apns(400, None), Outcome::Rejected);
+        assert_eq!(apns(502, None), RETRY);
+        assert_eq!(apns(400, None), REJECTED);
+        assert_eq!(apns(403, None), SETUP, "any 403 but an expired token");
     }
 
     #[test]
@@ -231,14 +260,14 @@ mod tests {
             .unwrap()
     }
 
-    /// Status, Google status, FCM code, message, token field, outcome.
+    /// Status, Google status, FCM code, message, token field, verdict.
     type FcmCase = (
         u16,
         &'static str,
         Option<&'static str>,
         &'static str,
         bool,
-        Outcome,
+        Verdict,
     );
 
     #[test]
@@ -250,7 +279,7 @@ mod tests {
                 Some("UNREGISTERED"),
                 "Requested entity was not found.",
                 false,
-                Outcome::Unregistered,
+                UNREGISTERED,
             ),
             (
                 403,
@@ -258,7 +287,7 @@ mod tests {
                 Some("SENDER_ID_MISMATCH"),
                 "SenderId mismatch",
                 false,
-                Outcome::Unregistered,
+                SETUP,
             ),
             (
                 400,
@@ -266,7 +295,7 @@ mod tests {
                 Some("INVALID_ARGUMENT"),
                 "The registration token is not a valid FCM registration token",
                 false,
-                Outcome::Unregistered,
+                UNREGISTERED,
             ),
             (
                 400,
@@ -274,7 +303,7 @@ mod tests {
                 Some("INVALID_ARGUMENT"),
                 "Invalid value",
                 true,
-                Outcome::Unregistered,
+                UNREGISTERED,
             ),
             (
                 400,
@@ -282,7 +311,7 @@ mod tests {
                 Some("INVALID_ARGUMENT"),
                 "Invalid JSON payload received.",
                 false,
-                Outcome::Rejected,
+                REJECTED,
             ),
             (
                 400,
@@ -290,7 +319,7 @@ mod tests {
                 None,
                 "Message is too big",
                 false,
-                Outcome::Rejected,
+                REJECTED,
             ),
             (
                 429,
@@ -298,7 +327,7 @@ mod tests {
                 Some("QUOTA_EXCEEDED"),
                 "Quota exceeded",
                 false,
-                Outcome::Retry,
+                RETRY,
             ),
             (
                 503,
@@ -306,7 +335,7 @@ mod tests {
                 Some("UNAVAILABLE"),
                 "The service is unavailable",
                 false,
-                Outcome::Retry,
+                RETRY,
             ),
             (
                 500,
@@ -314,7 +343,7 @@ mod tests {
                 Some("INTERNAL"),
                 "Internal error",
                 false,
-                Outcome::Retry,
+                RETRY,
             ),
             (
                 401,
@@ -322,7 +351,7 @@ mod tests {
                 Some("THIRD_PARTY_AUTH_ERROR"),
                 "Auth error from APNS",
                 false,
-                Outcome::Rejected,
+                SETUP,
             ),
             (
                 401,
@@ -330,7 +359,7 @@ mod tests {
                 None,
                 "Request had invalid authentication credentials.",
                 false,
-                Outcome::Retry,
+                RETRY,
             ),
             (
                 404,
@@ -338,7 +367,7 @@ mod tests {
                 None,
                 "Requested entity was not found.",
                 false,
-                Outcome::Rejected,
+                SETUP,
             ),
             (
                 403,
@@ -346,7 +375,7 @@ mod tests {
                 None,
                 "Permission denied",
                 false,
-                Outcome::Rejected,
+                SETUP,
             ),
             (
                 400,
@@ -354,9 +383,9 @@ mod tests {
                 Some("UNSPECIFIED_ERROR"),
                 "",
                 false,
-                Outcome::Rejected,
+                REJECTED,
             ),
-            (502, "", None, "", false, Outcome::Retry),
+            (502, "", None, "", false, RETRY),
         ];
         for (status, google, code, message, token_field, outcome) in table {
             let error = FcmError::parse(&fcm_body(google, *code, message, *token_field));
@@ -366,8 +395,10 @@ mod tests {
                 "{status} {google} {code:?} {message}"
             );
         }
-        assert_eq!(fcm(200, &FcmError::default()), Outcome::Sent);
-        assert_eq!(fcm(503, &FcmError::parse(b"<html>")), Outcome::Retry);
+        assert_eq!(fcm(200, &FcmError::default()), SENT);
+        assert_eq!(fcm(503, &FcmError::parse(b"<html>")), RETRY);
+        assert_eq!(fcm(403, &FcmError::parse(b"")), SETUP, "a missing role");
+        assert_eq!(fcm(400, &FcmError::parse(b"")), REJECTED);
     }
 
     #[test]

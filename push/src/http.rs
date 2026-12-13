@@ -17,9 +17,12 @@ use rustls::{ClientConfig, RootCertStore};
 /// few hundred bytes.
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 const USER_AGENT: &str = concat!("iii-push/", env!("CARGO_PKG_VERSION"));
-/// APNs asks providers to keep connections open; a ping every minute tells a
-/// dead one early.
-const H2_KEEPALIVE: Duration = Duration::from_secs(60);
+/// HTTP/2 PINGs on the APNs connection, also while it is idle, so a
+/// connection APNs or a middlebox dropped is noticed and replaced before the
+/// next send needs it.
+pub const H2_KEEPALIVE: Duration = Duration::from_secs(30);
+/// A PING not answered within this closes the connection.
+pub const H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 const POOL_IDLE: Duration = Duration::from_secs(600);
 
 /// Extra trust anchors on top of Mozilla's roots. Empty in production; a
@@ -52,7 +55,8 @@ pub fn apns_client(timeout: Duration, anchors: &TrustAnchors) -> Result<reqwest:
         .use_preconfigured_tls(tls_config(anchors, &[b"h2"])?)
         .http2_prior_knowledge()
         .http2_keep_alive_interval(H2_KEEPALIVE)
-        .http2_keep_alive_timeout(Duration::from_secs(20))
+        .http2_keep_alive_timeout(H2_KEEPALIVE_TIMEOUT)
+        .http2_keep_alive_while_idle(true)
         .pool_idle_timeout(POOL_IDLE)
         .connect_timeout(timeout)
         .timeout(timeout)

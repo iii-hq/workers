@@ -9,7 +9,7 @@ use std::time::Duration;
 use hyper::Version;
 use push::apns::{ApnsClient, ApnsSettings, JWT_REFRESH_S};
 use push::clock::{Clock, ManualClock};
-use push::error::{CREDENTIALS_INVALID, CREDENTIALS_UNAVAILABLE};
+use push::error::{CREDENTIALS_INVALID, CREDENTIALS_UNAVAILABLE, SETUP_INVALID};
 use push::http::{TrustAnchors, apns_client};
 use push::secrets::{ResolveFuture, Resolver, SecretCache, SecretValue, StaticResolver};
 use push::types::{ApnsEnvironment, ApnsPriority, ApnsPushType, ApnsSendRequest, Outcome};
@@ -255,24 +255,15 @@ async fn apns_errors_map_to_outcomes_with_retry_after() {
             Outcome::Unregistered,
             None,
         ),
-        (
-            Reply::error(400, "BadDeviceToken"),
-            Outcome::Unregistered,
-            None,
-        ),
+        (Reply::error(400, "BadDeviceToken"), Outcome::Rejected, None),
         (
             Reply::error(400, "DeviceTokenNotForTopic"),
-            Outcome::Unregistered,
+            Outcome::Rejected,
             None,
         ),
         (Reply::error(400, "BadTopic"), Outcome::Rejected, None),
         (
             Reply::error(413, "PayloadTooLarge"),
-            Outcome::Rejected,
-            None,
-        ),
-        (
-            Reply::error(403, "InvalidProviderToken"),
             Outcome::Rejected,
             None,
         ),
@@ -432,4 +423,110 @@ async fn a_rotated_key_gets_a_new_signer_at_the_next_send() {
     );
     assert!(!seen[2].jwt().es256_verifies(&apns_key().public));
     assert_eq!(rig.clock.now_s(), T0);
+}
+
+#[tokio::test]
+async fn apns_refusing_the_setup_is_an_error_not_an_outcome() {
+    let rig = rig().await;
+    for (status, reason) in [
+        (403, "InvalidProviderToken"),
+        (403, "MissingProviderToken"),
+        (403, "UnrelatedKeyIdInToken"),
+        (403, "BadCertificate"),
+        (403, "BadCertificateEnvironment"),
+        (403, "Forbidden"),
+        (400, "TopicDisallowed"),
+    ] {
+        let before = rig.sandbox.seen().len();
+        rig.sandbox.respond(move |_| Reply::error(status, reason));
+        let error = rig
+            .client
+            .send(&apns_request(ApnsEnvironment::Sandbox))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, SETUP_INVALID, "{status} {reason}");
+        assert!(error.message.contains(reason), "{}", error.message);
+        assert!(!error.message.contains(&token()), "no device token in it");
+        assert_eq!(rig.sandbox.seen().len(), before + 1, "no refresh, no retry");
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_rotated_key_keeps_the_working_signer_and_says_so() {
+    let rig = rig().await;
+    let value = Arc::new(std::sync::Mutex::new(apns_key().pem.clone()));
+    let client = ApnsClient::new(
+        rig.client.settings().clone(),
+        apns_client(
+            Duration::from_secs(5),
+            &TrustAnchors(vec![rig.sandbox.ca.clone()]),
+        )
+        .unwrap(),
+        Arc::new(SecretCache::with_ttl(
+            Swappable(value.clone()),
+            Duration::ZERO,
+        )),
+        rig.clock.clone(),
+    );
+    let request = apns_request(ApnsEnvironment::Sandbox);
+    client.send(&request).await.unwrap();
+    assert_eq!(client.key_error().await, None);
+
+    *value.lock().unwrap() =
+        "-----BEGIN PRIVATE KEY-----\nbm90IGEga2V5\n-----END PRIVATE KEY-----\n".into();
+    let result = client.send(&request).await.unwrap();
+    assert_eq!(
+        result.outcome,
+        Outcome::Sent,
+        "the previous key still signs"
+    );
+    let seen = rig.sandbox.seen();
+    assert_eq!(
+        seen[0].header("authorization"),
+        seen[1].header("authorization")
+    );
+    let error = client.key_error().await.expect("the bad value is reported");
+    assert!(error.contains(APNS_KEY_REF), "{error}");
+    assert!(!error.contains("bm90IGEga2V5"), "never the value: {error}");
+
+    let rotated = new_apns_key();
+    *value.lock().unwrap() = rotated.pem.clone();
+    client.send(&request).await.unwrap();
+    assert!(rig.sandbox.seen()[2].jwt().es256_verifies(&rotated.public));
+    assert_eq!(client.key_error().await, None, "a good key clears it");
+}
+
+#[tokio::test]
+async fn a_goaway_or_a_dropped_connection_means_a_new_connection_next_time() {
+    let rig = rig().await;
+    let request = apns_request(ApnsEnvironment::Sandbox);
+    rig.client.send(&request).await.unwrap();
+    assert_eq!(rig.sandbox.connections(), 1);
+
+    rig.sandbox.goaway();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let result = rig.client.send(&request).await.unwrap();
+    assert_eq!(result.outcome, Outcome::Sent);
+    assert_eq!(
+        rig.sandbox.connections(),
+        2,
+        "a new connection after GOAWAY"
+    );
+
+    rig.sandbox.drop_connections();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let result = rig.client.send(&request).await.unwrap();
+    assert_eq!(result.outcome, Outcome::Sent);
+    assert_eq!(
+        rig.sandbox.connections(),
+        3,
+        "a new connection after a drop"
+    );
+    let seen = rig.sandbox.seen();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(
+        seen[0].header("authorization"),
+        seen[2].header("authorization"),
+        "same token throughout"
+    );
 }

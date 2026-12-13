@@ -65,21 +65,27 @@ impl Push {
             .clone()
     }
 
-    /// Put `config` in force. A provider whose settings and timeout did not
-    /// change keeps its client, and with it its token: APNs throttles
-    /// provider token refreshes.
+    /// Put `config` in force. A provider whose settings did not change keeps
+    /// its client, and with it its token (APNs throttles provider token
+    /// refreshes); a new `request_timeout_ms` only swaps its HTTP client. A
+    /// mode switch empties the mock record and script.
     pub fn apply(&self, config: PushConfig) -> Result<(), String> {
         config.validate()?;
         let current = self.active();
         let timeout = Duration::from_millis(config.request_timeout_ms);
         let same_timeout = current.config.request_timeout_ms == config.request_timeout_ms;
 
+        let mut apns_http = None;
         let apns = match &config.apns {
             None => None,
             Some(section) => {
                 let settings = ApnsSettings::from_config(section)?;
                 match &current.apns {
-                    Some(client) if same_timeout && client.settings() == &settings => {
+                    Some(client) if client.settings() == &settings => {
+                        if !same_timeout {
+                            apns_http =
+                                Some((client.clone(), apns_client(timeout, &self.anchors)?));
+                        }
                         Some(client.clone())
                     }
                     _ => Some(Arc::new(ApnsClient::new(
@@ -91,12 +97,17 @@ impl Push {
                 }
             }
         };
+        let mut fcm_http = None;
         let fcm = match &config.fcm {
             None => None,
             Some(section) => {
                 let settings = FcmSettings::from_config(section)?;
                 match &current.fcm {
-                    Some(client) if same_timeout && client.settings() == &settings => {
+                    Some(client) if client.settings() == &settings => {
+                        if !same_timeout {
+                            fcm_http =
+                                Some((client.clone(), google_client(timeout, &self.anchors)?));
+                        }
                         Some(client.clone())
                     }
                     _ => Some(Arc::new(FcmClient::new(
@@ -108,8 +119,19 @@ impl Push {
                 }
             }
         };
+        // Nothing can fail past this point.
+        if let Some((client, http)) = apns_http {
+            client.set_http(http);
+        }
+        if let Some((client, http)) = fcm_http {
+            client.set_http(http);
+        }
+        let mode_changed = current.config.mode != config.mode;
         *self.active.write().unwrap_or_else(|p| p.into_inner()) =
             Arc::new(Active { config, apns, fcm });
+        if mode_changed {
+            self.mock.reset();
+        }
         Ok(())
     }
 
@@ -128,7 +150,7 @@ impl Push {
     pub async fn apns_send(&self, request: &ApnsSendRequest) -> Result<ApnsSendResult, PushError> {
         let active = self.active();
         let result = match active.config.mode {
-            Mode::Mock => match apns::check(request) {
+            Mode::Mock => match apns::check(request, self.clock.now_s()) {
                 Some(refused) => refused,
                 None => self.mock.apns_send(request, self.clock.now_ms()),
             },
@@ -174,7 +196,9 @@ impl Push {
     }
 
     /// Log the outcome (by the token's hash, never the token) and announce a
-    /// dead token.
+    /// dead token. The announcement is fire-and-forget: one lost on the way
+    /// costs nothing lasting, since the next send to that token is
+    /// `unregistered` again and announces it again.
     fn after_send(
         &self,
         provider: Provider,
@@ -209,23 +233,25 @@ impl Push {
 
     pub async fn status(&self) -> StatusResponse {
         let active = self.active();
-        let jwt_age_s = match &active.apns {
-            Some(client) => client.jwt_age_s().await,
-            None => None,
+        let (jwt_age_s, apns_key_error) = match &active.apns {
+            Some(client) => (client.jwt_age_s().await, client.key_error().await),
+            None => (None, None),
         };
-        let token_age_s = match &active.fcm {
-            Some(client) => client.token_age_s().await,
-            None => None,
+        let (token_age_s, fcm_key_error) = match &active.fcm {
+            Some(client) => (client.token_age_s().await, client.key_error().await),
+            None => (None, None),
         };
         StatusResponse {
             mode: active.config.mode,
             apns: ApnsStatus {
                 configured: active.config.apns.is_some(),
                 jwt_age_s,
+                key_error: apns_key_error,
             },
             fcm: FcmStatus {
                 configured: active.config.fcm.is_some(),
                 token_age_s,
+                key_error: fcm_key_error,
             },
         }
     }

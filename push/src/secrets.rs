@@ -7,6 +7,10 @@
 //! Resolved values live only in [`SecretCache`] and in the signers built from
 //! them: never in a log, a reply or the configuration. A value is read again
 //! after [`RESOLVED_TTL`], and at once after `secrets::on-changed` names it.
+//! When the `secrets` worker says a reference can't be read (not set, `push`
+//! not a consumer, malformed), the cached value goes at once. When it can't
+//! answer (absent, restarting), the last value keeps serving for at most
+//! [`STALE_LIMIT`].
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -32,6 +36,9 @@ const ENV: &str = "env://";
 const RESOLVE_TIMEOUT_MS: u64 = 3_000;
 /// Read a value again at least this often, in case a change event was missed.
 pub const RESOLVED_TTL: Duration = Duration::from_secs(300);
+/// How long after its last successful read a value may keep serving while
+/// the `secrets` worker can't answer.
+pub const STALE_LIMIT: Duration = Duration::from_secs(3_600);
 
 /// The canonical spelling (`secret://NAME` or `env://NAME`, lowercase scheme)
 /// of a well-formed reference, or why it is not one. `NAME` matches
@@ -97,8 +104,29 @@ impl Drop for SecretValue {
     }
 }
 
+/// Why a reference did not resolve. Both become `CREDENTIALS_UNAVAILABLE`;
+/// they differ in what happens to a cached value.
+#[derive(Debug)]
+pub enum ResolveError {
+    /// The `secrets` worker answered that the reference can't be read
+    /// (`SECRET_NOT_FOUND`, `SECRET_FORBIDDEN`, `INVALID_REFERENCE`): the
+    /// cached value is dropped.
+    Refused(PushError),
+    /// No useful answer (the worker absent, slow or failing): a recent cached
+    /// value keeps serving.
+    Unavailable(PushError),
+}
+
+impl ResolveError {
+    pub fn into_error(self) -> PushError {
+        match self {
+            Self::Refused(error) | Self::Unavailable(error) => error,
+        }
+    }
+}
+
 pub type ResolveFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<SecretValue, PushError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<SecretValue, ResolveError>> + Send + 'a>>;
 
 /// Where references resolve: the `secrets` worker in production, a map in tests.
 pub trait Resolver: Send + Sync {
@@ -129,9 +157,9 @@ impl Resolver for BusResolver {
                 .map_err(|error| resolve_error(reference, &error))?;
             match reply.get("value").and_then(Value::as_str) {
                 Some(value) => Ok(SecretValue::new(value.to_owned())),
-                None => Err(PushError::unavailable(format!(
+                None => Err(ResolveError::Unavailable(PushError::unavailable(format!(
                     "{reference}: secrets::resolve answered without a value"
-                ))),
+                )))),
             }
         })
     }
@@ -139,22 +167,23 @@ impl Resolver for BusResolver {
 
 /// Why a reference did not resolve, from the `secrets` worker's error code.
 /// The worker's messages never hold a value; only codes are used here anyway.
-fn resolve_error(reference: &str, error: &iii_sdk::Error) -> PushError {
+fn resolve_error(reference: &str, error: &iii_sdk::Error) -> ResolveError {
     let code = error.code().unwrap_or_default();
-    let message = match code {
-        "SECRET_NOT_FOUND" => format!("{reference} is not set"),
-        "SECRET_FORBIDDEN" => {
-            format!("{reference} does not list push among its consumers (secrets::access)")
-        }
-        "INVALID_REFERENCE" => format!("{reference} is not a valid reference"),
+    let refused = |message: String| ResolveError::Refused(PushError::unavailable(message));
+    let unavailable = |message: String| ResolveError::Unavailable(PushError::unavailable(message));
+    match code {
+        "SECRET_NOT_FOUND" => refused(format!("{reference} is not set")),
+        "SECRET_FORBIDDEN" => refused(format!(
+            "{reference} does not list push among its consumers (secrets::access)"
+        )),
+        "INVALID_REFERENCE" => refused(format!("{reference} is not a valid reference")),
         "function_not_found" => {
-            format!("{reference}: the secrets worker is not running")
+            unavailable(format!("{reference}: the secrets worker is not running"))
         }
-        "TIMEOUT" => format!("{reference}: the secrets worker did not answer"),
-        "" => format!("{reference}: secrets::resolve failed"),
-        other => format!("{reference}: secrets::resolve failed ({other})"),
-    };
-    PushError::unavailable(message)
+        "TIMEOUT" => unavailable(format!("{reference}: the secrets worker did not answer")),
+        "" => unavailable(format!("{reference}: secrets::resolve failed")),
+        other => unavailable(format!("{reference}: secrets::resolve failed ({other})")),
+    }
 }
 
 /// Fixed values, for tests.
@@ -175,9 +204,9 @@ impl Resolver for StaticResolver {
     fn resolve<'a>(&'a self, reference: &'a str) -> ResolveFuture<'a> {
         let value = self.0.get(reference).cloned();
         Box::pin(async move {
-            value
-                .map(SecretValue::new)
-                .ok_or_else(|| PushError::unavailable(format!("{reference} is not set")))
+            value.map(SecretValue::new).ok_or_else(|| {
+                ResolveError::Refused(PushError::unavailable(format!("{reference} is not set")))
+            })
         })
     }
 }
@@ -191,6 +220,7 @@ struct Entry {
 pub struct SecretCache {
     resolver: Box<dyn Resolver>,
     ttl: Duration,
+    stale_limit: Duration,
     entries: Mutex<HashMap<String, Entry>>,
 }
 
@@ -200,17 +230,28 @@ impl SecretCache {
     }
 
     pub fn with_ttl(resolver: impl Resolver + 'static, ttl: Duration) -> Self {
+        Self::with_limits(resolver, ttl, STALE_LIMIT)
+    }
+
+    pub fn with_limits(
+        resolver: impl Resolver + 'static,
+        ttl: Duration,
+        stale_limit: Duration,
+    ) -> Self {
         Self {
             resolver: Box::new(resolver),
             ttl,
+            stale_limit,
             entries: Mutex::new(HashMap::new()),
         }
     }
 
     /// The value of `reference`: cached while younger than the TTL, else
-    /// resolved again. When a refresh fails, the last good value keeps
-    /// serving (the `secrets` worker restarting must not stop sends); a
-    /// reference never resolved, or evicted by a change event, fails.
+    /// resolved again. When the `secrets` worker refuses the reference, the
+    /// cached value is dropped and the send fails. When it can't answer, the
+    /// last good value keeps serving (a restart must not stop sends) until
+    /// it is [`STALE_LIMIT`] old. A reference never resolved, or evicted by a
+    /// change event, fails.
     pub async fn get(&self, reference: &str) -> Result<Arc<SecretValue>, PushError> {
         // One lock across the resolve: concurrent sends wait for one answer
         // instead of each asking the secrets worker.
@@ -232,14 +273,25 @@ impl SecretCache {
                 );
                 Ok(value)
             }
-            Err(error) => match entries.get(reference) {
-                Some(stale) => {
+            Err(ResolveError::Refused(error)) => {
+                if entries.remove(reference).is_some() {
+                    tracing::warn!(reference, error = %error, "a credential can no longer be read; dropped it");
+                }
+                Err(error)
+            }
+            Err(ResolveError::Unavailable(error)) => match entries.get(reference) {
+                Some(stale) if stale.fetched.elapsed() < self.stale_limit => {
                     tracing::warn!(
                         reference,
                         error = %error,
                         "could not refresh a credential; keeping the last value"
                     );
                     Ok(stale.value.clone())
+                }
+                Some(_) => {
+                    entries.remove(reference);
+                    tracing::warn!(reference, error = %error, "a credential could not be refreshed for too long; dropped it");
+                    Err(error)
                 }
                 None => Err(error),
             },
@@ -300,17 +352,34 @@ mod tests {
     struct Counting {
         calls: Arc<AtomicUsize>,
         fail_after: usize,
+        /// After `fail_after`: the secrets worker refuses, else it is down.
+        refuse: bool,
+    }
+
+    impl Counting {
+        fn new(calls: &Arc<AtomicUsize>, fail_after: usize, refuse: bool) -> Self {
+            Self {
+                calls: calls.clone(),
+                fail_after,
+                refuse,
+            }
+        }
     }
 
     impl Resolver for Counting {
         fn resolve<'a>(&'a self, reference: &'a str) -> ResolveFuture<'a> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
             let fail = n >= self.fail_after;
+            let refuse = self.refuse;
             Box::pin(async move {
-                if fail {
-                    Err(PushError::unavailable(format!("{reference}: down")))
-                } else {
-                    Ok(SecretValue::new(format!("value-{n}")))
+                match (fail, refuse) {
+                    (false, _) => Ok(SecretValue::new(format!("value-{n}"))),
+                    (true, true) => Err(ResolveError::Refused(PushError::unavailable(format!(
+                        "{reference} is not set"
+                    )))),
+                    (true, false) => Err(ResolveError::Unavailable(PushError::unavailable(
+                        format!("{reference}: down"),
+                    ))),
                 }
             })
         }
@@ -319,15 +388,9 @@ mod tests {
     #[tokio::test]
     async fn caches_until_the_ttl_then_keeps_the_last_good_value() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let cache = SecretCache::with_ttl(
-            Counting {
-                calls: calls.clone(),
-                fail_after: 1,
-            },
-            Duration::ZERO,
-        );
+        let cache = SecretCache::with_ttl(Counting::new(&calls, 1, false), Duration::ZERO);
         assert_eq!(cache.get("secret://A").await.unwrap().expose(), "value-0");
-        // Stale at once (TTL zero), the refresh fails, the old value serves.
+        // Stale at once (TTL zero), the worker is down, the old value serves.
         assert_eq!(cache.get("secret://A").await.unwrap().expose(), "value-0");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         // A reference never resolved fails.
@@ -335,12 +398,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stale_value_serves_for_at_most_the_limit() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cache = SecretCache::with_limits(
+            Counting::new(&calls, 1, false),
+            Duration::ZERO,
+            Duration::from_millis(40),
+        );
+        cache.get("secret://A").await.unwrap();
+        assert!(cache.get("secret://A").await.is_ok(), "within the limit");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let error = cache.get("secret://A").await.unwrap_err();
+        assert_eq!(error.code, crate::error::CREDENTIALS_UNAVAILABLE);
+        assert!(
+            cache.get("secret://A").await.is_err(),
+            "dropped, not served again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_drops_the_cached_value_at_once() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cache = SecretCache::with_ttl(Counting::new(&calls, 1, true), Duration::ZERO);
+        cache.get("secret://A").await.unwrap();
+        let error = cache.get("secret://A").await.unwrap_err();
+        assert_eq!(error.code, crate::error::CREDENTIALS_UNAVAILABLE);
+        assert!(error.message.contains("not set"));
+        assert_eq!(cache.entries.lock().await.len(), 0);
+    }
+
+    #[tokio::test]
     async fn a_change_event_evicts_by_name_or_reference() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let cache = SecretCache::new(Counting {
-            calls: calls.clone(),
-            fail_after: usize::MAX,
-        });
+        let cache = SecretCache::new(Counting::new(&calls, usize::MAX, false));
         cache.get("secret://A").await.unwrap();
         cache.get("secret://A").await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1, "cached within the TTL");
@@ -358,8 +448,31 @@ mod tests {
             stacktrace: None,
         };
         let mapped = resolve_error("secret://APNS_KEY_P8", &error);
+        assert!(matches!(mapped, ResolveError::Refused(_)), "{mapped:?}");
+        let mapped = mapped.into_error();
         assert_eq!(mapped.code, crate::error::CREDENTIALS_UNAVAILABLE);
         assert!(mapped.message.contains("consumers"));
+        for (code, refused) in [
+            ("SECRET_NOT_FOUND", true),
+            ("INVALID_REFERENCE", true),
+            ("function_not_found", false),
+            ("TIMEOUT", false),
+            ("SOMETHING_ELSE", false),
+        ] {
+            let mapped = resolve_error(
+                "env://K",
+                &iii_sdk::Error::Remote {
+                    code: code.into(),
+                    message: String::new(),
+                    stacktrace: None,
+                },
+            );
+            assert_eq!(
+                matches!(mapped, ResolveError::Refused(_)),
+                refused,
+                "{code}"
+            );
+        }
         let missing = resolve_error(
             "env://K",
             &iii_sdk::Error::Remote {
@@ -368,6 +481,6 @@ mod tests {
                 stacktrace: None,
             },
         );
-        assert!(missing.message.contains("not running"));
+        assert!(missing.into_error().message.contains("not running"));
     }
 }

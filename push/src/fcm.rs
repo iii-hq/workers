@@ -7,9 +7,11 @@
 //! account's private key. The token is cached until five minutes before it
 //! expires. When FCM answers `401` (other than `THIRD_PARTY_AUTH_ERROR`), the
 //! token that failed is dropped and the send is tried once more with a new
-//! one; that is the only retry here.
+//! one; that is the only retry here. FCM refusing the account (a wrong
+//! project, a missing role, `SENDER_ID_MISMATCH`, `THIRD_PARTY_AUTH_ERROR`)
+//! is the error `SETUP_INVALID`.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::header::AUTHORIZATION;
@@ -21,7 +23,7 @@ use crate::clock::SharedClock;
 use crate::config::{FcmConfig, project_id, trim_origin};
 use crate::error::PushError;
 use crate::http::{read_capped, transport_reason};
-use crate::outcome::{self, FcmError};
+use crate::outcome::{self, FcmError, Verdict};
 use crate::secrets::{SecretCache, SecretValue};
 use crate::types::{FcmSendRequest, FcmSendResult, Outcome};
 
@@ -151,6 +153,20 @@ struct Auth {
     token: Option<AccessToken>,
 }
 
+/// A value behind the service account reference that is not a usable key.
+struct Refused {
+    fingerprint: [u8; 32],
+    message: String,
+}
+
+#[derive(Default)]
+struct Accounts {
+    auth: Option<Auth>,
+    /// The last value that did not parse, while it is the one served. A
+    /// working account, if any, keeps serving meanwhile.
+    refused: Option<Refused>,
+}
+
 /// Why no access token: the send stops with an error (credentials) or an
 /// outcome (Google's endpoint did not answer usefully, try later).
 enum TokenFailure {
@@ -181,10 +197,12 @@ struct OAuthError {
 
 pub struct FcmClient {
     settings: FcmSettings,
-    http: reqwest::Client,
+    /// Swapped when only `request_timeout_ms` changes, so the access token
+    /// survives.
+    http: RwLock<reqwest::Client>,
     secrets: Arc<SecretCache>,
     clock: SharedClock,
-    auth: Mutex<Option<Auth>>,
+    accounts: Mutex<Accounts>,
 }
 
 impl FcmClient {
@@ -196,10 +214,10 @@ impl FcmClient {
     ) -> Self {
         Self {
             settings,
-            http,
+            http: RwLock::new(http),
             secrets,
             clock,
-            auth: Mutex::new(None),
+            accounts: Mutex::new(Accounts::default()),
         }
     }
 
@@ -207,11 +225,30 @@ impl FcmClient {
         &self.settings
     }
 
+    /// Use `http` from the next request on; the access token stays.
+    pub fn set_http(&self, http: reqwest::Client) {
+        *self.http.write().unwrap_or_else(|p| p.into_inner()) = http;
+    }
+
+    fn http(&self) -> reqwest::Client {
+        self.http.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     /// Age of the access token in use, if any.
     pub async fn token_age_s(&self) -> Option<u64> {
-        let slot = self.auth.lock().await;
-        let token = slot.as_ref()?.token.as_ref()?;
+        let accounts = self.accounts.lock().await;
+        let token = accounts.auth.as_ref()?.token.as_ref()?;
         Some(self.clock.now_s().saturating_sub(token.obtained_s))
+    }
+
+    /// Why the value behind the service account reference is not used, when
+    /// it is not.
+    pub async fn key_error(&self) -> Option<String> {
+        let accounts = self.accounts.lock().await;
+        accounts
+            .refused
+            .as_ref()
+            .map(|refused| refused.message.clone())
     }
 
     /// The access token for the next request, and the project to send to.
@@ -220,21 +257,51 @@ impl FcmClient {
     async fn bearer(&self) -> Result<(String, String), TokenFailure> {
         let json = self.secrets.get(&self.settings.service_account_ref).await?;
         let fingerprint = json.fingerprint();
-        let mut slot = self.auth.lock().await;
-        if slot
+        let mut accounts = self.accounts.lock().await;
+        let current = accounts
+            .auth
             .as_ref()
-            .is_none_or(|auth| auth.fingerprint != fingerprint)
-        {
-            let account = ServiceAccount::parse(json.expose()).map_err(|why| {
-                PushError::invalid(format!("{} {why}", self.settings.service_account_ref))
-            })?;
-            *slot = Some(Auth {
-                fingerprint,
-                account,
-                token: None,
-            });
+            .is_some_and(|auth| auth.fingerprint == fingerprint);
+        let known_bad = accounts
+            .refused
+            .as_ref()
+            .is_some_and(|refused| refused.fingerprint == fingerprint);
+        if current {
+            accounts.refused = None;
+        } else if !known_bad {
+            match ServiceAccount::parse(json.expose()) {
+                Ok(account) => {
+                    accounts.auth = Some(Auth {
+                        fingerprint,
+                        account,
+                        token: None,
+                    });
+                    accounts.refused = None;
+                }
+                Err(why) => {
+                    let message = format!("{} {why}", self.settings.service_account_ref);
+                    tracing::error!(
+                        service_account = self.settings.service_account_ref,
+                        keeping_previous = accounts.auth.is_some(),
+                        "{message}"
+                    );
+                    accounts.refused = Some(Refused {
+                        fingerprint,
+                        message,
+                    });
+                }
+            }
         }
-        let auth = slot.as_mut().expect("set above");
+        let refused = accounts.refused.as_ref().map(|r| r.message.clone());
+        let Some(auth) = accounts.auth.as_mut() else {
+            return Err(PushError::invalid(refused.unwrap_or_else(|| {
+                format!(
+                    "{} gave no service account",
+                    self.settings.service_account_ref
+                )
+            }))
+            .into());
+        };
         let project = self
             .settings
             .project_id
@@ -278,7 +345,7 @@ impl FcmClient {
             TokenFailure::Retry(result)
         };
         let response = match self
-            .http
+            .http()
             .post(&self.settings.oauth_url)
             .form(&[
                 ("grant_type", GRANT_TYPE),
@@ -335,8 +402,8 @@ impl FcmClient {
     /// The token that FCM answered 401 to: drop it, unless a newer one
     /// replaced it already.
     async fn expire(&self, failed: &str) {
-        let mut slot = self.auth.lock().await;
-        if let Some(auth) = slot.as_mut()
+        let mut accounts = self.accounts.lock().await;
+        if let Some(auth) = accounts.auth.as_mut()
             && auth
                 .token
                 .as_ref()
@@ -351,6 +418,7 @@ impl FcmClient {
             return Ok(refused);
         }
         let body = body(request);
+        let http = self.http();
         let mut refreshed = false;
         loop {
             let (token, project) = match self.bearer().await {
@@ -362,8 +430,7 @@ impl FcmClient {
                 "{}/v1/projects/{project}/messages:send",
                 self.settings.base_url
             );
-            let response = match self
-                .http
+            let response = match http
                 .post(&url)
                 .header(AUTHORIZATION, format!("Bearer {token}"))
                 .json(&body)
@@ -394,17 +461,32 @@ impl FcmClient {
                 self.expire(&token).await;
                 continue;
             }
-            if matches!(status, 401 | 403) {
-                tracing::warn!(
-                    status,
-                    reason = error.reason().unwrap_or_default(),
-                    "FCM refused the request; check fcm.project_id and the service account's role"
-                );
-            }
+            let reason = error.reason();
+            let outcome = match outcome::fcm(status, &error) {
+                Verdict::Outcome(outcome) => outcome,
+                Verdict::Setup => {
+                    let reason = reason.as_deref().unwrap_or("no reason");
+                    tracing::error!(
+                        status,
+                        reason,
+                        "FCM refused this worker's setup; check fcm.project_id, the service account's role and the APNs credentials in Firebase"
+                    );
+                    let hint = if error.says("SENDER_ID_MISMATCH") {
+                        "the token belongs to another Firebase project than the one sent to"
+                    } else if error.says("THIRD_PARTY_AUTH_ERROR") {
+                        "the APNs key or certificate in the Firebase project is wrong"
+                    } else {
+                        "check fcm.project_id and that the service account has the role Firebase Cloud Messaging API Admin"
+                    };
+                    return Err(PushError::setup(format!(
+                        "FCM refused this worker's setup ({status} {reason}): {hint}"
+                    )));
+                }
+            };
             return Ok(FcmSendResult {
-                outcome: outcome::fcm(status, &error),
+                outcome,
                 status,
-                reason: error.reason(),
+                reason,
                 retry_after_s,
                 name: None,
             });
@@ -423,10 +505,11 @@ pub fn body(request: &FcmSendRequest) -> Value {
     body
 }
 
-/// What FCM would refuse, refused here without a request (`status: 0`): a
-/// malformed token is `unregistered` (FCM answers `INVALID_ARGUMENT` on
-/// `message.token`); a message that names its own target is `rejected`. The
-/// mock mode runs the same check.
+/// What FCM would refuse, refused here without a request: `status: 0`, the
+/// outcome `rejected` and the reason `INVALID_ARGUMENT`, for a token that
+/// cannot be one (empty, too long, with spaces or control characters) and
+/// for a message that names its own target. Only FCM's own answer makes a
+/// token `unregistered`. The mock mode runs the same check.
 pub fn check(request: &FcmSendRequest) -> Option<FcmSendResult> {
     let token = &request.token;
     if token.is_empty()
@@ -434,7 +517,7 @@ pub fn check(request: &FcmSendRequest) -> Option<FcmSendResult> {
         || token.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Some(FcmSendResult::new(
-            Outcome::Unregistered,
+            Outcome::Rejected,
             0,
             Some("INVALID_ARGUMENT"),
         ));
@@ -486,13 +569,13 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_token_is_unregistered() {
+    fn a_malformed_token_is_rejected() {
         for token in ["", "a b", "a\nb"] {
             let mut request = request(json!({}));
             request.token = token.into();
             assert_eq!(
                 check(&request).unwrap().outcome,
-                Outcome::Unregistered,
+                Outcome::Rejected,
                 "{token:?}"
             );
         }
