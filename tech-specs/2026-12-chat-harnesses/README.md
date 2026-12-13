@@ -576,6 +576,16 @@ sessions) spends the same accounts, so it declares two more capabilities.
 
 iii's own entry in the catalogue declares both.
 
+A harness that runs Claude Code itself has to run it signed in as that
+account, not only sign its model requests: the transcript, `/status`,
+`/usage`, the claude.ai connectors and every other request are Claude Code's
+own (provider-claude-code 0.4.0 re-signed only the Messages API, and the rest
+went out as the global account).
+
+| # | Decision | Why |
+|---|---|---|
+| H25 | provider-claude-code runs each `claude-code` conversation's Claude Code in the folder of the turn's account (H22): a pinned account that is not the global one in the folder `tmux::accounts::list` names for it (`dir`, `CLAUDE_CONFIG_DIR`), anything else (the global account, a pin to the account that is global now, no account) in `~/.claude` with the variable unset, or the worker's `harness.config_dir`. The folder comes from tmux at each turn that types into Claude Code, not from the turn's payload: no contract change, and a switch of the global account moves sign-ins between turns. Every `claude` of the conversation (`--bg`, `agents`, `attach`, `stop`, `rm`, the trust run) goes through that folder, whose daemon is the only one that knows its background session, and the worker keeps the folder per conversation. A changed folder moves the idle session between turns (never one Claude Code reports working): its transcript is copied unless shared, both daemons forget the session, and it resumes under the same Claude session id with every flag. An unknown or signed-out account fails the turn before Claude Code starts (`harness.unknown_account`, `harness.accounts_unavailable`). The stream proxy keeps signing a pinned conversation's Messages API requests with its account's token, a safety net for the moments the folder does not hold it. | The account the Chat shows is the account Claude Code uses, for everything, and no request ever goes out as another one. |
+
 ## Milestones
 
 The app's project page holds the five milestones of part 1: M1 (this
