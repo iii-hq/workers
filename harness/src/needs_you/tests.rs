@@ -30,7 +30,7 @@ fn tree(root: &str) -> Tree {
 
 fn item(id: &str, root: &str, since_ms: i64) -> Item {
     let mut item = finish(
-        ask_draft(&entry(json!({"session_id": root, "question_id": id}))).unwrap(),
+        ask_draft(&entry(json!({"session_id": root, "question_id": id})), None).unwrap(),
         &tree(root),
     );
     item.id = id.into();
@@ -42,7 +42,7 @@ fn item(id: &str, root: &str, since_ms: i64) -> Item {
 // a card that needs reading (permission-requests §8.2, D2).
 #[test]
 fn each_card_is_the_kind_its_object_says() {
-    let normal = ask_draft(&entry(json!({"permission": permission("normal")}))).unwrap();
+    let normal = ask_draft(&entry(json!({"permission": permission("normal")})), None).unwrap();
     assert_eq!(
         (normal.kind, normal.risk, normal.summary.as_str()),
         (
@@ -55,33 +55,34 @@ fn each_card_is_the_kind_its_object_says() {
     assert_eq!(quick.allow.payload["answers"][0]["choice"], "Allow once");
     assert_eq!(quick.deny.payload["answers"][0]["choice"], "Deny");
 
-    let high = ask_draft(&entry(json!({"permission": permission("high")}))).unwrap();
+    let high = ask_draft(&entry(json!({"permission": permission("high")})), None).unwrap();
     assert_eq!((high.risk, high.quick), (Risk::High, None));
     // A choice whose label the question does not offer: no quick answer.
     let mut odd = permission("normal");
     odd["choices"][1]["label"] = json!("Never");
     assert!(
-        ask_draft(&entry(json!({ "permission": odd })))
+        ask_draft(&entry(json!({ "permission": odd })), None)
             .unwrap()
             .quick
             .is_none()
     );
 
-    let trust = ask_draft(&entry(
-        json!({"trust": {"v": 2, "path": "/home/u/code/acme-web",
-        "display": "~/code/acme-web"}}),
-    ))
+    let trust = ask_draft(
+        &entry(json!({"trust": {"v": 2, "path": "/home/u/code/acme-web",
+        "display": "~/code/acme-web"}})),
+        None,
+    )
     .unwrap();
     assert_eq!(
         (trust.kind, trust.risk, trust.summary.as_str()),
         (ItemKind::Trust, Risk::High, "Trust ~/code/acme-web")
     );
-    let terminal = ask_draft(&entry(json!({"terminal": {"v": 1}}))).unwrap();
+    let terminal = ask_draft(&entry(json!({"terminal": {"v": 1}})), None).unwrap();
     assert_eq!(
         (terminal.kind, terminal.summary.as_str()),
         (ItemKind::Terminal, "Needs you in the terminal")
     );
-    let question = ask_draft(&entry(json!({ "deliver_to": null }))).unwrap();
+    let question = ask_draft(&entry(json!({ "deliver_to": null })), None).unwrap();
     assert_eq!(
         (question.kind, question.summary.as_str(), question.quick),
         (ItemKind::Question, "Run npm test?", None)
@@ -92,28 +93,43 @@ fn each_card_is_the_kind_its_object_says() {
 // from the count before the agent took it.
 #[test]
 fn a_card_waits_while_open_or_answering_and_after_a_failed_relay() {
-    assert!(ask_draft(&entry(json!({"state": "answering", "outcome": "answered"}))).is_some());
-    assert!(ask_draft(&entry(json!({"state": "expired"}))).is_some());
+    assert!(
+        ask_draft(
+            &entry(json!({"state": "answering", "outcome": "answered"})),
+            None
+        )
+        .is_some()
+    );
+    assert!(ask_draft(&entry(json!({"state": "expired"})), None).is_some());
     for state in ["answered", "dismissed", "withdrawn"] {
         assert!(
-            ask_draft(&entry(json!({ "state": state }))).is_none(),
+            ask_draft(&entry(json!({ "state": state })), None).is_none(),
             "{state}"
         );
     }
-    let failed = ask_draft(&entry(json!({"state": "answered", "outcome": "answered",
-        "relay": {"state": "failed", "at_ms": 900}})))
+    let failed = ask_draft(
+        &entry(json!({"state": "answered", "outcome": "answered",
+        "relay": {"state": "failed", "at_ms": 900}})),
+        None,
+    )
     .unwrap();
     assert_eq!(
         (failed.kind, failed.since_ms, failed.summary.as_str()),
         (
             ItemKind::RelayFailed,
             900,
-            "Claude Code didn't take your answer"
+            "The agent didn't take your answer"
         )
     );
+    let named = ask_draft(
+        &entry(json!({"state": "answered", "relay": {"state": "failed", "at_ms": 900}})),
+        Some("Claude Code"),
+    )
+    .unwrap();
+    assert_eq!(named.summary, "Claude Code didn't take your answer");
     assert_eq!(failed.id, ask_item_id("s", "q"));
     let applied = entry(json!({"state": "answered", "relay": {"state": "applied", "at_ms": 1}}));
-    assert!(ask_draft(&applied).is_none());
+    assert!(ask_draft(&applied, None).is_none());
 }
 
 // Prevents: one-tap answers on a held call the gate never marked safe, and
@@ -130,7 +146,7 @@ fn a_held_call_is_high_risk_unless_the_gate_marks_it_ordinary() {
             draft.summary.as_str(),
             draft.since_ms
         ),
-        ("ny_appr_s.fc", Risk::High, "Call shell::exec", 5)
+        ("ny_a_1_s.fc", Risk::High, "Call shell::exec", 5)
     );
     assert!(draft.quick.is_none());
     // Its title is the session's when the session is the root.
@@ -180,9 +196,10 @@ fn an_item_takes_its_tree() {
         title: Some("Pricing page review".into()),
         name: Some("Update billing tests".into()),
         harness: None,
+        known: true,
     };
     let item = finish(
-        ask_draft(&entry(json!({"session_id": "child"}))).unwrap(),
+        ask_draft(&entry(json!({"session_id": "child"})), None).unwrap(),
         &child,
     );
     assert_eq!(
@@ -198,7 +215,7 @@ fn an_item_takes_its_tree() {
         })
     );
     let own = finish(
-        ask_draft(&entry(json!({ "deliver_to": null }))).unwrap(),
+        ask_draft(&entry(json!({ "deliver_to": null })), None).unwrap(),
         &tree("s"),
     );
     assert_eq!((own.harness.as_str(), own.subagent), ("iii", None));
@@ -206,7 +223,11 @@ fn an_item_takes_its_tree() {
     let mut asked = permission("normal");
     asked["subagent"] = json!({"session_id": "x", "name": "Reviewer"});
     let item = finish(
-        ask_draft(&entry(json!({"session_id": "child", "permission": asked}))).unwrap(),
+        ask_draft(
+            &entry(json!({"session_id": "child", "permission": asked})),
+            None,
+        )
+        .unwrap(),
         &child,
     );
     assert_eq!(item.subagent.unwrap().name, "Reviewer");
@@ -316,13 +337,13 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
     assert_eq!(events[0].op, NeedsYouOp::Clear);
     assert!(ids(&index).is_empty());
     // Asks are not the gate's to clear.
-    index.apply("ny_s.q", Some(item("ny_s.q", "s", 1)));
+    index.apply("ny_q_1_s.q", Some(item("ny_q_1_s.q", "s", 1)));
     assert!(
         index
             .reconcile_approvals(index.generation(), BTreeMap::new(), true, 2_000)
             .is_empty()
     );
-    assert_eq!(ids(&index), ["ny_s.q"]);
+    assert_eq!(ids(&index), ["ny_q_1_s.q"]);
 }
 
 // Prevents: a call the gate still holds hidden for good because its
@@ -387,4 +408,83 @@ async fn the_gate_is_reconciled_every_minute_or_on_a_worker_change() {
     kick.notify_one();
     approvals::next_round(&kick).await;
     assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+}
+
+// Prevents: a one-tap Allow on a request the provider marked normal while
+// one of its marks says it reaches outside the project, the network or
+// other people's words (D19); and a level the harness does not know read
+// as normal.
+#[test]
+fn a_high_risk_mark_makes_the_request_high_risk() {
+    for mark in HIGH_RISK_MARKS {
+        let mut marked = permission("normal");
+        marked["risk"]["marks"] = json!([{"mark": "inside_project", "tone": "info"},
+            {"mark": mark, "tone": "caution", "text": "…"}]);
+        let draft = ask_draft(&entry(json!({ "permission": marked })), None).unwrap();
+        assert_eq!((draft.risk, draft.quick), (Risk::High, None), "{mark}");
+    }
+    let mut info = permission("normal");
+    info["risk"]["marks"] = json!([{"mark": "inside_project", "tone": "info"}]);
+    let draft = ask_draft(&entry(json!({ "permission": info })), None).unwrap();
+    assert_eq!(draft.risk, Risk::Normal);
+    assert!(draft.quick.is_some());
+    for level in [json!("medium"), Value::Null] {
+        let mut odd = permission("normal");
+        odd["risk"]["level"] = level.clone();
+        let draft = ask_draft(&entry(json!({ "permission": odd })), None).unwrap();
+        assert_eq!((draft.risk, draft.quick), (Risk::High, None), "{level}");
+    }
+}
+
+// Prevents: a notification's Allow answering only the first of a card's
+// questions.
+#[test]
+fn quick_answers_are_for_one_question_cards_only() {
+    let two = entry(json!({"permission": permission("normal"), "questions": [
+        {"header": "Permission", "question": "Run npm test?",
+            "options": [{"label": "Allow once"}, {"label": "Deny"}]},
+        {"header": "Scope", "question": "Remember it?",
+            "options": [{"label": "Allow once"}, {"label": "Deny"}]}]}));
+    let draft = ask_draft(&two, None).unwrap();
+    assert_eq!((draft.risk, draft.quick), (Risk::Normal, None));
+}
+
+// Prevents: two items with one id (a session id with a dot, or an ask and a
+// held call), so one hides or clears the other.
+#[test]
+fn item_ids_never_collide() {
+    let ids = [
+        ask_item_id("a.b", "c"),
+        ask_item_id("a", "b.c"),
+        approval_item_id("a.b", "c"),
+        approval_item_id("a", "b.c"),
+        ask_item_id("appr_s", "q"),
+        approval_item_id("s", "q"),
+        ask_item_id("1_s", "q"),
+        ask_item_id("s", "q"),
+    ];
+    let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    assert_eq!(ask_item_id("s", "q"), "ny_q_1_s.q");
+    assert_eq!(approval_item_id("sess", "fc"), "ny_a_4_sess.fc");
+}
+
+// Prevents: a revision a restarted harness hands out again because the
+// kept high-water mark fell behind the counter.
+#[test]
+fn the_kept_revision_mark_stays_ahead_of_the_counter() {
+    let index = NeedsYou::starting_at(10);
+    index.seed(5_000);
+    assert_eq!(index.revision(), 5_001);
+    assert!(index.reserved() > index.revision());
+    for n in 0..3_000 {
+        let mut changed = item("a", "r", 1);
+        changed.summary = format!("change {n}");
+        index.apply("a", Some(changed));
+        assert!(index.reserved() > index.revision(), "at {n}");
+    }
+    // A mark behind the clock does not pull the counter back.
+    let index = NeedsYou::starting_at(9_000);
+    index.seed(10);
+    assert_eq!(index.revision(), 9_000);
 }

@@ -13,10 +13,11 @@
 //! The index lives in memory: rebuilt at boot from the ask store and
 //! `approval::list-pending`, kept by a note after every ask entry write and
 //! by the gate's events, reconciled with the gate on every engine worker
-//! change. Each change bumps one revision counter, seeded from the clock so
-//! it keeps growing across restarts, and calls `harness::on-needs-you` with
-//! the item id, its root session and the revision; consumers read
-//! `harness::needs-you::list`.
+//! change and every minute. Each change bumps one revision counter, seeded
+//! with the clock or past the high-water mark kept in state (whichever is
+//! higher) so it keeps growing across restarts, and calls
+//! `harness::on-needs-you` with the item id, its root session and the
+//! revision; consumers read `harness::needs-you::list`.
 
 pub mod approvals;
 
@@ -42,11 +43,28 @@ pub const LIST_DESC: &str = "Internal: what waits on a person across every sessi
      session_id; items are ordered by since_ms. harness::on-needs-you says when to read it again.";
 
 /// The id prefix of an ask's item; a `relay_failed` item shares it.
-const ASK_PREFIX: &str = "ny_";
+const ASK_PREFIX: &str = "ny_q_";
 /// The id prefix of an approval's item.
-const APPROVAL_PREFIX: &str = "ny_appr_";
+const APPROVAL_PREFIX: &str = "ny_a_";
 /// How deep a session tree's root is looked for.
 const MAX_TREE_DEPTH: usize = 64;
+/// The risk marks that make a request high risk whatever level the
+/// provider wrote (permission-requests D19).
+pub const HIGH_RISK_MARKS: [&str; 5] = [
+    "outside_project",
+    "others_content",
+    "network",
+    "folder_trust",
+    "fresh_clone",
+];
+/// Where the revision's high-water mark is kept, so a restarted harness
+/// counts on past it.
+pub const REVISION_SCOPE: &str = "harness_needs_you";
+const REVISION_KEY: &str = "revision";
+/// How far ahead of the revision the kept high-water mark runs: one write
+/// per this many changes, at most, and never a revision past what is kept
+/// unless a write fails.
+const REVISION_RESERVE: u64 = 1_000;
 
 /// What waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -101,8 +119,9 @@ pub struct Quick {
 /// One thing that waits on the person (permission-requests §8.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Item {
-    /// `ny_<session_id>.<question_id>` for a card, `ny_appr_<session_id>.<function_call_id>`
-    /// for a held call.
+    /// `ny_q_<n>_<session_id>.<question_id>` for a card and
+    /// `ny_a_<n>_<session_id>.<function_call_id>` for a held call, `<n>`
+    /// being the session id's length in bytes: no two items share an id.
     pub id: String,
     /// The index revision of this item's last change.
     pub revision: u64,
@@ -177,26 +196,23 @@ pub(crate) struct Tree {
     pub name: Option<String>,
     /// The session's stored harness.
     pub harness: Option<String>,
+    /// Every session lookup it took answered. A tree some lookup failed
+    /// for is a fallback: never kept, looked up again on the next write.
+    pub known: bool,
 }
 
-impl Tree {
-    fn of_item(item: &Item) -> Self {
-        Self {
-            root_session_id: item.root_session_id.clone(),
-            parent_session_id: item.parent_session_id.clone(),
-            title: item.title.clone(),
-            name: item.subagent.as_ref().map(|s| s.name.clone()),
-            harness: Some(item.harness.clone()),
-        }
-    }
+/// `<prefix><n>_<session_id>.<reference>`: the session id's length makes
+/// the split unambiguous whatever either id contains.
+fn item_id(prefix: &str, session_id: &str, reference: &str) -> String {
+    format!("{prefix}{}_{session_id}.{reference}", session_id.len())
 }
 
 pub(crate) fn ask_item_id(session_id: &str, question_id: &str) -> String {
-    format!("{ASK_PREFIX}{session_id}.{question_id}")
+    item_id(ASK_PREFIX, session_id, question_id)
 }
 
 pub(crate) fn approval_item_id(session_id: &str, function_call_id: &str) -> String {
-    format!("{APPROVAL_PREFIX}{session_id}.{function_call_id}")
+    item_id(APPROVAL_PREFIX, session_id, function_call_id)
 }
 
 fn is_approval_id(id: &str) -> bool {
@@ -216,21 +232,35 @@ fn text<'a>(object: &'a serde_json::Map<String, Value>, path: &[&str]) -> Option
         .filter(|s| !s.is_empty())
 }
 
-/// What the person calls the agent behind a harness.
-fn agent_name(harness: Option<&str>) -> &'static str {
-    match harness {
-        Some("claude-code") => "Claude Code",
-        _ => "The agent",
+/// A permission card's risk: `normal` only when its provider says so and
+/// none of its marks is one of [`HIGH_RISK_MARKS`]; anything else, an
+/// unknown or missing level included, is `high`.
+pub(crate) fn permission_risk(permission: &serde_json::Map<String, Value>) -> Risk {
+    let marked = permission
+        .get("risk")
+        .and_then(|risk| risk.get("marks"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|mark| mark.as_str().or_else(|| mark.get("mark")?.as_str()))
+        .any(|mark| HIGH_RISK_MARKS.contains(&mark));
+    if text(permission, &["risk", "level"]) == Some("normal") && !marked {
+        Risk::Normal
+    } else {
+        Risk::High
     }
 }
 
-/// The quick answers of a normal-risk permission card: the labels its
-/// `allow_once` and `deny` choices carry, when the question offers both.
+/// The quick answers of a normal-risk, single-question permission card:
+/// the labels its `allow_once` and `deny` choices carry, when the question
+/// offers both.
 fn permission_quick(entry: &Entry, permission: &serde_json::Map<String, Value>) -> Option<Quick> {
-    if text(permission, &["risk", "level"]) != Some("normal") {
+    if permission_risk(permission) != Risk::Normal {
         return None;
     }
-    let question = entry.questions.first()?;
+    let [question] = entry.questions.as_slice() else {
+        return None;
+    };
     let label = |kind: &str| -> Option<String> {
         permission
             .get("choices")?
@@ -258,8 +288,9 @@ fn permission_quick(entry: &Entry, permission: &serde_json::Map<String, Value>) 
 }
 
 /// The item an ask entry stands for, if any: an open or answering card, or
-/// an answer its worker's agent did not take.
-pub(crate) fn ask_draft(entry: &Entry) -> Option<Draft> {
+/// an answer its worker's agent did not take. `agent` is what the person
+/// calls the worker's agent (its catalogue name), when known.
+pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
     let relay_failed = entry
         .relay
         .as_ref()
@@ -283,7 +314,7 @@ pub(crate) fn ask_draft(entry: &Entry) -> Option<Draft> {
     };
     if relay_failed && matches!(entry.state, AskState::Answering | AskState::Answered) {
         let at = entry.relay.as_ref().map_or(entry.asked_at, |r| r.at_ms);
-        let who = agent_name(entry.deliver_to.as_deref());
+        let who = agent.unwrap_or("The agent");
         return Some(base(
             ItemKind::RelayFailed,
             format!("{who} didn't take your answer"),
@@ -320,11 +351,7 @@ pub(crate) fn ask_draft(entry: &Entry) -> Option<Draft> {
         .map(|q| crate::ask_store::question_lead(&q.question))
         .unwrap_or_default();
     if let Some(permission) = &card.permission {
-        let risk = if text(permission, &["risk", "level"]) == Some("high") {
-            Risk::High
-        } else {
-            Risk::Normal
-        };
+        let risk = permission_risk(permission);
         let summary = text(permission, &["plain"]).map_or(lead, str::to_owned);
         let subagent = permission
             .get("subagent")
@@ -492,8 +519,14 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
         root_session_id: session_id.to_owned(),
         ..Tree::default()
     };
-    let Ok(Some((title, harness, parent))) = session_facts(deps, session_id).await else {
-        return tree;
+    let (title, harness, parent) = match session_facts(deps, session_id).await {
+        Ok(Some(facts)) => facts,
+        // No such session: nothing more to learn.
+        Ok(None) => {
+            tree.known = true;
+            return tree;
+        }
+        Err(_) => return tree,
     };
     tree.name = title.clone();
     tree.harness = harness;
@@ -513,10 +546,12 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
                 root_title = title;
                 next = parent;
             }
-            _ => break,
+            Ok(None) => break,
+            Err(_) => return tree,
         }
     }
     tree.title = root_title;
+    tree.known = true;
     tree
 }
 
@@ -527,6 +562,9 @@ pub struct NeedsYou {
     /// One note per ask entry at a time, so the last note reads the last
     /// write.
     locks: SessionLocks,
+    /// One write of the revision's high-water mark at a time, so the kept
+    /// value only grows.
+    persist: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Index {
@@ -540,6 +578,11 @@ struct Index {
     /// Approvals resolved, by when: a created event that arrives after its
     /// resolved one (delivery is unordered) sets nothing.
     resolved: HashMap<String, i64>,
+    /// The trees of items, by item id, from lookups that answered.
+    trees: HashMap<String, Tree>,
+    /// The revision's high-water mark to keep in state, and the one kept.
+    reserved: u64,
+    written: u64,
 }
 
 /// How long a resolved approval keeps a late created event out.
@@ -561,8 +604,49 @@ impl NeedsYou {
                 generation: 0,
                 touched: HashMap::new(),
                 resolved: HashMap::new(),
+                trees: HashMap::new(),
+                reserved: 0,
+                written: 0,
             })),
             locks: SessionLocks::new(),
+            persist: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    /// Count on past `persisted`, the high-water mark a previous run kept:
+    /// the revision becomes at least `persisted + 1`.
+    pub(crate) fn seed(&self, persisted: u64) {
+        let mut index = self.index();
+        index.revision = index.revision.max(persisted.saturating_add(1));
+        index.written = index.written.max(persisted);
+        index.reserved = index.revision.saturating_add(REVISION_RESERVE);
+    }
+
+    /// The high-water mark to keep, when it is ahead of the one kept.
+    fn unwritten(&self) -> Option<u64> {
+        let index = self.index();
+        (index.reserved > index.written).then_some(index.reserved)
+    }
+
+    fn written(&self, mark: u64) {
+        let mut index = self.index();
+        index.written = index.written.max(mark);
+    }
+
+    /// The high-water mark the index wants kept (tests).
+    #[cfg(test)]
+    pub(crate) fn reserved(&self) -> u64 {
+        self.index().reserved
+    }
+
+    /// The tree a lookup that answered gave for item `id`.
+    fn known_tree(&self, id: &str) -> Option<Tree> {
+        self.index().trees.get(id).cloned()
+    }
+
+    fn remember_tree(&self, id: &str, tree: &Tree) {
+        if tree.known {
+            self.index().trees.insert(id.to_owned(), tree.clone());
         }
     }
 
@@ -619,6 +703,7 @@ impl NeedsYou {
         let mut index = self.index();
         index.forget_resolved(now_ms);
         if index.resolved.contains_key(&item.id) {
+            index.trees.remove(&item.id);
             return None;
         }
         index.generation += 1;
@@ -677,6 +762,8 @@ impl NeedsYou {
             }
         }
         index.touched.retain(|_, at| *at > started);
+        let Index { trees, items, .. } = &mut *index;
+        trees.retain(|id, _| items.contains_key(id));
         events
     }
 }
@@ -687,6 +774,13 @@ impl Index {
     fn forget_resolved(&mut self, now_ms: i64) {
         self.resolved
             .retain(|_, at| now_ms.saturating_sub(*at) < RESOLVED_MEMORY_MS);
+    }
+
+    /// The revision moved on: keep the high-water mark well ahead of it.
+    fn reserve_ahead(&mut self) {
+        if self.revision.saturating_add(REVISION_RESERVE / 2) > self.reserved {
+            self.reserved = self.revision.saturating_add(REVISION_RESERVE);
+        }
     }
 }
 
@@ -700,6 +794,7 @@ fn apply_locked(index: &mut Index, id: &str, item: Option<Item>) -> Option<Needs
                 }
             }
             index.revision += 1;
+            index.reserve_ahead();
             item.revision = index.revision;
             let event = NeedsYouEvent {
                 item_id: id.to_owned(),
@@ -711,8 +806,10 @@ fn apply_locked(index: &mut Index, id: &str, item: Option<Item>) -> Option<Needs
             Some(event)
         }
         None => {
+            index.trees.remove(id);
             let removed = index.items.remove(id)?;
             index.revision += 1;
+            index.reserve_ahead();
             Some(NeedsYouEvent {
                 item_id: id.to_owned(),
                 root_session_id: removed.root_session_id,
@@ -723,24 +820,76 @@ fn apply_locked(index: &mut Index, id: &str, item: Option<Item>) -> Option<Needs
     }
 }
 
-/// `draft` in its tree: the tree the index already knows for the item, or
-/// one looked up.
+/// `draft` in its tree: the tree a lookup that answered gave for the item
+/// before, or one looked up now (kept only if every lookup answered).
 pub(crate) async fn place(deps: &Deps, draft: Draft) -> Item {
-    let known = deps
-        .needs_you
-        .get(&draft.id)
-        .filter(|item| item.session_id == draft.session_id)
-        .map(|item| Tree::of_item(&item));
-    let tree = match known {
+    let tree = match deps.needs_you.known_tree(&draft.id) {
         Some(tree) => tree,
-        None => tree(deps, &draft.session_id).await,
+        None => {
+            let tree = tree(deps, &draft.session_id).await;
+            deps.needs_you.remember_tree(&draft.id, &tree);
+            tree
+        }
     };
     finish(draft, &tree)
 }
 
+/// Call `harness::on-needs-you` for a change, then keep the revision's
+/// high-water mark if it moved.
 async fn announce(deps: &Deps, event: Option<NeedsYouEvent>) {
     if let Some(event) = event {
         deps.events.emit_needs_you(&event).await;
+        persist_revision(deps).await;
+    }
+}
+
+/// Write the revision's high-water mark to state when the index wants a
+/// newer one kept. A failed write is only logged; the next change retries.
+pub(crate) async fn persist_revision(deps: &Deps) {
+    let needs_you = &deps.needs_you;
+    let _one_writer = needs_you.persist.lock().await;
+    let Some(mark) = needs_you.unwritten() else {
+        return;
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let value = json!({ "revision": mark });
+    match crate::state::state_set(&deps.iii, REVISION_SCOPE, REVISION_KEY, value, timeout).await {
+        Ok(()) => needs_you.written(mark),
+        Err(error) => {
+            tracing::warn!(%error, "needs-you: could not keep the revision's high-water mark");
+        }
+    }
+}
+
+/// At boot, before any item: count on past the high-water mark a previous
+/// run kept (`max(clock, kept + 1)`), and keep the new one.
+pub async fn restore_revision(deps: &Deps) {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    match crate::state::state_get(&deps.iii, REVISION_SCOPE, REVISION_KEY, timeout).await {
+        Ok(value) => {
+            let kept = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
+            deps.needs_you.seed(kept);
+        }
+        Err(error) => {
+            // Not overwritten either: the next change keeps a new mark.
+            tracing::warn!(%error, "needs-you: could not read the revision's high-water mark; the clock seeds it");
+            return;
+        }
+    }
+    persist_revision(deps).await;
+}
+
+/// What the person calls the agent an ask's answer went to: its harness's
+/// catalogue name, else the name the session's last foreign turn recorded.
+async fn agent_name(deps: &Deps, entry: &Entry) -> Option<String> {
+    let namespace = entry.deliver_to.as_deref()?;
+    let snapshot = deps.functions().await;
+    if let Some(target) = deps.routes.lookup(&snapshot, namespace) {
+        return Some(target.name);
+    }
+    match crate::functions::ext_turn::get_record(deps, &entry.session_id).await {
+        Ok(Some(record)) if record.namespace == namespace => Some(record.name),
+        _ => None,
     }
 }
 
@@ -764,7 +913,20 @@ async fn note_ask_now(deps: &Deps, session_id: &str, question_id: &str) {
             return;
         }
     };
-    let item = match entry.as_ref().and_then(ask_draft) {
+    let relay_failed = entry.as_ref().is_some_and(|entry| {
+        entry
+            .relay
+            .as_ref()
+            .is_some_and(|relay| relay.state == RelayState::Failed)
+    });
+    let agent = match entry.as_ref() {
+        Some(entry) if relay_failed => agent_name(deps, entry).await,
+        _ => None,
+    };
+    let item = match entry
+        .as_ref()
+        .and_then(|entry| ask_draft(entry, agent.as_deref()))
+    {
         Some(draft) => Some(place(deps, draft).await),
         None => None,
     };
@@ -785,7 +947,7 @@ pub async fn rebuild_asks(deps: &Deps) {
     };
     let waiting: Vec<(String, String)> = entries
         .iter()
-        .filter(|entry| ask_draft(entry).is_some())
+        .filter(|entry| ask_draft(entry, None).is_some())
         .map(|entry| (entry.session_id.clone(), entry.question_id.clone()))
         .collect();
     let known: Vec<String> = deps

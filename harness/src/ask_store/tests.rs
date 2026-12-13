@@ -37,6 +37,8 @@ struct Store {
     pending: Value,
     /// `approval::list-pending` always names a next page.
     endless_pages: bool,
+    /// `session::get` answers an error.
+    fail_session_get: bool,
     pending_calls: usize,
     relay_events: Vec<Value>,
     needs_you_events: Vec<Value>,
@@ -145,6 +147,10 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         } else {
                             json!({"swapped": false, "current": current})
                         }
+                    }
+                    "session::get" if db.fail_session_get => {
+                        rejected = true;
+                        Value::Null
                     }
                     "session::get" if db.gone => Value::Null,
                     "session::get"
@@ -1684,7 +1690,7 @@ async fn an_open_card_needs_you_until_it_settles() {
             item.summary.as_str()
         ),
         (
-            "ny_s.q",
+            "ny_q_1_s.q",
             ItemKind::Permission,
             Risk::Normal,
             "Run ls in acme-web"
@@ -1713,7 +1719,7 @@ async fn an_open_card_needs_you_until_it_settles() {
         ["set", "clear"],
         "answering changes nothing: {events:?}"
     );
-    assert_eq!(events[0]["item_id"], "ny_s.q");
+    assert_eq!(events[0]["item_id"], "ny_q_1_s.q");
     assert_eq!(events[0]["root_session_id"], "s");
     assert!(events[1]["revision"].as_u64() > events[0]["revision"].as_u64());
     server.abort();
@@ -1742,6 +1748,114 @@ async fn a_failed_relay_needs_you_again() {
         .await
         .unwrap();
     assert!(needs_you(&deps).is_empty());
+    server.abort();
+}
+
+// Prevents: "The agent didn't take your answer" when the harness knows the
+// agent's name from its catalogue.
+#[tokio::test]
+async fn a_failed_relay_names_the_agent_when_known() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let target = crate::functions::harnesses::ForeignTarget {
+        harness: "acp-fake".into(),
+        namespace: "acp-fake".into(),
+        name: "Acme Agent".into(),
+        worker: "acp-worker".into(),
+        accounts: false,
+        retry: false,
+        compact: false,
+        steer: false,
+    };
+    deps.routes.remember(
+        &deps.functions().await,
+        std::collections::HashMap::from([("acp-fake".to_string(), target)]),
+    );
+    relay(&deps, relay_req("q", RelayState::Failed), owner())
+        .await
+        .unwrap();
+    assert_eq!(
+        needs_you(&deps)[0].summary,
+        "Acme Agent didn't take your answer"
+    );
+    server.abort();
+}
+
+// Prevents: an item stuck in the wrong conversation for good because one
+// session lookup failed: a fallback tree is never kept, the next write
+// looks it up again; a tree that was found is kept.
+#[tokio::test]
+async fn a_failed_session_lookup_is_looked_up_again() {
+    use crate::needs_you::approvals::{CREATED_FN, on_event, reconcile};
+    let (deps, db, server) = fixture().await;
+    let record = json!({"session_id": "child", "turn_id": "t", "function_call_id": "fc",
+        "function_id": "shell::exec", "pending_at": 10, "kind": "function"});
+    {
+        let mut db = db.lock().unwrap();
+        db.sessions.insert(
+            "child".into(),
+            json!({"session_id": "child", "title": "Update billing tests",
+                "metadata": {"parent_session_id": "s"}}),
+        );
+        db.sessions.insert(
+            "s".into(),
+            json!({"session_id": "s", "title": "Pricing page review"}),
+        );
+        db.fail_session_get = true;
+    }
+    on_event(&deps, CREATED_FN, &record).await;
+    assert_eq!(needs_you(&deps)[0].root_session_id, "child", "the fallback");
+
+    {
+        let mut db = db.lock().unwrap();
+        db.fail_session_get = false;
+        db.pending = json!({"pending": [record]});
+    }
+    reconcile(&deps).await;
+    let item = needs_you(&deps).remove(0);
+    assert_eq!(
+        (item.root_session_id.as_str(), item.title.as_deref()),
+        ("s", Some("Pricing page review"))
+    );
+
+    let lookups = |db: &Arc<Mutex<Store>>| {
+        db.lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|id| *id == "session::get")
+            .count()
+    };
+    let before = lookups(&db);
+    reconcile(&deps).await;
+    assert_eq!(lookups(&db), before, "a tree that was found is kept");
+    server.abort();
+}
+
+// Prevents: a restarted harness handing out revisions an app already saw
+// (the clock behind the last run's counter): the counter starts past the
+// high-water mark kept in state, and keeps a new one.
+#[tokio::test]
+async fn the_revision_counts_on_past_the_kept_mark() {
+    let (deps, db, server) = fixture().await;
+    let kept = 9_000_000_000_000_u64;
+    let key = (
+        crate::needs_you::REVISION_SCOPE.to_string(),
+        "revision".to_string(),
+    );
+    db.lock()
+        .unwrap()
+        .state
+        .insert(key.clone(), json!({ "revision": kept }));
+    crate::needs_you::restore_revision(&deps).await;
+    assert_eq!(deps.needs_you.revision(), kept + 1);
+    let mark = db.lock().unwrap().state[&key]["revision"].as_u64().unwrap();
+    assert!(mark > kept + 1, "a new mark ahead of the counter: {mark}");
+
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(needs_you(&deps)[0].revision, kept + 2);
     server.abort();
 }
 
@@ -1819,7 +1933,7 @@ async fn the_index_is_rebuilt_from_the_ask_store() {
             .iter()
             .map(|item| item.id.as_str())
             .collect::<Vec<_>>(),
-        ["ny_s.open"]
+        ["ny_q_1_s.open"]
     );
     assert_eq!((listed.revision, listed.items[0].revision), (8, 8));
     server.abort();
@@ -1854,7 +1968,7 @@ async fn held_calls_need_you_until_the_gate_resolves_them() {
             item.summary.as_str()
         ),
         (
-            "ny_appr_s.fc1",
+            "ny_a_1_s.fc1",
             ItemKind::Approval,
             Risk::High,
             "Call shell::exec"
@@ -1875,11 +1989,11 @@ async fn held_calls_need_you_until_the_gate_resolves_them() {
     approved["approved"] = json!(true);
     db.lock().unwrap().pending = json!({"pending": [record("fc3"), approved]});
     reconcile(&deps).await;
-    assert_eq!(ids(&deps), ["ny_appr_s.fc3"]);
+    assert_eq!(ids(&deps), ["ny_a_1_s.fc3"]);
     // A failed read changes nothing; an empty list clears.
     db.lock().unwrap().pending = Value::Null;
     reconcile(&deps).await;
-    assert_eq!(ids(&deps), ["ny_appr_s.fc3"]);
+    assert_eq!(ids(&deps), ["ny_a_1_s.fc3"]);
     db.lock().unwrap().pending = json!({"pending": []});
     reconcile(&deps).await;
     assert!(ids(&deps).is_empty());

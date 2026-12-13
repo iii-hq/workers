@@ -34,7 +34,7 @@
             "type": "string"
           },
           "id": {
-            "description": "`ny_<session_id>.<question_id>` for a card, `ny_appr_<session_id>.<function_call_id>` for a held call.",
+            "description": "`ny_q_<n>_<session_id>.<question_id>` for a card and `ny_a_<n>_<session_id>.<function_call_id>` for a held call, `<n>` being the session id's length in bytes: no two items share an id.",
             "type": "string"
           },
           "kind": {
