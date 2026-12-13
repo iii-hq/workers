@@ -22,7 +22,7 @@ import { ImportConversationsDialog } from './ImportConversationsDialog'
 
 const history = {
   id: '0198ff66-9317-7000-8000-000000000001',
-  source: 'claude-code',
+  source: 'codex',
   title: 'Group the sidebar',
   cwd: '/work/app',
   launch_cwd: '/work/app',
@@ -47,8 +47,8 @@ beforeEach(() => {
   mocks.call.mockReset().mockImplementation(async (id) => {
     if (id === 'ade::conversations::discover')
       return {
-        source: 'claude-code',
-        directory: '/home/u/.claude',
+        source: 'codex',
+        directory: '/home/u/.codex',
         warnings: [],
         available: true,
         conversations: [history],
@@ -59,7 +59,7 @@ beforeEach(() => {
     if (id === 'ade::conversations::import') {
       if (failFirstImport) {
         failFirstImport = false
-        throw new Error('Claude Code cannot continue this session.')
+        throw new Error('Codex cannot continue this session.')
       }
       return {
         session_id: 'new',
@@ -72,15 +72,15 @@ beforeEach(() => {
   })
   setChatCapabilitiesForTests({
     harnesses: true,
-    adoptHarnesses: ['acp-claude'],
+    adoptHarnesses: ['acp-codex'],
   })
   setHarnessCatalogForTests({
     default: 'iii',
     harnesses: [
       BUILT_IN_HARNESS,
       {
-        id: 'acp-claude',
-        name: 'Claude Code',
+        id: 'acp-codex',
+        name: 'Codex',
         description: '',
         worker: 'acp-client',
         state: 'ready',
@@ -159,9 +159,9 @@ async function pickSource(name: string) {
   await click(sourceSelect())
   await click(button(name)) // the sheet's row, the last match in the document
 }
-async function openOnClaudeCode() {
+async function openOnCodex() {
   await openDialog()
-  await pickSource('Claude Code')
+  await pickSource('Codex')
 }
 const sourceNames = () =>
   [...document.querySelectorAll('input[type="radio"]')].map((input) =>
@@ -227,8 +227,8 @@ function withAgents(
 ) {
   setChatCapabilitiesForTests({
     harnesses: true,
-    adoptHarnesses: ['acp-claude', 'acp-grok', 'acp-opencode'],
-    sessionHarnesses: ['acp-claude', 'acp-grok', 'acp-opencode'],
+    adoptHarnesses: ['acp-codex', 'acp-grok', 'acp-opencode'],
+    sessionHarnesses: ['acp-codex', 'acp-grok', 'acp-opencode'],
   })
   const agent = (id: string, name: string, state: 'ready' | 'sign_in') => ({
     id,
@@ -242,7 +242,7 @@ function withAgents(
     default: 'iii',
     harnesses: [
       BUILT_IN_HARNESS,
-      agent('acp-claude', 'Claude Code', 'ready'),
+      agent('acp-codex', 'Codex', 'ready'),
       agent('acp-opencode', 'OpenCode', 'ready'),
       agent('acp-grok', 'Grok Build', 'sign_in'),
     ],
@@ -256,49 +256,48 @@ function withAgents(
 }
 
 it('continues in the agent by default, and imports a copy with the box off', async () => {
-  await openOnClaudeCode()
+  await openOnCodex()
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    'Close the session where it is open first.',
+  )
   await click(rowBox())
   await click(button('Import 1 chat'))
   expect(imports()).toEqual([
-    { source: 'claude-code', id: history.id, continue_in: 'acp-claude' },
+    { source: 'codex', id: history.id, continue_in: 'acp-codex' },
   ])
   await click(button('Import more'))
-  await click(button('Continue in Claude Code'))
+  await click(button('Continue in Codex'))
   await click(rowBox())
   await click(button('Import 1 chat'))
-  expect(imports()[1]).toEqual({ source: 'claude-code', id: history.id })
+  expect(imports()[1]).toEqual({ source: 'codex', id: history.id })
 })
 
 it('keeps a failed row selected, with its sentence, after Import more', async () => {
   failFirstImport = true
-  await openOnClaudeCode()
+  await openOnCodex()
   await click(rowBox())
   await click(button('Import 1 chat'))
   await click(button('Import more'))
   expect(button('Import 1 chat').hasAttribute('disabled')).toBe(false)
   expect(document.body.textContent).toContain(
-    'Claude Code cannot continue this session.',
+    'Codex cannot continue this session.',
   )
 })
 
-it('continues a Codex history in Codex', async () => {
-  const codexHistory = {
-    ...history,
-    source: 'codex',
-    launch_cwd: '/work/app',
-  }
+it('never offers to continue a Claude Code history, not even in an acp-claude harness', async () => {
+  const claudeHistory = { ...history, source: 'claude-code' }
   mocks.call.mockImplementation(async (id) => {
     if (id === 'ade::conversations::discover')
       return {
-        source: 'codex',
-        directory: '/home/u/.codex',
+        source: 'claude-code',
+        directory: '/home/u/.claude',
         warnings: [],
         available: true,
-        conversations: [codexHistory],
+        conversations: [claudeHistory],
         next_cursor: null,
       }
     if (id === 'ade::conversations::preview')
-      return { conversation: codexHistory, messages: [], warnings: [] }
+      return { conversation: claudeHistory, messages: [], warnings: [] }
     if (id === 'ade::conversations::import')
       return {
         session_id: 'new',
@@ -308,17 +307,18 @@ it('continues a Codex history in Codex', async () => {
       }
     throw new Error(`unexpected ${id}`)
   })
+  // `acp-claude` is now whatever ACP agent a person put under the key `claude`.
   setChatCapabilitiesForTests({
     harnesses: true,
-    adoptHarnesses: ['acp-codex'],
+    adoptHarnesses: ['acp-claude'],
   })
   setHarnessCatalogForTests({
     default: 'iii',
     harnesses: [
       BUILT_IN_HARNESS,
       {
-        id: 'acp-codex',
-        name: 'Codex',
+        id: 'acp-claude',
+        name: 'My agent',
         description: '',
         worker: 'acp-client',
         state: 'ready',
@@ -327,18 +327,14 @@ it('continues a Codex history in Codex', async () => {
     ],
   })
   await openDialog()
-  await pickSource('Codex')
-  expect(button('Continue in Codex').textContent?.trim()).toBe(
-    'Continue in Codex',
-  )
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    'Close the session where it is open first.',
-  )
+  await pickSource('Claude Code')
+  const continueBoxes = [
+    ...document.querySelectorAll<HTMLElement>('button, label'),
+  ].filter((b) => b.textContent?.trim().startsWith('Continue in'))
+  expect(continueBoxes).toEqual([])
   await click(rowBox())
   await click(button('Import 1 chat'))
-  expect(imports()).toEqual([
-    { source: 'codex', id: history.id, continue_in: 'acp-codex' },
-  ])
+  expect(imports()).toEqual([{ source: 'claude-code', id: history.id }])
 })
 
 it('lists an agent’s own sessions and continues the chosen one in it', async () => {
@@ -347,7 +343,7 @@ it('lists an agent’s own sessions and continues the chosen one in it', async (
   await openDialog(onImported)
   expect(listings()).toEqual([]) // opening starts no agent
   await click(sourceSelect())
-  // Claude Code's own agent is not offered twice; the signed-out agent is offered.
+  // Codex's own agent is not offered twice; the signed-out agent is offered.
   expect(sourceNames()).toEqual([
     'Codex',
     'Claude Code',

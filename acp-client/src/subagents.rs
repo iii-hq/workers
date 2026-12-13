@@ -736,8 +736,8 @@ impl Subagents {
         let replying = sender.and_then(|s| self.children.get_mut(s));
         if let Some(child) = replying.filter(|c| c.owned && c.parent.as_deref() == on) {
             child.reply = Some(said.clone());
-            // Claude Code sends a child's answer only as its reply; Codex
-            // also as the child's own text, which is not written twice.
+            // An agent may send a child's answer only as its reply; Codex
+            // also sends it as the child's own text, which is not written twice.
             if let Some(t) = &mut child.transcript {
                 let close = Write::CloseAssistant {
                     entry_id: entry_id.clone(),

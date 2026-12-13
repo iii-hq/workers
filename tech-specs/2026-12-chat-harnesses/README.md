@@ -350,7 +350,8 @@ withdraws its card. The agent's `plan` updates show as one item per turn. An
 agent that advertises `auth/status` is asked whether it is signed in when it
 is probed. A first message that starts with `/` goes without the iii note.
 Claude Code runs through its ACP adapter, documented in
-`acp-client/README.md`.
+`acp-client/README.md` (until 2026-12-13: see the note at the end of this
+section).
 
 An agent's command is looked up on the agent PATH: the worker's own `PATH`,
 then the absolute folders the person's login shell adds (read once at boot
@@ -380,6 +381,14 @@ the agent PATH (a CLI installed or removed since), and probes again each agent
 that is not ready and has no running process or turn, except a built-in that
 failed its probe and whose file has not changed (for Claude Code through
 `npx`, the file of `claude`).
+
+> **Note, 2026-12-13.** acp-client no longer runs Claude Code. The `claude`
+> built-in, its `npx` fallback and the tracking of Claude Code's background
+> shells and monitors (`acp-client::background::*`) are removed. An entry that
+> runs Claude Code's ACP adapter is refused under any key, with a warning and
+> an issue in `acp-client::agents::list`. Claude Code is now the `claude-code`
+> harness of the provider-claude-code worker (H22, H23). The text above is kept
+> as it was designed.
 
 ### 6. Sending to another harness
 

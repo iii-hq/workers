@@ -210,10 +210,10 @@ it("gives an imported chat that continues in its agent that agent's starting mod
   const continued: Conversation = {
     ...switched,
     id: 'c-cont',
-    harness: 'acp-claude',
+    harness: 'acp-codex',
     workingDir: '/work/app',
     sessionMetadata: {
-      external_source: 'claude-code',
+      external_source: 'codex',
       external_session_id: 'x',
       source_cwd: '/work/app',
     },
@@ -221,7 +221,7 @@ it("gives an imported chat that continues in its agent that agent's starting mod
   await open(continued)
   expect(mocks.setHarness).toHaveBeenCalledWith(
     'c-cont',
-    'acp-claude',
+    'acp-codex',
     'claude-code::one',
   )
   expect(host.innerHTML).toContain('Choose an ADE model and working directory')

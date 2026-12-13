@@ -4,6 +4,7 @@ import { HarnessMark } from './HarnessMark'
 
 test.each([
   'acp-antigravity',
+  // No longer a built-in agent, but old conversations still carry the id.
   'acp-claude',
   'acp-codex',
   'acp-grok',

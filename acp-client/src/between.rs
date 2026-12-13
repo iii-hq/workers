@@ -1,11 +1,11 @@
 //! Between turns. The process a turn leaves stays up for the next one, and
 //! the agent may go on talking: with the sub-agents capability declared, an
 //! agent ends its turn while its sub-agents still work, and their traffic
-//! and requests keep coming; Claude Code also starts a model cycle by itself
-//! when a background task ends. A task reads all of it while no turn holds
-//! the process, writes it as a turn would, answers what asks for a person
-//! nobody is shown, and stops the process once it has been idle for the
-//! idle timeout with no sub-agent working and no background task running.
+//! and requests keep coming; an agent may also speak on its own after its
+//! turn. A task reads all of it while no turn holds the process, writes it
+//! as a turn would, answers what asks for a person nobody is shown, and
+//! stops the process once it has been idle for the idle timeout with no
+//! sub-agent working.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -215,7 +215,6 @@ pub(crate) async fn park(
     turn_id: &str,
 ) {
     let Some(live) = slot.as_mut() else { return };
-    live.background.turn_ended();
     live.between.close().await;
     // A call still running keeps the mapper that wrote its card.
     if !live.between.mapper.has_running() {
@@ -268,7 +267,6 @@ async fn read(
 ) {
     let timings = manager.options.run.clone();
     let mut last = Instant::now();
-    let mut background = live.background.subscribe();
     let (idled, woke) = loop {
         let quiet = live.between.last + timings.quiet;
         let busy = live.subagents.working();
@@ -277,9 +275,6 @@ async fn read(
             true => idle.max(turn_idle),
             false => idle,
         };
-        // A background shell or monitor holds off the idle stop until it
-        // ends, or until its deadline and grace passed.
-        let held = live.background.hold_until().unwrap_or(last);
         tokio::select! {
             woke = &mut woken => break (false, woke.ok()),
             message = live.inbound.recv() => {
@@ -290,9 +285,7 @@ async fn read(
                 working.store(live.subagents.working(), Ordering::Relaxed);
                 live.tick().await;
             }
-            () = sleep_until((last + wait).max(held)) => break (true, None),
-            // An item ended or was added: the hold is computed again.
-            Ok(()) = background.changed() => {}
+            () = sleep_until(last + wait) => break (true, None),
             () = sleep_until(quiet), if live.between.mapper.is_open() => live.between.close().await,
             () = sleep(timings.stream_batch), if live.is_pending() => live.tick().await,
         }
@@ -338,7 +331,6 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
         // No card is open between turns, so a withdrawn request finds none.
         Inbound::Notification { .. } | Inbound::Fence => return,
     };
-    live.background.update(&update, session.as_deref());
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)
