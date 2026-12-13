@@ -1687,7 +1687,9 @@ functions claim one id, the one in the namespace the id names
 first; the other is left out and logged. `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
 reads as `soon`); only `ready` can start a conversation. `capabilities` lists
 what the harness supports: the composer controls `model` (the model picker),
-`effort`, `profiles`, `attachments`, `compact` and `stop`, and `switch_from`
+`effort`, `profiles`, `attachments`, `compact` (`/compact`: iii compacts its
+own transcript; another harness gets the command as its turn's message, and
+its agent compacts) and `stop`, and `switch_from`
 and `switch_to`, whether a chat can leave or enter it with `harness::switch`
 (iii sets neither yet). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
@@ -1768,9 +1770,10 @@ A send is refused before anything is written, `harness/rejected` with a
   `metadata.agent`). Its message says the chat's harness can be switched
   from the harness selector (`harness::switch`), or, for an iii chat, to
   start a new chat.
-- `unsupported_by_harness` `{ harness, what }`: `harness::compact`
-  (`/compact`) on a session another harness runs, or `harness::retry` on one
-  whose harness does not declare `retry`.
+- `unsupported_by_harness` `{ harness, what }`: `harness::compact` on a
+  session another harness runs, `harness::retry` on one whose harness does
+  not declare `retry`, or `/compact` sent to a harness whose capabilities do
+  not name `compact`.
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,

@@ -42,6 +42,12 @@
   both on, so a new harness shows its icon without an app release. A malformed one is
   dropped and logged; the harness stays listed.
 
+### Changed
+
+- `/compact` sent to a foreign harness whose capabilities name `compact` goes to its worker
+  as the turn's message, and its agent compacts its own conversation. A harness that does
+  not name it still refuses it with `unsupported_by_harness`.
+
 ### Fixed
 
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router

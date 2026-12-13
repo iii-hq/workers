@@ -192,7 +192,9 @@ pub struct SendRequest {
     /// writes the replies. Refused with `unsupported_harness` when nobody
     /// describes the id, `harness_unavailable` when its worker is not running,
     /// `harness_mismatch` when the session runs in another harness, and
-    /// `unsupported_by_harness` for `/compact` outside `iii`.
+    /// `unsupported_by_harness` for `/compact` on a harness whose
+    /// capabilities do not name `compact` (one that does gets the command as
+    /// its turn's message).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
 }
@@ -398,7 +400,9 @@ async fn handle_with_delivery_lock(
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
     if let super::harnesses::Route::Foreign(target) = route {
-        if compact_command(&req.message).is_some() {
+        // A harness that takes `/compact` gets it as its turn's message: its
+        // agent compacts its own conversation.
+        if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
                 "unsupported_by_harness",
                 format!("{} does not support /compact.", target.name),

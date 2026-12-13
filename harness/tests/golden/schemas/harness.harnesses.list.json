@@ -23,7 +23,7 @@
           },
           "compact": {
             "default": false,
-            "description": "The `/compact` command.",
+            "description": "The `/compact` command. iii compacts its own transcript; another harness that names it gets `/compact` as its turn's message and its agent compacts. Without it, `harness::send` refuses `/compact`.",
             "type": "boolean"
           },
           "effort": {

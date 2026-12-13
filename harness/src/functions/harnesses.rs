@@ -185,7 +185,9 @@ pub struct HarnessCapabilities {
     /// Images and files attached to a message.
     #[serde(default)]
     pub attachments: bool,
-    /// The `/compact` command.
+    /// The `/compact` command. iii compacts its own transcript; another
+    /// harness that names it gets `/compact` as its turn's message and its
+    /// agent compacts. Without it, `harness::send` refuses `/compact`.
     #[serde(default)]
     pub compact: bool,
     /// Stopping a running turn.
@@ -958,6 +960,9 @@ pub struct ForeignTarget {
     pub accounts: bool,
     /// The harness declares `retry`: `harness::retry` re-runs a failed turn.
     pub retry: bool,
+    /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
+    /// passes the command to it as its turn's message instead of refusing it.
+    pub compact: bool,
 }
 
 /// Where a send runs.
@@ -1005,6 +1010,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 worker: entry.worker,
                 accounts: entry.capabilities.accounts,
                 retry: entry.capabilities.retry,
+                compact: entry.capabilities.compact,
             },
         );
     }
@@ -1664,6 +1670,22 @@ mod tests {
         );
     }
 
+    // Prevents: `/compact` sent to a harness that never said it takes it, or
+    // refused on one that did.
+    #[test]
+    fn a_target_takes_compact_only_when_its_capabilities_say_so() {
+        let found = targets(&[
+            ("acp-x::harness::describe".into(), acp("acp-x", "X")),
+            (
+                "claude-tmux::harness::describe".into(),
+                json!({ "id": "claude-tmux", "name": "Claude Code (tmux)", "state": "ready",
+                    "capabilities": { "compact": true } }),
+            ),
+        ]);
+        assert!(!found["acp-x"].compact);
+        assert!(found["claude-tmux"].compact);
+    }
+
     fn acp(id: &str, name: &str) -> Value {
         json!({ "id": id, "name": name, "worker": "acp-client", "state": "ready" })
     }
@@ -1730,6 +1752,7 @@ mod tests {
                 worker: "acp-client".into(),
                 accounts: false,
                 retry: false,
+                compact: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());
