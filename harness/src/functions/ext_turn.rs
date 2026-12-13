@@ -1640,7 +1640,9 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
 }
 
 /// Repair each `working` foreign session without a running record: its
-/// terminal record's status is written again, or it ends as lost.
+/// terminal record's status is written again, or it ends as lost. A session
+/// whose status another agent worker owns (a claude-code sub-agent child) is
+/// left alone ([`crate::session_status::run_by_another_agent`]).
 async fn settle_lost(deps: &Deps, running: &[ExtTurnRecord]) -> usize {
     let working = match deps.session().await.working_sessions().await {
         Ok(working) => working,

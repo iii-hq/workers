@@ -39,6 +39,18 @@
 
 ### Fixed
 
+- A Claude Code sub-agent no longer shows as failed while it runs. provider-claude-code
+  0.4.0 stores each sub-agent's child conversation with `harness: "claude-code"` and
+  `metadata.agent`, and no foreign turn record of its own; the status repair (any read of
+  a `working` session: `harness::status`, Stop, the boot sweep, the foreign-turn liveness
+  pass) took it for a foreign conversation whose turn was lost and wrote `error` ("This
+  conversation's turn was lost: the harness has no record of it.") over every live
+  sub-agent. A session whose status another agent worker owns (`metadata.agent`) is now
+  left alone whatever harness it names; a conversation the apps start in another harness
+  (no `metadata.agent`) still ends as lost, and an iii session still goes back to `idle`.
+  A sub-agent already left in `error` stays so until it finishes (`done`), unless the
+  provider-claude-code with the matching fix writes `working` back on its next transcript
+  line.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the

@@ -1747,6 +1747,30 @@ async fn the_pass_settles_a_working_foreign_session_without_a_record() {
     );
 }
 
+// Prevents: every live claude-code sub-agent ended as a lost turn by the
+// minute pass. A child stores its agent's harness, has no record of its own,
+// and its agent owns its status (`metadata.agent`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pass_leaves_a_working_sub_agent_child_alone() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.working = true;
+        data.metadata = json!({
+            "agent": "claude-code", "parent_session_id": "parent", "spawned_by": "agent",
+            "read_only": true, "claude_agent_id": "a1",
+        });
+    }
+
+    for now in [T, T + 60_000] {
+        let pass = liveness_pass(&stack.deps, now, ABSENCE_GRACE_MS).await;
+        assert_eq!(pass.finalized, 0);
+    }
+
+    assert!(stack.calls("session::set-status").is_empty());
+}
+
 // Prevents: an agent that runs on after its conversation was deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_a_session_cancels_its_foreign_turn_and_a_later_report_is_stale() {
