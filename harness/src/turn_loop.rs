@@ -1643,6 +1643,7 @@ async fn generate_step(
         session_id: record.session_id.clone(),
         entry_id: assistant_id.clone(),
         turn_id: record.turn_id.clone(),
+        expose,
     };
     // Cache seam (MOT-4798): when the final prompt still starts with the
     // stable prefix, it goes out as sections plus the prefix digest so
@@ -1819,6 +1820,11 @@ async fn generate_step(
                     || arguments.as_str().is_some_and(str::is_empty)
                     || arguments.as_object().is_some_and(serde_json::Map::is_empty))
         });
+    }
+    // A call made under its target's own name ran as an `agent_call`: the
+    // final write below, the dispatch and every later read see it as one.
+    if let Some(content) = policy::recorded_calls(&outcome.message.content, expose) {
+        outcome.message.content = content;
     }
 
     // Generation consumed: advance the steering watermark (persisted by the
@@ -6556,24 +6562,29 @@ fn provider_tools(
 }
 
 /// Streams coalesced partials into the assistant entry via
-/// `session::update-message`. Failures are logged, never fatal.
+/// `session::update-message`. Failures are logged, never fatal. Each
+/// revision records direct calls as the final write does
+/// ([`policy::recorded_calls`]), so a call does not change form between the
+/// last partial and the final message.
 struct SessionStreamSink {
     session: SessionClient,
     session_id: String,
     entry_id: String,
     turn_id: String,
+    expose: ExposeMode,
 }
 
 #[async_trait]
 impl StreamSink for SessionStreamSink {
     async fn on_update(&self, message: &AssistantMessage) {
         let origin = origin(&self.turn_id);
+        let recorded = policy::recorded_calls(&message.content, self.expose);
         if let Err(e) = self
             .session
             .update_message(
                 &self.session_id,
                 &self.entry_id,
-                &message.content,
+                recorded.as_deref().unwrap_or(&message.content),
                 message.usage.as_ref(),
                 None,
                 true,
@@ -6595,6 +6606,7 @@ impl Clone for SessionStreamSink {
             session_id: self.session_id.clone(),
             entry_id: self.entry_id.clone(),
             turn_id: self.turn_id.clone(),
+            expose: self.expose,
         }
     }
 }

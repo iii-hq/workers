@@ -537,6 +537,74 @@ async fn a_regeneration_over_a_finished_reply_marks_it_streaming_again() {
     assert_eq!(clear["streaming"], true, "{clear:?}");
 }
 
+/// The reply's writes that carry content: the streamed revisions, then the
+/// final one.
+fn reply_writes(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(f, data)| {
+            f == "session::update-message"
+                && data["entry_id"] == "e_t1_1_assistant"
+                && data["content"] != json!([])
+        })
+        .map(|(_, data)| data)
+        .collect()
+}
+
+/// `hold_reply` with its call made under the target's own name.
+fn direct_hold_reply(arguments: Value) -> Value {
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["function_id"] = json!("test::hold");
+    reply["content"][0]["arguments"] = arguments;
+    reply
+}
+
+/// A call the model made under its target's own name runs as an
+/// `agent_call` and is recorded as one: every write of the reply, streamed
+/// or final, holds the wrapper form under the model's call id, so readers
+/// show its description, and the target gets the payload object.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_call_is_recorded_as_the_agent_call_it_ran_as() {
+    let (result, calls, _) = generate(direct_hold_reply(
+        json!({"description": "Hold for a moment", "payload": "{\"n\":1}"}),
+    ))
+    .await;
+    assert_eq!(result.expect("the step advances").next_step, Some(2));
+    let writes = reply_writes(&calls);
+    assert!(writes.len() >= 2, "streamed and final: {writes:?}");
+    for write in writes {
+        assert_eq!(
+            write["content"],
+            json!([{"type": "function_call", "id": "call_hold", "function_id": "agent_call",
+                "arguments": {"function": "test::hold", "description": "Hold for a moment",
+                    "payload": {"n": 1}}}]),
+            "{write}"
+        );
+    }
+    let (_, sent) = calls
+        .iter()
+        .find(|(f, _)| f == "test::hold")
+        .expect("the target runs");
+    assert_eq!(sent["n"], 1, "{sent}");
+    assert!(sent.get("payload").is_none() && sent.get("description").is_none());
+}
+
+/// A direct call the turn loop refuses keeps what the model wrote: the
+/// refusal quotes that text, and nothing ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_direct_call_is_recorded_as_the_model_wrote_it() {
+    let arguments = json!({"description": "Hold", "payload": "{\"n\":1}},\"m\":2}"});
+    let (result, calls, _) = generate(direct_hold_reply(arguments.clone())).await;
+    assert_eq!(result.expect("the step advances").next_step, Some(2));
+    let writes = reply_writes(&calls);
+    assert!(!writes.is_empty());
+    for write in writes {
+        assert_eq!(write["content"][0]["function_id"], "test::hold", "{write}");
+        assert_eq!(write["content"][0]["arguments"], arguments, "{write}");
+    }
+    assert!(!calls.iter().any(|(f, _)| f == "test::hold"));
+}
+
 fn hold_reply() -> Value {
     json!({"entry_id": "e_t1_1_assistant", "message": {
         "role": "assistant", "stop_reason": "function_call",

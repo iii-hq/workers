@@ -497,115 +497,230 @@ pub struct PlannedCall {
 /// description, payload }`; in native exposure the block's `function_id` is
 /// the target directly.
 pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<PlannedCall> {
-    let mut out = Vec::new();
-    for block in &message.content {
-        if let ContentBlock::FunctionCall {
+    message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::FunctionCall {
+                id,
+                function_id,
+                arguments,
+            } => Some(plan_call(id, function_id, arguments, expose)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The markers of arguments the turn loop refuses to dispatch: a salvaged
+/// prefix (`_partial`), raw evidence (`_raw`) and text that was not valid
+/// JSON (`_invalid`).
+const DEGRADED_MARKERS: [&str; 3] = ["_partial", "_raw", "_invalid"];
+
+/// `harness::set-description` and `harness::todo` are tools of their own in
+/// every mode: their arguments are never a wrapper's.
+fn is_own_tool(function_id: &str) -> bool {
+    matches!(
+        function_id,
+        crate::description::SET_DESCRIPTION_ID | crate::todo::TODO_ID
+    )
+}
+
+/// One function call block, planned (see [`plan_calls`]).
+fn plan_call(id: &str, function_id: &str, arguments: &Value, expose: ExposeMode) -> PlannedCall {
+    if function_id == SUBMIT_RESULT_NAME {
+        return PlannedCall {
+            id: id.to_string(),
+            function_id: SUBMIT_RESULT_NAME.to_string(),
+            arguments: arguments.clone(),
+            kind: CallKind::SubmitResult,
+            namespace: None,
+        };
+    }
+    let (target, mut payload, mut namespace) = if !is_own_tool(function_id)
+        && (is_agent_call_name(function_id) || expose == ExposeMode::AgentCall)
+    {
+        // Only a real wrapper (a string `function`) has an envelope
+        // `namespace`; a native-shaped call keeps its own argument.
+        let wrapper = arguments.get("function").and_then(Value::as_str);
+        let namespace = wrapper
+            .and(arguments.get("namespace"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|ns| !ns.is_empty())
+            .map(str::to_string);
+        let target = wrapper.unwrap_or(function_id).to_string();
+        let payload = match arguments.get("payload") {
+            // A stringified payload is always wrong (the schema says
+            // object): recover the object when the text is one.
+            // Text after it is marked, not dropped: like the
+            // router's top-level salvage, an object followed by
+            // more text is most often one closed too soon, its
+            // later fields cut off, and the turn loop refuses a
+            // `_partial` call so the model re-sends it.
+            Some(Value::String(s)) => recover_stringified_payload(s),
+            Some(v) => v.clone(),
+            // No `payload` key: the model flattened the target's
+            // arguments beside `function` (or called the target name
+            // as the tool). Hoist them instead of dropping them —
+            // dropping yields a misleading `missing field` error for
+            // fields the model visibly sent.
+            None => {
+                let mut map = match arguments {
+                    Value::Object(m) => m.clone(),
+                    _ => Default::default(),
+                };
+                map.remove("function");
+                // A wrapper's `description` and `namespace` are the
+                // envelope's, never the target's; a call by the
+                // target's name keeps its own arguments of that name.
+                if wrapper.is_some() {
+                    map.remove("description");
+                    map.remove("namespace");
+                }
+                Value::Object(map)
+            }
+        };
+        (target, payload, namespace)
+    } else {
+        (function_id.to_string(), arguments.clone(), None)
+    };
+    // `engine::*` ids exist only in `default`, so a namespace beside a
+    // contract lookup never routes it: it names the namespace to look
+    // up, unless the payload already names one.
+    if target == "engine::functions::info"
+        && let Some(ns) = namespace.take()
+        && let Value::Object(p) = &mut payload
+        && p.get("namespace")
+            .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
+    {
+        p.insert("namespace".to_string(), Value::String(ns));
+    }
+    // Degradation markers on the wrapper must survive the unwrap: a
+    // max_tokens cut landing after a complete `payload` salvages to
+    // `{function, payload, _partial: true}`, and arguments that were
+    // not valid JSON carry `_invalid: {error, offset, context}`.
+    // Unwrapping the payload verbatim would shed the marker —
+    // bypassing the turn loop's refusal to execute provider-degraded
+    // arguments.
+    if let Value::Object(p) = &mut payload {
+        for marker in DEGRADED_MARKERS {
+            if let Some(v) = arguments.get(marker)
+                && !p.contains_key(marker)
+            {
+                p.insert(marker.to_string(), v.clone());
+            }
+        }
+    }
+    PlannedCall {
+        id: id.to_string(),
+        function_id: target,
+        arguments: payload,
+        kind: CallKind::Call,
+        namespace,
+    }
+}
+
+/// The content of an assistant message as the transcript records it: in
+/// `agent_call` exposure, a call the model made under its target's own name
+/// (`coder::read-file` with `{description, payload}`) is dispatched as if it
+/// came through the wrapper, so it is recorded as the `agent_call` it ran as:
+/// `{ function, description?, namespace?, payload }` under the same call id.
+/// Every reader that unwraps the wrapper then shows its description, and the
+/// model's own history shows the wrapper form instead of a direct call to
+/// imitate. Planning the recorded block yields the same call as planning the
+/// one the model wrote. `None` when nothing changes.
+///
+/// Left as the model wrote them:
+/// - native exposure, where a call's name is its target;
+/// - the harness's own tools, `submit_result` and wrapper calls;
+/// - arguments that are not an object, or that name a target in `function`;
+/// - arguments the turn loop refuses (a `_partial`, `_raw` or `_invalid`
+///   marker, or a payload that is not an object): nothing is dispatched, and
+///   the refusal quotes the text the model wrote, which the record keeps;
+/// - a call with a thinking block after it in the same message. A signed
+///   thinking block is bound to everything before it, so rewriting a call
+///   it follows would void its signature. A call after the message's last
+///   thinking block is free: the block's signature does not cover it, and
+///   later blocks are produced from the recorded form.
+///
+/// It runs on each streamed revision and on the final message, before the
+/// message is ever sent back to the model, and never on a stored transcript.
+pub fn recorded_calls(content: &[ContentBlock], expose: ExposeMode) -> Option<Vec<ContentBlock>> {
+    if expose != ExposeMode::AgentCall {
+        return None;
+    }
+    let last_thinking = content.iter().rposition(|block| {
+        matches!(
+            block,
+            ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. }
+        )
+    });
+    let mut recorded: Option<Vec<ContentBlock>> = None;
+    for (at, block) in content.iter().enumerate() {
+        if last_thinking.is_some_and(|last| at < last) {
+            continue;
+        }
+        let ContentBlock::FunctionCall {
             id,
             function_id,
             arguments,
         } = block
-        {
-            if function_id == SUBMIT_RESULT_NAME {
-                out.push(PlannedCall {
-                    id: id.clone(),
-                    function_id: SUBMIT_RESULT_NAME.to_string(),
-                    arguments: arguments.clone(),
-                    kind: CallKind::SubmitResult,
-                    namespace: None,
-                });
-                continue;
-            }
-            // `harness::set-description` and `harness::todo` are tools of their
-            // own in every mode: their arguments are never a wrapper's.
-            let own_tool = matches!(
-                function_id.as_str(),
-                crate::description::SET_DESCRIPTION_ID | crate::todo::TODO_ID
-            );
-            let (target, mut payload, mut namespace) = if !own_tool
-                && (is_agent_call_name(function_id) || expose == ExposeMode::AgentCall)
-            {
-                // Only a real wrapper (a string `function`) has an envelope
-                // `namespace`; a native-shaped call keeps its own argument.
-                let wrapper = arguments.get("function").and_then(Value::as_str);
-                let namespace = wrapper
-                    .and(arguments.get("namespace"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|ns| !ns.is_empty())
-                    .map(str::to_string);
-                let target = wrapper.unwrap_or(function_id).to_string();
-                let payload = match arguments.get("payload") {
-                    // A stringified payload is always wrong (the schema says
-                    // object): recover the object when the text is one.
-                    // Text after it is marked, not dropped: like the
-                    // router's top-level salvage, an object followed by
-                    // more text is most often one closed too soon, its
-                    // later fields cut off, and the turn loop refuses a
-                    // `_partial` call so the model re-sends it.
-                    Some(Value::String(s)) => recover_stringified_payload(s),
-                    Some(v) => v.clone(),
-                    // No `payload` key: the model flattened the target's
-                    // arguments beside `function` (or called the target name
-                    // as the tool). Hoist them instead of dropping them —
-                    // dropping yields a misleading `missing field` error for
-                    // fields the model visibly sent.
-                    None => {
-                        let mut map = match arguments {
-                            Value::Object(m) => m.clone(),
-                            _ => Default::default(),
-                        };
-                        map.remove("function");
-                        // A wrapper's `description` and `namespace` are the
-                        // envelope's, never the target's; a call by the
-                        // target's name keeps its own arguments of that name.
-                        if wrapper.is_some() {
-                            map.remove("description");
-                            map.remove("namespace");
-                        }
-                        Value::Object(map)
-                    }
-                };
-                (target, payload, namespace)
-            } else {
-                (function_id.clone(), arguments.clone(), None)
-            };
-            // `engine::*` ids exist only in `default`, so a namespace beside a
-            // contract lookup never routes it: it names the namespace to look
-            // up, unless the payload already names one.
-            if target == "engine::functions::info"
-                && let Some(ns) = namespace.take()
-                && let Value::Object(p) = &mut payload
-                && p.get("namespace")
-                    .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
-            {
-                p.insert("namespace".to_string(), Value::String(ns));
-            }
-            // Degradation markers on the wrapper must survive the unwrap: a
-            // max_tokens cut landing after a complete `payload` salvages to
-            // `{function, payload, _partial: true}`, and arguments that were
-            // not valid JSON carry `_invalid: {error, offset, context}`.
-            // Unwrapping the payload verbatim would shed the marker —
-            // bypassing the turn loop's refusal to execute provider-degraded
-            // arguments.
-            if let Value::Object(p) = &mut payload {
-                for marker in ["_partial", "_raw", "_invalid"] {
-                    if let Some(v) = arguments.get(marker)
-                        && !p.contains_key(marker)
-                    {
-                        p.insert(marker.to_string(), v.clone());
-                    }
-                }
-            }
-            out.push(PlannedCall {
-                id: id.clone(),
-                function_id: target,
-                arguments: payload,
-                kind: CallKind::Call,
-                namespace,
-            });
-        }
+        else {
+            continue;
+        };
+        let Some(envelope) = direct_call_envelope(id, function_id, arguments) else {
+            continue;
+        };
+        recorded.get_or_insert_with(|| content.to_vec())[at] = ContentBlock::FunctionCall {
+            id: id.clone(),
+            function_id: AGENT_CALL_NAME.to_string(),
+            arguments: envelope,
+        };
     }
-    out
+    recorded
+}
+
+/// The `agent_call` arguments a direct call was dispatched as (see
+/// [`recorded_calls`]), or `None` when it is not one to record that way.
+fn direct_call_envelope(id: &str, function_id: &str, arguments: &Value) -> Option<Value> {
+    if function_id == SUBMIT_RESULT_NAME
+        || is_own_tool(function_id)
+        || is_agent_call_name(function_id)
+    {
+        return None;
+    }
+    let Value::Object(written) = arguments else {
+        return None;
+    };
+    if written.get("function").is_some_and(Value::is_string) {
+        return None;
+    }
+    let call = plan_call(id, function_id, arguments, ExposeMode::AgentCall);
+    let Value::Object(payload) = call.arguments else {
+        return None;
+    };
+    if DEGRADED_MARKERS
+        .iter()
+        .any(|marker| payload.contains_key(*marker))
+    {
+        return None;
+    }
+    let mut envelope = serde_json::Map::new();
+    envelope.insert("function".to_string(), Value::String(call.function_id));
+    // Beside a `payload` the `description` is the envelope's; without one it
+    // is the target's own argument and stays in the payload it reached.
+    if written.contains_key("payload")
+        && let Some(description) = written
+            .get("description")
+            .filter(|d| d.as_str().is_some_and(|d| !d.trim().is_empty()))
+    {
+        envelope.insert("description".to_string(), description.clone());
+    }
+    if let Some(namespace) = call.namespace {
+        envelope.insert("namespace".to_string(), Value::String(namespace));
+    }
+    envelope.insert("payload".to_string(), Value::Object(payload));
+    Some(Value::Object(envelope))
 }
 
 /// Native tool name to the `(namespace, id)` it calls, for every tool not
@@ -1484,6 +1599,238 @@ mod tests {
         let calls = plan_calls(&msg, ExposeMode::AgentCall);
         assert_eq!(calls[0].kind, CallKind::SubmitResult);
         assert_eq!(calls[0].arguments, json!({ "category": "billing" }));
+    }
+
+    fn call(id: &str, function_id: &str, arguments: Value) -> ContentBlock {
+        ContentBlock::FunctionCall {
+            id: id.into(),
+            function_id: function_id.into(),
+            arguments,
+        }
+    }
+
+    fn signed_thinking() -> ContentBlock {
+        ContentBlock::Thinking {
+            text: "t".into(),
+            signature: Some("sig".into()),
+        }
+    }
+
+    /// What dispatch sees of each call: planning the recorded content must
+    /// give the calls planning the written content gave.
+    fn dispatched(content: &[ContentBlock]) -> Vec<(String, String, Value, Option<String>)> {
+        plan_calls(&assistant_with(content.to_vec()), ExposeMode::AgentCall)
+            .into_iter()
+            .map(|c| (c.id, c.function_id, c.arguments, c.namespace))
+            .collect()
+    }
+
+    fn recorded(content: Vec<ContentBlock>) -> Option<Vec<ContentBlock>> {
+        let after = recorded_calls(&content, ExposeMode::AgentCall);
+        if let Some(after) = &after {
+            assert_eq!(dispatched(after), dispatched(&content), "{after:?}");
+        }
+        after
+    }
+
+    #[test]
+    fn a_direct_call_is_recorded_as_the_agent_call_it_ran_as() {
+        let after = recorded(vec![
+            signed_thinking(),
+            call(
+                "toolu_1",
+                "coder::read-file",
+                json!({ "description": "Read the config", "payload": "{\"paths\":[\"a.txt\"]}" }),
+            ),
+        ])
+        .expect("recorded");
+        assert_eq!(after[0], signed_thinking());
+        assert_eq!(
+            after[1],
+            call(
+                "toolu_1",
+                AGENT_CALL_NAME,
+                json!({
+                    "function": "coder::read-file",
+                    "description": "Read the config",
+                    "payload": { "paths": ["a.txt"] }
+                })
+            )
+        );
+        // An object payload, and no description.
+        assert_eq!(
+            recorded(vec![call(
+                "c",
+                "state::get",
+                json!({ "payload": { "key": "k" } })
+            )]),
+            Some(vec![call(
+                "c",
+                AGENT_CALL_NAME,
+                json!({ "function": "state::get", "payload": { "key": "k" } })
+            )])
+        );
+        // A blank description says nothing.
+        assert_eq!(
+            recorded(vec![call(
+                "c",
+                "state::get",
+                json!({ "description": " ", "payload": {} })
+            )]),
+            Some(vec![call(
+                "c",
+                AGENT_CALL_NAME,
+                json!({ "function": "state::get", "payload": {} })
+            )])
+        );
+    }
+
+    #[test]
+    fn a_direct_call_without_a_payload_records_the_arguments_its_target_got() {
+        // No `payload`: the call's own arguments reached the target, its own
+        // `description` and `namespace` included, so they stay the payload's.
+        let args = json!({ "title": "t", "description": "x", "namespace": "laptop" });
+        assert_eq!(
+            recorded(vec![call("c", "kanban::ticket::create", args.clone())]),
+            Some(vec![call(
+                "c",
+                AGENT_CALL_NAME,
+                json!({ "function": "kanban::ticket::create", "payload": args })
+            )])
+        );
+        assert_eq!(
+            recorded(vec![call("c", "harness::status", json!({}))]),
+            Some(vec![call(
+                "c",
+                AGENT_CALL_NAME,
+                json!({ "function": "harness::status", "payload": {} })
+            )])
+        );
+    }
+
+    #[test]
+    fn a_direct_call_records_only_what_was_dispatched() {
+        // Beside a payload, a native-shaped call's `namespace` never routes
+        // it and no other key reaches the target: the record keeps neither.
+        assert_eq!(
+            recorded(vec![call(
+                "c",
+                "shell::exec",
+                json!({ "description": "d", "namespace": "laptop", "payload": { "cmd": "ls" }, "extra": 1 })
+            )]),
+            Some(vec![call(
+                "c",
+                AGENT_CALL_NAME,
+                json!({ "function": "shell::exec", "description": "d", "payload": { "cmd": "ls" } })
+            )])
+        );
+    }
+
+    #[test]
+    fn calls_that_are_not_direct_calls_keep_their_form() {
+        let envelope = json!({ "description": "d", "payload": { "x": 1 } });
+        for block in [
+            // The harness's own tools and the output contract.
+            call(
+                "c",
+                crate::description::SET_DESCRIPTION_ID,
+                envelope.clone(),
+            ),
+            call("c", crate::todo::TODO_ID, envelope.clone()),
+            call("c", SUBMIT_RESULT_NAME, envelope.clone()),
+            // Real wrappers, under both names.
+            call(
+                "c",
+                AGENT_CALL_NAME,
+                json!({ "function": "a::b", "payload": {} }),
+            ),
+            call(
+                "c",
+                "agent_trigger",
+                json!({ "function": "a::b", "payload": {} }),
+            ),
+            call("c", AGENT_CALL_NAME, Value::Null),
+            // A wrapper with no target, refused as one.
+            call("c", AGENT_CALL_NAME, envelope.clone()),
+            call("c", "agent_trigger", envelope.clone()),
+            // A wrapper's arguments under another tool name.
+            call(
+                "c",
+                "coder::read-file",
+                json!({ "function": "a::b", "payload": {} }),
+            ),
+        ] {
+            assert_eq!(recorded(vec![block.clone()]), None, "{block:?}");
+        }
+        // Native exposure: a call's name is its target.
+        assert_eq!(
+            recorded_calls(
+                &[call("c", "coder::read-file", envelope)],
+                ExposeMode::Native
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_refused_direct_call_keeps_what_the_model_wrote() {
+        // The refusal quotes this text (its `_invalid` context), so the record
+        // keeps it for the model to fix.
+        for arguments in [
+            json!({ "description": "d", "payload": "{\"key\":\"a\"}},\"rest\":1}" }),
+            json!({ "description": "d", "payload": "not json" }),
+            json!({ "description": "d", "payload": ["a"] }),
+            json!({ "description": "d", "payload": null }),
+            json!({ "description": "d", "payload": { "key": "a" }, "_partial": true }),
+            json!({ "_raw": "{\"description\":\"d\",\"payl" }),
+            json!({ "key": "a", "_invalid": { "error": "e" }, "_partial": true }),
+            json!("{\"key\":\"a\"}"),
+            Value::Null,
+        ] {
+            assert_eq!(
+                recorded(vec![call("c", "state::set", arguments.clone())]),
+                None,
+                "{arguments}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_a_thinking_block_follows_keeps_its_form() {
+        // A thinking block's signature covers what comes before it: the call
+        // before the last thinking block stays, the one after it is recorded.
+        let direct = |id: &str| call(id, "state::get", json!({ "payload": { "key": id } }));
+        let wrapped = |id: &str| {
+            call(
+                id,
+                AGENT_CALL_NAME,
+                json!({ "function": "state::get", "payload": { "key": id } }),
+            )
+        };
+        for later in [
+            signed_thinking(),
+            ContentBlock::RedactedThinking { data: "x".into() },
+        ] {
+            assert_eq!(
+                recorded(vec![
+                    signed_thinking(),
+                    direct("a"),
+                    later.clone(),
+                    direct("b"),
+                ]),
+                Some(vec![signed_thinking(), direct("a"), later, wrapped("b")])
+            );
+        }
+        let text = ContentBlock::text("ok");
+        assert_eq!(
+            recorded(vec![text.clone(), direct("a"), direct("b")]),
+            Some(vec![text, wrapped("a"), wrapped("b")])
+        );
+        assert_eq!(
+            recorded(vec![direct("a"), signed_thinking()]),
+            None,
+            "a thinking block after the only call"
+        );
     }
 
     #[test]
