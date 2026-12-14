@@ -199,6 +199,8 @@ impl Worker {
         // What was on its way to the previous session (stopped below, or
         // exited) never reaches the next one.
         self.give_up_steers(id, "Claude Code starts again").await;
+        // Its sub-agents end with it (below) only when it is known gone.
+        let mut previous_gone = true;
         if running && let Some(bg_id) = &bg_id {
             self.set_pane(id, None);
             if let Err(error) = bg::stop(&config, bg_id).await {
@@ -210,6 +212,7 @@ impl Worker {
                     )));
                 }
                 tracing::warn!(%error, "stopping the background session to restart it failed");
+                previous_gone = false;
             }
         }
         if moving {
@@ -284,7 +287,7 @@ impl Worker {
             return Err(EnsureError::Failed("conversation gone".into()));
         }
         self.save_state();
-        {
+        if previous_gone {
             let (me, id) = (self.clone(), id.to_string());
             tokio::spawn(async move {
                 me.end_children_stopped_before(&id, launched_at, "Claude Code started again")
