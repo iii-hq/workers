@@ -92,7 +92,7 @@ fn resolve(p: &str) -> Vec<String> {
 }
 
 /// Node's `path.relative`.
-fn relative(from: &str, to: &str) -> String {
+pub(crate) fn relative(from: &str, to: &str) -> String {
     if from == to {
         return String::new();
     }
@@ -104,7 +104,7 @@ fn relative(from: &str, to: &str) -> String {
 }
 
 /// Node's `path.basename`: the last part, trailing slashes ignored.
-fn basename(p: &str) -> &str {
+pub(crate) fn basename(p: &str) -> &str {
     let trimmed = p.trim_end_matches('/');
     trimmed.rfind('/').map_or(trimmed, |i| &trimmed[i + 1..])
 }
@@ -163,7 +163,7 @@ fn tool_list(names: &[&str]) -> String {
 static SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new("[_-]+").unwrap());
 
 /// An MCP server id as a name.
-fn server_name(server: &str) -> String {
+pub(crate) fn server_name(server: &str) -> String {
     match server {
         "claude-artifacts" => "Claude Design".into(),
         "claude_ai_Claude_Docs" => "Claude Docs".into(),
@@ -631,6 +631,227 @@ pub fn describe_call(name: &str, input: &Value, ctx: &LabelCtx) -> Option<String
     (!label.is_empty()).then_some(label)
 }
 
+// ---------------------------------------------------------------------------
+// Card text built from tool input
+
+/// Whether `c` reorders or hides text: the bidi controls (U+061C,
+/// U+200E–U+200F, U+202A–U+202E, U+2066–U+2069) and every other character
+/// Unicode lets a renderer draw as nothing (Default_Ignorable_Code_Point:
+/// the soft hyphen, the zero-width characters, the word joiner and the
+/// invisible operators, fillers, variation selectors, the tag characters
+/// U+E0000–U+E0FFF that can carry hidden ASCII, U+FEFF).
+fn hides_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Text from a tool's input (or a terminal) as a card or a notice shows it:
+/// no C0 or C1 control (a tab reads as a space; a line break is kept only
+/// when `multiline`), no bidi control and no zero-width character, so what
+/// the person reads is what Claude Code runs.
+pub fn sanitize(text: &str, multiline: bool) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            '\n' if multiline => Some('\n'),
+            '\t' => Some(' '),
+            c if c.is_control() || hides_text(c) => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// [`sanitize`] on every string in `value`.
+pub fn sanitize_value(value: &mut Value, multiline: bool) {
+    match value {
+        Value::String(s) => *s = sanitize(s, multiline),
+        Value::Array(items) => items.iter_mut().for_each(|v| sanitize_value(v, multiline)),
+        Value::Object(map) => map.values_mut().for_each(|v| sanitize_value(v, multiline)),
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The plain line of a permission request (permission-requests D19)
+
+/// The most a request's plain line takes.
+pub const PLAIN_MAX: usize = 120;
+
+/// A path as a request's plain line names it: relative to the project
+/// folder, also when it is beside it (`../acme-api/src/retry.ts`), else
+/// under `~`, else as it is.
+pub fn request_path(path: &str, ctx: &LabelCtx) -> String {
+    let path = path.trim();
+    if let Some(cwd) = ctx.cwd.as_deref().filter(|c| !c.is_empty())
+        && path.starts_with('/')
+    {
+        let rel = relative(cwd, path);
+        if rel.is_empty() {
+            return ".".into();
+        }
+        let ups = rel.split('/').take_while(|p| *p == "..").count();
+        if ups <= 2 && !rel.starts_with('/') {
+            return rel;
+        }
+    }
+    if let Some(rest) = ctx
+        .home
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .and_then(|home| path.strip_prefix(home))
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        return format!("~/{rest}");
+    }
+    path.to_string()
+}
+
+/// Verbs after which an MCP tool's object reads with "a" ("Create a ticket").
+const ONE_THING_VERBS: [&str; 12] = [
+    "create", "add", "open", "post", "send", "make", "start", "write", "file", "draft", "book",
+    "schedule",
+];
+
+/// An MCP tool's name as an imperative phrase: `create_ticket` reads
+/// "Create a ticket", `read_all_comments` "Read all comments".
+fn tool_phrase(tool: &str) -> String {
+    let words: Vec<String> = SEPARATORS
+        .split(tool)
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let Some((verb, rest)) = words.split_first() else {
+        return tool.to_string();
+    };
+    let mut out = vec![capitalize(verb)];
+    if let Some(next) = rest.first()
+        && ONE_THING_VERBS.contains(&verb.as_str())
+        && !next.ends_with('s')
+        && !["a", "an", "the", "all", "new"].contains(&next.as_str())
+    {
+        let vowel = next.starts_with(['a', 'e', 'i', 'o', 'u']);
+        out.push(if vowel { "an" } else { "a" }.into());
+    }
+    out.extend(rest.iter().cloned());
+    out.join(" ")
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The first line of `text`, with "…" when more lines follow.
+fn first_line(text: &str) -> String {
+    let mut lines = text.trim().lines();
+    let first = lines.next().unwrap_or_default().trim().to_string();
+    if lines.next().is_some() {
+        format!("{first} …")
+    } else {
+        first
+    }
+}
+
+/// What a permission request asks, as one imperative line (at most
+/// [`PLAIN_MAX`] characters): "Run npm test in acme-web", "Edit
+/// src/billing.ts", "Create ../acme-api/src/retry.ts", "Fetch
+/// docs.acme.dev/webhooks", "Create a ticket in tracker". `project` is the
+/// project folder's name; `exists` whether a Write's file is there already.
+pub fn plain(tool: &str, input: &Value, ctx: &LabelCtx, project: &str, exists: bool) -> String {
+    let empty = Value::Object(Map::new());
+    let i = if input.is_object() { input } else { &empty };
+    let path = |key: &str| text(i, key).map(|p| request_path(&p, ctx));
+    let line = if let Some(m) = MCP_NAME.captures(tool) {
+        format!("{} in {}", tool_phrase(&m[2]), server_name(&m[1]))
+    } else {
+        match tool {
+            "Bash" => match text(i, "command") {
+                Some(command) => format!("Run {} in {project}", clip(&first_line(&command), 70)),
+                None => format!("Run a command in {project}"),
+            },
+            "Edit" | "MultiEdit" => {
+                format!(
+                    "Edit {}",
+                    path("file_path").unwrap_or_else(|| "a file".into())
+                )
+            }
+            "NotebookEdit" => format!(
+                "Edit the notebook {}",
+                path("notebook_path").unwrap_or_else(|| "a notebook".into())
+            ),
+            "Write" => {
+                let file = path("file_path").unwrap_or_else(|| "a file".into());
+                if exists {
+                    format!("Overwrite {file}")
+                } else {
+                    format!("Create {file}")
+                }
+            }
+            "Read" => format!(
+                "Read {}",
+                path("file_path").unwrap_or_else(|| "a file".into())
+            ),
+            "Glob" => {
+                let place = path("path").unwrap_or_else(|| project.to_string());
+                match text(i, "pattern") {
+                    Some(pattern) => format!("Find files {} in {place}", clip(&pattern, 50)),
+                    None => format!("Find files in {place}"),
+                }
+            }
+            "Grep" => {
+                let place = path("path").unwrap_or_else(|| project.to_string());
+                match text(i, "pattern") {
+                    Some(pattern) => format!("Search for \"{}\" in {place}", clip(&pattern, 50)),
+                    None => format!("Search the code in {place}"),
+                }
+            }
+            "WebFetch" | "web_fetch" => {
+                let url = i.get("url").map(js::to_string).unwrap_or_default();
+                match url::host_and_path(&url) {
+                    Some((host, path)) => {
+                        let path = if path == "/" { "" } else { &path };
+                        format!("Fetch {}", clip(&format!("{host}{path}"), 90))
+                    }
+                    None => "Fetch a page".into(),
+                }
+            }
+            "WebSearch" | "web_search" => match text(i, "query") {
+                Some(query) => format!("Search the web for {}", clip(&query, 80)),
+                None => "Search the web".into(),
+            },
+            "Agent" | "Task" => match text(i, "description") {
+                Some(description) => format!("Start the sub-agent {}", clip(&description, 80)),
+                None => "Start a sub-agent".into(),
+            },
+            other => match describe_call(other, i, ctx) {
+                Some(label) => label,
+                None => format!("Use {other}"),
+            },
+        }
+    };
+    clip(&sanitize(&line, false), PLAIN_MAX)
+}
+
 /// `new URL(input)`'s `host` and `pathname`, None where the constructor throws.
 ///
 /// The WHATWG parser, for what a label shows: the special schemes with their
@@ -639,11 +860,11 @@ pub fn describe_call(name: &str, input: &Value, ctx: &LabelCtx) -> Option<String
 /// opaque hosts and paths. Left out: UTS 46's mapping and checks of a
 /// non-ASCII host (only lowercase and Punycode here) and the Windows drive
 /// letters of `file:` URLs.
-mod url {
+pub(crate) mod url {
     use std::fmt::Write;
     use std::net::Ipv6Addr;
 
-    pub(super) fn host_and_path(input: &str) -> Option<(String, String)> {
+    pub(crate) fn host_and_path(input: &str) -> Option<(String, String)> {
         // Leading and trailing controls and spaces go, and tabs and newlines anywhere.
         let input: String = input
             .trim_matches(|c: char| c <= ' ')
@@ -1449,5 +1670,117 @@ mod tests {
         )
         .unwrap();
         assert_eq!(label, format!("{}…", "😀".repeat(44)));
+    }
+
+    fn acme() -> LabelCtx {
+        LabelCtx {
+            cwd: Some("/home/dev/acme/acme-web".into()),
+            home: Some("/home/dev".into()),
+        }
+    }
+
+    // Prevents: a request's plain line reading as a label ("Running npm
+    // test") or naming a path the card's reader cannot place (D19).
+    #[test]
+    fn card_text_hides_no_characters() {
+        // Prevents: a command that reads one way on the card and runs
+        // another (a right-to-left override, a zero-width space, an escape
+        // sequence that redraws the line).
+        let tricky = "rm -rf \u{202E}gnp.txt\u{202C} build\u{200B}\u{FEFF}\u{2066}x\u{2069}\x1b[2K\u{85}\tok\nnext";
+        assert_eq!(sanitize(tricky, false), "rm -rf gnp.txt buildx[2K oknext");
+        assert_eq!(sanitize(tricky, true), "rm -rf gnp.txt buildx[2K ok\nnext");
+        let mut v = serde_json::json!({ "a": ["x\u{200F}y"], "b": { "c": "1\r2" } });
+        sanitize_value(&mut v, false);
+        assert_eq!(v, serde_json::json!({ "a": ["xy"], "b": { "c": "12" } }));
+        let input = serde_json::json!({ "command": "echo \u{202E}hi" });
+        let line = plain("Bash", &input, &LabelCtx::default(), "acme", false);
+        assert_eq!(line, "Run echo hi in acme");
+        // The Arabic letter mark, the word joiner, a soft hyphen, the
+        // invisible operators and the tag characters that can carry hidden
+        // ASCII (PR #2225 review).
+        let hidden = "r\u{00AD}m\u{061C} -\u{2060}rf\u{2062} x\u{E0041}\u{E0042}\u{FE0F}";
+        assert_eq!(sanitize(hidden, false), "rm -rf x");
+    }
+
+    #[test]
+    fn a_requests_plain_line_is_imperative() {
+        let ctx = acme();
+        let plain = |tool: &str, input: Value| plain(tool, &input, &ctx, "acme-web", false);
+        assert_eq!(
+            plain(
+                "Bash",
+                json!({ "command": "npm test", "description": "Run the tests" })
+            ),
+            "Run npm test in acme-web"
+        );
+        assert_eq!(
+            plain("Bash", json!({ "command": "npm ci\nnpm test" })),
+            "Run npm ci … in acme-web"
+        );
+        assert_eq!(
+            plain(
+                "Edit",
+                json!({ "file_path": "/home/dev/acme/acme-web/src/billing.ts" })
+            ),
+            "Edit src/billing.ts"
+        );
+        assert_eq!(
+            plain(
+                "Write",
+                json!({ "file_path": "/home/dev/acme/acme-api/src/retry.ts" })
+            ),
+            "Create ../acme-api/src/retry.ts"
+        );
+        assert_eq!(
+            super::plain(
+                "Write",
+                &json!({ "file_path": "/home/dev/acme/acme-web/src/billing.ts" }),
+                &ctx,
+                "acme-web",
+                true
+            ),
+            "Overwrite src/billing.ts"
+        );
+        assert_eq!(
+            plain("Read", json!({ "file_path": "/etc/hosts" })),
+            "Read /etc/hosts"
+        );
+        assert_eq!(
+            plain("Read", json!({ "file_path": "/home/dev/notes/a/b/c.md" })),
+            "Read ../../notes/a/b/c.md"
+        );
+        assert_eq!(
+            plain(
+                "WebFetch",
+                json!({ "url": "https://docs.acme.dev/webhooks", "prompt": "x" })
+            ),
+            "Fetch docs.acme.dev/webhooks"
+        );
+        assert_eq!(
+            plain("WebSearch", json!({ "query": "acme retries" })),
+            "Search the web for acme retries"
+        );
+        assert_eq!(
+            plain("mcp__tracker__create_ticket", json!({ "title": "x" })),
+            "Create a ticket in tracker"
+        );
+        assert_eq!(
+            plain(
+                "mcp__tracker__read_all_comments",
+                json!({ "ticket": "ACME-42" })
+            ),
+            "Read all comments in tracker"
+        );
+        assert_eq!(
+            plain("mcp__tracker__add_issue", json!({})),
+            "Add an issue in tracker"
+        );
+        assert_eq!(
+            plain("Task", json!({ "description": "Update billing tests" })),
+            "Start the sub-agent Update billing tests"
+        );
+        assert_eq!(plain("Frobnicate", json!({})), "Use Frobnicate");
+        let long = plain("Bash", json!({ "command": "x".repeat(300) }));
+        assert!(long.chars().count() <= PLAIN_MAX, "{long}");
     }
 }

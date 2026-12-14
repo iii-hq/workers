@@ -73,6 +73,12 @@ impl Worker {
         if let Some(why) = message_refusal(&message) {
             return refuse(why);
         }
+        // A launch held by a card (its message not typed yet): the message
+        // waits in the queue; the card's own answer, or Stop, moves the
+        // launch on.
+        if self.with(&id, |s| s.ready_wait && !s.asks.is_empty()) == Some(true) {
+            return refuse("Claude Code waits on a card: answer it, or stop the turn");
+        }
         match self.pane(&id).filter(|p| p.alive()) {
             Some(p) if pane::shows_dialog(&p.screen()) => {
                 return refuse("Claude Code shows a dialog");

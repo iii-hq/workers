@@ -46,7 +46,23 @@ pub struct HarnessFile {
     pub compact: Option<bool>,
     /// Logs every API request the proxy sees (no header, body or token).
     pub debug: Option<bool>,
+    /// How permission cards read requests.
+    pub permissions: Option<PermissionsFile>,
 }
+
+/// The `harness.permissions` block.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PermissionsFile {
+    /// Parts of an MCP tool's name that mark it as reading what other people
+    /// wrote (`others_content`, permission-requests O7); replaces the default list.
+    pub others_content_patterns: Option<Vec<String>>,
+}
+
+/// The default `harness.permissions.others_content_patterns`.
+pub const OTHERS_CONTENT: [&str; 10] = [
+    "comment", "message", "mail", "inbox", "chat", "issue", "ticket", "thread", "channel", "review",
+];
 
 /// The parts of `config.yaml` this worker reads.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -88,6 +104,8 @@ pub struct Config {
     /// Whether the Chat's own `/compact` reaches this worker (`capabilities.compact`).
     pub compact: bool,
     pub debug: bool,
+    /// MCP tool name parts that read what other people wrote.
+    pub others_content: Vec<String>,
 }
 
 /// `~/…` against `home`; anything else as it is.
@@ -127,6 +145,11 @@ impl Config {
             proxy_port: file.proxy_port.unwrap_or(DEFAULT_PROXY_PORT),
             compact: file.compact == Some(true),
             debug: file.debug == Some(true),
+            others_content: file
+                .permissions
+                .as_ref()
+                .and_then(|p| p.others_content_patterns.clone())
+                .unwrap_or_else(|| OTHERS_CONTENT.iter().map(|p| p.to_string()).collect()),
         }))
     }
 

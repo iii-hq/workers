@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::hooks::Abort;
+use crate::cli::permission::{self, Decision, Place, Request};
 use crate::cli::sess::{CardAnswer, Pending};
 use crate::cli::turns::card_answer_json;
 use crate::cli::util::{now_ms, sleep_ms};
@@ -16,6 +17,21 @@ const ASK_FN: &str = "harness::ask";
 const ASK_WAITING: &str = "Waiting for the person's answer.";
 /// Question ids of folder-trust cards.
 pub const TRUST_PREFIX: &str = "cc_trust_";
+/// Question ids of terminal cards (D18).
+pub const TERM_PREFIX: &str = "cc_term_";
+pub const WITHDRAW_IN_TERMINAL: &str = "answered_in_terminal";
+pub const WITHDRAW_TURN_STOPPED: &str = "turn_stopped";
+pub const WITHDRAW_HOOK_GONE: &str = "hook_gone";
+/// How long after a Stop a hook that goes away went with it (Escape closes
+/// the dialog and drops the hook within a second or two).
+pub const STOP_DROPS_HOOK_MS: u64 = 15_000;
+
+/// The most pages of 200 open cards [`Worker::open_asks`] reads.
+const OPEN_PAGES: usize = 20;
+
+/// How long a resumed worker gives a hook to come back for its card: the
+/// hook command tries again every second while the worker restarts.
+const HOOK_BACK_MS: u64 = if cfg!(test) { 100 } else { 5_000 };
 
 fn card_id(prefix: &str, id: Option<&str>) -> String {
     let raw = id
@@ -28,6 +44,40 @@ fn card_id(prefix: &str, id: Option<&str>) -> String {
     format!("{prefix}_{clean}")
 }
 
+/// The open cards of `harness::ask::list` that only the worker that opened
+/// them waited for: folder trust and terminal cards.
+fn stale_cards(list: &Value) -> Vec<String> {
+    list["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["state"] == "open")
+        .filter_map(|entry| entry["question_id"].as_str())
+        .filter(|q| q.starts_with(TRUST_PREFIX) || q.starts_with(TERM_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The notice for a message sent while several cards wait (the app answers
+/// by message only with one open).
+pub const SEVERAL_OPEN: &str = "Several questions are waiting, and a message cannot say which one it answers: it answered none. Answer each from its card, or in Claude Code's terminal.";
+/// The notice for a message sent while the waiting cards could not be listed.
+pub const UNLISTED_OPEN: &str = "The waiting questions could not be listed, so a message cannot say which one it answers: it answered none. Answer from the card, or in Claude Code's terminal.";
+
+/// The open hook cards (permission, questions) of `harness::ask::list`:
+/// with no hook in flight and a dialog waiting, none has a hook left.
+pub fn orphan_cards(list: &Value) -> Vec<String> {
+    list["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["state"] == "open")
+        .filter_map(|entry| entry["question_id"].as_str())
+        .filter(|q| q.starts_with("cc_p_") || q.starts_with("cc_q_"))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Whether `harness::ask::answer` handed the answer to this worker's hook.
 /// The harness closes the card either way: when `<ns>::harness::answer`
 /// failed or timed out, the entry it answers says `not_delivered`.
@@ -36,32 +86,130 @@ fn delivered(entry: &Value) -> bool {
 }
 
 impl Worker {
-    pub fn withdraw_card(&self, id: &str, question: &str) {
-        self.call_void(
-            "harness::ask::withdraw",
-            json!({ "session_id": id, "question_id": question }),
-        );
+    /// Withdraws the card `question`, saying why (permission-requests §6.2):
+    /// `answered_in_terminal` (with `detail` `allowed` or `denied` when
+    /// known), `turn_stopped`, or `hook_gone` (the hook, or the worker, went away).
+    pub fn withdraw_card(&self, id: &str, question: &str, reason: &str, detail: Option<&str>) {
+        let mut payload = json!({ "session_id": id, "question_id": question, "reason": reason });
+        if let Some(detail) = detail {
+            payload["detail"] = json!(detail);
+        }
+        self.call_void("harness::ask::withdraw", payload);
     }
 
-    /// Folder-trust cards an earlier worker left open: nothing waits for
-    /// their answer any more (a hook's card is different: the hook asks again
-    /// and the card is picked up). The next message asks again.
-    pub async fn withdraw_stale_trust_cards(&self, id: &str) {
-        let Ok(list) = self
-            .call("harness::ask::list", json!({ "session_id": id }), 10_000)
-            .await
-        else {
-            return;
-        };
-        for entry in list["entries"].as_array().into_iter().flatten() {
-            if entry["state"] == "open"
-                && let Some(question) = entry["question_id"].as_str()
-                && question.starts_with(TRUST_PREFIX)
-            {
-                tracing::info!(%question, "withdrawing a folder-trust card left open");
-                self.withdraw_card(id, question);
+    /// Every open card of the conversation `id` (`harness::ask::list`, all
+    /// its pages), as `{"entries": [...]}`. An error when a page fails, or
+    /// when there are more than [`OPEN_PAGES`] pages: what was read is not
+    /// all there is.
+    pub async fn open_asks(&self, id: &str) -> anyhow::Result<Value> {
+        let mut entries = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..OPEN_PAGES {
+            let mut payload = json!({ "session_id": id, "state": "open", "limit": 200 });
+            if let Some(cursor) = &cursor {
+                payload["cursor"] = json!(cursor);
+            }
+            let page = self.call("harness::ask::list", payload, 10_000).await?;
+            entries.extend(page["entries"].as_array().cloned().unwrap_or_default());
+            match page["cursor"].as_str().filter(|c| !c.is_empty()) {
+                Some(next) if Some(next) != cursor.as_deref() => cursor = Some(next.to_string()),
+                _ => return Ok(json!({ "entries": entries })),
             }
         }
+        anyhow::bail!("conversation {id} has more open cards than the worker reads")
+    }
+
+    /// Folder-trust and terminal cards an earlier worker left open: nothing
+    /// waits for their answer any more (a hook's card is different: the hook
+    /// asks again and the card is picked up). The next message asks about
+    /// the folder again; a dialog still open gets a terminal card of its own.
+    /// True when it withdrew one (its dialog may still wait).
+    pub async fn withdraw_stale_cards(&self, id: &str) -> bool {
+        let Ok(list) = self.open_asks(id).await else {
+            return false;
+        };
+        let stale = stale_cards(&list);
+        for question in &stale {
+            tracing::info!(%question, "withdrawing a card an earlier worker left open");
+            self.withdraw_card(id, question, WITHDRAW_HOOK_GONE, None);
+        }
+        !stale.is_empty()
+    }
+
+    /// At resume, once hooks had [`HOOK_BACK_MS`] to come back: the hook
+    /// cards (permission, questions) an earlier worker left open that no
+    /// hook waits on, withdrawn `hook_gone`. Never while a hook is in
+    /// flight (it may be about to pick its card up).
+    pub async fn withdraw_orphan_hook_cards(self: &Arc<Self>, id: &str) {
+        let mut tries = 0;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(HOOK_BACK_MS)).await;
+            if self.with(id, |s| s.hooks_in_flight == 0) == Some(true) {
+                break;
+            }
+            tries += 1;
+            if tries >= 12 {
+                return;
+            }
+        }
+        let Ok(list) = self.open_asks(id).await else {
+            return;
+        };
+        // Read after the call: a hook that arrived meanwhile keeps its card.
+        let orphans = self
+            .with(id, |s| {
+                if s.hooks_in_flight > 0 {
+                    return Vec::new();
+                }
+                orphan_cards(&list)
+                    .into_iter()
+                    .filter(|q| !s.asks.iter().any(|(a, _)| a == q))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for question in orphans {
+            tracing::info!(%question, "withdrawing a card whose hook did not come back");
+            self.withdraw_card(id, &question, WITHDRAW_HOOK_GONE, None);
+        }
+    }
+
+    /// The open cards of the conversation and its sub-agents: this worker's
+    /// waiters and what `harness::ask::list` shows (a card no hook waits on
+    /// counts too: a message cannot say it is not about it). None when a
+    /// list failed: a card it would have shown may be the one meant.
+    async fn open_cards_in_tree(&self, id: &str) -> Option<Vec<String>> {
+        let mut open: Vec<String> = self
+            .with(id, |s| s.asks.iter().map(|(q, _)| q.clone()).collect())
+            .unwrap_or_default();
+        let mut ids = vec![id.to_string()];
+        ids.extend(
+            self.world()
+                .sessions
+                .values()
+                .filter(|s| s.parent.as_deref() == Some(id))
+                .map(|s| s.session_id.clone()),
+        );
+        for sid in ids {
+            let list = match self.open_asks(&sid).await {
+                Ok(list) => list,
+                Err(error) => {
+                    tracing::warn!(%error, session = %sid, "the open cards could not be listed");
+                    return None;
+                }
+            };
+            for q in list["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["state"] == "open")
+                .filter_map(|e| e["question_id"].as_str())
+            {
+                if !open.iter().any(|o| o == q) {
+                    open.push(q.to_string());
+                }
+            }
+        }
+        Some(open)
     }
 
     /// Registers `tx` for the answer to the card `question`, in place of an older waiter.
@@ -133,10 +281,7 @@ impl Worker {
     /// The card `question` when the harness still holds it open (the hook
     /// asks again after a worker restart).
     async fn card_still_open(&self, id: &str, question: &str) -> Option<Value> {
-        let list = self
-            .call("harness::ask::list", json!({ "session_id": id }), 10_000)
-            .await
-            .ok()?;
+        let list = self.open_asks(id).await.ok()?;
         list["entries"]
             .as_array()?
             .iter()
@@ -157,6 +302,7 @@ impl Worker {
         request: &Value,
         details: &Value,
     ) {
+        let details = merged_details(details, request);
         let timestamp = now_ms();
         self.write(
             "session::append",
@@ -198,6 +344,23 @@ impl Worker {
         request: Value,
         abort: Abort,
     ) -> Option<CardAnswer> {
+        self.open_card_watching(id, question, request, abort, None)
+            .await
+    }
+
+    /// [`Self::open_card`]; with `tool`, a permission card that the person
+    /// may answer in the terminal instead: Claude Code shows its dialog while
+    /// the hook waits, and goes on without the hook's answer once the
+    /// dialog is answered there (2.1.346), so the dialog closing withdraws
+    /// the card (`answered_in_terminal`) and answers None.
+    pub async fn open_card_watching(
+        self: &Arc<Self>,
+        id: &str,
+        question: &str,
+        request: Value,
+        abort: Abort,
+        tool: Option<&str>,
+    ) -> Option<CardAnswer> {
         let mut asking_turn: Option<String> = None;
         let (tx, rx) = oneshot::channel();
         if let Some(open) = self.card_still_open(id, question).await {
@@ -218,6 +381,12 @@ impl Worker {
             // closes the card as not delivered, with the hook still waiting.
             // Not before `turn_for_card`: a waiting card holds back its wake.
             self.await_card(id, question, &request, tx)?;
+            // A terminal card whose dialog closed during the waits above (the
+            // tick let go of it, and found no waiter to settle): no card.
+            if !self.terminal_card_wanted(id, question) {
+                self.take_waiter(id, question);
+                return None;
+            }
             let details = match self
                 .call(
                     "harness::ask::open",
@@ -240,6 +409,13 @@ impl Worker {
                     return rx.await.ok().flatten();
                 }
             };
+            // Its dialog closed while the card opened: the tick's withdraw
+            // may have reached the harness before the open did.
+            if !self.terminal_card_wanted(id, question) {
+                self.take_waiter(id, question);
+                self.withdraw_card(id, question, WITHDRAW_IN_TERMINAL, None);
+                return None;
+            }
             // After the stream's entries, so the card follows the call that asked.
             let chain = self.with(id, |s| s.chain.clone())?;
             let (me, sid, tid, q, r) = (
@@ -261,19 +437,80 @@ impl Worker {
         // message, and show the card answered once the conversation's turn
         // moves past the one that asked. So the asking turn ends here (Claude
         // Code waits in the hook) and the answer arrives as a turn of its own.
+        // Not while a launch waits for Claude Code's prompt (a terminal card
+        // for a dialog in the way): the turn still types the Chat's message
+        // once the dialog clears.
         if let Some(turn) = &asking_turn
             && self.with(id, |s| s.turn_id()).flatten().as_deref() == Some(turn.as_str())
+            && self.with(id, |s| s.ready_wait) == Some(false)
         {
+            self.with(id, |s| {
+                // Only a message typed already is still to show in the
+                // transcript; one never typed is no prompt to wait for.
+                if let Some(t) = &s.turn
+                    && !t.prompt_seen
+                    && !t.slash
+                    && !t.untyped
+                {
+                    s.prompt_owed = Some(now_ms());
+                }
+            });
             self.end_turn(id, "completed", json!({}), true).await;
         }
+        let watch = async {
+            match tool {
+                Some(tool) => self.answered_in_terminal(id, tool).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             answer = rx => answer.ok().flatten(),
             _ = abort.wait() => {
                 if self.settle(id, question, None) {
-                    self.withdraw_card(id, question);
+                    // Escape drops the hook: the person stopped the turn (contract §6).
+                    let reason = if self.stopped_lately(id) {
+                        WITHDRAW_TURN_STOPPED
+                    } else {
+                        WITHDRAW_HOOK_GONE
+                    };
+                    self.withdraw_card(id, question, reason, None);
                 }
                 None
             }
+            detail = watch => {
+                if self.settle(id, question, None) {
+                    tracing::info!(%question, ?detail, "permission answered in the terminal");
+                    self.withdraw_card(id, question, WITHDRAW_IN_TERMINAL, detail);
+                    self.wake_after_terminal(id);
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether the card `question` may open: any card but a terminal one,
+    /// and a terminal one while the tick still holds it for its dialog.
+    fn terminal_card_wanted(&self, id: &str, question: &str) -> bool {
+        !question.starts_with(TERM_PREFIX)
+            || self.with(id, |s| {
+                s.term_card.as_ref().is_some_and(|(q, _)| q == question)
+            }) == Some(true)
+    }
+
+    /// Whether the person stopped a turn of this conversation in the last
+    /// [`STOP_DROPS_HOOK_MS`].
+    pub fn stopped_lately(&self, id: &str) -> bool {
+        self.with(id, |s| {
+            s.stopped_ms > 0 && now_ms().saturating_sub(s.stopped_ms) < STOP_DROPS_HOOK_MS
+        }) == Some(true)
+    }
+
+    /// Claude Code goes on after an answer given in its terminal: a turn
+    /// follows it when none runs (the asking turn ended when the card opened).
+    pub fn wake_after_terminal(self: &Arc<Self>, id: &str) {
+        if self.with(id, |s| s.turn.is_none()) == Some(true) {
+            let (me, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move { me.wake(&id, "Answered in the terminal.").await });
         }
     }
 
@@ -281,13 +518,36 @@ impl Worker {
     /// `harness::ask::answer`, which settles the card and hands the answer to
     /// `<ns>::harness::answer` (and so to the hook).
     pub async fn answer_by_message(self: &Arc<Self>, id: &str, message: &Value) {
-        let Some((question, request)) = self
+        let open: Vec<(String, Value)> = self
             .with(id, |s| {
-                s.asks.last().map(|(q, p)| (q.clone(), p.request.clone()))
+                s.asks
+                    .iter()
+                    .map(|(q, p)| (q.clone(), p.request.clone()))
+                    .collect()
             })
-            .flatten()
-        else {
+            .unwrap_or_default();
+        if open.is_empty() {
             return;
+        }
+        let in_tree = self.open_cards_in_tree(id).await;
+        let (question, request) = match (open.as_slice(), &in_tree) {
+            ([one], Some(tree)) if tree.len() <= 1 => one.clone(),
+            // A message does not say which card it answers: "Allow once"
+            // meant for one would land on another, also on one the harness
+            // could not list. Every card stays open.
+            (_, tree) => {
+                let notice = match tree {
+                    Some(tree) => {
+                        tracing::info!(session = %id, open = tree.len().max(open.len()), "a message cannot answer one of several cards; leaving them open");
+                        SEVERAL_OPEN
+                    }
+                    None => UNLISTED_OPEN,
+                };
+                self.notice(id, notice).await;
+                // Claude Code still waits in its hooks; the cards' answers go on.
+                self.end_turn(id, "completed", json!({}), true).await;
+                return;
+            }
         };
         // Picks read from the person's words; what was attached (or could
         // not be) reaches Claude Code in the free text, and the person in a notice.
@@ -315,7 +575,12 @@ impl Worker {
             Ok(_) => true,
             Err(error) => {
                 tracing::warn!(%error, "harness::ask::answer failed; answering the hook directly");
-                self.withdraw_card(id, &question);
+                self.withdraw_card(
+                    id,
+                    &question,
+                    "other",
+                    Some("The Chat could not record the answer."),
+                );
                 false
             }
         };
@@ -349,7 +614,11 @@ impl Worker {
             },
             answer_text: payload["answer_text"].as_str().map(str::to_string),
             dismissed: payload["dismissed"] == true,
-            cancelled: false,
+            by: payload["by"]["user"]
+                .as_str()
+                .or_else(|| payload["by"]["channel"].as_str())
+                .map(str::to_string),
+            ..Default::default()
         };
         if !self.settle(&id, question, Some(answer)) {
             return json!({ "delivered": false });
@@ -366,13 +635,34 @@ impl Worker {
     /// A hook event from one of this worker's background sessions.
     pub async fn on_hook(self: &Arc<Self>, event: Value, abort: Abort) -> Option<Value> {
         let hook = event["hook_event_name"].as_str();
-        // A prompt waits for this answer: the conversations are loaded
-        // before the hook socket opens, and that is all it needs.
+        // A prompt and every tool call (the gate) wait for this answer: the
+        // conversations are loaded before the hook socket opens, and that
+        // is all they need. The other hooks wait for the resume below.
+        let gate = event[crate::cli::hooks::GATE] == true;
+        let claude = event["session_id"].as_str()?;
+        // A session no conversation has (its state lost) that the gate's
+        // file names is not a copy on its way, whose id nothing has named
+        // yet: no hook adopts it, and the gate answers from the file.
+        if !self
+            .world()
+            .sessions
+            .values()
+            .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
+            && let Some(answer) = self.gate_saved(&event)
+        {
+            return answer.filter(|_| gate);
+        }
+        let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
+        if gate {
+            return self.gate(&id, &event);
+        }
+        // In flight from its arrival: a resumed worker does not withdraw the
+        // card a hook comes back for.
+        let _flight = matches!(hook, Some("PermissionRequest" | "PreToolUse"))
+            .then(|| InFlight::new(self, &id));
         if hook != Some("UserPromptSubmit") {
             self.wait_resumed().await;
         }
-        let claude = event["session_id"].as_str()?;
-        let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
         self.with(&id, |s| s.last_activity = now_ms());
         let tool = event["tool_name"].as_str();
         match (hook, tool) {
@@ -435,67 +725,175 @@ impl Worker {
         }))
     }
 
-    /// A permission the terminal would ask for: a security card, allow or deny.
+    /// Where the conversation `id` asks: what a permission card measures against.
+    pub fn place(&self, id: &str) -> Place {
+        let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
+        Place {
+            cwd,
+            home: crate::cli::config::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            host: host_name(),
+            dirs: self.added_dirs(id),
+            others_content: self.config.others_content.clone(),
+        }
+    }
+
+    /// `{session_id, name}` of the sub-agent `agent` (a hook's `agent_id`).
+    fn subagent_of(&self, agent: &str) -> Option<Value> {
+        let child = self.world().by_agent.get(agent).cloned()?;
+        let name = self
+            .with(&child, |s| s.title.clone())
+            .flatten()
+            .unwrap_or_else(|| "Sub-agent".into());
+        Some(json!({ "session_id": child, "name": name }))
+    }
+
+    /// A permission the terminal would ask for (contract §1, §4): allowed at
+    /// once by a conversation rule the ledger holds (D13), else a v2
+    /// security card whose answer is the hook's decision.
     async fn ask_permission(
         self: &Arc<Self>,
         id: &str,
         event: &Value,
         abort: Abort,
     ) -> Option<Value> {
-        let tool = event["tool_name"].as_str().unwrap_or("tool");
-        let input = if event["tool_input"].is_object() {
-            event["tool_input"].clone()
-        } else {
-            json!({})
-        };
-        let label = crate::cli::labels::describe_call(tool, &input, &self.label_ctx(id))
-            .unwrap_or_else(|| tool.to_string());
+        let mut req = Request::from_event(event, now_ms());
+        if let Some(agent) = event["agent_id"].as_str() {
+            req.subagent = self.subagent_of(agent);
+        }
+        let tool = req.tool.clone();
+        let file = req
+            .input
+            .get("file_path")
+            .or_else(|| req.input.get("notebook_path"))
+            .and_then(Value::as_str);
+        if let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file) {
+            entries.extend(self.undo_entries(id));
+            tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
+            return Some(permission::hook_output(&Decision::AllowOnce, &entries));
+        }
+        let perm = permission::object(&req, &self.place(id));
+        let plain = perm["plain"].as_str().unwrap_or(&tool).to_string();
+        let request = permission::card(&perm);
         let question = card_id(
             "cc_p",
-            event["tool_use_id"]
-                .as_str()
-                .or_else(|| event[crate::cli::hooks::REQUEST_ID].as_str()),
+            req.tool_use_id.as_deref().or(req.request_id.as_deref()),
         );
         let answer = self
-            .open_card(
-                id,
-                &question,
-                crate::cli::ask::permission_card(&label, tool),
-                abort,
-            )
+            .open_card_watching(id, &question, request.clone(), abort, Some(&tool))
             .await?;
-        let choice = if answer.cancelled {
-            crate::cli::ask::PermissionChoice::Deny { message: None }
+        let decision = if answer.cancelled {
+            Decision::Cancelled {
+                stopped: answer.stopped,
+            }
         } else {
-            crate::cli::ask::permission_choice(&card_answer_json(&answer))
+            revalidate(
+                permission::decide(&request, &card_answer_json(&answer)),
+                &req.suggestions,
+            )
         };
         if !answer.cancelled {
-            // Claude Code may not take it from the hook (`permit.rs`).
-            let (me, id, question, tool, label, choice) = (
+            self.record_rule(id, &decision, answer.by.as_deref(), &question, &tool);
+            // Claude Code may not take it from the hook (`permit.rs`): the
+            // dialog shown now, before the hook answers, is the card's.
+            let raised = self.raised_dialog(id, &tool);
+            let (me, id, question, tool, plain, decision) = (
                 self.clone(),
                 id.to_string(),
                 question.clone(),
-                tool.to_string(),
-                label.clone(),
-                choice.clone(),
+                tool.clone(),
+                plain.clone(),
+                decision.clone(),
             );
             tokio::spawn(async move {
-                me.relay_permission(&id, &question, &tool, &label, choice)
+                me.relay_permission(&id, &question, &tool, &plain, decision, raised)
                     .await
             });
         }
-        let decision = match choice {
-            crate::cli::ask::PermissionChoice::Allow => json!({ "behavior": "allow" }),
-            crate::cli::ask::PermissionChoice::Deny { message } => json!({
-                "behavior": "deny",
-                "message": message.unwrap_or_else(|| "The person denied this in the Chat.".into()),
-            }),
+        let extra = if decision.allows() {
+            self.undo_entries(id)
+        } else {
+            Vec::new()
         };
-        tracing::info!(%tool, decision = %decision["behavior"], "permission answered in the Chat");
-        Some(
-            json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }),
-        )
+        let output = permission::hook_output(&decision, &extra);
+        tracing::info!(%tool, decision = %output["hookSpecificOutput"]["decision"]["behavior"], choice = %decision.choice(), "permission answered in the Chat");
+        Some(output)
     }
+}
+
+/// Counts a session's PermissionRequest hook (or relay) in flight while it lives.
+pub struct InFlight {
+    worker: Arc<Worker>,
+    id: String,
+}
+
+impl InFlight {
+    pub fn new(worker: &Arc<Worker>, id: &str) -> Self {
+        worker.with(id, |s| s.hooks_in_flight += 1);
+        Self {
+            worker: worker.clone(),
+            id: id.to_string(),
+        }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.worker.with(&self.id, |s| {
+            s.hooks_in_flight = s.hooks_in_flight.saturating_sub(1)
+        });
+    }
+}
+
+/// An Always choice whose entries are no longer all among the request's
+/// suggestions (a card answered for another request) allows once
+/// (contract §4).
+fn revalidate(decision: Decision, suggestions: &[Value]) -> Decision {
+    if let Decision::Always { updates, .. } = &decision {
+        let offered: Vec<String> = suggestions.iter().map(permission::canonical).collect();
+        if !updates
+            .iter()
+            .all(|u| offered.contains(&permission::canonical(u)))
+        {
+            tracing::info!(
+                "an Always choice no longer matches the request's suggestions: allowed once"
+            );
+            return Decision::AllowOnce;
+        }
+    }
+    decision
+}
+
+/// The engine computer's host name.
+pub fn host_name() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    let name = if ok {
+        String::from_utf8_lossy(&buf[..end]).into_owned()
+    } else {
+        String::new()
+    };
+    if name.is_empty() {
+        "this computer".into()
+    } else {
+        name
+    }
+}
+
+/// The card's `function_result.details`: the harness's AskResponse, with
+/// the card's v2 object (`permission`, `trust` or `terminal`) when an older
+/// harness dropped it (permission-requests D10, §1.6).
+pub fn merged_details(details: &Value, request: &Value) -> Value {
+    let mut out = details.clone();
+    if let Some(map) = out.as_object_mut() {
+        for key in ["permission", "trust", "terminal"] {
+            if !request[key].is_null() && map.get(key).is_none_or(Value::is_null) {
+                map.insert(key.into(), request[key].clone());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -508,6 +906,26 @@ mod tests {
         assert!(card_id("cc_p", None).starts_with("cc_p_"));
     }
 
+    // Prevents: two terminal cards for one dialog after a restart (the old
+    // one nobody watches; seen live on tier 2), or a hook's card withdrawn
+    // while its hook asks again.
+    #[test]
+    fn only_cards_nobody_waits_for_are_stale() {
+        let list = json!({ "entries": [
+            { "question_id": "cc_term_4a4279", "state": "open" },
+            { "question_id": "cc_trust_af6122", "state": "open" },
+            { "question_id": "cc_trust_old", "state": "answered" },
+            { "question_id": "cc_p_toolu_1", "state": "open" },
+            { "question_id": "cc_q_toolu_2", "state": "open" },
+        ] });
+        assert_eq!(
+            stale_cards(&list),
+            vec!["cc_term_4a4279", "cc_trust_af6122"]
+        );
+        // Once a dialog waits with no hook in flight, the hook cards have none.
+        assert_eq!(orphan_cards(&list), vec!["cc_p_toolu_1", "cc_q_toolu_2"]);
+    }
+
     #[test]
     fn an_answer_the_harness_could_not_hand_over_is_not_delivered() {
         assert!(delivered(
@@ -516,5 +934,681 @@ mod tests {
         assert!(!delivered(
             &json!({ "state": "answered", "outcome": "not_delivered" })
         ));
+    }
+
+    use std::path::Path;
+    use std::time::Duration;
+
+    use crate::cli::permission::{ALWAYS_PROJECT, ALWAYS_SESSION, DENY};
+    use crate::cli::sess::{Sess, Turn};
+    use crate::cli::worker::tests_support;
+
+    // Prevents: a new app finding no `permission` in the transcript on an
+    // older harness that drops it from its answer (D10), or the harness's
+    // own copy overwritten.
+    #[test]
+    fn the_transcript_card_carries_the_v2_object() {
+        let request = json!({ "questions": [], "permission": { "v": 2, "kind": "shell" } });
+        let merged = merged_details(
+            &json!({ "status": "awaiting_answer", "question_id": "cc_p_1" }),
+            &request,
+        );
+        assert_eq!(merged["permission"]["kind"], "shell");
+        assert_eq!(merged["status"], "awaiting_answer");
+        let kept = merged_details(
+            &json!({ "permission": { "v": 2, "kind": "edit" } }),
+            &request,
+        );
+        assert_eq!(kept["permission"]["kind"], "edit");
+        assert!(
+            merged_details(&json!({}), &json!({ "questions": [] }))
+                .get("trust")
+                .is_none()
+        );
+    }
+
+    // Prevents: an Always answer for another request (a card answered after
+    // a restart) sending entries Claude Code did not suggest (contract §4).
+    #[test]
+    fn an_always_choice_is_checked_against_the_request() {
+        let rule = json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }], "behavior": "allow", "destination": "session" });
+        let always = Decision::Always {
+            scope: "session".into(),
+            label: ALWAYS_SESSION.into(),
+            updates: vec![rule.clone()],
+            text: "Bash(npm test *)".into(),
+            plain: String::new(),
+        };
+        let mut suggested = rule.clone();
+        suggested["destination"] = json!("localSettings");
+        assert_eq!(revalidate(always.clone(), &[suggested]), always);
+        assert_eq!(revalidate(always, &[]), Decision::AllowOnce);
+    }
+
+    /// A worker following `c1` (Claude session `u1`) in `<root>/acme-web`,
+    /// with a turn running, its engine calls recorded.
+    fn worker(root: &Path) -> Arc<Worker> {
+        let w = tests_support::worker(&root.join("state"));
+        let cwd = root.join("acme-web");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut s = Sess::new("c1", &cwd.to_string_lossy());
+        s.claude_session_id = Some("u1".into());
+        s.started = true;
+        s.turn = Some(Turn::new("t1", now_ms()));
+        w.world().sessions.insert("c1".into(), s);
+        w.mark_resumed();
+        tests_support::record_calls(&w);
+        w
+    }
+
+    /// The recorded Bash request, from Claude session `u1` in `cwd`.
+    fn bash_event(cwd: &str, request_id: &str) -> Value {
+        let file = format!(
+            "{}/tests/fixtures/permission/bash.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut event: Value =
+            serde_json::from_str::<Value>(&std::fs::read_to_string(file).unwrap()).unwrap()["hook"]
+                .clone();
+        event["session_id"] = json!("u1");
+        event["cwd"] = json!(cwd);
+        event[crate::cli::hooks::REQUEST_ID] = json!(request_id);
+        event
+    }
+
+    fn calls_to(w: &Worker, function: &str) -> Vec<Value> {
+        tests_support::calls(w)
+            .into_iter()
+            .filter(|(f, _)| f == function)
+            .map(|(_, p)| p)
+            .collect()
+    }
+
+    /// Runs the hook for `event` until its card waits.
+    async fn asked(w: &Arc<Worker>, event: Value) -> tokio::task::JoinHandle<Option<Value>> {
+        let hook = {
+            let w = w.clone();
+            tokio::spawn(async move { w.on_hook(event, Abort::default()).await })
+        };
+        for _ in 0..100 {
+            if w.with("c1", |s| !s.asks.is_empty()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
+        hook
+    }
+
+    // Prevents: a v2 card's choice landing as another decision in Claude
+    // Code (contract §4), its rule not recorded, or its relay left
+    // `applying`.
+    #[tokio::test]
+    async fn a_permission_card_answered_always_in_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        let opened = calls_to(&w, "harness::ask::open");
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0]["question_id"], "cc_p_r1");
+        let request = &opened[0]["request"];
+        assert_eq!(request["permission"]["plain"], "Run npm test in acme-web");
+        assert_eq!(
+            request["questions"][0]["options"][2]["label"],
+            ALWAYS_PROJECT
+        );
+        let answer = w
+            .on_answer(json!({
+                "session_id": "c1", "question_id": "cc_p_r1",
+                "answers": [{ "header": "Permission", "choice": ALWAYS_PROJECT }],
+                "dismissed": false, "by": { "channel": "chat", "user": "Pixel · 3f2a" },
+            }))
+            .await;
+        assert_eq!(answer, json!({ "delivered": true }));
+        let output = hook.await.unwrap().unwrap();
+        assert_eq!(
+            output["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "allow", "updatedPermissions": [{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }], "behavior": "allow", "destination": "localSettings" }] })
+        );
+        // The transcript's card carries the object (D10).
+        let until = now_ms() + 2_000;
+        loop {
+            let card = calls_to(&w, "session::append")
+                .into_iter()
+                .find(|p| p["entry_id"] == "e_t1_cc_p_r1");
+            if let Some(card) = card {
+                assert_eq!(card["message"]["details"]["permission"]["kind"], "shell");
+                break;
+            }
+            assert!(now_ms() < until, "no transcript card");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Who and when, beside the settings file Claude Code writes.
+        let records =
+            crate::cli::rules::load(&crate::cli::rules::project_file(&w.config.state_dir, &cwd));
+        assert_eq!(records.rules[0].text, "Bash(npm test *)");
+        assert_eq!(records.rules[0].by.as_deref(), Some("Pixel · 3f2a"));
+        // No pane: Claude Code took it from the hook.
+        let until = now_ms() + 2_000;
+        while calls_to(&w, "harness::ask::relay").len() < 2 && now_ms() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let relays: Vec<(Value, Value)> = calls_to(&w, "harness::ask::relay")
+            .into_iter()
+            .map(|p| (p["state"].clone(), p["choice"].clone()))
+            .collect();
+        assert_eq!(
+            relays,
+            [
+                (json!("applying"), json!(ALWAYS_PROJECT)),
+                (json!("applied"), json!(ALWAYS_PROJECT)),
+            ]
+        );
+    }
+
+    // Prevents: a conversation rule asking again after a restart, a resume
+    // or a copy (P10): the next request it covers is allowed with no card.
+    #[tokio::test]
+    async fn a_conversation_rule_is_armed_again_with_no_card() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.on_answer(json!({
+            "session_id": "c1", "question_id": "cc_p_r1",
+            "answers": [{ "choice": ALWAYS_SESSION }],
+        }))
+        .await;
+        let first = hook.await.unwrap().unwrap();
+        assert_eq!(
+            first["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["destination"],
+            "session"
+        );
+        // Claude Code restarted: it asks again, and the ledger answers.
+        let again = w
+            .on_hook(bash_event(&cwd, "r2"), Abort::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            again["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "allow", "updatedPermissions": [{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }], "behavior": "allow", "destination": "session" }] })
+        );
+        assert_eq!(
+            calls_to(&w, "harness::ask::open").len(),
+            1,
+            "no second card"
+        );
+    }
+
+    // Prevents: a deny's note lost, or Stop while the card waits letting
+    // Claude Code go on (contract §4: deny with interrupt).
+    #[tokio::test]
+    async fn a_deny_carries_the_note_and_stop_interrupts() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.on_answer(json!({
+            "session_id": "c1", "question_id": "cc_p_r1",
+            "answers": [{ "choice": DENY, "other": "Run only the billing tests" }],
+        }))
+        .await;
+        let denied = hook.await.unwrap().unwrap();
+        assert_eq!(
+            denied["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "deny", "message": "Run only the billing tests", "interrupt": false })
+        );
+
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        let hook = asked(&w, bash_event(&cwd, "r3")).await;
+        // The card's turn ended when it opened; the person stops the next.
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        w.end_turn("c1", "cancelled", json!({}), false).await;
+        let stopped = hook.await.unwrap().unwrap();
+        assert_eq!(
+            stopped["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "deny", "message": crate::cli::permission::STOPPED, "interrupt": true })
+        );
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert!(
+            withdrawn
+                .iter()
+                .any(|p| p["question_id"] == "cc_p_r3" && p["reason"] == "turn_stopped"),
+            "{withdrawn:?}"
+        );
+    }
+
+    // Prevents: the Chat's message shown twice, with a second turn, when
+    // Claude Code's permission hook beats its transcript: the card ends the
+    // asking turn before the prompt's line is read (seen live on tier 2).
+    #[tokio::test]
+    async fn a_prompt_read_after_its_card_opened_is_the_chats() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        for _ in 0..100 {
+            if w.with("c1", |s| s.turn.is_none()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(w.with("c1", |s| s.prompt_owed.is_some()).unwrap());
+        let line = |uuid: &str, text: &str| json!({ "type": "user", "uuid": uuid, "message": { "role": "user", "content": text } });
+        w.on_user("c1", &line("p1", "run the tests")).await;
+        assert!(calls_to(&w, "harness::send").is_empty());
+        // One prompt only: the next one was typed in the terminal.
+        w.on_user("c1", &line("p2", "and the linter")).await;
+        let sent = calls_to(&w, "harness::send");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["message"], "and the linter");
+    }
+
+    // Prevents: a prompt typed in the terminal long after a card ended its
+    // turn being taken for the Chat's own (and never reaching the Chat).
+    #[tokio::test]
+    async fn an_owed_prompt_expires() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let line = |uuid: &str, text: &str| json!({ "type": "user", "uuid": uuid, "message": { "role": "user", "content": text } });
+        let stale = now_ms() - crate::cli::sess::PROMPT_OWED_MS - 1;
+        w.with("c1", |s| {
+            s.turn = None;
+            s.prompt_owed = Some(stale);
+        });
+        w.on_user("c1", &line("p1", "typed much later")).await;
+        assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
+        let sent = calls_to(&w, "harness::send");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["message"], "typed much later");
+        // Fresh, it is the Chat's.
+        w.with("c1", |s| s.prompt_owed = Some(now_ms()));
+        w.on_user("c1", &line("p2", "the chat's")).await;
+        assert_eq!(calls_to(&w, "harness::send").len(), 1);
+    }
+
+    // Prevents: "Permission: Allow once" sent as a message (an app on a
+    // harness without ask::answer) for the oldest card landing on the newest
+    // one: with several open, a message answers none and says so (A1 review).
+    #[tokio::test]
+    async fn a_message_answers_a_card_only_when_it_is_the_only_one() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let first = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        let second = {
+            let (w, event) = (w.clone(), bash_event(&cwd, "r2"));
+            tokio::spawn(async move { w.on_hook(event, Abort::default()).await })
+        };
+        for _ in 0..100 {
+            if w.with("c1", |s| s.asks.len()) == Some(2) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(2));
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        let message = json!({ "role": "user", "content": "Permission: Allow once" });
+        w.answer_by_message("c1", &message).await;
+        assert!(calls_to(&w, "harness::ask::answer").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(2));
+        assert!(tests_support::notices(&w).iter().any(|n| n == SEVERAL_OPEN));
+        // The message's turn does not stay working.
+        assert!(
+            tests_support::turn_reports(&w)
+                .iter()
+                .any(|(t, status)| t == "t3" && status == "completed")
+        );
+        // One card left: the message answers it, the one it can only mean.
+        w.on_answer(json!({
+            "session_id": "c1", "question_id": "cc_p_r2",
+            "answers": [{ "header": "Permission", "choice": DENY }], "dismissed": false,
+        }))
+        .await;
+        second.await.unwrap();
+        w.with("c1", |s| s.turn = Some(Turn::new("t4", now_ms())));
+        w.answer_by_message("c1", &message).await;
+        let answered = calls_to(&w, "harness::ask::answer");
+        assert_eq!(answered.len(), 1, "{answered:?}");
+        assert_eq!(answered[0]["question_id"], "cc_p_r1");
+        first.abort();
+    }
+
+    // Prevents: a message answering this worker's one card while the
+    // harness shows another open card in the conversation (an earlier
+    // worker's, a sub-agent's): "Allow once" meant for that one would land
+    // here.
+    #[tokio::test]
+    async fn a_message_counts_the_cards_the_harness_shows() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut child = Sess::new("c1_sub", &cwd);
+        child.parent = Some("c1".into());
+        w.world().sessions.insert("c1_sub".into(), child);
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        tests_support::reply(&w, "harness::ask::list", |p| {
+            if p["session_id"] == "c1_sub" {
+                json!({ "entries": [{ "question_id": "cc_q_sub", "state": "open" }] })
+            } else {
+                json!({ "entries": [{ "question_id": "cc_p_r1", "state": "open" }] })
+            }
+        });
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        let message = json!({ "role": "user", "content": "Permission: Allow once" });
+        w.answer_by_message("c1", &message).await;
+        assert!(calls_to(&w, "harness::ask::answer").is_empty());
+        assert!(tests_support::notices(&w).iter().any(|n| n == SEVERAL_OPEN));
+        let lists = calls_to(&w, "harness::ask::list");
+        assert!(
+            lists.iter().any(|p| p["session_id"] == "c1_sub"),
+            "{lists:?}"
+        );
+        // Only this card open anywhere: the message answers it.
+        tests_support::reply(
+            &w,
+            "harness::ask::list",
+            |_| json!({ "entries": [{ "question_id": "cc_p_r1", "state": "open" }] }),
+        );
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        w.answer_by_message("c1", &message).await;
+        assert_eq!(calls_to(&w, "harness::ask::answer").len(), 1);
+        hook.abort();
+    }
+
+    // Prevents: a message answering this worker's one card while the
+    // harness could not list a sub-agent's cards: "Allow once" meant for a
+    // card it would have shown landing here (PR #2225 review).
+    #[tokio::test]
+    async fn a_message_answers_no_card_when_the_cards_cannot_be_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut child = Sess::new("c1_sub", &cwd);
+        child.parent = Some("c1".into());
+        w.world().sessions.insert("c1_sub".into(), child);
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        tests_support::reply(&w, "harness::ask::list", |p| {
+            if p["session_id"] == "c1_sub" {
+                json!({ "__error": "timeout" })
+            } else {
+                json!({ "entries": [{ "question_id": "cc_p_r1", "state": "open" }] })
+            }
+        });
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        let message = json!({ "role": "user", "content": "Permission: Allow once" });
+        w.answer_by_message("c1", &message).await;
+        assert!(calls_to(&w, "harness::ask::answer").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
+        assert!(
+            tests_support::notices(&w)
+                .iter()
+                .any(|n| n == UNLISTED_OPEN)
+        );
+        hook.abort();
+    }
+
+    // Prevents: an open card past the first page of `harness::ask::list`
+    // (100 entries, answered ones included) missed by the counts and the
+    // clean-ups (PR #2225 review).
+    #[tokio::test]
+    async fn the_open_cards_are_read_on_every_page() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        tests_support::reply(&w, "harness::ask::list", |p| match p["cursor"].as_str() {
+            None => {
+                json!({ "entries": [{ "question_id": "cc_p_a", "state": "open" }], "cursor": "c1/cc_p_a" })
+            }
+            Some(_) => json!({ "entries": [{ "question_id": "cc_term_b", "state": "open" }] }),
+        });
+        let open = w.open_asks("c1").await.unwrap();
+        let ids: Vec<&str> = open["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["question_id"].as_str())
+            .collect();
+        assert_eq!(ids, ["cc_p_a", "cc_term_b"]);
+        let asked = calls_to(&w, "harness::ask::list");
+        assert_eq!(asked[0]["state"], "open");
+        assert_eq!(asked[1]["cursor"], "c1/cc_p_a");
+        assert!(w.withdraw_stale_cards("c1").await);
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+        assert_eq!(withdrawn[0]["question_id"], "cc_term_b");
+        // A page that never ends is not all there is.
+        tests_support::reply(&w, "harness::ask::list", |p| {
+            let n = p["cursor"].as_str().map_or(0, |c| c.len());
+            json!({ "entries": [], "cursor": "x".repeat(n + 1) })
+        });
+        assert!(w.open_asks("c1").await.is_err());
+    }
+
+    // Prevents: a terminal card opened for a dialog that closed while its
+    // card was being set up (the tick let go of it and found no waiter to
+    // settle): the card stayed open with nothing behind it (PR #2225 review).
+    #[tokio::test]
+    async fn a_terminal_card_opens_only_while_its_dialog_waits() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let request = crate::cli::permit::terminal_card("dialog", None, "Do you want to proceed?");
+        let answer = w
+            .open_card("c1", "cc_term_gone", request, Abort::default())
+            .await;
+        assert!(answer.is_none());
+        assert!(calls_to(&w, "harness::ask::open").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(0));
+    }
+
+    // Prevents: a card opened while a launch waits for Claude Code's prompt
+    // (a terminal card for a dialog in the way) ending the turn whose
+    // message is not typed yet: the message was never sent, and a prompt
+    // typed in the terminal soon after taken for it (PR #2225 review).
+    #[tokio::test]
+    async fn a_card_during_a_launch_keeps_the_turn_that_types_the_message() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.with("c1", |s| {
+            let mut turn = Turn::new("t1", now_ms());
+            turn.untyped = true;
+            s.turn = Some(turn);
+            s.ready_wait = true;
+            s.term_card = Some(("cc_term_l".into(), "Do you want to proceed?".into()));
+        });
+        let card = {
+            let w = w.clone();
+            let request =
+                crate::cli::permit::terminal_card("dialog", None, "Do you want to proceed?");
+            tokio::spawn(async move {
+                w.open_card("c1", "cc_term_l", request, Abort::default())
+                    .await
+            })
+        };
+        for _ in 0..100 {
+            if !calls_to(&w, "harness::ask::open").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(calls_to(&w, "harness::ask::open").len(), 1);
+        assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
+        assert!(tests_support::turn_reports(&w).is_empty());
+        assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
+        card.abort();
+        // A hook card ends the turn, but a message never typed is owed
+        // nothing: a prompt typed in the terminal is the person's own.
+        w.with("c1", |s| {
+            s.ready_wait = false;
+            s.asks.clear();
+        });
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        for _ in 0..100 {
+            if w.with("c1", |s| s.turn.is_none()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.turn.is_none()), Some(true));
+        assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
+    }
+
+    // Prevents: a message sent while a launch waits on a card taken as the
+    // card's answer (an ordinary message consumed, or bound to whichever
+    // card is open by then) (PR #2225 review): it waits in the queue, and
+    // the card keeps waiting for its own answer.
+    #[tokio::test]
+    async fn a_message_during_a_launch_on_a_card_waits_in_the_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.mark_resumed();
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| {
+            let mut turn = Turn::new("t1", now_ms());
+            turn.untyped = true;
+            s.turn = Some(turn);
+            s.ready_wait = true;
+        });
+        let taken = w
+            .on_steer(json!({
+                "session_id": "c1", "turn_id": "t1", "user_entry_id": "e1",
+                "message": { "role": "user", "content": "Please summarize the changes" },
+            }))
+            .await;
+        assert_eq!(taken["accepted"], false, "{taken}");
+        assert!(
+            taken["reason"].as_str().unwrap().contains("card"),
+            "{taken}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(calls_to(&w, "harness::ask::answer").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
+        assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
+    }
+
+    // Prevents: a resumed worker leaving open for good a hook card whose
+    // hook never came back (Claude Code exited with it), or withdrawing one
+    // whose hook did come back or is about to (D116).
+    #[tokio::test]
+    async fn a_resumed_worker_withdraws_hook_cards_nobody_waits_on() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        let list = json!({ "entries": [
+            { "question_id": "cc_p_r1", "state": "open" },
+            { "question_id": "cc_p_gone", "state": "open" },
+            { "question_id": "cc_q_gone", "state": "open" },
+            { "question_id": "cc_trust_x", "state": "open" },
+        ] });
+        let reply = list.clone();
+        tests_support::reply(&w, "harness::ask::list", move |_| reply.clone());
+        // The card r1's hook is in flight: nothing goes while it is.
+        w.withdraw_orphan_hook_cards("c1").await;
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+        hook.abort();
+        for _ in 0..100 {
+            if w.with("c1", |s| s.hooks_in_flight) == Some(0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // A hook arriving during the list call keeps every card.
+        let w2 = Arc::downgrade(&w);
+        let reply = list.clone();
+        tests_support::reply(&w, "harness::ask::list", move |_| {
+            if let Some(w) = w2.upgrade() {
+                w.with("c1", |s| s.hooks_in_flight += 1);
+            }
+            reply.clone()
+        });
+        w.withdraw_orphan_hook_cards("c1").await;
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+        w.with("c1", |s| s.hooks_in_flight = 0);
+        // No hook: the cards no waiter holds go, hook_gone; r1 still has its
+        // waiter here, and trust cards are not hook cards.
+        w.with("c1", |s| s.asks.retain(|(q, _)| q == "cc_p_r1"));
+        let reply = list.clone();
+        tests_support::reply(&w, "harness::ask::list", move |_| reply.clone());
+        w.withdraw_orphan_hook_cards("c1").await;
+        let withdrawn: Vec<(String, String)> = calls_to(&w, "harness::ask::withdraw")
+            .iter()
+            .map(|p| {
+                (
+                    p["question_id"].as_str().unwrap().to_string(),
+                    p["reason"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            withdrawn,
+            [
+                ("cc_p_gone".to_string(), "hook_gone".to_string()),
+                ("cc_q_gone".to_string(), "hook_gone".to_string())
+            ]
+        );
+    }
+
+    // Prevents: a card withdrawn without a reason when Claude Code's hook
+    // went away (hook_gone, §6.2).
+    #[tokio::test]
+    async fn a_hook_that_went_away_withdraws_its_card() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let abort = Abort::default();
+        let hook = {
+            let (w, abort) = (w.clone(), abort.clone());
+            let event = bash_event(&cwd, "r1");
+            tokio::spawn(async move { w.on_hook(event, abort).await })
+        };
+        for _ in 0..100 {
+            if w.with("c1", |s| !s.asks.is_empty()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        abort.fire();
+        assert_eq!(hook.await.unwrap(), None);
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+        assert_eq!(withdrawn[0]["reason"], "hook_gone");
+    }
+
+    // Prevents: a card withdrawn as hook_gone when the person pressed Stop
+    // (Escape closes Claude Code's dialog and drops its hook before the turn
+    // ends; seen live on tier 2): that is turn_stopped (§6.2).
+    #[tokio::test]
+    async fn a_hook_dropped_by_a_stop_withdraws_as_turn_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let abort = Abort::default();
+        let hook = {
+            let (w, abort) = (w.clone(), abort.clone());
+            let event = bash_event(&cwd, "r1");
+            tokio::spawn(async move { w.on_hook(event, abort).await })
+        };
+        for _ in 0..100 {
+            if w.with("c1", |s| !s.asks.is_empty()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The card's turn ended when it opened; the person stops the next one.
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        let cancelling = w
+            .on_cancel(json!({ "session_id": "c1", "turn_id": "t2" }))
+            .await;
+        assert_eq!(cancelling["cancelling"], true);
+        abort.fire();
+        assert_eq!(hook.await.unwrap(), None);
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+        assert_eq!(withdrawn[0]["reason"], "turn_stopped");
     }
 }

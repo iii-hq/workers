@@ -104,6 +104,16 @@ async fn claude(
 
 /// The background sessions the daemon runs (with `all`, also the ended ones).
 pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
+    Ok(agent_rows(config, all)
+        .await?
+        .into_iter()
+        .filter_map(|r| serde_json::from_value::<AgentRow>(r).ok())
+        .filter(|r| r.kind.as_deref() != Some("interactive"))
+        .collect())
+}
+
+/// `claude agents --json`'s rows, as the daemon printed them.
+async fn agent_rows(config: &Config, all: bool) -> Result<Vec<serde_json::Value>> {
     let mut args = vec!["agents".to_string(), "--json".to_string()];
     if all {
         args.push("--all".into());
@@ -128,13 +138,8 @@ pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)
-        .context("claude agents --json did not answer a JSON array")?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|r| serde_json::from_value::<AgentRow>(r).ok())
-        .filter(|r| r.kind.as_deref() != Some("interactive"))
-        .collect())
+    serde_json::from_slice(&output.stdout)
+        .context("claude agents --json did not answer a JSON array")
 }
 
 /// The background session `id`, when the daemon still runs it.
@@ -143,6 +148,31 @@ pub async fn find(config: &Config, id: &str) -> Result<Option<AgentRow>> {
         .await?
         .into_iter()
         .find(|r| r.id == id && r.running()))
+}
+
+/// [`find`], for a decision that drops what the session holds (a removed
+/// permission rule): a row that may be about `id` and cannot be read is an
+/// error, never taken for the session being gone.
+pub async fn find_strict(config: &Config, id: &str) -> Result<Option<AgentRow>> {
+    pick_strict(agent_rows(config, false).await?, id)
+}
+
+fn pick_strict(rows: Vec<serde_json::Value>, id: &str) -> Result<Option<AgentRow>> {
+    let mut found = None;
+    for row in rows {
+        match row.get("id").and_then(serde_json::Value::as_str) {
+            Some(other) if other != id => continue,
+            Some(_) => {}
+            None => bail!("claude agents --json listed a session without an id: {row}"),
+        }
+        let row: AgentRow = serde_json::from_value(row.clone()).with_context(|| {
+            format!("claude agents --json listed {id} in a row it cannot read: {row}")
+        })?;
+        if row.kind.as_deref() != Some("interactive") && row.running() {
+            found = Some(row);
+        }
+    }
+    Ok(found)
 }
 
 /// Starts a background session in `cwd`: a new one, or `resume` (a session
@@ -458,6 +488,33 @@ mod tests {
         assert_eq!(backgrounded_id("Starting background service…"), None);
     }
 
+    // Prevents: a session the daemon lists in a row the worker cannot read
+    // (its pid as text, say) taken for gone, and the removed permission
+    // rules it still holds forgotten (PR #2225 review).
+    #[test]
+    fn a_strict_lookup_never_reads_an_unreadable_row_as_gone() {
+        let rows = |v: serde_json::Value| v.as_array().unwrap().clone();
+        let unreadable = rows(serde_json::json!([
+            { "id": "other", "pid": 3, "kind": "background" },
+            { "id": "ab12cd34", "pid": "7", "kind": "background" },
+        ]));
+        assert!(pick_strict(unreadable, "ab12cd34").is_err());
+        let no_id = rows(serde_json::json!([{ "pid": 7, "kind": "background" }]));
+        assert!(pick_strict(no_id, "ab12cd34").is_err());
+        // Another session's odd row says nothing about this one.
+        let gone = rows(serde_json::json!([{ "id": "other", "pid": "x" }]));
+        assert!(pick_strict(gone, "ab12cd34").unwrap().is_none());
+        let ended = rows(serde_json::json!([{ "id": "ab12cd34", "kind": "background" }]));
+        assert!(pick_strict(ended, "ab12cd34").unwrap().is_none());
+        let running = rows(serde_json::json!([
+            { "id": "ab12cd34", "pid": 7, "kind": "background", "status": "idle" },
+        ]));
+        assert_eq!(
+            pick_strict(running, "ab12cd34").unwrap().unwrap().pid,
+            Some(7)
+        );
+    }
+
     /// A fake `claude` running `body` (a shell script) in a folder of its
     /// own, with `$OUT` naming that folder.
     fn fake_claude(body: &str) -> (tempfile::TempDir, Config) {
@@ -480,6 +537,7 @@ mod tests {
             proxy_port: 0,
             compact: false,
             debug: false,
+            others_content: Vec::new(),
         };
         (dir, config)
     }

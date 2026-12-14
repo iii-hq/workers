@@ -1080,6 +1080,13 @@ impl Tracker {
         self.items.iter().find(|i| i.id == id)
     }
 
+    /// Some shell or monitor still runs (a restart would end it). `shells`
+    /// and `monitors` count every task ever started (their numbers), not
+    /// the ones running.
+    pub fn busy(&self) -> bool {
+        self.items.iter().any(|i| i.state.is_live())
+    }
+
     fn item_mut(&mut self, id: &str) -> Option<&mut Item> {
         self.items.iter_mut().find(|i| i.id == id)
     }

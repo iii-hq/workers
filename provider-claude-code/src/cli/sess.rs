@@ -121,6 +121,35 @@ pub struct CardAnswer {
     pub dismissed: bool,
     /// The turn ended (or the conversation went away) before the answer.
     pub cancelled: bool,
+    /// Cancelled because the person stopped the turn.
+    pub stopped: bool,
+    /// Who answered (`by.user` of `<ns>::harness::answer`, the device label).
+    pub by: Option<String>,
+}
+
+/// How long a prompt the Chat sent may take to reach the transcript after a
+/// card ended its turn; a prompt later than that was typed in the terminal.
+pub const PROMPT_OWED_MS: u64 = 30_000;
+
+/// A permission answer the worker could not give in Claude Code's terminal
+/// (`permit.rs`): kept for `claude-code::permissions::retry-relay`.
+#[derive(Debug, Clone)]
+pub struct FailedRelay {
+    pub question: String,
+    pub tool: String,
+    pub label: String,
+    pub decision: crate::cli::permission::Decision,
+    /// When the relay failed.
+    pub at_ms: u64,
+    /// The identity of the dialog the answer was for
+    /// ([`crate::cli::pane::dialog_identity`]): Try again answers only it.
+    pub dialog: Option<String>,
+    /// How its dialog went, once known, while the harness has not taken the
+    /// report ([`crate::cli::permit`] reports it again, never the keys).
+    pub closed: Option<String>,
+    /// Reports of `closed` the harness did not take, and when the next goes.
+    pub reports: u32,
+    pub next_report_ms: u64,
 }
 
 pub struct Pending {
@@ -199,6 +228,9 @@ pub struct Sess {
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Held by a Try again (`permit.rs`): one at a time, so a second waits
+    /// for the first's outcome instead of reading one off the screen.
+    pub retrying: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// Messages sent into the running turn that Claude Code has not shown
     /// in its transcript yet, oldest first.
     pub steers: Vec<Steer>,
@@ -269,6 +301,23 @@ pub struct Sess {
     // Conversations only.
     /// Its background shells and monitors, its sub-agents' included (H26).
     pub background: crate::cli::background::Tracker,
+    /// Permission answers left in the terminal, newest last (at most 8).
+    pub failed_relays: Vec<FailedRelay>,
+    /// PermissionRequest hooks waiting for an answer (no terminal card meanwhile).
+    pub hooks_in_flight: u32,
+    /// The open terminal card (`cc_term_…`) and the dialog it is about.
+    pub term_card: Option<(String, String)>,
+    /// Since when the pane shows a dialog no card is about.
+    pub dialog_since: Option<(u64, String)>,
+    /// When the person last stopped a turn (`<ns>::harness::cancel`): a hook
+    /// Claude Code drops just after went with the Stop, not with its worker.
+    pub stopped_ms: u64,
+    /// When a card ended the asking turn before its prompt reached the
+    /// transcript (the hook can beat it): the next prompt there, within
+    /// [`PROMPT_OWED_MS`], is the Chat's, not one typed in the terminal.
+    pub prompt_owed: Option<u64>,
+    /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
+    pub ready_wait: bool,
 }
 
 impl Sess {
@@ -290,6 +339,7 @@ impl Sess {
             unsent: None,
             typed_entry: None,
             launching: Default::default(),
+            retrying: Default::default(),
             steers: Vec::new(),
             typing: Chain::new(),
             external: VecDeque::new(),
@@ -325,6 +375,13 @@ impl Sess {
             alive_checked_at: 0,
             copy_pending: false,
             background: Default::default(),
+            failed_relays: Vec::new(),
+            hooks_in_flight: 0,
+            stopped_ms: 0,
+            prompt_owed: None,
+            ready_wait: false,
+            term_card: None,
+            dialog_since: None,
         }
     }
 

@@ -32,8 +32,18 @@ impl Worker {
             .unwrap_or_else(|p| p.into_inner())
             .as_mut()
         {
-            calls.push((function_id.to_string(), payload));
-            return Ok(serde_json::json!({}));
+            calls.push((function_id.to_string(), payload.clone()));
+            let reply = self
+                .replies
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(function_id)
+                .cloned();
+            let answer = reply.map_or_else(|| serde_json::json!({}), |r| r(&payload));
+            if let Some(error) = answer.get("__error").and_then(|e| e.as_str()) {
+                return Err(anyhow::anyhow!("{function_id}: {error}"));
+            }
+            return Ok(answer);
         }
         self.iii
             .call(CallRequest {
@@ -48,6 +58,16 @@ impl Worker {
 
     /// Fire and forget.
     pub fn call_void(&self, function_id: &str, payload: Value) {
+        #[cfg(test)]
+        if let Some(calls) = self
+            .calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            calls.push((function_id.to_string(), payload));
+            return;
+        }
         let iii = self.iii.clone();
         let function_id = function_id.to_string();
         tokio::spawn(async move {
@@ -92,10 +112,23 @@ impl Worker {
     }
 
     pub async fn notice(&self, id: &str, message: &str) {
+        self.notice_about(id, message, None).await
+    }
+
+    /// A notice about the card `question`, tagged `data.question_id`: an
+    /// app that shows the card's relay state hides it (permission-requests
+    /// §6.3); an older app reads it.
+    pub async fn notice_about(&self, id: &str, message: &str, question: Option<&str>) {
+        // A notice may quote a tool's input or the terminal: no hidden text.
+        let message = crate::cli::labels::sanitize(message, true);
+        let mut data = json!({ "reason": "info", "message": message });
+        if let Some(question) = question {
+            data["question_id"] = json!(question);
+        }
         let mut payload = json!({
             "session_id": id,
             "entry_id": format!("cc_n_{}_{}", now_ms(), random_hex(3)),
-            "custom": { "custom_type": "notice", "data": { "reason": "info", "message": message } },
+            "custom": { "custom_type": "notice", "data": data },
         });
         let origin = self.origin_of(id);
         if !origin.is_null() {

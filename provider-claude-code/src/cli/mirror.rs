@@ -457,6 +457,13 @@ impl Worker {
                     turn.prompt_seen = true;
                     true
                 }
+                // The prompt of a turn a card ended first (`cards.rs`).
+                _ if s.prompt_owed.take().is_some_and(|at| {
+                    crate::cli::util::now_ms().saturating_sub(at) < crate::cli::sess::PROMPT_OWED_MS
+                }) =>
+                {
+                    true
+                }
                 _ => false,
             }
         });

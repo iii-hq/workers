@@ -4,6 +4,187 @@
 
 ### Added
 
+- **Permission cards v2** (permission-requests, chat-harnesses H27–H29): a
+  `PermissionRequest` opens a card whose request carries a `permission` object
+  (kind, plain line, details, risk marks and level, choices) built from the
+  hook's input; Always choices echo Claude Code's `permission_suggestions`
+  (`session` for "This conversation", all of them; `localSettings` for "This
+  project", the rules). The answer maps to the hook's decision (allow once,
+  allow with `updatedPermissions`, deny with the note and `interrupt: false`,
+  Stop → deny with an interrupt), v1 labels still taken. The relay reports
+  `applying` then `applied` or `failed` (with the attach command) through
+  `harness::ask::relay`; `claude-code::permissions::retry-relay` tries again.
+  Cards are withdrawn with a reason (`answered_in_terminal` when the person
+  answered Claude Code's own dialog, `turn_stopped`, `hook_gone`); a dialog
+  with no card opens a `cc_term_` terminal card; notices carry
+  `data.question_id`; the transcript card carries the object.
+- **Permission rules** (permission-requests D13–D15):
+  `claude-code::permissions::list` and `::remove`, `capabilities.permissions`.
+  A ledger keeps the conversation rules the Chat allowed and arms them again
+  after a restart, a resume or a copy; a removed one is undone with the next
+  allow and a restart at idle. Project rules are removed from
+  `.claude/settings.local.json` atomically, failing with `rule_changed` when
+  the rule the id names is no longer in its place there. `harness.permissions.others_content_patterns`
+  configures which MCP tools read other people's words.
+- **Trust card v2**: the folder's `found` (hooks, MCP servers, CLAUDE.md;
+  server names clipped and sanitized, "and N more" past about 600
+  characters), `fresh_clone` (its remote sanitized) and `outside_projects`
+  (harness folders and Chat projects, compared as resolved folders);
+  "Trust folder" (v1 "Trust" still taken).
+
+### Fixed
+
+- A card the person answers by message (an app on a harness with no
+  `ask::answer`) is answered only when it is the conversation's one open
+  card: with several, the message answers none and a notice says to answer
+  each from its card or in the terminal (it took the newest before).
+- The Chat's message no longer shows twice, with a second turn, when Claude
+  Code's hook opens a card before the prompt's line reaches the transcript.
+- A card whose hook Claude Code drops because the person pressed Stop is
+  withdrawn as `turn_stopped`, not `hook_gone`.
+- A dialog that holds back a new session's prompt gets its terminal card
+  within seconds, not when the launch gives up after 45 s; the card leaves the
+  dialog's frame out, and a terminal card an earlier worker left open is
+  withdrawn (`hook_gone`) instead of staying beside the new one.
+- "Allow all edits in this conversation" holds after a restart: Claude Code
+  2.1.346 resumes with `permission_mode: acceptEdits` but asks for an edit
+  anyway, with nothing to match; the rule now re-arms for an edit inside the
+  conversation's folders. A hook card whose hook did not ask again after a
+  restart is withdrawn when its dialog gets a terminal card (the worker
+  attaches to a session whose cards are still open), and Claude Code's
+  overwrite prompt counts as a permission dialog.
+- Permission review round:
+  - A conversation rule re-arms only for the tool it was allowed for and
+    exactly its entries: a request that needs more (a folder besides the
+    rule) or less asks. "Allow all edits" re-arms for any edit tool, only
+    inside the folders it was approved in, symbolic links resolved.
+  - A removed conversation rule stays "removing" until Claude Code is known
+    not to hold it: a daemon that does not answer `claude agents`, or lists
+    the session in a row the worker cannot read, is asked again at the next
+    idle point instead of the rule being dropped. It is "removing" from the
+    moment the remove is asked, so a turn that starts while the daemon is
+    asked never arms it again. Until the session restarts, a new PreToolUse
+    gate (`hook --gate`, matcher `*`, 5 s timeout, never held through a
+    worker restart) answers `permissionDecision: "ask"` for every call the
+    removed rule would still allow (a removed "accept edits": every edit and
+    every shell command, the mode also approving common file commands), so
+    Claude Code asks again; every other call gets no answer. While the
+    worker is away (or answers the gate in no less than 3 s, or does not
+    know the Claude session), the gate answers the same from the removed
+    rules the worker keeps beside its socket (`hook.removing.json`; a
+    remove fails until that file holds the rule, and a file the worker
+    cannot read is left as it is). No hook lets a copy on its way take the
+    id of a session that file names, nor any id while the file cannot be
+    read (the gate then asks for every call of such a session). A conversation's ledger that cannot
+    be read is never taken for an empty one: nothing writes over it, a
+    remove fails, and the gate asks from the file what it held. The rule's
+    `removeRules` and `removeDirectories` go with every allow until then (a
+    mode's reversal once, and only once the ledger records it). An idle
+    restart whose stop is not confirmed attaches to the session again. The idle restart never stops a session the
+    daemon lists working or blocked, or one whose turn started meanwhile,
+    and a finished background shell no longer keeps it from coming; it runs
+    on a loop of its own, so a slow daemon does not hold up turns' liveness.
+  - The ledger is one file per conversation named by the id's SHA-256 (two
+    ids no longer share one), read and written under one lock (a card's
+    rule and a removal made at once both stay); a settings file someone
+    else changed while the worker wrote it is read again; temporary files
+    are the owner's only from their creation; a folder that cannot be
+    opened fails a write before the file is replaced (a failed sync after
+    the rename is logged). Removing a deny or an ask
+    keeps the who and when of an allow with the same text.
+  - An Always chosen in the Chat that Claude Code took only in its terminal
+    (the worker's "Yes" allows once) is kept: a project rule is written into
+    `.claude/settings.local.json` by the worker, a conversation rule stays
+    in the ledger and re-arms.
+  - Claude Code's "Overwrite file" dialog is a Write's own, so an answer
+    given there, or one Claude Code did not take from its hook, is seen.
+  - The terminal relay and the terminal card's Stop compare the whole
+    dialog (an option row's selection marker aside; spaces in a path or a
+    command count): an answer or an Escape never goes to a dialog drawn
+    meanwhile. Try again answers only the dialog the failed relay was for:
+    another in its place (the next call of the same tool) gets no keys, and
+    the relay ends as that dialog closed. A dialog that closes with no
+    outcome on the screen is `closed_in_terminal`, never `allowed`; a
+    failed relay whose dialog went with a Stop is withdrawn `turn_stopped`
+    (`applied` with that detail on a harness that cannot withdraw an
+    answered card). A Try again that gives the answer reports what it gave
+    (`allowed`, `denied`). How a relay ended stays with the worker until
+    the harness takes the report: it is sent again (off the terminal tick,
+    one report at a time per card, up to 10 times with a growing wait, then
+    by Try again), never the keys, and newer failed relays do not push it
+    out. A second Try again while one
+    runs (or its outcome is reported) waits and answers its outcome; each
+    key of a terminal answer goes from a screen that still shows its
+    dialog. A relay answers only the dialog its card was raised by (shown
+    when the answer came): one drawn since, also while the relay waits for
+    Claude Code to take the answer, gets no keys (the relay reports what
+    the terminal shows, never the answer), and with none seen then
+    the relay fails with the attach command. A terminal card's
+    Stop the terminal did not take says so, with the attach command. "The rule … is kept for this conversation" only when
+    the ledger holds it; otherwise the notice says Claude Code asks again.
+  - Risk marks: more MCP write verbs (confirm, save, share, submit, approve,
+    deploy, run, execute, upsert, put, start, restart, transfer, release…),
+    camelCase tool names and server names matched; `rm` however it is
+    written (`/bin/rm`, `\rm`, `sudo`, `$( )`, backticks), `find -delete`,
+    `git push -f`, `git reset --hard`, `git clean -f` are destructive, also
+    behind the shell's own words (`do rm`, `then rm`), and so is output sent
+    over a file (`>`, `>|`, `&>`, `2>`, also inside a quoted `$( )` or
+    backticks; not `>>`, `2>&1`, a device or a `$(( ))` comparison);
+    curl, wget, ssh, scp, rsync to a host, nc and git clone get `network`
+    ("Reaches ‹host› on the internet."), code piped from the internet to a
+    shell or an interpreter, also through `env`, `sudo`, another stage or
+    `|&`, gets `network` "Runs code downloaded from the internet." (`curl … ||
+    bash x` does not). An MCP tool named with a read verb first
+    (`read_comment`, `get_release`) is a read: comment, reply, post,
+    release, share, run, set, merge, deploy and archive are things there,
+    and a read of other people's words gets `others_content` even when the
+    tool also changes something.
+  - Only Claude Code's "accept edits" mode is forwarded by an Always choice
+    (never `plan` or `bypassPermissions`); a choice that also allows the
+    call's rule or a folder reads "Always allow this and all edits in this
+    conversation".
+  - No Always choice on a danger card: a mark with tone danger (code
+    downloaded and run, words other people wrote) or a shell command that
+    deletes leaves only Allow once and Deny (`always: none`).
+  - One sanitizer for every card text built from tool input or the
+    terminal, and for notices: no control, bidi or other invisible
+    character (Unicode's default-ignorable ones: the Arabic letter mark,
+    the word joiner, soft hyphens, tag characters…). An edit that inserts
+    into empty text removes no line; a Write whose shown first lines were
+    cut short is `truncated`.
+  - Inside or outside the project is decided on resolved paths (symbolic
+    links, `..`); a path that cannot be resolved is outside. A file rule
+    Claude Code suggests outside the project (`Read(//<folder>/**)`, which
+    it suggests for `cd <folder> && …`) marks the command outside too.
+  - The 12 KiB cap covers the whole `permission` object (plain line, marks,
+    rule texts, folder, details), never cutting what a choice sends.
+  - Words typed as the answer choose an option only when they are its label
+    (any case): "yes" or "allow" deny with the words as the note.
+  - Settings files are written through a symbolic link to its target, synced
+    with their folder; a removal id reaches only `permissions.allow`, `deny`
+    and `ask`.
+  - A rule recorded while a remove waited for the daemon is kept; the
+    attach command quotes the session id; a hook card is never withdrawn
+    for a hook that arrived while the worker listed the cards, and a
+    resumed worker withdraws (`hook_gone`) the hook cards no hook came back
+    for; a prompt the Chat sent is expected for 30 s after its card ended
+    the turn, not until the next prompt.
+  - A message answers a card only when the harness lists no other open card
+    in the conversation or its sub-agents; when a list fails it answers
+    none, and a notice says the waiting questions could not be listed. The
+    worker reads every page of open cards (`state: "open"`, 200 a page).
+  - A terminal card goes (`answered_in_terminal`) when another dialog takes
+    its dialog's place, and the new one gets a card of its own; none opens
+    for a dialog that closed while it was set up or while the cards were
+    listed, nor while the harness cannot list them. A terminal card opened
+    while a launch waits for Claude Code's prompt keeps the launch's turn
+    (its message is still to type), and a message sent then waits in the
+    queue (the card's answer or Stop moves the launch on); Stop on it ends
+    that turn as cancelled, with nothing typed. A
+    resumed worker that withdrew a stale terminal card attaches to the
+    session, so its dialog gets a card again. No trust card opens for a
+    turn the person stopped while the folder lookups ran.
+
 - **Background shells and monitors** (chat-harnesses H26): the harness declares
   `capabilities.background` and registers `claude-code::background::list`, `::read`,
   `::stop` and `::on-changed` (internal), with acp-client 0.1.9's wire, so the Chat's
@@ -44,8 +225,6 @@
   reaches Claude Code (Claude Code started again or exited, the worker stopped before
   typing it, a Stop it dropped) is said in the Chat, and holds no later turn's end. An
   older harness never calls it: messages wait in its queue, as before.
-
-### Fixed
 
 - **A sub-agent the main agent resumes shows as running again.** A message the main
   agent sends to a finished sub-agent (SendMessage to its id) resumes it in the same

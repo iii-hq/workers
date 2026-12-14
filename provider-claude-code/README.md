@@ -232,7 +232,7 @@ What the Chat gets:
   transcript fills in anything it missed. Nothing is logged: no header, body or
   token.
 - **Cards.** AskUserQuestion becomes a question card, and a permission Claude
-  Code would ask for in the terminal an allow/deny card. A card can be
+  Code would ask for in the terminal a permission card (below). A card can be
   answered on the card or by the next message; a message that names one of the
   options chooses it.
 - **Sub-agents.** Each one is a read-only child conversation, `working` while
@@ -282,6 +282,98 @@ What the Chat gets:
 A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
+
+### Permission cards and rules
+
+A `PermissionRequest` opens a `cc_p_` card whose request carries a
+`permission` object (v2, permission-requests contract §1): its kind, a plain
+line ("Run npm test in acme-web"), details (the command, the diff, the file's
+first lines, the URL, the MCP arguments), risk marks (`runs_command`,
+`outside_project`, `network`, `shared_change`, `others_content`,
+`destructive`; high when any of the first set is there) and the choices:
+Allow once, the Always choices Claude Code suggested, Deny. "This
+conversation" echoes every suggestion with destination `session` (Claude
+Code's own "don't ask again" applies them all), of the modes only "accept
+edits" (never `plan` or `bypassPermissions`); with edits and more it reads
+"Always allow this and all edits in this conversation". "This project"
+echoes the `addRules` ones with `localSettings` (`.claude/settings.local.json`).
+A card with a danger mark (code downloaded and run, words other people wrote)
+or a shell command that deletes offers no Always choice: only Allow once and
+Deny (`always: none`), whatever Claude Code suggests. Bash marks: `rm` however
+it is written (also after the shell's `do`, `then`, `if`…), `find -delete`,
+git's force push, hard reset and forced clean, and output sent over a file
+(`>`, `>|`, `&>`, `2>`, also inside a quoted `$( )` or backticks; not `>>`,
+`2>&1` or `/dev/…`) are `destructive`; curl,
+wget, ssh, scp, rsync to a host, nc and git clone get `network`, and code
+piped from the internet to a shell or an interpreter (through `env`, `sudo`
+and the like too) gets `network` "Runs code downloaded from the internet.".
+An MCP tool whose name starts with a read verb (`read_comment`,
+`get_release`) does not count words such as comment or release as writes.
+Every text the card shows from the tool's input or the terminal (and every
+notice) has no control, bidi or other invisible character
+(Default_Ignorable_Code_Point); inside or outside the project is
+decided on resolved paths (a path that cannot be resolved is outside); the
+whole object stays within 12 KiB. The generic question has the same labels,
+so any app can answer; the object is also merged into the transcript card.
+Words typed as the answer choose an option only when they are its label (any
+case); other words deny, as the note. A deny goes back with the person's
+note and `interrupt: false`; Stop while the card waits denies with an
+interrupt.
+
+The worker reports how the answer reached Claude Code with
+`harness::ask::relay`: `applying`, then `applied`, or `failed` with the
+`claude attach` command when it could answer neither through the hook nor in
+the terminal (`claude-code::permissions::retry-relay` tries again, on that
+same dialog only). The terminal answer goes only to the dialog that raised
+the card (shown when the answer came), compared whole (an option row's
+selection marker aside); with none seen then, the relay fails. When it is an
+Always for the project, the worker writes the rule into
+`.claude/settings.local.json` itself (the terminal's "Yes" allows once). A
+dialog that closes with no outcome on the screen is `closed_in_terminal`; a
+failed relay whose dialog went with a Stop is withdrawn `turn_stopped`. An
+answer given in Claude Code's terminal instead withdraws the card
+(`answered_in_terminal`); a dialog Claude Code waits on with no card opens a
+`cc_term_` card after 3 s ("Done", "Stop the turn"; Stop presses Escape only
+on that same dialog), withdrawn (`answered_in_terminal`) when the dialog
+closes or another takes its place. Notices about a card carry
+`data.question_id`.
+
+Conversation rules live in Claude Code's session only, so the worker keeps a
+ledger per conversation (`<state_dir>/rules/<sha256(session_id)>.json`, each rule with
+the tool it was allowed for): after a restart, a resume or a copy, a request
+from the same tool whose suggestions are exactly a ledger rule's entries is
+allowed again at once, with no card ("Allow all edits": an edit by any edit
+tool inside the folders it was approved in, even with no suggestions). `claude-code::permissions::list` answers the
+conversation's rules in four groups (this conversation, this project's
+`settings.local.json`, the team's `.claude/settings.json`, the global
+`settings.json`); `::remove` edits `settings.local.json` atomically (through a
+link to its target, synced; serde_json writes its keys sorted), or marks a
+conversation rule `removing` (from the moment the remove is asked: it is
+never armed again), undoes it with every allow (a mode once) and restarts the
+session at its next idle point (never while the daemon lists it working or
+blocked), keeping it until Claude Code is known not to hold it. Until then
+the PreToolUse gate every tool call passes (`hook --gate`) answers
+`permissionDecision: "ask"` for a call the removed rule would still allow
+(for a removed "accept edits", every edit and every shell command: the mode
+also approves common file commands), so Claude Code asks again; any other
+call gets an empty answer (about 1.5 ms with the release build). While the
+worker does not answer within 3 s (a restart), or does not know the Claude
+session, the gate asks the same from the removed rules the worker keeps
+beside its socket (`hook.removing.json`); a remove fails until that file
+holds the rule (a file the worker cannot read is left as it is), and
+removing again retries it.
+
+A folder Claude Code does not trust yet opens a trust card (v2: what the
+folder sets up, a fresh clone, outside your projects). The MCP server names
+it lists are clipped (64 characters each, about 600 in all, then "and N
+more"), and they, the clone's remote and the folder's display name are
+sanitized like any card text; "outside your projects" compares resolved
+folders (`..` and symbolic links), a folder that cannot be resolved being
+outside.
+
+Background sessions start in Claude Code's auto mode, whose classifier does
+not run on an API key: actions are refused there with no PermissionRequest.
+Set `claude_args: ["--permission-mode", "manual"]` to get cards.
 
 ### Background shells and monitors
 
@@ -425,6 +517,9 @@ harness:
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: false           # true: the Chat's /compact reaches Claude Code
+  permissions:
+    others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
+                           # MCP tool name parts that read other people's words (others_content)
 ```
 
 `compact: true` declares `capabilities.compact`: a harness that passes
@@ -444,8 +539,8 @@ through a restart), and the proxy's environment. On Windows the worker is the pr
 Standard worker CLI: `--url` (engine WebSocket, default `ws://127.0.0.1:49134`,
 or `III_URL`), `--manifest` (print the registry manifest and exit), `--config`
 (the `harness` block above; other keys are warned about and ignored).
-`provider-claude-code hook --socket <path>` is the hook command the harness's
-Claude Code sessions run; it is not for people.
+`provider-claude-code hook --socket <path> [--gate]` is the hook command the
+harness's Claude Code sessions run; it is not for people.
 
 ```bash
 # ensure `claude` has signed in (dev): ~/.claude/.credentials.json or, on macOS, the Keychain

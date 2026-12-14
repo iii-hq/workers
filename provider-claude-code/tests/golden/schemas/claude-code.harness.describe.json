@@ -34,6 +34,10 @@
           "model": {
             "type": "boolean"
           },
+          "permissions": {
+            "description": "Permission cards v2, their relay states and the rules screen (`claude-code::permissions::*`, permission-requests §7.3).",
+            "type": "boolean"
+          },
           "retry": {
             "description": "`harness::retry` re-runs a failed turn.",
             "type": "boolean"
@@ -53,6 +57,7 @@
           "compact",
           "effort",
           "model",
+          "permissions",
           "retry",
           "steer",
           "stop"

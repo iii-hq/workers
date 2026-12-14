@@ -283,6 +283,32 @@ fn a_shell_s_output_is_followed_to_its_ending() {
     assert_eq!(json["ended_at_ms"], 1_500);
 }
 
+// Prevents: a conversation that once ran a background shell counted busy
+// for good (`shells` numbers every task ever started), so the idle restart
+// that drops its removed permission rules never came (PR #2225 review).
+#[test]
+fn only_a_live_item_keeps_a_conversation_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bk9.output");
+    let mut t = running(Kind::Shell, "bk9", Some(&path));
+    t.shells = 1;
+    assert!(t.busy());
+    append(&path, "done\n");
+    tick(&mut t, 1_000);
+    assert!(t.busy());
+    append(&path, "\n");
+    tick(&mut t, 1_400);
+    append(&path, "[exited with code 0]\n");
+    tick(&mut t, 1_500);
+    assert!(!t.items[0].state.is_live());
+    assert!(!t.busy(), "the shell ended");
+    // A tracker read back after a restart keeps its numbers, not a task.
+    let mut stored = t.stored();
+    stored.restore(2_000);
+    assert_eq!(stored.shells, 1);
+    assert!(!stored.busy());
+}
+
 #[test]
 fn a_command_s_own_killed_line_is_output() {
     let dir = tempfile::tempdir().unwrap();

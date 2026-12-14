@@ -22,6 +22,12 @@
 //! whoever started the daemon, not the one of each `claude --bg`: what a
 //! session needs from the worker has to come through its settings.
 //!
+//! - PreToolUse on every tool (`--gate`): a call a conversation rule the
+//!   person removed in the Chat would still allow (Claude Code keeps session
+//!   rules in memory until the session restarts) is answered
+//!   `permissionDecision: "ask"`, so Claude Code asks again; every other
+//!   call gets no answer at once, and Claude Code goes on as it would.
+//!
 //! The hook command is this binary (`provider-claude-code hook --socket <path>`). It
 //! talks to the worker over a Unix socket in the worker's state folder, one
 //! JSON line each way; an empty line means "ask in the terminal".
@@ -52,6 +58,11 @@ pub struct ProxyEnv {
 /// Seconds Claude Code gives the UserPromptSubmit hook before it goes on
 /// without it.
 const PROMPT_HOOK_TIMEOUT_S: u64 = 10;
+/// Seconds Claude Code gives the gate (it answers in milliseconds).
+const GATE_TIMEOUT_S: u64 = 5;
+/// The key the gate's events carry, so the worker tells them from the
+/// AskUserQuestion hook's.
+pub const GATE: &str = "iii_gate";
 
 /// Writes the settings file every background session starts with.
 pub fn write_settings(
@@ -84,10 +95,14 @@ pub fn write_settings(
         // A prompt waits for its hook: this one answers at once, or not at all.
         let prompt_hook =
             json!({ "type": "command", "command": command, "timeout": PROMPT_HOOK_TIMEOUT_S });
+        let gate = json!({ "type": "command", "command": format!("{command} --gate"), "timeout": GATE_TIMEOUT_S });
         settings.insert(
             "hooks".into(),
             json!({
-                "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [hook] }],
+                "PreToolUse": [
+                    { "matcher": "AskUserQuestion", "hooks": [hook] },
+                    { "matcher": "*", "hooks": [gate] },
+                ],
                 "PermissionRequest": [{ "matcher": "*", "hooks": [hook] }],
                 "UserPromptSubmit": [{ "hooks": [prompt_hook] }],
             }),
@@ -210,13 +225,16 @@ pub fn start_server(socket: &Path, on_hook: OnHook) -> Result<()> {
 /// (PermissionRequest).
 pub const REQUEST_ID: &str = "iii_request_id";
 
-fn with_request_id(input: &str) -> String {
+fn with_request_id(input: &str, gate: bool) -> String {
     match serde_json::from_str::<Value>(input) {
         Ok(Value::Object(mut event)) => {
             event.insert(
                 REQUEST_ID.into(),
                 Value::String(crate::cli::util::random_hex(12)),
             );
+            if gate {
+                event.insert(GATE.into(), Value::Bool(true));
+            }
             serde_json::to_string(&Value::Object(event)).unwrap_or_else(|_| input.to_string())
         }
         _ => input.to_string(),
@@ -229,6 +247,13 @@ fn is_prompt_event(input: &str) -> bool {
         .is_ok_and(|event| event["hook_event_name"] == "UserPromptSubmit")
 }
 
+/// Whether the hook command waits through a worker restart for `input`:
+/// not for a prompt (what its hook adds is a note, not an answer someone
+/// waits for) and not for the gate (every tool call passes it).
+fn held(input: &str, gate: bool) -> bool {
+    !gate && !is_prompt_event(input)
+}
+
 const RETRY_FOR: Duration = Duration::from_secs(90);
 const RETRY_EVERY: Duration = Duration::from_secs(1);
 
@@ -239,17 +264,28 @@ enum Try {
     Unreachable,
 }
 
-fn post(socket: &Path, input: &str) -> Try {
+/// How long the gate waits for the worker's answer, well inside its hook's
+/// timeout ([`GATE_TIMEOUT_S`]): past it, the gate's file answers.
+const GATE_ANSWER: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3_000 });
+
+fn post(socket: &Path, input: &str, wait: Option<Duration>) -> Try {
     let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else {
         return Try::Unreachable;
     };
+    if wait.is_some()
+        && (stream.set_read_timeout(wait).is_err() || stream.set_write_timeout(wait).is_err())
+    {
+        return Try::Dropped;
+    }
     let mut line = input.trim_end().replace('\n', " ");
     line.push('\n');
     if stream.write_all(line.as_bytes()).is_err() {
         return Try::Dropped;
     }
+    // The answer's line, not the end of the stream: a worker slow to close
+    // it does not hold the gate past its deadline.
     let mut out = String::new();
-    let _ = stream.read_to_string(&mut out);
+    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut out);
     match out.strip_suffix('\n') {
         Some(answer) => Try::Answer(answer.to_string()),
         None => Try::Dropped,
@@ -259,35 +295,17 @@ fn post(socket: &Path, input: &str) -> Try {
 /// The `hook` subcommand. Without the worker (no socket, a refused
 /// connection) it prints nothing, and Claude Code asks in the terminal. When
 /// the worker goes away while a card is open (a restart), it asks again for a
-/// while: the new worker picks the open card up.
-pub async fn run_hook_command(socket: &Path) {
+/// while: the new worker picks the open card up. The gate (`gate`) never
+/// waits: a tool call goes on as Claude Code would have it.
+pub async fn run_hook_command(socket: &Path, gate: bool) {
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() || input.trim().is_empty() {
         return;
     }
-    // A prompt is not held while the worker restarts: what its hook adds is
-    // a note, not an answer someone waits for.
-    let waits = !is_prompt_event(&input);
-    let input = with_request_id(&input);
     let socket = socket.to_path_buf();
-    let answer = tokio::task::spawn_blocking(move || {
-        let mut result = post(&socket, &input);
-        // Only a worker that took the event and then went away is waited
-        // for; while it restarts, its socket refuses connections for a moment.
-        if waits && matches!(result, Try::Dropped) {
-            let until = Instant::now() + RETRY_FOR;
-            while !matches!(result, Try::Answer(_)) && Instant::now() < until {
-                std::thread::sleep(RETRY_EVERY);
-                result = post(&socket, &input);
-            }
-        }
-        match result {
-            Try::Answer(answer) => answer,
-            _ => String::new(),
-        }
-    })
-    .await
-    .unwrap_or_default();
+    let answer = tokio::task::spawn_blocking(move || hook_answer(&socket, &input, gate))
+        .await
+        .unwrap_or_default();
     if !answer.trim().is_empty() {
         let mut out = std::io::stdout();
         let _ = out.write_all(answer.as_bytes());
@@ -295,9 +313,148 @@ pub async fn run_hook_command(socket: &Path) {
     }
 }
 
+/// What the hook command prints for the event `event` (`gate`: the
+/// PreToolUse gate).
+fn hook_answer(socket: &Path, event: &str, gate: bool) -> String {
+    let waits = held(event, gate);
+    let input = with_request_id(event, gate);
+    let wait = gate.then_some(GATE_ANSWER);
+    let mut result = post(socket, &input, wait);
+    // Only a worker that took the event and then went away is waited
+    // for; while it restarts, its socket refuses connections for a moment.
+    if waits && matches!(result, Try::Dropped) {
+        let until = Instant::now() + RETRY_FOR;
+        while !matches!(result, Try::Answer(_)) && Instant::now() < until {
+            std::thread::sleep(RETRY_EVERY);
+            result = post(socket, &input, wait);
+        }
+    }
+    match result {
+        Try::Answer(answer) => answer,
+        // The worker away, or too slow for the gate's deadline: a call a
+        // removed rule would still allow asks.
+        _ if gate => gate_offline(&crate::cli::rules::gate_file(socket), event),
+        _ => String::new(),
+    }
+}
+
+/// The gate's answer while the worker does not answer: from the removed
+/// rules the worker left in `file` ([`crate::cli::rules::gate_file`]), an
+/// ask for a call one of them covers; nothing for any other call.
+fn gate_offline(file: &Path, event: &str) -> String {
+    let (Ok(bytes), Ok(event)) = (
+        std::fs::read(file),
+        serde_json::from_str::<serde_json::Value>(event),
+    ) else {
+        return String::new();
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|removing| crate::cli::rules::gate_offline(&removing, &event))
+        .map(|answer| answer.to_string())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: an answer given, then its connection left open, held until
+    // the worker closed it (the gate past its hook's timeout) (PR #2225
+    // review).
+    #[test]
+    fn the_answer_is_read_without_waiting_for_the_connection_to_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hook.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let hold = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&conn), &mut line).unwrap();
+            conn.write_all(b"{\"ok\":1}\n").unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(conn);
+        });
+        let started = Instant::now();
+        let answer = post(&socket, r#"{"n":1}"#, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(matches!(answer, Try::Answer(ref a) if a == r#"{"ok":1}"#));
+        hold.join().unwrap();
+    }
+
+    // Prevents: a worker that takes the gate's event and does not answer
+    // holding the gate past its hook's timeout (Claude Code then goes on
+    // with no answer, and a removed rule allows) (PR #2225 review).
+    #[test]
+    fn a_gate_the_worker_does_not_answer_in_time_asks_from_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hook.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let hold = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(conn);
+        });
+        std::fs::write(
+            crate::cli::rules::gate_file(&socket),
+            serde_json::json!({ "u1": [{ "text": "Bash(make *)", "entries": [
+                { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "make *" }], "behavior": "allow" },
+            ] }] })
+            .to_string(),
+        )
+        .unwrap();
+        let event = serde_json::json!({
+            "hook_event_name": "PreToolUse", "session_id": "u1", "cwd": "/w",
+            "tool_name": "Bash", "tool_input": { "command": "make all" },
+        })
+        .to_string();
+        let started = Instant::now();
+        let answer = hook_answer(&socket, &event, true);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        let asked: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
+        hold.join().unwrap();
+    }
+
+    // Prevents: a removed conversation rule allowing calls without a
+    // question while the worker is away (Claude Code holds it until it
+    // restarts; the gate had no answer then), or the gate asking for every
+    // call of every session during an outage (PR #2225 review).
+    #[tokio::test]
+    async fn the_gate_asks_for_removed_rules_while_the_worker_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hook.sock");
+        let event = |session: &str, command: &str| {
+            serde_json::json!({
+                "hook_event_name": "PreToolUse", "session_id": session, "cwd": "/w",
+                "tool_name": "Bash", "tool_input": { "command": command },
+            })
+            .to_string()
+        };
+        let file = crate::cli::rules::gate_file(&socket);
+        assert_eq!(gate_offline(&file, &event("u1", "make all")), "");
+        std::fs::write(
+            &file,
+            serde_json::json!({ "u1": [{ "text": "Bash(make *)", "entries": [
+                { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "make *" }], "behavior": "allow" },
+            ] }] })
+            .to_string(),
+        )
+        .unwrap();
+        let asked: serde_json::Value =
+            serde_json::from_str(&gate_offline(&file, &event("u1", "make all"))).unwrap();
+        assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert_eq!(gate_offline(&file, &event("u1", "npm test")), "");
+        assert_eq!(gate_offline(&file, &event("u2", "make all")), "");
+    }
 
     #[test]
     fn shell_words_survive_quotes() {
@@ -328,6 +485,14 @@ mod tests {
             "'/bin/provider-claude-code' hook --socket '/s/hook.sock'"
         );
         assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");
+        // Every tool call passes the gate, briefly, flagged as such.
+        let gate = &v["hooks"]["PreToolUse"][1];
+        assert_eq!(gate["matcher"], "*");
+        assert_eq!(
+            gate["hooks"][0]["command"],
+            "'/bin/provider-claude-code' hook --socket '/s/hook.sock' --gate"
+        );
+        assert_eq!(gate["hooks"][0]["timeout"], GATE_TIMEOUT_S);
         // Every prompt, a task's notification included, goes past the
         // worker, which may add a note for the model; briefly.
         let prompt = &v["hooks"]["UserPromptSubmit"][0];
@@ -348,16 +513,30 @@ mod tests {
             r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#
         ));
         assert!(!is_prompt_event("not json"));
+        let permission = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
+        let prompt = r#"{"hook_event_name":"UserPromptSubmit","prompt":"hi"}"#;
+        assert!(held(permission, false));
+        assert!(!held(prompt, false));
+        // Prevents: every tool call stalling for 90 s while the worker
+        // restarts.
+        let call = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
+        assert!(!held(call, true));
     }
 
     #[test]
     fn the_event_gets_an_id_of_its_own() {
-        let a: Value = serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#)).unwrap();
-        let b: Value = serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#)).unwrap();
+        let a: Value =
+            serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#, false)).unwrap();
+        let b: Value =
+            serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#, false)).unwrap();
         assert_eq!(a["tool_name"], "Bash");
         assert_eq!(a[REQUEST_ID].as_str().unwrap().len(), 24);
         assert_ne!(a[REQUEST_ID], b[REQUEST_ID]);
-        assert_eq!(with_request_id("not json"), "not json");
+        assert!(a.get(GATE).is_none());
+        assert_eq!(with_request_id("not json", false), "not json");
+        let g: Value =
+            serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#, true)).unwrap();
+        assert_eq!(g[GATE], true);
     }
 
     #[tokio::test]
@@ -379,7 +558,7 @@ mod tests {
         });
         start_server(&socket, on_hook).unwrap();
         let s = socket.clone();
-        let answer = tokio::task::spawn_blocking(move || post(&s, r#"{"n":7}"#))
+        let answer = tokio::task::spawn_blocking(move || post(&s, r#"{"n":7}"#, None))
             .await
             .unwrap();
         assert!(matches!(answer, Try::Answer(ref a) if a == r#"{"echo":7}"#));

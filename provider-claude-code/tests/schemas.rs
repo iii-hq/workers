@@ -84,6 +84,9 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::background::read",
             "claude-code::background::stop",
             "claude-code::background::on-changed",
+            "claude-code::permissions::list",
+            "claude-code::permissions::remove",
+            "claude-code::permissions::retry-relay",
         ]
     );
 }

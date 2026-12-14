@@ -87,6 +87,11 @@ pub struct Worker {
     /// (None: sent, to an engine that is not there).
     #[cfg(test)]
     pub calls: Mutex<Option<Vec<(String, Value)>>>,
+    /// Tests: what a recorded call answers, by function, in place of `{}`.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub replies:
+        Mutex<std::collections::HashMap<String, Arc<dyn Fn(&Value) -> Value + Send + Sync>>>,
 }
 
 fn internal() -> Value {
@@ -390,6 +395,8 @@ impl Worker {
                 // The background shells and monitors, from the transcript
                 // and the task files (`claude-code::background::*`, H26).
                 background: true,
+                // Permission cards v2, relay states, `claude-code::permissions::*`.
+                permissions: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -459,6 +466,27 @@ impl Worker {
             loop {
                 tick.tick().await;
                 me.liveness().await;
+            }
+        });
+        // Removed permission rules (D13), on a loop of their own: a pass may
+        // wait on the daemon for a minute, and turns' liveness does not. One
+        // pass at a time: the next starts once the last one ended.
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(3));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                me.rules_tick().await;
+            }
+        });
+        // Dialogs with no card (terminal cards, D18).
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                me.terminal_tick().await;
             }
         });
         // The background shells' and monitors' files (H26).
@@ -557,6 +585,8 @@ impl Worker {
             bg_base: now_ms(),
             #[cfg(test)]
             calls: Mutex::new(None),
+            #[cfg(test)]
+            replies: Mutex::new(Default::default()),
         })
     }
 
@@ -867,12 +897,71 @@ fn register(worker: &Arc<Worker>) {
     );
 
     register_background(worker);
+    register_permissions(worker);
 }
 
 /// `claude-code::background::*` (H26): the conversations' background shells
 /// and monitors, and the event of their changes. Internal, as acp-client's
 /// were; `on-changed` only this worker may call (`private`), anyone may
 /// observe.
+/// `claude-code::permissions::*` (permission-requests §7).
+fn register_permissions(worker: &Arc<Worker>) {
+    let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::PERMISSIONS_LIST_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::PermissionsListRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a list request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.permissions_list(&request.session_id)
+                }
+            }),
+            surface::PERMISSIONS_LIST_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::PERMISSIONS_REMOVE_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::PermissionsRemoveRequest =
+                        serde_json::from_value(payload)
+                            .map_err(|e| Error::Handler(format!("Not a remove request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.permissions_remove(&request.session_id, &request.id).await
+                }
+            }),
+            surface::PERMISSIONS_REMOVE_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::PERMISSIONS_RETRY_RELAY_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::RetryRelayRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a retry request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.retry_relay(&request.session_id, &request.question_id)
+                        .await
+                }
+            }),
+            surface::PERMISSIONS_RETRY_RELAY_ID,
+        )
+        .metadata(internal()),
+    );
+}
+
 fn register_background(worker: &Arc<Worker>) {
     let iii = &worker.iii;
     iii.register_function(
@@ -998,6 +1087,7 @@ pub(crate) mod tests_support {
             proxy_port: 0,
             compact: false,
             debug: false,
+            others_content: Vec::new(),
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1005,6 +1095,19 @@ pub(crate) mod tests_support {
     /// From now on `w`'s engine calls are kept, each answered `{}`.
     pub fn record_calls(w: &Worker) {
         *w.calls.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
+    /// (an answer with `__error` fails the call with it).
+    pub fn reply(
+        w: &Worker,
+        function: &str,
+        reply: impl Fn(&Value) -> Value + Send + Sync + 'static,
+    ) {
+        w.replies
+            .lock()
+            .unwrap()
+            .insert(function.to_string(), Arc::new(reply));
     }
 
     /// The engine calls `w` made since [`record_calls`].

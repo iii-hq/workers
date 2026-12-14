@@ -307,8 +307,10 @@ pub fn selected_option(dialog: &str) -> Option<String> {
 /// claude-artifacts' `read_all_comments`, 2.1.346).
 pub fn permission_dialog(screen: &str) -> Option<String> {
     static ASK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^do you want to (proceed|make this edit|create|allow|run)\b")
-            .unwrap()
+        regex::Regex::new(
+            r"(?i)^do you want to (proceed|make this edit|create|overwrite|allow|run)\b",
+        )
+        .unwrap()
     });
     static YES: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^(❯\s*)?1\.\s+Yes\b").unwrap());
@@ -354,15 +356,39 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
             .collect()
     }
     let short = tool.rsplit("__").next().unwrap_or(tool);
-    let word = match short {
-        "Write" => "create",
-        "WebFetch" => "fetch",
-        "MultiEdit" => "edit",
-        "NotebookEdit" => "notebook",
-        other => other,
+    // A Write asks "Create file" for a new file, "Overwrite file" for one
+    // that is there.
+    let words: &[&str] = match short {
+        "Write" => &["create", "overwrite", "write"],
+        "WebFetch" => &["fetch"],
+        "MultiEdit" => &["edit"],
+        "NotebookEdit" => &["notebook"],
+        other => &[other],
     };
-    let word = letters(word);
-    !word.is_empty() && letters(dialog).contains(&word)
+    let shown = letters(dialog);
+    words
+        .iter()
+        .map(|w| letters(w))
+        .any(|w| !w.is_empty() && shown.contains(&w))
+}
+
+/// A dialog as compared with another: every line trimmed, an option row
+/// without its selection marker, so the same dialog with another option
+/// selected reads the same, and another dialog (another command, another
+/// file, `draft  final.txt` for `draft final.txt`) does not.
+pub fn dialog_identity(dialog: &str) -> String {
+    static OPTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^❯?\s*(\d+\.\s.*)$").unwrap());
+    dialog
+        .lines()
+        .map(str::trim)
+        .map(|l| match OPTION.captures(l) {
+            Some(option) => option[1].to_string(),
+            None => l.to_string(),
+        })
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Claude Code waits at its prompt: no work, no dialog.
@@ -449,6 +475,35 @@ pub fn screen_of(capture: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: an answer for an overwrite of `draft  final.txt` given to
+    // one of `draft final.txt` (spaces folded), while another selected
+    // option still reads as the same dialog (PR #2225 review).
+    #[test]
+    fn a_dialogs_identity_keeps_its_spaces_but_not_its_selection() {
+        let dialog = |name: &str, selected: usize| {
+            let row = |n: usize, text: &str| {
+                if n == selected {
+                    format!("❯ {n}. {text}")
+                } else {
+                    format!("{n}. {text}")
+                }
+            };
+            format!(
+                "Overwrite file\n{name}\nDo you want to overwrite {name}?\n{}\n{}",
+                row(1, "Yes"),
+                row(2, "No")
+            )
+        };
+        assert_eq!(
+            dialog_identity(&dialog("draft  final.txt", 1)),
+            dialog_identity(&dialog("draft  final.txt", 2))
+        );
+        assert_ne!(
+            dialog_identity(&dialog("draft  final.txt", 1)),
+            dialog_identity(&dialog("draft final.txt", 1))
+        );
+    }
 
     #[test]
     fn a_command_screen_is_cut_out_of_the_terminal() {
@@ -609,5 +664,27 @@ mod tests {
             None
         );
         assert_eq!(permission_dialog(BELONGS), None);
+    }
+
+    // Prevents: Claude Code's overwrite prompt (a Write to a file that
+    // exists, 2.1.346) taken for some other dialog: its card said "dialog",
+    // and an answer given in the terminal for it would not be (tier 2).
+    #[test]
+    fn the_overwrite_prompt_is_a_permission_dialog() {
+        let screen = "────────────────────────────────────────\n Overwrite file                                    │\n src/new.ts                                        │\n Do you want to overwrite new.ts?                  │\n ❯ 1. Yes                                          │\n   2. No                                           │\n tab to amend · esc to cancel                      │";
+        let dialog = permission_dialog(screen).unwrap();
+        // Prevents: a Write over an existing file never matched to its card
+        // (its dialog says "Overwrite", not "Create"), so an answer Claude
+        // Code did not take was never given in the terminal.
+        assert!(dialog_names_tool(&dialog, "Write"));
+        assert!(!dialog_names_tool(&dialog, "Bash"));
+        assert!(!dialog_names_tool(&dialog, "Edit"));
+        let create = screen
+            .replace("Overwrite file", "Create file")
+            .replace("overwrite", "create");
+        assert!(dialog_names_tool(
+            &permission_dialog(&create).unwrap(),
+            "Write"
+        ));
     }
 }
