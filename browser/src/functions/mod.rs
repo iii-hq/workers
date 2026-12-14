@@ -2336,7 +2336,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let unsandboxed = chromium_source.is_some_and(|source| {
                     crate::chromium::runs_without_sandbox(
                         source,
-                        crate::chromium::userns_sandbox_blocked(),
+                        crate::chromium::sandbox_blocked(),
                     )
                 });
                 if unsandboxed {

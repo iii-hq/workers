@@ -3514,10 +3514,31 @@ async fn launch_chromium(
         Ok(launched) => Ok(launched),
         Err(first) if reap_orphan_chromium(profile) => {
             tracing::warn!(error = %first, "launch failed against an orphaned Chromium; reaped it, retrying");
+            let retry_no_sandbox =
+                no_sandbox || sandbox_abort_on_cache_copy(&resolved, &first.to_string());
             Browser::launch(build_browser_config(
                 cfg,
                 &resolved.path,
-                no_sandbox,
+                retry_no_sandbox,
+                headless,
+                profile,
+            )?)
+            .await
+            .map_err(|e| format!("failed to launch Chromium: {e}"))
+        }
+        Err(e) if !no_sandbox && sandbox_abort_on_cache_copy(&resolved, &e.to_string()) => {
+            // The probe and sysctls said the sandbox would work, yet Chromium
+            // aborted: remember it (browser::chromium::status then reports
+            // `sandboxed: false`) and relaunch once without the sandbox.
+            tracing::warn!(
+                path = %resolved.path.display(),
+                error = %e,
+                "chromium aborted with \"No usable sandbox\"; relaunching once with --no-sandbox"
+            );
+            Browser::launch(build_browser_config(
+                cfg,
+                &resolved.path,
+                true,
                 headless,
                 profile,
             )?)
@@ -3526,6 +3547,17 @@ async fn launch_chromium(
         }
         Err(e) => Err(format!("failed to launch Chromium: {e}")),
     }
+}
+
+/// Chromium aborted for want of a sandbox and it is a copy the worker may
+/// launch with `--no-sandbox`; remembers it for status and doctor.
+fn sandbox_abort_on_cache_copy(resolved: &crate::chromium::Resolved, error: &str) -> bool {
+    let hit = crate::chromium::is_no_usable_sandbox(error)
+        && crate::chromium::runs_without_sandbox(resolved.source, true);
+    if hit {
+        crate::chromium::mark_sandbox_failed();
+    }
+    hit
 }
 
 /// Open a page target in the shared browser. chromiumoxide's `new_page`
