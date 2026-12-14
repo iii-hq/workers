@@ -141,6 +141,15 @@ pub struct FailedRelay {
     pub decision: crate::cli::permission::Decision,
     /// When the relay failed.
     pub at_ms: u64,
+    /// The identity of the dialog the answer was for
+    /// ([`crate::cli::pane::dialog_identity`]): Try again answers only it.
+    pub dialog: Option<String>,
+    /// How its dialog went, once known, while the harness has not taken the
+    /// report ([`crate::cli::permit`] reports it again, never the keys).
+    pub closed: Option<String>,
+    /// Reports of `closed` the harness did not take, and when the next goes.
+    pub reports: u32,
+    pub next_report_ms: u64,
 }
 
 pub struct Pending {

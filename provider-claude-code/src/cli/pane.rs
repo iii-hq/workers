@@ -372,18 +372,19 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
         .any(|w| !w.is_empty() && shown.contains(&w))
 }
 
-/// A dialog as compared with another: every line without the selection
-/// marker and with its spaces folded, so the same dialog with another
-/// option selected reads the same, and another dialog (another command,
-/// another file) does not.
+/// A dialog as compared with another: every line trimmed, an option row
+/// without its selection marker, so the same dialog with another option
+/// selected reads the same, and another dialog (another command, another
+/// file, `draft  final.txt` for `draft final.txt`) does not.
 pub fn dialog_identity(dialog: &str) -> String {
+    static OPTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^❯?\s*(\d+\.\s.*)$").unwrap());
     dialog
         .lines()
-        .map(|l| {
-            l.replace('❯', " ")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
+        .map(str::trim)
+        .map(|l| match OPTION.captures(l) {
+            Some(option) => option[1].to_string(),
+            None => l.to_string(),
         })
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
@@ -474,6 +475,35 @@ pub fn screen_of(capture: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: an answer for an overwrite of `draft  final.txt` given to
+    // one of `draft final.txt` (spaces folded), while another selected
+    // option still reads as the same dialog (PR #2225 review).
+    #[test]
+    fn a_dialogs_identity_keeps_its_spaces_but_not_its_selection() {
+        let dialog = |name: &str, selected: usize| {
+            let row = |n: usize, text: &str| {
+                if n == selected {
+                    format!("❯ {n}. {text}")
+                } else {
+                    format!("{n}. {text}")
+                }
+            };
+            format!(
+                "Overwrite file\n{name}\nDo you want to overwrite {name}?\n{}\n{}",
+                row(1, "Yes"),
+                row(2, "No")
+            )
+        };
+        assert_eq!(
+            dialog_identity(&dialog("draft  final.txt", 1)),
+            dialog_identity(&dialog("draft  final.txt", 2))
+        );
+        assert_ne!(
+            dialog_identity(&dialog("draft  final.txt", 1)),
+            dialog_identity(&dialog("draft final.txt", 1))
+        );
+    }
 
     #[test]
     fn a_command_screen_is_cut_out_of_the_terminal() {

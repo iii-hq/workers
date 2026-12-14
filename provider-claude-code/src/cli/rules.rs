@@ -978,6 +978,18 @@ impl Worker {
         }
     }
 
+    /// Whether the conversation keeps an active rule allowed for `tool`
+    /// with exactly `updates` (an Always the worker recorded).
+    pub fn rule_kept(&self, id: &str, updates: &[Value], tool: &str) -> bool {
+        let Some(owner) = self.rules_owner(id) else {
+            return false;
+        };
+        let same = canonical_set(updates);
+        self.session_ledger(&owner).1.rules.iter().any(|r| {
+            r.scope == "session" && r.state == ACTIVE && r.tool == tool && r.canonical() == same
+        })
+    }
+
     /// The conversation's added folders (its session rules), for `outside`.
     pub fn added_dirs(&self, id: &str) -> Vec<String> {
         let Some(owner) = self.rules_owner(id) else {

@@ -88,11 +88,19 @@
   - Claude Code's "Overwrite file" dialog is a Write's own, so an answer
     given there, or one Claude Code did not take from its hook, is seen.
   - The terminal relay and the terminal card's Stop compare the whole
-    dialog (the selection marker aside): an answer or an Escape never goes
-    to a dialog drawn meanwhile. A dialog that closes with no outcome on the
-    screen is `closed_in_terminal`, never `allowed`; a failed relay whose
-    dialog went with a Stop is withdrawn `turn_stopped` (`applied` with that
-    detail on a harness that cannot withdraw an answered card).
+    dialog (an option row's selection marker aside; spaces in a path or a
+    command count): an answer or an Escape never goes to a dialog drawn
+    meanwhile. Try again answers only the dialog the failed relay was for:
+    another in its place (the next call of the same tool) gets no keys, and
+    the relay ends as that dialog closed. A dialog that closes with no
+    outcome on the screen is `closed_in_terminal`, never `allowed`; a
+    failed relay whose dialog went with a Stop is withdrawn `turn_stopped`
+    (`applied` with that detail on a harness that cannot withdraw an
+    answered card). A Try again that gives the answer reports what it gave
+    (`allowed`, `denied`). How a relay ended stays with the worker until
+    the harness takes the report: it is sent again (and by Try again),
+    never the keys. "The rule … is kept for this conversation" only when
+    the ledger holds it; otherwise the notice says Claude Code asks again.
   - Risk marks: more MCP write verbs (confirm, save, share, submit, approve,
     deploy, run, execute, upsert, put, start, restart, transfer, release…),
     camelCase tool names and server names matched; `rm` however it is
