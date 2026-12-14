@@ -43,9 +43,11 @@ def send(sock, value, until):
     send_bytes(sock, struct.pack('>I', len(body)) + body, until)
 
 
-def receive(sock, until):
+def receive(sock, until, *, after_length=None):
     n, = struct.unpack('>I', read_bytes(sock, 4, until))
     require(0 < n <= 4096, 'invalid evidence metadata length')
+    if after_length is not None:
+        after_length()
     def unique(pairs):
         result = dict(pairs)
         require(len(result) == len(pairs), 'duplicate evidence key')
@@ -104,6 +106,19 @@ def listen(stack):
     return s
 
 
+def start_and_witness(ctrl, leaf, key, seal, boundary, until, mark):
+    # Each mark identifies only the base-owned operation that did not finish.
+    mark(72)
+    send(ctrl, {'stage': 'start'}, until)
+    mark(78)
+    message = receive(ctrl, until, after_length=lambda: mark(79))
+    mark(80)
+    identity = ready(message, key, seal, boundary)
+    mark(81)
+    leaf.capture()
+    return identity
+
+
 def verify(scenario, ctrl, placement, until, *, mark=lambda _: None):
     exact = scenario == 'exact-files'
     require(scenario in ('exact-files', 'live-folder') and exact == (placement is not None), 'wrong scenario')
@@ -144,10 +159,7 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None):
             mounted = check_publisher(folder, project, name)
             note = open_at(publisher_files, folder, 'janeiro.csv', os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             require(os.write(note, first) == len(first), 'short January write')
-        mark(72)  # Wait for the real ready receipt and capture its cgroup.
-        send(ctrl, {'stage': 'start'}, until)
-        identity = ready(receive(ctrl, until), key, seal, boundary)
-        leaf.capture()
+        identity = start_and_witness(ctrl, leaf, key, seal, boundary, until, mark)
         mark(73)  # Peer connection, challenge and original bytes.
         allow.settimeout(remaining(until))
         sock, _ = allow.accept()

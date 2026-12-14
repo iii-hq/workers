@@ -12,7 +12,7 @@ import time
 import unittest
 from contextlib import ExitStack
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 INFRA = Path(__file__).resolve().parents[2] / 'r7-ci'
 
@@ -113,10 +113,46 @@ class Flow(unittest.TestCase):
                 finally:
                     left.close()
                     worker.join(5)
-            self.assertEqual(self.phases, list(range(71, 77)))
+            self.assertEqual(self.phases, [71, 72, 78, 79, 80, 81, 73, 74, 75, 76])
             self.assertFalse(worker.is_alive())
             if failures:
                 raise failures[0]
+
+    def test_start_failure_reports_only_the_last_independent_operation(self):
+        # No manager, VM or real cgroup. Only the kernel socket and frame codec
+        # are real; the expected process capture deliberately fails.
+        key, seal = 'test-key', 'test-seal'
+        run = {'vm_id': hashlib.sha256(key.encode()).hexdigest()[:32], 'instance': 1, 'seal_id': seal}
+        good = {'stage': 'started', 'boundary': 'vm', 'run': run}
+        for label, data, expected in [
+            ('send on closed socket', None, 72),
+            ('absent header', b'', 78), ('partial header', b'\x00', 78),
+            ('oversized frame', struct.pack('>I', 4097), 78),
+            ('partial body', struct.pack('>I', 4) + b'{', 79),
+            ('invalid JSON', struct.pack('>I', 1) + b'{', 79),
+            ('wrong boundary', {**good, 'boundary': 'jail'}, 80),
+            ('wrong instance', {**good, 'run': {**run, 'instance': 0}}, 80),
+            ('kernel witness failed', good, 81),
+        ]:
+            with self.subTest(label=label), ExitStack() as stack:
+                left, right = socket.socketpair()
+                stack.enter_context(left); stack.enter_context(right)
+                deadline = time.monotonic() + 2
+                if data is None:
+                    right.close()
+                else:
+                    if isinstance(data, dict):
+                        w.send(right, data, deadline)
+                    else:
+                        right.sendall(data)
+                    right.shutdown(socket.SHUT_WR)
+                leaf = Mock()
+                leaf.capture.side_effect = ValueError('inert leaf unavailable')
+                phases = []
+                with self.assertRaises((OSError, ValueError)):
+                    w.start_and_witness(left, leaf, key, seal, 'vm', deadline, phases.append)
+                self.assertEqual(phases[-1], expected)
+                self.assertEqual(leaf.capture.call_count, int(expected == 81))
 
     def test_live_same_connection_creation_and_stop(self):
         self.flow('live-folder')
@@ -127,7 +163,7 @@ class Flow(unittest.TestCase):
     def test_echo_without_host_write_is_not_evidence(self):
         with self.assertRaisesRegex(ValueError, 'unexpected witness length|witness bytes changed'):
             self.flow('exact-files', omit_write=True)
-        self.assertEqual(self.phases, [71, 72, 73, 74])
+        self.assertEqual(self.phases, [71, 72, 78, 79, 80, 81, 73, 74])
 
 
 if __name__ == '__main__':
