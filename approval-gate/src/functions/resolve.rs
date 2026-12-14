@@ -38,15 +38,20 @@
 use serde_json::{Value, json};
 
 use super::Deps;
-use crate::denial::{render_text, user_deny_envelope};
+use crate::denial::{
+    floor_guard_envelope, gate_unavailable_envelope, never_deny_envelope, render_text,
+    user_deny_envelope,
+};
 use crate::error::ApprovalError;
 use crate::filesystem_access_state;
 use crate::harness;
+use crate::ladder::{self, CallView, Denial};
 use crate::pending;
 use crate::shell_config;
 use crate::types::{
-    AccessDuration, AccessRequest, PendingApprovalRecord, PendingKind, PendingResolvedEvent,
-    ResolveDecision, ResolveRequest, ResolveResponse, ResolvedOutcome, now_ms, validate_id,
+    AccessDuration, AccessRequest, DenialEnvelope, PendingApprovalRecord, PendingKind,
+    PendingResolvedEvent, ResolveDecision, ResolveRequest, ResolveResponse, ResolvedOutcome,
+    now_ms, validate_id,
 };
 
 pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse, ApprovalError> {
@@ -118,7 +123,18 @@ async fn resolve_record(
         });
     }
 
-    let payload = build_payload(deps, req, &record).await;
+    // `never` is lifted by nothing, a person's allow included: a call whose
+    // function was put in the floor while it waited is refused at release,
+    // as a redelivered step would be. With both floor lists empty this is
+    // never the case.
+    let floor = match req.decision {
+        ResolveDecision::Allow => floor_refusal(deps, &record).await,
+        ResolveDecision::Deny => None,
+    };
+    let payload = match &floor {
+        Some(envelope) => deliver_envelope_payload(req, &record, envelope),
+        None => build_payload(deps, req, &record).await,
+    };
 
     // An allowed `function` record is marked approved before the resume,
     // so a later binding of `approval::gate` on the resumed call lets it
@@ -126,7 +142,11 @@ async fn resolve_record(
     // against the value read: a record another resolve settled or a
     // replaced hold meanwhile is never revived or marked, and this resolve
     // then stops as a duplicate decision.
-    let marked = if req.decision == ResolveDecision::Allow && record.kind == PendingKind::Function {
+    // A floor refusal delivers a deny, so it marks nothing.
+    let marked = if req.decision == ResolveDecision::Allow
+        && floor.is_none()
+        && record.kind == PendingKind::Function
+    {
         let mut marked = stored.clone();
         if let Some(fields) = marked.as_object_mut() {
             fields.insert("approved".into(), Value::Bool(true));
@@ -170,6 +190,27 @@ async fn resolve_record(
     let turn_resumed = reply
         .get("turn_resumed")
         .and_then(serde_json::Value::as_bool);
+    // A floor refusal claims the record with no compare-and-set, so of two
+    // allows that both met the floor, the one whose delivery the harness
+    // found already settled (`resolved: false` there) reports it.
+    let acknowledged = floor.is_none()
+        || reply
+            .get("resolved")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+    if !acknowledged {
+        // A resolve that settled the call itself cleans up and reports the
+        // real outcome once its own harness call returns: give it a head
+        // start, so this one normally collects only what a failed delete
+        // left. A settling call slower than the grace loses its event to
+        // `aborted`.
+        tokio::time::sleep(SETTLE_GRACE).await;
+        settle_leftover(deps, req, &record).await;
+        return Ok(ResolveResponse {
+            resolved: false,
+            turn_resumed,
+        });
+    }
 
     // Executing an approved call can synchronously hit another hold, most
     // notably the filesystem-access post-call hook. That follow-up replaces
@@ -211,13 +252,14 @@ async fn resolve_record(
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
-                        outcome: match req.decision {
-                            ResolveDecision::Allow => ResolvedOutcome::Allow,
-                            ResolveDecision::Deny => ResolvedOutcome::Deny,
+                        outcome: match (req.decision, &floor) {
+                            (ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
+                            _ => ResolvedOutcome::Deny,
                         },
-                        reason: match req.decision {
-                            ResolveDecision::Deny => req.reason.clone(),
-                            ResolveDecision::Allow => None,
+                        reason: match (req.decision, &floor) {
+                            (_, Some(envelope)) => Some(envelope.reason.clone()),
+                            (ResolveDecision::Deny, None) => req.reason.clone(),
+                            (ResolveDecision::Allow, None) => None,
                         },
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
@@ -244,6 +286,74 @@ async fn resolve_record(
         resolved: true,
         turn_resumed,
     })
+}
+
+/// How long a floor-refused allow the harness found settled waits before it
+/// collects what is left of the hold.
+const SETTLE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// After a floor-refused allow the harness had already settled: remove a
+/// record still left from that hold, so a retry after a failed delete is not
+/// stuck, and emit its event once, with outcome `aborted` (the call ended
+/// some other way, which this decision cannot know; when it races the
+/// resolve that settled the call and wins, the one event says `aborted`
+/// where that resolve would have said how). The removal is one
+/// compare-and-set from the value read to `null`, so a record written in
+/// between (a new hold under the same key) stays, and a record another
+/// resolve has marked approved is left to that resolve. The `null` stays: a
+/// later delete could remove a record written after it. Readers skip it, and
+/// no purge reaches it (`state::list` returns no keys): the one exception to
+/// every record having a deletion path, one per such settled refusal.
+async fn settle_leftover(deps: &Deps, req: &ResolveRequest, record: &PendingApprovalRecord) {
+    let iii = deps.iii.as_ref();
+    let current = match pending::read(iii, &req.session_id, &req.function_call_id).await {
+        Ok(Some(current)) => current,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(
+                session_id = %req.session_id,
+                function_call_id = %req.function_call_id,
+                error = %e,
+                "pending record read failed after a settled refusal; a retry or purge will collect it"
+            );
+            return;
+        }
+    };
+    let (current, stored) = current;
+    if current.approved || !same_hold(&current, record) {
+        return;
+    }
+    match pending::swap(
+        iii,
+        &req.session_id,
+        &req.function_call_id,
+        &stored,
+        Value::Null,
+    )
+    .await
+    {
+        Ok(true) => {
+            deps.sink
+                .pending_resolved(&PendingResolvedEvent {
+                    session_id: current.session_id,
+                    turn_id: current.turn_id,
+                    function_call_id: current.function_call_id,
+                    function_id: current.function_id,
+                    outcome: ResolvedOutcome::Aborted,
+                    reason: None,
+                    session_metadata: current.session_metadata,
+                    resolved_at: now_ms(),
+                })
+                .await;
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            error = %e,
+            "pending record removal failed after a settled refusal; a retry or purge will collect it"
+        ),
+    }
 }
 
 /// Whether `current` is the hold `record` describes, whether or not either
@@ -316,6 +426,32 @@ fn execute_payload(req: &ResolveRequest, turn_id: &str, grants: Option<&[String]
     payload
 }
 
+/// The floor's refusal of `record`'s call, if the floor now covers it.
+async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<DenialEnvelope> {
+    let cfg = deps.config().await;
+    let args = &record.arguments_excerpt;
+    let view = CallView {
+        session_id: &record.session_id,
+        function_id: &record.function_id,
+        namespace: record.namespace.as_deref(),
+        implicit_namespace: record.implicit_namespace.as_deref(),
+        arguments: args,
+    };
+    let function_id = &record.function_id;
+    Some(match ladder::floor_denial(&cfg, &view)? {
+        Denial::Never { pattern } => never_deny_envelope(function_id, &pattern, args),
+        Denial::FloorGuard => floor_guard_envelope(function_id, args),
+        Denial::FloorInvalid { error } => gate_unavailable_envelope(
+            function_id,
+            &format!(
+                "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied."
+            ),
+        ),
+        // `floor_denial` gives only the three above.
+        _ => return None,
+    })
+}
+
 fn deliver_denial_payload(
     req: &ResolveRequest,
     record: &PendingApprovalRecord,
@@ -326,13 +462,22 @@ fn deliver_denial_payload(
         reason,
         Some(record.arguments_excerpt.clone()),
     );
+    deliver_envelope_payload(req, record, &envelope)
+}
+
+/// Deliver `envelope` to the held call as its error result.
+fn deliver_envelope_payload(
+    req: &ResolveRequest,
+    record: &PendingApprovalRecord,
+    envelope: &DenialEnvelope,
+) -> Value {
     json!({
         "session_id": req.session_id,
         "turn_id": record.turn_id,
         "function_call_id": req.function_call_id,
         "action": "deliver",
         "is_error": true,
-        "content": render_text(&envelope),
+        "content": render_text(envelope),
         "details": envelope,
     })
 }
@@ -597,6 +742,128 @@ mod tests {
             assert_eq!(folder_grant_duration(&own, Some(Always)), Always);
             assert_eq!(folder_grant_duration(&own, None), Once);
         }
+    }
+
+    /// `never` is lifted by nothing, a person's allow included: a call put in
+    /// the floor while it waited is refused at release, not run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn allow_refuses_a_call_put_in_never_while_it_waited() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["shell::*".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+
+            let harness = log_snapshot(&stack.harness_calls);
+            assert_eq!(harness.len(), 1);
+            assert_eq!(harness[0]["action"], json!("deliver"));
+            assert_eq!(harness[0]["is_error"], json!(true));
+            let reason = harness[0]["details"]["reason"].as_str().unwrap();
+            assert!(reason.contains("in `never`"), "{reason}");
+            let denied = wait_for(2_000, || {
+                log_snapshot(&stack.resolved).iter().any(|e| {
+                    e["outcome"] == json!("deny")
+                        && e["reason"]
+                            .as_str()
+                            .is_some_and(|r| r.contains("in `never`"))
+                })
+            })
+            .await;
+            assert!(denied, "{:?}", log_snapshot(&stack.resolved));
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
+    /// An allow the floor refuses, whose delivery the harness finds already
+    /// settled, reports `resolved: false` and still removes the record of that
+    /// hold, emitting once with outcome `aborted`: the call ended some other
+    /// way, which this decision cannot know.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_allow_the_harness_found_settled_answers_false_and_still_cleans_up() {
+        with_stack(
+            BootOpts::needs_approval().settled_function_resolve(),
+            |stack| async move {
+                seed_record(&stack.iii).await;
+                *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                    never: vec!["shell::*".into()],
+                    ..crate::config::WorkerConfig::default()
+                });
+                let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                    .await
+                    .unwrap();
+                assert!(!res.resolved);
+                // A record the harness no longer holds goes, and its event goes
+                // out once: a retry after a failed delete is not stuck.
+                assert!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                        .await
+                        .is_null()
+                );
+                let emitted = wait_for(2000, || log_snapshot(&stack.resolved).len() == 1).await;
+                assert!(emitted, "{:?}", log_snapshot(&stack.resolved));
+                assert_eq!(
+                    log_snapshot(&stack.resolved)[0]["outcome"],
+                    json!("aborted")
+                );
+                // A second refused allow finds nothing more to clean or say.
+                let again = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                    .await
+                    .unwrap();
+                assert!(!again.resolved);
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                assert_eq!(log_snapshot(&stack.resolved).len(), 1);
+            },
+        )
+        .await;
+    }
+
+    /// A record another resolve has marked approved belongs to that resolve:
+    /// a floor-refused allow the harness found settled leaves it and says
+    /// nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_settled_refusal_leaves_a_record_another_resolve_marked() {
+        with_stack(
+            BootOpts::needs_approval().settled_function_resolve(),
+            |stack| async move {
+                seed_record(&stack.iii).await;
+                let mut marked = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+                marked["approved"] = json!(true);
+                *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                    never: vec!["shell::*".into()],
+                    ..crate::config::WorkerConfig::default()
+                });
+                // Another resolve marks the record while this one waits out
+                // its grace, after its first read found it unmarked.
+                let iii = stack.iii.clone();
+                let mark = marked.clone();
+                let marking = tokio::spawn(async move {
+                    tokio::time::sleep(SETTLE_GRACE / 3).await;
+                    state_set(&iii, PENDING_SCOPE, "s_1/c_1", mark).await;
+                });
+                let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                    .await
+                    .unwrap();
+                marking.await.unwrap();
+                assert!(!res.resolved);
+                assert_eq!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                    marked
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                assert!(log_snapshot(&stack.resolved).is_empty());
+            },
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

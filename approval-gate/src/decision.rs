@@ -5,13 +5,21 @@
 //! (approval-gate.md § Evaluation order):
 //!
 //!   1. human-only target → deny (before the snapshot, even under full)
+//!
+//! then the deployment's floor (an addition to the prior art), which no mode
+//! lifts (`never` → deny, a sub-agent in another harness → hold,
+//! `always_ask` → hold unless an approved_always grant covers the call), then
+//!
 //!   2. mode full → allow
 //!   3. approved_always hit → allow (every mode; exact id, never a glob)
 //!   4. mode auto AND always_allow hit → allow (dormant under manual; globs)
-//!   5. fall through to configuration `rules` (permissions module)
+//!   5. fall through to configuration `rules` (permissions module), then,
+//!      for a call no rule matched, the optional policy function
 //!
-//! A sub-agent in another harness ([`is_foreign_spawn`]) skips 2-4 and
-//! every rule but a deny: the person approves each one.
+//! [`crate::ladder`] walks these steps for the gate and the probe. A
+//! sub-agent in another harness ([`is_foreign_spawn`]) is part of the
+//! ladder's floor: held for the person in every mode, whatever the grants,
+//! the allow rules or the policy's allow say.
 
 use serde_json::Value;
 
@@ -23,9 +31,10 @@ pub const SPAWN_ID: &str = "harness::spawn";
 /// `harness::spawn` naming a harness other than `iii` (chat-harnesses
 /// H32): a sub-agent whose agent runs with the person's own permissions in
 /// that harness (Claude Code's, say). Whatever the mode, the session's
-/// trust lists or an allow rule say, the person approves each one; a deny
-/// rule still denies it. Any `harness` but an absent, empty or `iii` one
-/// counts, so one the harness would refuse is held too.
+/// trust lists, an allow rule or the policy say, the person approves each
+/// one; a deny (a `never` pattern, a deny rule, the policy's deny or its
+/// failure) still denies it. Any `harness` but an absent, empty or `iii`
+/// one counts, so one the harness would refuse is held too.
 pub fn is_foreign_spawn(function_id: &str, arguments: &Value) -> bool {
     function_id == SPAWN_ID
         && match arguments.get("harness") {
@@ -38,10 +47,12 @@ pub fn is_foreign_spawn(function_id: &str, arguments: &Value) -> bool {
         }
 }
 
-/// `approval::*` and `configuration::*` are operator surfaces — an agent
-/// that could call them would approve its own calls (spec § Human-only
-/// defense). Prefix match deliberately broadens the prior art's
-/// six-function list.
+/// `approval::*` is the operator surface — an agent that could call it
+/// would approve its own calls (spec § Human-only defense). Prefix match
+/// deliberately broadens the prior art's six-function list.
+/// `configuration::*` is not covered here: its writes are denied only while
+/// a `never` / `always_ask` floor is set ([`crate::ladder::CONFIGURATION_WRITES`]),
+/// and otherwise only agent exposure keeps them from agents.
 pub fn is_human_only(function_id: &str) -> bool {
     function_id.starts_with("approval::")
 }
@@ -98,6 +109,24 @@ fn list_matches(
     })
 }
 
+/// An "approve always" grant for exactly this call (every mode).
+pub fn approved_always_hit(
+    settings: &ApprovalSettings,
+    namespace: Option<&str>,
+    implicit_namespace: Option<&str>,
+    function_id: &str,
+) -> bool {
+    // Exact, because the prompt stores the held call's id as it arrived: a
+    // `*` the model put in it must not widen what the human approved.
+    list_matches(
+        &settings.approved_always,
+        |granted, id| granted == id,
+        namespace,
+        implicit_namespace,
+        function_id,
+    )
+}
+
 /// Steps 2-4: the pre-rules short-circuits over one settings snapshot.
 /// `false` = no short-circuit — fall through to configuration rules.
 pub fn pre_policy_allow(
@@ -110,16 +139,8 @@ pub fn pre_policy_allow(
         return true;
     }
     // Per-session "approve always" grants apply in every mode — they are
-    // remembered human decisions, not an auto-policy. Exact, because the
-    // prompt stores the held call's id as it arrived: a `*` the model put in
-    // it must not widen what the human approved.
-    if list_matches(
-        &settings.approved_always,
-        |granted, id| granted == id,
-        namespace,
-        implicit_namespace,
-        function_id,
-    ) {
+    // remembered human decisions, not an auto-policy.
+    if approved_always_hit(settings, namespace, implicit_namespace, function_id) {
         return true;
     }
     if settings.mode == PermissionMode::Auto

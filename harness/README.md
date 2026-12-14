@@ -1930,8 +1930,9 @@ The child's agent runs with the person's own permissions in that harness
 (their Claude Code rules, say). With approval-gate, each delegation needs
 the person's approval, whatever the caller's function policy says: the gate
 holds every `harness::spawn` that names another harness for the person, in
-every mode and past an allow rule, a trust entry or an "approve always"
-grant (a deny rule still denies it), and where the gate observes the
+every mode and past an allow rule, a trust entry, an "approve always" grant
+or its policy function's allow (a `never` pattern, a deny rule or the
+policy's deny still denies it), and where the gate observes the
 pre-call hook the harness starts one only when the gate's hold released it.
 Without approval-gate, delegation follows the engine's trust like every
 other agent call: the spawn starts with no approval. Either way, every other
