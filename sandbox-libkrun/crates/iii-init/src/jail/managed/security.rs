@@ -1,0 +1,384 @@
+//! Native ABI only. Unknown syscalls (including future namespace APIs and
+//! multiplexors such as io_uring) are not implicitly granted. Return ENOSYS for
+//! clone3 so libc can fall back to inspectable clone flags. No compat ABI.
+use super::unsupported;
+use libc::{sock_filter as Ins, sock_fprog};
+use std::io;
+
+pub fn verify_entry(status: &str) -> io::Result<()> {
+    verify(
+        status,
+        &["CapInh", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs"],
+    )
+}
+pub fn verify_drop(status: &str) -> io::Result<()> {
+    verify(
+        status,
+        &[
+            "CapInh",
+            "CapPrm",
+            "CapEff",
+            "CapBnd",
+            "CapAmb",
+            "NoNewPrivs",
+        ],
+    )
+}
+fn verify(status: &str, keys: &[&str]) -> io::Result<()> {
+    for &key in keys {
+        let val = status.lines().find_map(|s| {
+            s.split_once(':')
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.trim())
+        });
+        let expected = u64::from(key == "NoNewPrivs");
+        if val.and_then(|v| u64::from_str_radix(v, 16).ok()) != Some(expected) {
+            return Err(unsupported("capability/NoNewPrivs verification failed"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn policy() -> Vec<Ins> {
+    use libc::*;
+    const ALLOW: u32 = SECCOMP_RET_ALLOW;
+    const NO: u32 = SECCOMP_RET_ERRNO | EPERM as u32;
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xc000003e;
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xc00000b7;
+    // seccomp_data: native nr at 0, audit arch at 4, little-endian args at 16.
+    let ins = |code, jt, jf, k| Ins { code, jt, jf, k };
+    let load = |offset| ins(0x20, 0, 0, offset); // LD W ABS
+    let eq = |v, jt, jf| ins(0x15, jt, jf, v);
+    let ret = |v| ins(0x06, 0, 0, v);
+    let mut p = vec![
+        load(4),
+        eq(ARCH, 1, 0),
+        ret(SECCOMP_RET_KILL_PROCESS),
+        load(0),
+    ];
+    let mut simple = |nr: c_long| p.extend([eq(nr as u32, 0, 1), ret(ALLOW)]);
+    for nr in [
+        SYS_read,
+        SYS_write,
+        SYS_readv,
+        SYS_writev,
+        SYS_pread64,
+        SYS_pwrite64,
+        SYS_close,
+        SYS_close_range,
+        SYS_lseek,
+        SYS_fcntl,
+        SYS_fstat,
+        SYS_newfstatat,
+        SYS_statx,
+        SYS_fstatfs,
+        SYS_statfs,
+        SYS_getdents64,
+        SYS_getcwd,
+        SYS_chdir,
+        SYS_fchdir,
+        SYS_openat,
+        SYS_readlinkat,
+        SYS_faccessat,
+        SYS_faccessat2,
+        SYS_mkdirat,
+        SYS_unlinkat,
+        SYS_renameat2,
+        SYS_symlinkat,
+        SYS_linkat,
+        SYS_utimensat,
+        SYS_fchownat,
+        SYS_fchown,
+        SYS_copy_file_range,
+        SYS_getxattr,
+        SYS_fgetxattr,
+        SYS_listxattr,
+        SYS_fsync,
+        SYS_fdatasync,
+        SYS_ftruncate,
+        SYS_umask,
+        SYS_dup,
+        SYS_dup3,
+        SYS_pipe2,
+        SYS_ppoll,
+        SYS_pselect6,
+        SYS_epoll_create1,
+        SYS_epoll_ctl,
+        SYS_epoll_pwait,
+        SYS_eventfd2,
+        SYS_timerfd_create,
+        SYS_timerfd_settime,
+        SYS_timerfd_gettime,
+        SYS_getrandom,
+        SYS_mmap,
+        SYS_mprotect,
+        SYS_munmap,
+        SYS_mremap,
+        SYS_madvise,
+        SYS_brk,
+        SYS_rt_sigaction,
+        SYS_rt_sigprocmask,
+        SYS_rt_sigreturn,
+        SYS_sigaltstack,
+        SYS_rt_sigsuspend,
+        SYS_futex,
+        SYS_set_tid_address,
+        SYS_set_robust_list,
+        SYS_rseq,
+        SYS_restart_syscall,
+        SYS_getpid,
+        SYS_getppid,
+        SYS_gettid,
+        SYS_getuid,
+        SYS_geteuid,
+        SYS_getgid,
+        SYS_getegid,
+        SYS_getgroups,
+        SYS_getpgid,
+        SYS_setpgid,
+        SYS_getsid,
+        SYS_setsid,
+        SYS_sched_yield,
+        SYS_sched_getaffinity,
+        SYS_clock_gettime,
+        SYS_clock_nanosleep,
+        SYS_nanosleep,
+        SYS_gettimeofday,
+        SYS_times,
+        SYS_getrusage,
+        SYS_uname,
+        SYS_prlimit64,
+        SYS_execve,
+        SYS_exit,
+        SYS_exit_group,
+        SYS_wait4,
+        SYS_waitid,
+        SYS_kill,
+        SYS_tgkill,
+        SYS_connect,
+        SYS_bind,
+        SYS_listen,
+        SYS_accept4,
+        SYS_shutdown,
+        SYS_sendto,
+        SYS_recvfrom,
+        SYS_sendmsg,
+        SYS_recvmsg,
+        SYS_getsockname,
+        SYS_getpeername,
+        SYS_getsockopt,
+        SYS_setsockopt,
+        SYS_sendfile,
+    ] {
+        simple(nr);
+    }
+    #[cfg(target_arch = "x86_64")]
+    for nr in [
+        SYS_arch_prctl,
+        SYS_access,
+        SYS_open,
+        SYS_stat,
+        SYS_lstat,
+        SYS_readlink,
+        SYS_mkdir,
+        SYS_rmdir,
+        SYS_utimes,
+        SYS_chown,
+        SYS_lchown,
+        SYS_link,
+        SYS_symlink,
+        SYS_renameat,
+        SYS_unlink,
+        SYS_rename,
+        SYS_dup2,
+        SYS_pipe,
+        SYS_poll,
+        SYS_select,
+        SYS_epoll_wait,
+        SYS_fork,
+        SYS_vfork,
+        SYS_getrlimit,
+        SYS_time,
+    ] {
+        simple(nr);
+    }
+    p.extend([
+        eq(SYS_clone3 as u32, 0, 1),
+        ret(SECCOMP_RET_ERRNO | ENOSYS as u32),
+    ]);
+    // Unknown clone flags are denied, not classified as thread creation. The
+    // low byte is the exit signal (1..=64, so no CLONE_NEWTIME bit).
+    let allowed_clone = 0x7f
+        | CLONE_VM
+        | CLONE_FS
+        | CLONE_FILES
+        | CLONE_SIGHAND
+        | CLONE_THREAD
+        | CLONE_SYSVSEM
+        | CLONE_SETTLS
+        | CLONE_PARENT_SETTID
+        | CLONE_CHILD_SETTID
+        | CLONE_CHILD_CLEARTID
+        | CLONE_VFORK;
+    p.extend([
+        eq(SYS_clone as u32, 0, 4),
+        load(16),
+        ins(0x45, 0, 1, !allowed_clone as u32),
+        ret(NO),
+        ret(ALLOW),
+    ]);
+    // The snapshot copy preserves ordinary mode bits. Never grant set-ID mode
+    // changes on a writable host file object.
+    #[cfg(target_arch = "x86_64")]
+    let chmod = [
+        (SYS_fchmod, 24),
+        (SYS_fchmodat, 32),
+        (SYS_fchmodat2, 32),
+        (SYS_chmod, 24),
+    ];
+    #[cfg(target_arch = "aarch64")]
+    let chmod = {
+        // Linux UAPI asm-generic/unistd.h: __NR_fchmodat2. The locked libc
+        // release omits the AArch64 symbol; keep the same mode-bit check.
+        const NR_FCHMODAT2: libc::c_long = 452;
+        [(SYS_fchmod, 24), (SYS_fchmodat, 32), (NR_FCHMODAT2, 32)]
+    };
+    for (nr, offset) in chmod {
+        p.extend([
+            eq(nr as u32, 0, 4),
+            load(offset),
+            ins(0x45, 0, 1, 0o6000),
+            ret(NO),
+            ret(ALLOW),
+        ]);
+    }
+    // Narrow multiplexed interfaces. In particular no raw packet, netlink or
+    // non-IP host service families. Only anonymous local socketpairs exist on Linux.
+    for (nr, offset, values) in [
+        (SYS_socketpair, 16, &[AF_UNIX as u32][..]),
+        (SYS_socket, 16, &[AF_UNIX as u32, AF_INET as u32][..]),
+        (
+            SYS_prctl,
+            16,
+            &[
+                PR_SET_NAME as u32,
+                PR_GET_NAME as u32,
+                PR_GET_NO_NEW_PRIVS as u32,
+            ][..],
+        ),
+        (
+            SYS_ioctl,
+            24,
+            &[
+                FIONBIO as u32,
+                FIONREAD as u32,
+                TIOCGWINSZ as u32,
+                TCGETS as u32,
+            ][..],
+        ),
+    ] {
+        p.extend([eq(nr as u32, 0, (values.len() * 2 + 2) as u8), load(offset)]);
+        for v in values {
+            p.extend([eq(*v, 0, 1), ret(ALLOW)]);
+        }
+        p.push(ret(NO));
+    }
+    p.push(ret(NO));
+    p
+}
+
+pub fn install() -> io::Result<()> {
+    #[cfg(all(
+        target_endian = "little",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        let mut p = policy();
+        let prog = sock_fprog {
+            len: p.len() as u16,
+            filter: p.as_mut_ptr(),
+        };
+        // Single-threaded PID 1. Kernel copies and verifies the program before returning.
+        if unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    Err(unsupported("no jail syscall policy for this ABI"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Interpret only our four classic-BPF instructions against synthetic input;
+    // no kernel filter, namespace, process or socket is created by this test.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn filter_requires_native_abi_and_recognized_calls_and_arguments() {
+        #[cfg(target_arch = "x86_64")]
+        let arch = 0xc000003e;
+        #[cfg(target_arch = "aarch64")]
+        let arch = 0xc00000b7;
+        let p = policy();
+        let decision = |abi, nr, arg0, arg1| {
+            let (mut pc, mut acc) = (0usize, 0u32);
+            loop {
+                let ins = p[pc];
+                pc += 1;
+                match ins.code {
+                    0x20 => {
+                        acc = match ins.k {
+                            0 => nr,
+                            4 => abi,
+                            16 => arg0,
+                            24 => arg1,
+                            32 => 0,
+                            _ => panic!("unexpected load"),
+                        }
+                    }
+                    0x15 | 0x45 => {
+                        let yes = if ins.code == 0x15 {
+                            acc == ins.k
+                        } else {
+                            acc & ins.k != 0
+                        };
+                        pc += usize::from(if yes { ins.jt } else { ins.jf });
+                    }
+                    0x06 => break ins.k,
+                    _ => panic!("unexpected instruction"),
+                }
+            }
+        };
+        let deny = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        assert_eq!(
+            decision(arch, libc::SYS_read as u32, 0, 0),
+            libc::SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            decision(0, libc::SYS_read as u32, 0, 0),
+            libc::SECCOMP_RET_KILL_PROCESS
+        );
+        assert_eq!(decision(arch, u32::MAX, 0, 0), deny);
+        assert_eq!(
+            decision(arch, libc::SYS_socket as u32, libc::AF_INET as u32, 0),
+            libc::SECCOMP_RET_ALLOW
+        );
+        assert_eq!(decision(arch, libc::SYS_socket as u32, u32::MAX, 0), deny);
+        assert_eq!(
+            decision(arch, libc::SYS_clone3 as u32, 0, 0),
+            libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32
+        );
+    }
+
+    #[test]
+    fn every_capability_set_and_no_new_privileges_are_required() {
+        let good = "CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 0\nCapAmb: 0\nNoNewPrivs: 1\n";
+        assert!(verify_drop(good).is_ok());
+        assert!(verify_drop(&good.replace("CapBnd: 0", "CapBnd: 200")).is_err());
+        assert!(verify_drop(&good.replace("NoNewPrivs: 1", "")).is_err());
+    }
+}

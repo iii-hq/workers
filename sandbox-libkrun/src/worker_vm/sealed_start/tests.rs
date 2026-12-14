@@ -1,0 +1,488 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+//! The inert child speaks the real boot protocol on its inherited endpoints. A separate
+//! test-only socket holds the fake gate and can close control without exiting the child.
+//! Nothing mounts, executes a workload, or connects to the network.
+
+use super::*;
+use crate::sealed::control;
+use crate::wire::{SealMount, SealMountKind, WorkerSeal, scoped_auth_token};
+use std::os::fd::{FromRawFd, OwnedFd};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{UnixListener, UnixStream};
+
+mod folders;
+
+const TOKEN: &str = "private-fixture-project-authority";
+const CHILD: &str = "worker_vm::sealed_start::tests::trusted_child";
+const LIMIT: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn trusted_child() {
+    let Some(peer) = std::env::var_os("PRIVATE_TEST_PEER") else {
+        return;
+    };
+    let fd = |key| std::env::var(key).unwrap().parse::<i32>().unwrap();
+    // SAFETY: only this test's command builder passes these two inherited, uniquely
+    // owned socketpair ends; adopt them once before any further child can spawn.
+    let ends = unsafe {
+        handoff::Endpoints::from_boot_fds(
+            OwnedFd::from_raw_fd(fd("PRIVATE_CTL")),
+            OwnedFd::from_raw_fd(fd("PRIVATE_MOUNTS")),
+        )
+    }
+    .unwrap();
+    let plan = BootPlan::read_frame(tokio::io::stdin()).await.unwrap();
+    if plan.filtered_guest_path.is_some() && plan.selected == SealBoundary::Jail {
+        let scratch = plan.workload.scratch.clone();
+        let run = plan.run.clone();
+        // SAFETY: one exact re-exec of this inert fixture owns the inherited
+        // read end. No child inherits a duplicate; do not mutate libtest's env.
+        let pipe = unsafe { OwnedFd::from_raw_fd(fd(crate::daemon_exit::LIFELINE_FD_ENV)) };
+        let mut life = tokio::net::unix::pipe::Receiver::from_owned_fd(pipe).unwrap();
+        let mut byte = [0u8; 1];
+        tokio::select! {
+            () = inert_boot(plan, ends, peer.into()) => (),
+            res = life.read(&mut byte) => { assert_eq!(res.unwrap(), 0); }
+        }
+        if std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_none() {
+            crate::cli::sealed_jail::drain::inert_completion(&scratch, &run).unwrap();
+        }
+        return;
+    }
+    inert_boot(plan, ends, peer.into()).await;
+}
+
+async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
+    assert!(
+        !String::from_utf8(serde_json::to_vec(&plan).unwrap())
+            .unwrap()
+            .contains(TOKEN)
+    );
+    assert!(std::env::var_os("III_SANDBOX_WORKER_TOKEN").is_none());
+    let mut peer = UnixStream::connect(peer).await.unwrap();
+    let _view = if let Some(path) = &plan.filtered_guest_path {
+        assert_eq!(path, "/notas");
+        let (target, view) = handoff::filtered::receive(ends.mounts, &plan.run, path)
+            .unwrap()
+            .into_parts();
+        assert_eq!(&target, path);
+        view.set_nonblocking(true).unwrap();
+        let mut view = UnixStream::from_std(view).unwrap();
+        view.write_u8(b'?').await.unwrap();
+        let mut note = [0; 4];
+        view.read_exact(&mut note).await.unwrap();
+        assert_eq!(&note, b"note");
+        peer.write_all(&[1, 2]).await.unwrap();
+        Some(view)
+    } else {
+        let pins = handoff::receive_mounts(ends.mounts).unwrap();
+        peer.write_u8(pins.len() as u8).await.unwrap();
+        for pin in &pins {
+            peer.write_u8(u8::from(pin.slot().read_only)).await.unwrap();
+            assert_eq!(pin.slot().kind, SealMountKind::File);
+            assert!(pin.file().metadata().unwrap().is_file());
+        }
+        None
+    };
+    ends.control.set_nonblocking(true).unwrap();
+    let io = UnixStream::from_std(ends.control).unwrap();
+    let run = (&plan.run).try_into().unwrap();
+    let result = control::install_and_release(io, run, |journal| async move {
+        let installed = control::Installed {
+            network_installed: true,
+            mounts_installed: true,
+            boundary_hardened: true,
+            boundary: plan.selected,
+        };
+        Ok((installed, move || async move {
+            peer.write_u8(b'G')
+                .await
+                .map_err(|_| control::Error::Disconnected)?;
+            if peer.read_u8().await.ok() != Some(b'R') {
+                return Err(control::StartupFailure::ReleaseUnconfirmed.into());
+            }
+            journal.record_refusal("fixture.invalid", 443);
+            Ok(peer)
+        }))
+    })
+    .await;
+    if let Ok((released, mut peer)) = result {
+        tokio::select! { _ = released.forward() => {}, _ = peer.read_u8() => {} };
+    }
+    // In particular control EOF is NOT positive wait: only the manager's exact-child
+    // shutdown can now release the ledger, scratch and FD ownership.
+    std::future::pending::<()>().await;
+}
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    root: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        for file in ["a", "b"] {
+            std::fs::write(root.join(file), b"ordinary file").unwrap();
+        }
+        std::fs::write(root.join("src/iii.worker.yaml"), "name: fixture\nruntime:\n  base_image: docker.io/iiidev/python:latest\nscripts:\n  install: ''\n  start: 'true'\n").unwrap();
+        Self { tmp, root }
+    }
+    fn manager(&self) -> Arc<WorkerVms> {
+        Arc::new(WorkerVms::new(
+            self.root.join("manager"),
+            Some(TOKEN.into()),
+            vec![self.root.clone()],
+        ))
+    }
+    fn req(
+        &self,
+        key: &str,
+        grant: Option<(&str, bool)>,
+        scoped: bool,
+    ) -> WorkerStartSealedRequest {
+        WorkerStartSealedRequest {
+            auth: if scoped {
+                scoped_auth_token(TOKEN, key)
+            } else {
+                TOKEN.into()
+            },
+            state_key: key.into(),
+            worker_name: "fixture".into(),
+            source: WorkerSource::Local {
+                host_path: self.root.join("src").to_str().unwrap().into(),
+                run_override: Some("true".into()),
+            },
+            env: Default::default(),
+            engine_url: "ws://localhost:1".into(),
+            build: None,
+            seal: WorkerSeal {
+                seal_id: "c".repeat(32).try_into().unwrap(),
+                network: vec![],
+                mounts: grant
+                    .into_iter()
+                    .map(|(name, read_only)| SealMount {
+                        host_path: self.root.join(name).to_str().unwrap().into(),
+                        guest_path: "/grant".into(),
+                        kind: SealMountKind::File,
+                        read_only,
+                    })
+                    .collect(),
+            },
+        }
+    }
+    fn listener(&self, name: &str) -> UnixListener {
+        UnixListener::bind(self.tmp.path().join(name)).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn unverified_live_directory_never_reaches_selection_or_spawn() {
+    let f = Fixture::new();
+    let notes = f.root.join("private-folder-label");
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(notes.join("january"), b"note").unwrap();
+    let vms = f.manager();
+    for (scoped, read_only, authenticated) in [
+        (false, true, false),
+        (true, false, true),
+        (false, false, true),
+        (true, true, true),
+        (false, true, true),
+    ] {
+        let mut req = f.req("notes", Some(("private-folder-label", read_only)), scoped);
+        req.seal.mounts[0].kind = SealMountKind::Directory;
+        if !authenticated {
+            req.auth = "not-authorized".into();
+        }
+        let error = vms
+            .start_sealed_with(
+                req,
+                || panic!("backend selected before grant admission"),
+                |_| panic!("boot descriptors created before grant admission"),
+            )
+            .await
+            .unwrap_err();
+        match (authenticated, scoped, read_only) {
+            (false, _, _) => assert!(matches!(error, SandboxError::Unauthorized)),
+            (true, true, false) => assert!(matches!(error, SandboxError::ScopeRefused(_))),
+            (true, _, ro) => {
+                let SandboxError::BoundaryUnavailable(reason) = error else {
+                    panic!("expected a boundary refusal")
+                };
+                if ro {
+                    assert!(reason.starts_with("live-dir-v1: no verified host policy lease"));
+                } else {
+                    assert_eq!(reason, MountError::WritableDirectory.to_string());
+                }
+                assert!(!reason.contains("private-folder-label"));
+                assert!(!reason.contains(TOKEN));
+            }
+        }
+        assert!(vms.slot(&vm_id("notes")).is_err());
+        assert!(!vms.base.exists());
+    }
+}
+
+// Never use the operator's image cache. Each scenario re-execs itself once, with an
+// empty home and one synthetic EROFS lower. The real staging code snapshots the source
+// and looks up this artifact; only platform selection and the boot executable are fakes.
+fn isolated(name: &str) -> bool {
+    if std::env::var("PRIVATE_MANAGER_CASE").as_deref() == Ok(name) {
+        return true;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let cache = home.path().join(".iii/cache");
+    let slug = oci::rootfs_slug_for_image("docker.io/iiidev/python:latest");
+    std::fs::create_dir_all(cache.join(&slug)).unwrap();
+    std::fs::write(
+        cache.join(format!("{slug}.digest")),
+        format!("sha256:{}\n", "a".repeat(64)),
+    )
+    .unwrap();
+    crate::cli::erofs::write_erofs(
+        &crate::cli::erofs::tree::FileTree::new(),
+        &cache.join(format!("{slug}.erofs")),
+    )
+    .unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("PRIVATE_MANAGER_CASE", name)
+        .args([
+            "--exact",
+            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+fn launch(
+    vms: &Arc<WorkerVms>,
+    req: &WorkerStartSealedRequest,
+    peer: &UnixListener,
+) -> tokio::task::JoinHandle<Result<WorkerStartSealedResponse, SandboxError>> {
+    let (vms, req, peer) = (
+        vms.clone(),
+        req.clone(),
+        peer.local_addr().unwrap().as_pathname().unwrap().to_owned(),
+    );
+    tokio::spawn(async move {
+        vms.start_sealed_with(
+            req,
+            || Ok(SealBoundary::Jail),
+            |ends| inert_command(ends, &peer),
+        )
+        .await
+    })
+}
+
+fn inert_command(ends: handoff::BootEndpoints, peer: &Path) -> io::Result<Command> {
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.env_clear()
+        .args(["--exact", CHILD])
+        .env("PRIVATE_TEST_PEER", peer);
+    let (c, m) = ends.attach_to_boot(&mut cmd)?;
+    cmd.env("PRIVATE_CTL", c.to_string())
+        .env("PRIVATE_MOUNTS", m.to_string());
+    Ok(cmd)
+}
+
+async fn at_gate(listener: &UnixListener, modes: &[u8]) -> UnixStream {
+    let (mut peer, _) = listener.accept().await.unwrap();
+    assert_eq!(peer.read_u8().await.unwrap() as usize, modes.len());
+    for mode in modes {
+        assert_eq!(peer.read_u8().await.unwrap(), *mode);
+    }
+    assert_eq!(peer.read_u8().await.unwrap(), b'G');
+    peer
+}
+fn query(req: &WorkerStartSealedRequest, run: &SealRun) -> WorkerSealEventsRequest {
+    WorkerSealEventsRequest {
+        auth: req.auth.clone(),
+        state_key: req.state_key.clone(),
+        run: run.clone(),
+        after: 0,
+    }
+}
+async fn stop(vms: &WorkerVms, run: &SealRun) {
+    vms.stop(WorkerStopRequest {
+        auth: TOKEN.into(),
+        vm_id: run.vm_id.clone(),
+        instance: run.instance.get(),
+        grace_ms: 0,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn reserved_boot_to_notices_disjoint_writes_and_scoped_empty_or_read_only() {
+    if !isolated("reserved_boot_to_notices_disjoint_writes_and_scoped_empty_or_read_only") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let mut notices = vms.subscribe_seal_breaches();
+        let listener = f.listener("gate");
+        let mut live = Vec::new();
+        for (key, grant, modes, scoped) in [
+            ("a", Some(("a", false)), &[0][..], false),
+            ("b", Some(("b", false)), &[0][..], false),
+            ("empty", None, &[][..], true),
+            ("read", Some(("a", true)), &[1][..], true),
+        ] {
+            let req = f.req(key, grant, scoped);
+            let mut start = launch(&vms, &req, &listener);
+            let mut peer = tokio::select! { peer = at_gate(&listener, modes) => peer, result = &mut start => panic!("start returned before gate: {result:?}") };
+            let id = vm_id(key);
+            let instance = vms.slot(&id).unwrap().instance().try_into().unwrap();
+            let run = SealRun {
+                vm_id: id,
+                instance,
+                seal_id: req.seal.seal_id.clone(),
+            };
+            assert!(!start.is_finished());
+            assert!(matches!(vms.slot(&run.vm_id).unwrap().status(&run.vm_id).state, State::Preparing));
+            assert!(vms.seal_events(query(&req, &run)).await.is_err());
+            assert!(launch(&vms, &req, &listener).await.unwrap().is_err());
+            assert!(
+                launch(&f.manager(), &req, &listener)
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            peer.write_u8(b'R').await.unwrap();
+            let receipt = start.await.unwrap().unwrap();
+            assert_eq!(receipt.run, run);
+            assert_eq!(receipt.boundary, SealBoundary::Jail);
+            assert_eq!(notices.recv().await.unwrap().run, run);
+            let page = vms.seal_events(query(&req, &run)).await.unwrap();
+            assert_eq!(page.events.len(), 1);
+            assert_eq!(page.events[0].host.as_str(), "fixture.invalid");
+            let mut wrong = query(&req, &run);
+            wrong.state_key = "different".into();
+            assert!(vms.seal_events(wrong).await.is_err());
+            live.push((peer, run));
+        }
+        assert!(
+            launch(
+                &vms,
+                &f.req("overlap", Some(("a", false)), false),
+                &listener
+            )
+            .await
+            .unwrap()
+            .is_err()
+        );
+        assert!(
+            launch(
+                &vms,
+                &f.req("scoped-write", Some(("b", false)), true),
+                &listener
+            )
+            .await
+            .unwrap()
+            .is_err()
+        );
+        for (_peer, run) in live {
+            stop(&vms, &run).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failure_and_cancellation_reap_before_reuse_and_replay_is_rejected() {
+    if !isolated("failure_and_cancellation_reap_before_reuse_and_replay_is_rejected") {
+        return;
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let req = f.req("k", None, true);
+        let failed = launch(&vms, &req, &listener);
+        let mut peer = at_gate(&listener, &[]).await;
+        peer.write_u8(b'F').await.unwrap();
+        let error = failed.await.unwrap().unwrap_err();
+        assert!(
+            matches!(error, SandboxError::BootFailed(ref reason)
+            if reason == &control::StartupFailure::ReleaseUnconfirmed.to_string()),
+            "{error}"
+        );
+        let cancelled = launch(&vms, &req, &listener);
+        let _pending = at_gate(&listener, &[]).await;
+        let vm = booted("k", vms.slot(&vm_id("k")).unwrap()).unwrap();
+        let mut ended = vm.ended.subscribe();
+        cancelled.abort();
+        assert!(cancelled.await.unwrap_err().is_cancelled());
+        ended.wait_for(Option::is_some).await.unwrap();
+        let started = launch(&vms, &req, &listener);
+        let mut peer = at_gate(&listener, &[]).await;
+        peer.write_u8(b'R').await.unwrap();
+        let old = started.await.unwrap().unwrap().run;
+        let vm = booted("k", vms.slot(&old.vm_id).unwrap()).unwrap();
+        let mut ended = vm.ended.subscribe();
+        // Control loss after release, while the inert child itself stays alive.
+        peer.write_u8(b'X').await.unwrap();
+        ended.wait_for(Option::is_some).await.unwrap();
+        assert!(vms.seal_events(query(&req, &old)).await.is_err());
+        assert!(!std::fs::read_dir(&vms.base).unwrap().flatten().any(|e| {
+            e.file_name()
+                .as_encoded_bytes()
+                .starts_with(b".sealed-stage-")
+        }));
+        vms.destroy(WorkerDestroyRequest {
+            auth: TOKEN.into(),
+            state_key: "k".into(),
+            prune: true,
+        })
+        .unwrap();
+        drop(vms);
+        let restarted = f.manager();
+        assert!(restarted.seal_events(query(&req, &old)).await.is_err());
+        let started = launch(&restarted, &req, &listener);
+        let mut peer = at_gate(&listener, &[]).await;
+        peer.write_u8(b'R').await.unwrap();
+        let new = started.await.unwrap().unwrap().run;
+        assert!(new.instance > old.instance);
+        assert_eq!(new.seal_id, old.seal_id);
+        assert!(restarted.seal_events(query(&req, &old)).await.is_err());
+        stop(&restarted, &new).await;
+        let ended_vm = booted("k", restarted.slot(&new.vm_id).unwrap()).unwrap();
+        assert!(ended_vm.console.lock().unwrap().file.is_none());
+        let ordinary = restarted
+            .launch("k", Command::new("/bin/true"), Vec::new(), None)
+            .unwrap();
+        let not_a_seal = SealRun {
+            instance: ordinary.instance.try_into().unwrap(),
+            ..new
+        };
+        assert!(
+            restarted
+                .seal_events(query(&req, &not_a_seal))
+                .await
+                .is_err()
+        );
+        stop(&restarted, &not_a_seal).await;
+    })
+    .await
+    .unwrap();
+}

@@ -50,19 +50,7 @@ pub fn load_worker_env() -> Result<(), InitError> {
         Ok(name) => name,
         Err(_) => return Ok(()),
     };
-    let started = Instant::now();
-    let deadline = started + TIMEOUT;
-
-    let port_path = wait_for_port(&port_name, deadline).ok_or_else(|| {
-        InitError::WorkerEnv(format!(
-            "{ENV_PORT_ENV}={port_name} but no such port appeared in /sys/class/virtio-ports \
-             within {}s",
-            TIMEOUT.as_secs()
-        ))
-    })?;
-
-    let pairs = read_env_frame(&port_path, started, deadline)
-        .map_err(|e| InitError::WorkerEnv(format!("reading {}: {e}", port_path.display())))?;
+    let pairs = read_announced_env(&port_name)?;
 
     // SAFETY: iii-init is single-threaded at this point. `main::run` calls
     // this before `exec_worker`, which is where the shell-dispatcher and
@@ -71,7 +59,9 @@ pub fn load_worker_env() -> Result<(), InitError> {
     // make `set_var` panic (empty name, '=' in the name, NUL).
     unsafe {
         for (key, value) in &pairs {
-            std::env::set_var(key, value);
+            if !key.starts_with("III_SEALED_") {
+                std::env::set_var(key, value);
+            }
         }
         // Plumbing, not worker configuration.
         std::env::remove_var(ENV_PORT_ENV);
@@ -79,10 +69,20 @@ pub fn load_worker_env() -> Result<(), InitError> {
     Ok(())
 }
 
+/// Read but do not export: the sealed installer never consults a worker's env.
+pub(crate) fn read_announced_env(name: &str) -> Result<Vec<(String, String)>, InitError> {
+    let started = Instant::now();
+    let deadline = started + TIMEOUT;
+    let port = wait_for_port(name, deadline)
+        .ok_or_else(|| InitError::WorkerEnv("announced env port not found".into()))?;
+    read_env_frame(&port, started, deadline)
+        .map_err(|e| InitError::WorkerEnv(format!("reading {}: {e}", port.display())))
+}
+
 /// Port add/name events are asynchronous virtio control traffic, handled by
 /// a kernel workqueue; a slow host can still be announcing the port when
 /// iii-init gets here.
-fn wait_for_port(name: &str, deadline: Instant) -> Option<PathBuf> {
+pub(crate) fn wait_for_port(name: &str, deadline: Instant) -> Option<PathBuf> {
     loop {
         if let Some(path) = iii_supervisor::virtio::find_virtio_port_by_name(name) {
             return Some(path);

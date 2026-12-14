@@ -1,0 +1,130 @@
+//! Private local completion evidence. The manager holds the actual inode in its
+//! fresh per-run scratch. A signal/exit status or lost boot transport cannot set
+//! it. This is never a mount grant, an issuer credential or workload input.
+use super::unsupported;
+use crate::wire::SealRun;
+use nix::{
+    fcntl::{OFlag, openat},
+    sys::stat::Mode,
+};
+use std::{
+    fs::File,
+    io,
+    os::unix::fs::{FileExt, MetadataExt},
+    path::Path,
+};
+
+const NAME: &str = ".jail-filtered-drain-v1";
+fn open(scratch: &File, flags: OFlag) -> io::Result<File> {
+    let m = scratch.metadata()?;
+    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+        return Err(unsupported("filtered drain requires private run staging"));
+    }
+    let f: File = openat(
+        scratch,
+        NAME,
+        flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
+        Mode::S_IRUSR | Mode::S_IWUSR,
+    )?
+    .into();
+    let m = f.metadata()?;
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o7777 != 0o600
+    {
+        return Err(unsupported("invalid private drain witness"));
+    }
+    Ok(f)
+}
+fn record(run: &SealRun) -> io::Result<Vec<u8>> {
+    let mut data = vec![0];
+    serde_json::to_writer(&mut data, run)?;
+    Ok(data)
+}
+fn check(file: &File, expected: &[u8]) -> io::Result<()> {
+    if file.metadata()?.len() != expected.len() as u64 {
+        return Err(unsupported("wrong filtered drain witness"));
+    }
+    let mut got = vec![0; expected.len()];
+    file.read_exact_at(&mut got, 0)?;
+    if got != expected {
+        return Err(unsupported(
+            "filtered jail teardown unconfirmed for this run",
+        ));
+    }
+    Ok(())
+}
+#[must_use]
+pub(crate) struct FilteredDrain {
+    file: File,
+    complete: Vec<u8>,
+}
+impl FilteredDrain {
+    // Only the manager arms/checks this ticket, never the boot owner. A new
+    // scratch, O_EXCL and this retained fd prevent reuse across generations.
+    pub(crate) fn arm(scratch: &Path, run: &SealRun) -> io::Result<Self> {
+        let file = open(
+            &File::open(scratch)?,
+            OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_EXCL,
+        )?;
+        let mut complete = record(run)?;
+        file.write_all_at(&complete, 0)?;
+        complete[0] = 1;
+        Ok(Self { file, complete })
+    }
+    pub(crate) fn confirm(&self) -> io::Result<()> {
+        check(&self.file, &self.complete)
+    }
+}
+pub(super) struct Pending(File);
+impl Pending {
+    pub fn take(scratch: &File, run: &SealRun) -> io::Result<Self> {
+        let f = open(scratch, OFlag::O_RDWR).map_err(|e| {
+            unsupported(format!(
+                "manager did not arm the filtered jail drain witness: {e}"
+            ))
+        })?;
+        check(&f, &record(run)?)?;
+        Ok(Self(f))
+    }
+    pub fn drained(self) -> io::Result<()> {
+        self.0.write_all_at(&[1], 0)
+    }
+}
+// Only an inert re-exec of the manager test uses this; production completion is
+// exclusively issued by the trusted jail installer after its real unmount.
+#[cfg(test)]
+pub(crate) fn inert_completion(scratch: &Path, run: &SealRun) -> io::Result<()> {
+    Pending::take(&File::open(scratch)?, run)?.drained()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn death_wrong_generation_or_replaced_witness_cannot_confirm() {
+        let d = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let dir = File::open(d.path()).unwrap();
+        let mut run = SealRun {
+            vm_id: "demo".into(),
+            instance: 1.try_into().unwrap(),
+            seal_id: "a".repeat(32).try_into().unwrap(),
+        };
+        assert!(Pending::take(&dir, &run).is_err());
+        let guard = FilteredDrain::arm(d.path(), &run).unwrap();
+        assert!(FilteredDrain::arm(d.path(), &run).is_err());
+        drop(Pending::take(&dir, &run).unwrap());
+        assert!(guard.confirm().is_err());
+        run.instance = 2.try_into().unwrap();
+        assert!(Pending::take(&dir, &run).is_err());
+        std::fs::rename(d.path().join(NAME), d.path().join("retired")).unwrap();
+        let new = FilteredDrain::arm(d.path(), &run).unwrap();
+        Pending::take(&dir, &run).unwrap().drained().unwrap();
+        assert!(new.confirm().is_ok());
+        assert!(guard.confirm().is_err());
+    }
+}

@@ -15,6 +15,7 @@
 //! cgroup limit (`memory_mb` caps only the tmpfs mounts).
 
 pub mod install;
+mod managed;
 pub mod net;
 pub mod root;
 pub mod sys;
@@ -89,6 +90,13 @@ const USAGE: &str = "usage: iii-jail run --ctl-fd N --shell-fd N --rootfs DIR --
 pub fn main(args: Vec<String>) -> i32 {
     let rest = args.get(2..).unwrap_or_default();
     match args.get(1).map(String::as_str) {
+        Some("__managed-v1") => match managed::launch(rest) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("iii-jail: managed launcher: {e}");
+                111
+            }
+        },
         Some("run") => match RunArgs::parse(rest) {
             Ok(run_args) => run(&run_args),
             Err(e) => usage_error(&e),

@@ -1,0 +1,414 @@
+//! Single-threaded fresh exec only. Bind the *open objects*, not the paths by
+//! which they were admitted. Discard all source fds before the VMM exists:
+//! in particular a directory fd across chroot would retain the old mount tree.
+use super::{Config, LIBKRUNFW_BYTES, filter, unsupported};
+use iii_filesystem::{ExactFileFs, GrantMode, PassthroughFs};
+use iii_supervisor::{env_channel, sealed_gate};
+use std::{
+    ffi::{CStr, CString},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
+    ptr,
+};
+
+fn check(rc: i32) -> io::Result<()> {
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+fn c(s: &str) -> io::Result<CString> {
+    CString::new(s).map_err(io::Error::other)
+}
+fn mount(
+    source: Option<&CStr>,
+    target: &str,
+    fs: Option<&CStr>,
+    flags: libc::c_ulong,
+    data: Option<&CStr>,
+) -> io::Result<()> {
+    // SAFETY: owned NUL-terminated strings live across the syscall.
+    check(unsafe {
+        libc::mount(
+            source.map_or(ptr::null(), CStr::as_ptr),
+            c(target)?.as_ptr(),
+            fs.map_or(ptr::null(), CStr::as_ptr),
+            flags,
+            data.map_or(ptr::null(), |s| s.as_ptr().cast()),
+        )
+    })
+}
+fn bind(source: &str, dest: &str, directory: bool, ro: bool, device: bool) -> io::Result<()> {
+    if directory {
+        fs::create_dir_all(dest)?;
+    } else {
+        File::create_new(dest)?;
+    }
+    mount(Some(&c(source)?), dest, None, libc::MS_BIND, None)?;
+    let flags = libc::MS_BIND
+        | libc::MS_REMOUNT
+        | libc::MS_NOEXEC
+        | libc::MS_NOSUID
+        | if device { 0 } else { libc::MS_NODEV }
+        | if ro { libc::MS_RDONLY } else { 0 };
+    mount(None, dest, None, flags, None)
+}
+fn fdpath(fd: RawFd) -> String {
+    format!("/proc/self/fd/{fd}")
+}
+fn status_zero(status: &str, key: &str) -> bool {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix(key))
+        .and_then(|s| u64::from_str_radix(s.trim(), 16).ok())
+        == Some(0)
+}
+
+pub(super) fn unprivileged() -> io::Result<()> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    if unsafe {
+        libc::getuid() == 0
+            || libc::getuid() != libc::geteuid()
+            || libc::getgid() != libc::getegid()
+    } || !["CapEff:", "CapPrm:", "CapAmb:", "CapInh:"]
+        .iter()
+        .all(|k| status_zero(&status, k))
+    {
+        return Err(unsupported(
+            "sealed VMM requires an unprivileged host identity",
+        ));
+    }
+    Ok(())
+}
+fn drop_caps(mut status: File, last: u32) -> io::Result<()> {
+    if last >= 64 {
+        return Err(unsupported("unknown capability ABI"));
+    }
+    // SAFETY: scalar prctls and the two records specified by capability ABI v3.
+    unsafe {
+        check(libc::prctl(libc::PR_SET_SECUREBITS, 3, 0, 0, 0))?; // NOROOT + NOROOT_LOCKED
+        check(libc::prctl(
+            libc::PR_CAP_AMBIENT,
+            libc::PR_CAP_AMBIENT_CLEAR_ALL,
+            0,
+            0,
+            0,
+        ))?;
+        for i in 0..=last {
+            check(libc::prctl(libc::PR_CAPBSET_DROP, i, 0, 0, 0))?;
+        }
+        let header = [0x2008_0522u32, 0];
+        let data = [0u32; 6];
+        check(libc::syscall(libc::SYS_capset, header.as_ptr(), data.as_ptr()) as i32)?;
+        check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
+        check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
+    }
+    let mut state = String::new();
+    status.read_to_string(&mut state)?;
+    if !["CapEff:", "CapInh:", "CapPrm:", "CapBnd:", "CapAmb:"]
+        .iter()
+        .all(|k| status_zero(&state, k))
+        || !state
+            .lines()
+            .any(|l| l.split_whitespace().eq(["NoNewPrivs:", "1"]))
+    {
+        return Err(unsupported("VMM capability drop failed verification"));
+    }
+    Ok(())
+}
+fn limit(resource: libc::__rlimit_resource_t, max: u64) -> io::Result<()> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe {
+        check(libc::getrlimit(resource, &mut lim))?;
+        lim.rlim_max = lim.rlim_max.min(max);
+        lim.rlim_cur = lim.rlim_cur.min(lim.rlim_max);
+        check(libc::setrlimit(resource, &lim))
+    }
+}
+fn progress(stage: u8) -> io::Result<()> {
+    let mut pipe = io::stdout().lock();
+    pipe.write_all(&[stage])?;
+    pipe.flush()
+}
+fn death(parent: i32) -> io::Result<()> {
+    check(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) })?;
+    if unsafe { libc::getppid() } != parent {
+        Err(io::Error::other("sealed boot owner disconnected"))
+    } else {
+        Ok(())
+    }
+}
+
+// In the fresh single-threaded child, all slots have already passed F_GETFD.
+pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
+    let mut ports = std::collections::HashSet::new();
+    for fd in [cfg.net, cfg.env, cfg.gate]
+        .into_iter()
+        .chain(cfg.filtered.map(|slot| slot.fd))
+    {
+        // Duplicate with fcntl: even a bad input is rejected without taking ownership.
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+        check(copy)?;
+        // SAFETY: fcntl returned a fresh descriptor.
+        let file = unsafe { File::from_raw_fd(copy) };
+        let st = file.metadata()?;
+        if !ports.insert((st.dev(), st.ino())) {
+            return Err(unsupported("aliased VMM ports"));
+        }
+        crate::folder_host::service::check_view_socket(&std::os::unix::net::UnixStream::from(
+            OwnedFd::from(file),
+        ))?;
+    }
+    Ok(())
+}
+
+pub(super) fn enter(cfg: Config) -> io::Result<()> {
+    unprivileged()?;
+    if !iii_filesystem::init::has_init() || LIBKRUNFW_BYTES.is_empty() {
+        return Err(unsupported("missing sealed VM boot assets"));
+    }
+    if fs::read_dir("/proc/self/task")?.count() != 1 {
+        return Err(unsupported(
+            "confinement requires a fresh single-threaded exec",
+        ));
+    }
+    death(cfg.parent)?;
+    // Config and fds come only from the trusted fresh exec. Check existence
+    // before opening anything, so no invalid slot can alias a later open.
+    for fd in cfg.fds() {
+        check(unsafe { libc::fcntl(fd, libc::F_GETFD) })?;
+    }
+    // Refuse even an incidental inherited directory or socket. The scan's
+    // own temporary descriptor is closed before the F_GETFD checks.
+    let open = fs::read_dir("/proc/self/fd")?
+        .map(|e| {
+            e?.file_name()
+                .to_string_lossy()
+                .parse::<RawFd>()
+                .map_err(io::Error::other)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let keep = cfg.fds();
+    for fd in open {
+        if fd >= 3 && !keep.contains(&fd) && unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0 {
+            return Err(unsupported("unaccounted VMM descriptor"));
+        }
+    }
+    for fd in [0, 1] {
+        if fs::metadata(fdpath(fd))?.mode() & libc::S_IFMT != libc::S_IFIFO {
+            return Err(unsupported("private setup pipe required"));
+        }
+    }
+    let stderr = fs::metadata(fdpath(2))?;
+    if stderr.mode() & libc::S_IFMT != libc::S_IFCHR || stderr.rdev() != libc::makedev(1, 3) {
+        return Err(unsupported("private VMM stderr must be /dev/null"));
+    }
+    validate_ports(&cfg)?;
+    if !fs::metadata(fdpath(cfg.lower))?.is_file()
+        || cfg
+            .workspace
+            .map(|fd| fs::metadata(fdpath(fd)))
+            .transpose()?
+            .is_some_and(|st| !st.is_dir())
+    {
+        return Err(unsupported("invalid staged disk or snapshot descriptor"));
+    }
+    for (fd, ro) in &cfg.files {
+        let mode = unsafe { libc::fcntl(*fd, libc::F_GETFL) };
+        if mode < 0
+            || mode & libc::O_PATH != 0
+            || mode & libc::O_ACCMODE != if *ro { libc::O_RDONLY } else { libc::O_RDWR }
+            || !fs::metadata(fdpath(*fd))?.is_file()
+        {
+            return Err(unsupported("invalid sealed file grant descriptor"));
+        }
+    }
+    let kvm = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open("/dev/kvm")?;
+    let st = kvm.metadata()?;
+    if st.mode() & libc::S_IFMT != libc::S_IFCHR || st.rdev() != libc::makedev(10, 232) {
+        return Err(unsupported("unexpected KVM device identity"));
+    }
+    let last = fs::read_to_string("/proc/sys/kernel/cap_last_cap")?
+        .trim()
+        .parse()
+        .map_err(io::Error::other)?;
+    let status = File::open("/proc/self/status")?;
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    progress(b'N')?;
+    check(unsafe {
+        libc::unshare(
+            libc::CLONE_NEWUSER
+                | libc::CLONE_NEWNS
+                | libc::CLONE_NEWNET
+                | libc::CLONE_NEWIPC
+                | libc::CLONE_NEWUTS
+                | libc::CLONE_NEWCGROUP,
+        )
+    })?;
+    fs::write("/proc/self/setgroups", "deny")?;
+    fs::write("/proc/self/uid_map", format!("0 {uid} 1"))?;
+    fs::write("/proc/self/gid_map", format!("0 {gid} 1"))?;
+    progress(b'M')?;
+    mount(None, "/", None, libc::MS_REC | libc::MS_PRIVATE, None)?;
+    // This overmount exists only in the private tree, and disappears with the
+    // helper. Never create a file or directory on the host's /tmp backing.
+    mount(
+        Some(c"tmpfs"),
+        "/tmp",
+        Some(c"tmpfs"),
+        libc::MS_NODEV | libc::MS_NOSUID,
+        Some(c"size=128m,nr_inodes=512,mode=0700"),
+    )?;
+    std::env::set_current_dir("/tmp")?;
+    for dir in [
+        "dev",
+        "proc/self",
+        "boot/dev",
+        "boot/overlay-lower",
+        "boot/overlay-upperfs",
+        "boot/new-root",
+        "exports",
+    ] {
+        fs::create_dir_all(dir)?;
+    }
+    bind(&fdpath(kvm.as_raw_fd()), "dev/kvm", false, false, true)?;
+    drop(kvm);
+    // This mount contains just this process's fd magic links, not host procfs
+    // or /proc/<other pid>. Only fds opened *inside* the confined mounts can
+    // be directory fds when the VMM starts.
+    bind("/proc/self/fd", "proc/self/fd", true, true, false)?;
+    bind(&fdpath(cfg.lower), "lower", false, true, false)?;
+    if let Some(fd) = cfg.workspace {
+        bind(&fdpath(fd), "exports/workspace", true, true, false)?;
+    }
+    for (i, (fd, ro)) in cfg.files.iter().enumerate() {
+        bind(&fdpath(*fd), &format!("exports/{i}"), false, *ro, false)?;
+    }
+    fs::write("firmware.so", LIBKRUNFW_BYTES)?;
+    fs::write("boot/init.krun", iii_filesystem::init::INIT_BYTES)?;
+    fs::set_permissions("boot/init.krun", fs::Permissions::from_mode(0o555))?;
+    mount(
+        None,
+        ".",
+        None,
+        libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
+        None,
+    )?;
+    // Drop every original host data descriptor; do not carry a handle into
+    // the old mount tree, even for a read-only grant. stdin and stdout here
+    // are anonymous private setup pipes, stderr is /dev/null.
+    for fd in cfg.fds() {
+        if ![cfg.net, cfg.env, cfg.gate].contains(&fd)
+            && cfg.filtered.is_none_or(|slot| slot.fd != fd)
+        {
+            check(unsafe { libc::close(fd) })?;
+        }
+    }
+    check(unsafe { libc::chroot(c".".as_ptr()) })?;
+    std::env::set_current_dir("/")?;
+    progress(b'C')?;
+    drop_caps(status, last)?;
+    death(cfg.parent)?;
+    limit(libc::RLIMIT_CORE, 0)?;
+    limit(libc::RLIMIT_NOFILE, 2048)?;
+    // No paths from the workload are consulted below. In particular even a
+    // compromised backend reopening its own /proc/self/fd sees sealed mounts.
+    let root = PassthroughFs::from_directory(File::open("/boot")?, GrantMode::ReadOnly)?;
+    let mut exports: Vec<super::grants::Export> = Vec::new();
+    if cfg.workspace.is_some() {
+        exports.push((
+            "workspace".into(),
+            crate::cli::vm_boot::sealed_snapshot(File::open("/exports/workspace")?, &cfg.hidden)?,
+        ));
+    }
+    for (i, (_, ro)) in cfg.files.iter().enumerate() {
+        let f = OpenOptions::new()
+            .read(true)
+            .write(!ro)
+            .open(format!("/exports/{i}"))?;
+        exports.push((
+            format!("grant{i}"),
+            Box::new(ExactFileFs::new(
+                f,
+                if *ro {
+                    GrantMode::ReadOnly
+                } else {
+                    GrantMode::ReadWrite
+                },
+            )?),
+        ));
+    }
+    progress(b'S')?;
+    filter::install(cfg.filtered.map(|slot| slot.fd))?;
+    if let Some(slot) = cfg.filtered {
+        // SAFETY: this exec owns the unique, checked, retained view descriptor.
+        let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(slot.fd) };
+        exports.push(super::grants::filtered_export(socket)?);
+    }
+    progress(b'H')?;
+    check(unsafe { libc::dup2(2, 0) })?;
+    check(unsafe { libc::dup2(2, 1) })?;
+    // SAFETY: this fresh exec exclusively owns the validated connected fd.
+    let net = unsafe { OwnedFd::from_raw_fd(cfg.net) };
+    let mut builder = msb_krun::VmBuilder::new()
+        .machine(|m| {
+            m.vcpus(cfg.cpus)
+                .memory_mib(cfg.mib as usize)
+                .msb_metrics(false)
+                .split_irqchip(true)
+                .nested_virt(false)
+                .balloon(false)
+                .enable_inet_hijack(false)
+        })
+        .kernel(|k| k.krunfw_path("/firmware.so").init_path("/init.krun"))
+        .disk(|d| {
+            d.path("/lower")
+                .format(msb_krun::DiskImageFormat::Raw)
+                .read_only(true)
+        })
+        .fs(|f| f.tag("/dev/root").custom(Box::new(root)))
+        .net(|n| n.mac(cfg.mac).unixstream(net))
+        .console(|c| {
+            c.disable_implicit()
+                .port(sealed_gate::PORT_NAME, cfg.gate, cfg.gate)
+                .port(env_channel::ENV_PORT_NAME, cfg.env, -1)
+        })
+        .exec(|e| {
+            e.path("/init.krun")
+                .workdir("/")
+                .env(sealed_gate::BOOT_ID_ENV, &cfg.id)
+                .env(env_channel::ENV_PORT_ENV, env_channel::ENV_PORT_NAME)
+                .env("III_BLOCK_ROOT_LOWER", "/dev/vda")
+                .env("III_BLOCK_ROOT_LOWER_FSTYPE", "erofs")
+                .env("III_BLOCK_ROOT_UPPER", "tmpfs")
+                .env("III_WORKER_WORKDIR", &cfg.cwd)
+                .env(
+                    "III_WORKER_MEM_BYTES",
+                    &(u64::from(cfg.mib) << 20).to_string(),
+                )
+                .env("III_INIT_IP", &cfg.ip.to_string())
+                .env("III_INIT_GW", &cfg.gw.to_string())
+                .env("III_INIT_CIDR", "30")
+                .env("III_INIT_DNS", &cfg.gw.to_string())
+        });
+    for (tag, fs) in exports {
+        builder = builder.fs(|f| f.tag(&tag).custom(fs));
+    }
+    builder
+        .build()
+        .map_err(|_| io::Error::other("sealed VM build failed"))?
+        .enter()
+        .map(|never| match never {})
+        .map_err(|_| io::Error::other("sealed VM enter failed"))
+}

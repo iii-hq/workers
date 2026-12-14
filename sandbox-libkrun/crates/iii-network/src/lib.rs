@@ -10,6 +10,8 @@ pub mod device;
 pub mod dns;
 pub mod network;
 pub mod observe;
+#[cfg(target_os = "linux")]
+mod packet_stream;
 pub mod proxy;
 pub mod seal;
 pub mod shared;

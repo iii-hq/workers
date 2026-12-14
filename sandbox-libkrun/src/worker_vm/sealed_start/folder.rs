@@ -1,0 +1,202 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+//! Manager-only authority. Neither directory pin enters the boot descriptor manifest.
+
+use super::*;
+use crate::folder_host::{
+    PinId,
+    client::{ConfirmedRead, Enrollment},
+};
+use crate::wire::SealMount;
+use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use std::os::fd::AsRawFd;
+use std::path::Component;
+use tokio::io::unix::AsyncFd;
+
+struct FolderPins {
+    project: File,
+    folder: File,
+}
+fn pin_error() -> SandboxError {
+    SandboxError::BoundaryUnavailable("live-dir-v1: cannot verify project and folder pins".into())
+}
+fn ordinary(c: Component<'_>) -> bool {
+    matches!(c, Component::Normal(n) if !is_compose_state(n.as_encoded_bytes()))
+}
+fn how(flags: OFlag) -> OpenHow {
+    OpenHow::new()
+        .flags(flags | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+        .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS)
+}
+impl FolderPins {
+    fn project(path: &Path, flags: OFlag) -> io::Result<File> {
+        let relative = path
+            .strip_prefix("/")
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        if relative.as_os_str().is_empty() || !relative.components().all(ordinary) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let slash = File::open("/")?;
+        Ok(openat2(&slash, relative, how(flags))?.into())
+    }
+    fn open(project: &Path, label: &Path) -> Result<Self, SandboxError> {
+        let name = label.file_name().ok_or_else(pin_error)?;
+        if project.join(name).as_os_str() != label.as_os_str() || !ordinary(Component::Normal(name))
+        {
+            return Err(pin_error());
+        }
+        let project = Self::project(project, OFlag::O_PATH).map_err(|_| pin_error())?;
+        let folder = openat2(&project, name, how(OFlag::O_PATH))
+            .map_err(|_| pin_error())?
+            .into();
+        Ok(Self { project, folder })
+    }
+    fn id(file: &File) -> io::Result<PinId> {
+        if !file.metadata()?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        PinId::from_pin(file)
+    }
+}
+
+/// Non-consuming liveness evidence, not ownership or authority. The epoll
+/// descriptor becomes readable on control input/EOF or view failure, never on
+/// an ordinary response to a guest read. No lease or directory can be recovered from it.
+pub(super) struct Health(AsyncFd<File>);
+impl Health {
+    pub(super) fn live(&self) -> bool {
+        let mut event = libc::pollfd {
+            fd: self.0.get_ref().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one initialized descriptor; zero timeout cannot block.
+        unsafe { libc::poll(&mut event, 1, 0) == 0 }
+    }
+    pub(super) async fn lost(&self) {
+        let _ = self.0.readable().await;
+    }
+}
+
+#[must_use]
+pub(super) struct VerifiedFolder {
+    grant: Option<(ConfirmedRead, FolderPins)>,
+    pub(super) health: Arc<Health>,
+    pub(super) guest_path: String,
+}
+impl VerifiedFolder {
+    pub(super) fn send(
+        &self,
+        socket: std::os::unix::net::UnixDatagram,
+        run: &SealRun,
+    ) -> io::Result<()> {
+        let (lease, _) = self.grant.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        handoff::filtered::send(socket, run, &self.guest_path, lease)
+    }
+    pub(super) fn invalidate(&self) -> io::Result<()> {
+        self.grant
+            .as_ref()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .0
+            .invalidate()
+    }
+    pub(super) async fn drain(mut self) -> io::Result<()> {
+        self.grant
+            .as_mut()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .0
+            .revoke()
+            .await?;
+        // The issuer has been positively waited. Dropping pins now cannot block on it.
+        drop(self.grant.take());
+        Ok(())
+    }
+}
+impl Drop for VerifiedFolder {
+    fn drop(&mut self) {
+        if let Some((lease, pins)) = self.grant.take() {
+            // Revocation on cancellation is synchronous. Waiting for an issuer that
+            // failed its handshake/drain is not: never run its blocking Drop on Tokio.
+            let _ = lease.invalidate();
+            tokio::task::spawn_blocking(move || {
+                drop(lease);
+                drop(pins);
+            });
+        }
+    }
+}
+
+impl WorkerVms {
+    /// Explicit trusted deployment only, before accepting requests. `self` must be the
+    /// sandbox adapter executable with its `__folder-host` mode. Never call from worker
+    /// request parsing or autodetect a provider. Deploy in one private provisioned root.
+    pub(crate) fn with_mounted_publisher(mut self) -> io::Result<(Self, PathBuf)> {
+        let [project] = self.roots.as_slice() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let pin = FolderPins::project(project, OFlag::O_RDONLY)?;
+        let (provider, name) = Enrollment::deploy(&pin)?;
+        let label = project.join(name);
+        self.folder_provider = Some(provider);
+        Ok((self, label))
+    }
+    #[cfg(test)]
+    pub(crate) fn with_folder_provider(mut self, provider: Enrollment) -> Self {
+        self.folder_provider = Some(provider);
+        self
+    }
+    pub(super) async fn verify_read_folder(
+        &self,
+        run: SealRun,
+        mount: &SealMount,
+    ) -> Result<VerifiedFolder, SandboxError> {
+        let unavailable = || {
+            SandboxError::BoundaryUnavailable(MountError::DirectoryAuthorityUnavailable.to_string())
+        };
+        let provider = self.folder_provider.as_ref().ok_or_else(unavailable)?;
+        let [project] = self.roots.as_slice() else {
+            return Err(pin_error());
+        };
+        let label = PathBuf::from(&mount.host_path);
+        let project = project.clone();
+        let guest_path = mount.guest_path.clone();
+        let deployed = provider.claim().map_err(|_| unavailable())?;
+        let cancel = match deployed.cancellation() {
+            Ok(cancel) => cancel,
+            Err(_) => {
+                tokio::task::spawn_blocking(move || drop(deployed));
+                return Err(unavailable());
+            }
+        };
+        let task = tokio::task::spawn_blocking(move || {
+            if !deployed.matches_name(Path::new(label.file_name().ok_or_else(pin_error)?)) {
+                return Err(pin_error());
+            }
+            let pins = FolderPins::open(&project, &label)?;
+            let project = FolderPins::id(&pins.project).map_err(|_| pin_error())?;
+            let folder = FolderPins::id(&pins.folder).map_err(|_| pin_error())?;
+            let lease = deployed
+                .obtain(run.clone(), project, folder)
+                .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
+            lease.endpoint_for(&run).map_err(boot_error)?;
+            let signal = lease.loss_signal().map_err(boot_error)?;
+            // SAFETY: the epoll descriptor is exclusively owned; no one closes it
+            // or changes its identity before AsyncFd deregisters it.
+            let health = Arc::new(Health(
+                unsafe { AsyncFd::register(signal) }.map_err(boot_error)?,
+            ));
+            Ok(VerifiedFolder {
+                grant: Some((lease, pins)),
+                health,
+                guest_path,
+            })
+        });
+        let verified = tokio::time::timeout(START_LIMIT, task)
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())??;
+        cancel.disarm();
+        Ok(verified)
+    }
+}

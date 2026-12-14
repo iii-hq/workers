@@ -12,9 +12,19 @@
 pub mod cli;
 pub(crate) mod core;
 pub mod daemon_exit;
+#[cfg(target_os = "linux")]
+pub(crate) mod folder_host;
 pub mod sandbox_daemon;
+pub(crate) mod sealed;
 pub mod wire;
 pub mod worker_vm;
 
 pub use cli::app::{Cli, Commands};
 pub use cli::vm_boot::VmBootArgs;
+
+/// Entry point for the dedicated, explicitly provisioned folder-host exec only.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn run_inherited_folder_host() -> std::io::Result<()> {
+    folder_host::service::run_inherited()
+}

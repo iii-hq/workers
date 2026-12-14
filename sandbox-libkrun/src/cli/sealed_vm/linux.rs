@@ -1,0 +1,612 @@
+use super::{BootPlan, InstalledBackend, ReceivedGrants, SealJournal};
+use crate::{
+    cli::firmware::libkrunfw_bytes::LIBKRUNFW_BYTES,
+    sealed::boot_plan::Lower,
+    wire::{SealBoundary, SealMountKind},
+};
+use iii_network::{
+    NetworkConfig, SmoltcpNetwork,
+    seal::{SealPolicy, SealedNetwork},
+};
+use iii_supervisor::{
+    env_channel,
+    sealed_gate::{HostGate, MountSpec},
+};
+use std::{
+    fs::File,
+    io,
+    net::{Shutdown, ToSocketAddrs},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::{net::UnixStream, process::CommandExt},
+    },
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::unix::pipe::{Receiver, Sender},
+    sync::oneshot,
+    time::timeout,
+};
+
+mod confined;
+mod filter;
+#[cfg(test)]
+mod grant_tests;
+mod grants;
+use super::unsupported;
+use crate::sealed::cgroup;
+use grants::{FilteredFd, GrantPlan};
+const DEADLINE: Duration = Duration::from_secs(45);
+const MAX_FILES: usize = 64;
+
+pub(super) fn prerequisites() -> io::Result<()> {
+    if !iii_filesystem::init::has_init() {
+        return Err(unsupported(
+            "sealed VM requires the same-build embedded iii-init with iii.seal",
+        ));
+    }
+    if LIBKRUNFW_BYTES.is_empty() {
+        return Err(unsupported(
+            "sealed VM requires embedded verified libkrunfw",
+        ));
+    }
+    confined::unprivileged()?;
+    let dev = std::fs::metadata("/dev/kvm").map_err(|_| unsupported("missing KVM device"))?;
+    use std::os::unix::fs::MetadataExt;
+    if dev.mode() & libc::S_IFMT != libc::S_IFCHR || dev.rdev() != libc::makedev(10, 232) {
+        return Err(unsupported("unexpected KVM device identity"));
+    }
+    if unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            c"/dev/kvm".as_ptr(),
+            libc::R_OK | libc::W_OK,
+            libc::AT_EACCESS,
+        )
+    } != 0
+    {
+        return Err(unsupported(
+            "KVM device is not accessible to the boot identity",
+        ));
+    }
+    cgroup::delegated()?;
+    Ok(())
+}
+
+// Private child frame has no host path, worker environment or command. Fds
+// stay CLOEXEC everywhere except this specific single-use child exec.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    id: String,
+    parent: i32,
+    mib: u32,
+    cpus: u8,
+    cwd: String,
+    mac: [u8; 6],
+    ip: std::net::Ipv4Addr,
+    gw: std::net::Ipv4Addr,
+    net: RawFd,
+    gate: RawFd,
+    env: RawFd,
+    hidden: Vec<(u64, u64)>,
+    lower: RawFd,
+    workspace: Option<RawFd>,
+    files: Vec<(RawFd, bool)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filtered: Option<FilteredFd>,
+}
+const CFG_MAX: usize = 16 * 1024;
+impl Config {
+    fn fds(&self) -> Vec<RawFd> {
+        let mut v = vec![self.net, self.gate, self.env, self.lower];
+        v.extend(self.workspace);
+        v.extend(self.filtered.map(|slot| slot.fd));
+        v.extend(self.files.iter().map(|f| f.0));
+        v
+    }
+    fn validate(&self) -> io::Result<()> {
+        if self.parent <= 1
+            || self.mib < 64
+            || self.mib > 32768
+            || !(1..=32).contains(&self.cpus)
+            || self.id.len() != 32
+            || !self
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            || !self.cwd.starts_with('/')
+            || self.cwd.len() > 512
+            || !self
+                .cwd
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/-_.".contains(&c))
+            || self.files.len() > MAX_FILES
+            || self
+                .filtered
+                .is_some_and(|slot| !self.files.is_empty() || !(3..2048).contains(&slot.fd))
+        {
+            return Err(unsupported(
+                "unsupported sealed VM shape, run identity or kernel workdir",
+            ));
+        }
+        let mut fds = self.fds();
+        let n = fds.len();
+        fds.sort_unstable();
+        fds.dedup();
+        if fds.len() != n || fds[0] < 3 {
+            return Err(io::Error::other("invalid private VMM descriptors"));
+        }
+        Ok(())
+    }
+}
+fn pin(base: &File, path: &std::path::Path, directory: bool) -> io::Result<File> {
+    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+    use std::path::Component;
+    if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(io::Error::other("invalid staged object path"));
+    }
+    let flags = OFlag::O_PATH
+        | OFlag::O_CLOEXEC
+        | if directory {
+            OFlag::O_DIRECTORY
+        } else {
+            OFlag::empty()
+        };
+    let file = File::from(openat2(
+        base,
+        path,
+        OpenHow::new()
+            .flags(flags)
+            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+    )?);
+    let st = file.metadata()?;
+    if !(if directory { st.is_dir() } else { st.is_file() }) {
+        return Err(io::Error::other("invalid staged object type"));
+    }
+    Ok(file)
+}
+struct Stop(OwnedFd, std::sync::Weak<cgroup::Group>);
+impl Stop {
+    fn kill(&self) {
+        // An owned pidfd cannot signal a subsequently reused pid. If the
+        // caller's signal policy rejects SIGKILL, use the same run's leaf.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.0.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        if rc < 0
+            && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+            && let Some(group) = self.1.upgrade()
+        {
+            group.kill();
+        }
+    }
+}
+// Cancelling an ambiguous release must stop the child even if the caller
+// temporarily retains the owner. Disarm only after a positive init ACK.
+struct ReleaseGuard(Option<Arc<Stop>>);
+impl Drop for ReleaseGuard {
+    fn drop(&mut self) {
+        if let Some(target) = &self.0 {
+            target.kill();
+        }
+    }
+}
+struct RelayGuard(Arc<Stop>);
+impl Drop for RelayGuard {
+    fn drop(&mut self) {
+        self.0.kill();
+    }
+}
+struct Owner {
+    process: Arc<Stop>,
+    stop: Option<oneshot::Sender<()>>,
+    done: oneshot::Receiver<io::Result<()>>,
+    gate: Option<HostGate<UnixStream>>,
+    interrupt: UnixStream,
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.process.kill();
+        self.stop.take();
+        let _ = self.interrupt.shutdown(Shutdown::Both);
+    }
+}
+#[async_trait::async_trait]
+impl InstalledBackend for Owner {
+    fn boundary(&self) -> SealBoundary {
+        SealBoundary::Vm
+    }
+    async fn release(&mut self) -> io::Result<()> {
+        if !matches!(
+            self.done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ) {
+            return Err(io::Error::other("sealed VMM is no longer live"));
+        }
+        let mut gate = self
+            .gate
+            .take()
+            .ok_or_else(|| io::Error::other("sealed gate already consumed"))?;
+        let mut cancel = ReleaseGuard(Some(self.process.clone()));
+        let result = tokio::select! {
+            biased;
+            _ = &mut self.done => Err(io::Error::other("VMM ended before release")),
+            r = timeout(DEADLINE, tokio::task::spawn_blocking(move || gate.release())) => r??,
+        };
+        if result.is_ok() {
+            cancel.0.take();
+        }
+        if result.is_err() {
+            self.process.kill();
+            self.stop.take();
+            let _ = self.interrupt.shutdown(Shutdown::Both);
+        }
+        result
+    }
+    async fn wait(&mut self) -> io::Result<()> {
+        (&mut self.done).await.map_err(io::Error::other)?
+    }
+}
+
+pub(super) async fn install(
+    plan: BootPlan,
+    received: ReceivedGrants,
+    journal: Arc<SealJournal>,
+) -> io::Result<Box<dyn InstalledBackend>> {
+    let run = (&plan.run).try_into().map_err(io::Error::other)?;
+    journal.snapshot(&run, 0)?;
+    let work = plan.workload;
+    let Lower::Erofs(image) = work.lower else {
+        return Err(unsupported(
+            "sealed VM requires an admitted EROFS block image",
+        ));
+    };
+    let GrantPlan {
+        mut specs,
+        files,
+        filtered,
+        mut keep,
+    } = GrantPlan::prepare(plan.filtered_guest_path.as_deref(), received)?;
+    let (exe, args) = work
+        .argv
+        .split_first()
+        .filter(|(s, _)| !s.is_empty())
+        .ok_or_else(|| io::Error::other("missing sealed workload argv"))?;
+    let mut pairs: Vec<_> = work.env.into_iter().collect();
+    if pairs
+        .iter()
+        .any(|(k, _)| k == "III_WORKER_CMD" || k == "III_SEALED_BOOT_ID")
+    {
+        return Err(io::Error::other("reserved sealed workload env"));
+    }
+    pairs.push((
+        "III_WORKER_CMD".into(),
+        crate::cli::vm_boot::build_worker_cmd(exe, args),
+    ));
+    let env_frame = env_channel::encode_frame(&pairs)
+        .map_err(|_| io::Error::other("invalid sealed workload environment"))?;
+    // A system NSS resolver is blocking and not cancellable. Do not make
+    // runtime shutdown wait on it. This one-shot process owns a single lookup
+    // thread, started before any grants/cgroups/VMM are handed off to a child.
+    let (reply, lookup) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("sealed-resolver".into())
+        .spawn(move || {
+            let destinations: Vec<_> = plan.network.into_iter().map(Into::into).collect();
+            let policy = SealPolicy::compile(&destinations, |name| {
+                if reply.is_closed() {
+                    return Err(io::Error::other("sealed resolution cancelled"));
+                }
+                (name, 0)
+                    .to_socket_addrs()?
+                    .find(|a| a.is_ipv4())
+                    .map(|a| a.ip())
+                    .ok_or_else(|| unsupported("no pinned IPv4 transport for sealed destination"))
+            });
+            let _ = reply.send(policy);
+        })?;
+    let policy = timeout(Duration::from_secs(10), lookup)
+        .await?
+        .map_err(io::Error::other)??;
+    let mut stack = SmoltcpNetwork::new_sealed(
+        NetworkConfig::default(),
+        0,
+        Arc::new(SealedNetwork::new(policy, journal)),
+    )?;
+    let (net, relay) = stack.sealed_packet_pair()?;
+    let (host_gate, guest_gate) = UnixStream::pair()?;
+    host_gate.set_read_timeout(Some(DEADLINE))?;
+    host_gate.set_write_timeout(Some(DEADLINE))?;
+    let (host_env, guest_env) = UnixStream::pair()?;
+    host_env.set_nonblocking(true)?;
+    let mut env = tokio::net::UnixStream::from_std(host_env)?;
+    let root = pin(
+        &File::open("/")?,
+        work.scratch.strip_prefix("/").map_err(io::Error::other)?,
+        true,
+    )?;
+    let pin_staged = |p: &std::path::Path, dir| {
+        pin(
+            &root,
+            p.strip_prefix(&work.scratch)
+                .map_err(|_| unsupported("sealed VMM requires private per-run staged objects"))?,
+            dir,
+        )
+    };
+    let lower = pin_staged(&image, false)?;
+    let workspace = work
+        .workspace
+        .as_deref()
+        .map(|p| pin_staged(p, true))
+        .transpose()?;
+    drop(root);
+    if workspace.is_some() {
+        specs.insert(0, MountSpec::source_snapshot());
+    }
+    let cfg = Config {
+        id: run.seal_id,
+        parent: std::process::id() as i32,
+        mib: work.memory_mib,
+        cpus: work
+            .vcpus
+            .try_into()
+            .map_err(|_| unsupported("unsupported sealed vCPU count"))?,
+        cwd: work.workdir,
+        mac: stack.guest_mac(),
+        ip: stack.guest_ipv4(),
+        gw: stack.gateway_ipv4(),
+        net: net.as_raw_fd(),
+        gate: guest_gate.as_raw_fd(),
+        env: guest_env.as_raw_fd(),
+        hidden: plan.hidden_dirs,
+        lower: lower.as_raw_fd(),
+        workspace: workspace.as_ref().map(AsRawFd::as_raw_fd),
+        files,
+        filtered,
+    };
+    cfg.validate()?;
+    let frame =
+        serde_json::to_vec(&cfg).map_err(|_| io::Error::other("invalid private VMM frame"))?;
+    if frame.len() > CFG_MAX {
+        return Err(io::Error::other("private VMM frame too large"));
+    }
+    let group = Arc::new(cgroup::Group::create(cfg.mib, cfg.cpus.into())?);
+    let enrollment = group.enrollment()?;
+    let mut cmd = Command::new("/proc/self/exe");
+    cmd.arg("__sealed-vmm")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    keep.extend([net, guest_gate.into(), guest_env.into(), lower.into()]);
+    keep.extend(workspace.map(OwnedFd::from));
+    let parent = cfg.parent;
+    // SAFETY: only async-signal-safe integer syscalls on held descriptors. The
+    // close-on-exec sweep includes incidental inherited fds and preserves the
+    // std spawn error pipe. Only the explicit VMM resources survive exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                || libc::getppid() != parent
+                || libc::syscall(
+                    libc::SYS_close_range,
+                    3u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ) != 0
+                || libc::write(enrollment.as_raw_fd(), b"0".as_ptr().cast(), 1) != 1
+            {
+                return Err(io::Error::last_os_error());
+            }
+            for fd in &keep {
+                if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let interrupt = host_gate.try_clone()?;
+    let mut child = cmd.spawn()?;
+    drop(cmd);
+    let pid = child.id();
+    // The waiter doesn't own the child until pidfd_open succeeds, so its pid
+    // cannot be reclaimed in between. Reap synchronously on this error path.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if raw < 0 {
+        let e = io::Error::last_os_error();
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(unsupported(format!("sealed VMM requires pidfd_open: {e}")));
+    }
+    let process = Arc::new(Stop(
+        unsafe { OwnedFd::from_raw_fd(raw as i32) },
+        Arc::downgrade(&group),
+    ));
+    // Being able to open a pidfd is not proof that the boot owner's own
+    // syscall policy permits pidfd_send_signal. Check the exact capability.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            process.0.as_raw_fd(),
+            0,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    } < 0
+    {
+        group.kill();
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(unsupported("sealed VMM requires pidfd_send_signal"));
+    }
+    let enrolled = group.verify(pid);
+    let input = child.stdin.take();
+    let status = child.stdout.take();
+    // Runtime shutdown waits for blocking tasks. Dropping the boot owner's
+    // outer future cannot cancel wait(2) or release/remove the cgroup early.
+    let mut reaped = tokio::task::spawn_blocking(move || {
+        let result = child.wait().and_then(|s| {
+            if s.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other("sealed VMM failed"))
+            }
+        });
+        drop(group);
+        result
+    });
+    let (stop, mut stopped) = oneshot::channel();
+    let (finish, done) = oneshot::channel();
+    let for_relay = RelayGuard(process.clone());
+    tokio::spawn(async move {
+        let result = tokio::select! {
+            biased;
+            _ = &mut stopped => Err(io::Error::other("sealed VMM cancelled")),
+            r = &mut reaped => {
+                let _ = finish.send(r.map_err(io::Error::other).and_then(|v|v));
+                return;
+            }
+            r = relay => r.and(Err(io::Error::other("sealed packet relay ended"))),
+        };
+        drop(for_relay);
+        let _ = reaped.await;
+        let _ = finish.send(result);
+    });
+    let mut owner = Owner {
+        process,
+        stop: Some(stop),
+        done,
+        gate: None,
+        interrupt,
+    };
+    enrolled?;
+    let mut input = Sender::from_owned_fd(
+        input
+            .ok_or_else(|| io::Error::other("missing VMM setup pipe"))?
+            .into(),
+    )?;
+    let mut status = Receiver::from_owned_fd(
+        status
+            .ok_or_else(|| io::Error::other("missing VMM hardening pipe"))?
+            .into(),
+    )?;
+    timeout(DEADLINE, async {
+        input.write_u32(frame.len() as u32).await?;
+        input.write_all(&frame).await?;
+        drop(input);
+        for (expected, stage) in [
+            (
+                b'N',
+                "private VMM exec, pinned KVM device and descriptor inventory",
+            ),
+            (
+                b'M',
+                "Linux private user/network/mount namespace and uid/gid maps",
+            ),
+            (
+                b'C',
+                "confined read-only bootstrap, pinned disk, KVM and export mounts",
+            ),
+            (
+                b'S',
+                "verified capability drop, resource limits and confined export setup",
+            ),
+            (b'H', "x86-64 VMM seccomp TSYNC filter"),
+        ] {
+            if status.read_u8().await.ok() != Some(expected) {
+                return Err(unsupported(stage));
+            }
+        }
+        Ok::<_, io::Error>(())
+    })
+    .await??;
+    let install =
+        tokio::task::spawn_blocking(move || HostGate::install(host_gate, &cfg.id, &specs));
+    let (_, gate) = timeout(DEADLINE, async {
+        tokio::try_join!(env.write_all(&env_frame), async { install.await? })
+    })
+    .await??;
+    if !matches!(
+        owner.done.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ) {
+        return Err(io::Error::other("VMM ended before installation"));
+    }
+    owner.gate = Some(gate);
+    Ok(Box::new(owner))
+}
+
+pub(super) fn vmm() -> io::Result<()> {
+    use std::io::Read;
+    if std::env::args_os().count() != 2 || std::env::vars_os().next().is_some() {
+        return Err(unsupported("private VMM requires a clean exec"));
+    }
+    let mut header = [0u8; 4];
+    let mut input = io::stdin().lock();
+    input.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header) as usize;
+    if !(1..=CFG_MAX).contains(&len) {
+        return Err(io::Error::other("invalid private VMM frame size"));
+    }
+    let mut data = vec![0; len];
+    input.read_exact(&mut data)?;
+    drop(input);
+    let cfg: Config =
+        serde_json::from_slice(&data).map_err(|_| io::Error::other("invalid private VMM frame"))?;
+    cfg.validate()?;
+    confined::enter(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    pub(super) fn fixture() -> Config {
+        Config {
+            id: "a".repeat(32),
+            parent: 42,
+            mib: 256,
+            cpus: 1,
+            cwd: "/".into(),
+            mac: [0; 6],
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            gw: std::net::Ipv4Addr::LOCALHOST,
+            net: 3,
+            gate: 4,
+            env: 5,
+            lower: 6,
+            workspace: Some(7),
+            files: vec![(8, true)],
+            filtered: None,
+            hidden: vec![],
+        }
+    }
+    #[test]
+    fn setup_frame_cannot_alias_ports_disks_or_stdio() {
+        let mut cfg = fixture();
+        cfg.validate().unwrap();
+        cfg.files.push((cfg.gate, false));
+        assert!(cfg.validate().is_err());
+        let mut cfg = fixture();
+        cfg.lower = 1;
+        assert!(cfg.validate().is_err());
+    }
+    #[test]
+    fn workdir_must_not_add_a_kernel_argument() {
+        let mut cfg = fixture();
+        cfg.cwd = "/path with spaces".into();
+        assert!(cfg.validate().is_err());
+    }
+}

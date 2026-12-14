@@ -16,6 +16,20 @@ pub(crate) mod overlay;
 pub mod project;
 pub(crate) mod rootfs;
 pub mod rootfs_cache;
+mod sealed_boot;
+#[cfg(target_os = "linux")]
+pub(crate) mod sealed_jail;
+#[cfg(target_os = "linux")]
+pub(crate) mod sealed_vm;
+#[doc(hidden)]
+pub use sealed_boot::try_sealed_boot_early;
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn try_vmm_early() -> Option<i32> {
+    sealed_vm::try_vmm_early()
+}
+
 pub(crate) mod shell_relay;
 pub(crate) mod source_sync_host;
 pub(crate) mod source_watcher;
