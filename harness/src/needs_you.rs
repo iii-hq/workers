@@ -251,16 +251,21 @@ pub(crate) fn permission_risk(permission: &serde_json::Map<String, Value>) -> Ri
     }
 }
 
-/// The quick answers of a normal-risk, single-question permission card:
-/// the labels its `allow_once` and `deny` choices carry, when the question
-/// offers both.
+/// The quick answers of an open, normal-risk permission card with one
+/// single-select question: the labels its `allow_once` and `deny` choices
+/// carry, when the question offers both. None once the answer is reserved
+/// (`answering`): the card takes no second answer.
 fn permission_quick(entry: &Entry, permission: &serde_json::Map<String, Value>) -> Option<Quick> {
-    if permission_risk(permission) != Risk::Normal {
+    if !entry.is_open() || permission_risk(permission) != Risk::Normal {
         return None;
     }
     let [question] = entry.questions.as_slice() else {
         return None;
     };
+    // A scalar `choice` answers a single-select question only.
+    if question.multi_select {
+        return None;
+    }
     let label = |kind: &str| -> Option<String> {
         permission
             .get("choices")?

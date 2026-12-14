@@ -449,6 +449,21 @@ fn quick_answers_are_for_one_question_cards_only() {
     assert_eq!((draft.risk, draft.quick), (Risk::Normal, None));
 }
 
+// Prevents: a notification action that cannot work: a scalar `choice` for
+// a multi-select question (the answer is refused), or a quick answer on a
+// card whose answer is already reserved (the card takes no second one).
+#[test]
+fn quick_answers_are_for_open_single_select_cards_only() {
+    let multi = entry(json!({"permission": permission("normal"), "questions": [
+        {"header": "Permission", "question": "Run npm test?", "multi_select": true,
+            "options": [{"label": "Allow once"}, {"label": "Deny"}]}]}));
+    assert_eq!(ask_draft(&multi, None).unwrap().quick, None);
+    let reserved = entry(json!({"permission": permission("normal"),
+        "state": "answering", "outcome": "answered"}));
+    let draft = ask_draft(&reserved, None).unwrap();
+    assert_eq!((draft.kind, draft.quick), (ItemKind::Permission, None));
+}
+
 // Prevents: two items with one id (a session id with a dot, or an ask and a
 // held call), so one hides or clears the other.
 #[test]

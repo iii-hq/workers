@@ -1755,12 +1755,13 @@ async fn an_open_card_needs_you_until_it_settles() {
     let ops: Vec<&str> = events.iter().map(|e| e["op"].as_str().unwrap()).collect();
     assert_eq!(
         ops,
-        ["set", "clear"],
-        "answering changes nothing: {events:?}"
+        ["set", "set", "clear"],
+        "the reserved answer drops the quick answers, then the card settles: {events:?}"
     );
     assert_eq!(events[0]["item_id"], "ny_q_1_s.q");
     assert_eq!(events[0]["root_session_id"], "s");
     assert!(events[1]["revision"].as_u64() > events[0]["revision"].as_u64());
+    assert!(events[2]["revision"].as_u64() > events[1]["revision"].as_u64());
     server.abort();
 }
 
@@ -2314,10 +2315,20 @@ async fn held_calls_need_you_until_the_gate_resolves_them() {
     db.lock().unwrap().pending = json!({"pending": [record("fc3"), approved]});
     reconcile(&deps).await;
     assert_eq!(ids(&deps), ["ny_a_1_s.fc3"]);
-    // A failed read changes nothing; an empty list clears.
+    // A failed read changes nothing, nor does a reply without the list; an
+    // empty list clears.
     db.lock().unwrap().pending = Value::Null;
     reconcile(&deps).await;
     assert_eq!(ids(&deps), ["ny_a_1_s.fc3"]);
+    for reply in [
+        json!({}),
+        json!({"pending": null}),
+        json!({"pending": "none"}),
+    ] {
+        db.lock().unwrap().pending = reply.clone();
+        reconcile(&deps).await;
+        assert_eq!(ids(&deps), ["ny_a_1_s.fc3"], "{reply}");
+    }
     db.lock().unwrap().pending = json!({"pending": []});
     reconcile(&deps).await;
     assert!(ids(&deps).is_empty());

@@ -53,6 +53,12 @@
   longer open with `ask.question_closed`. A turn the harness ends withdraws all of its open
   cards, however many earlier turns' open cards the session holds (one page of 200 could hide
   them).
+- A Needs-you permission item offered `quick` answers that could not work: a scalar `choice` on
+  a multi-select question (refused by `harness::ask::answer`), and answers while the card's
+  answer was already reserved (`answering`). `quick` is now only on an open card whose one
+  question is single-select, so a reserved answer sets the item again without it. A reply of
+  `approval::list-pending` without a `pending` array no longer clears the approval items
+  (`{"pending": []}` still does).
 
 - Background shells and monitors of another harness (tech-specs/2026-12-chat-harnesses H26).
   A harness can declare `capabilities.background` in its `<namespace>::harness::describe`

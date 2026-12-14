@@ -116,9 +116,13 @@ async fn pending(deps: &Deps) -> Option<Pending> {
                 return None;
             }
         };
-        if let Some(list) = page.get("pending").and_then(Value::as_array) {
-            records.extend(list.iter().cloned());
-        }
+        // A reply without the list says nothing of what the gate holds:
+        // keep the items (`{"pending": []}` is an empty gate).
+        let Some(list) = page.get("pending").and_then(Value::as_array) else {
+            tracing::debug!("needs-you: approval::list-pending answered no pending list");
+            return None;
+        };
+        records.extend(list.iter().cloned());
         cursor = page
             .get("next_cursor")
             .and_then(Value::as_str)
