@@ -422,9 +422,9 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
         exports.push(super::grants::filtered_export(socket)?);
     }
     progress(b'H')?;
-    // Keep the SDK's stdio on /dev/null, even during build. Only the trusted
-    // launcher writes the final byte; close this private pipe before enter().
-    let mut build_status = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    // Keep SDK stdio on /dev/null. The bootstrap status pipe is consumed
+    // before guest execution; it cannot confirm installation or release.
+    let build_status = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     check(unsafe { libc::dup2(2, 0) })?;
     check(unsafe { libc::dup2(2, 1) })?;
     // SAFETY: this fresh exec exclusively owns the validated connected fd.
@@ -473,14 +473,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     for (tag, fs) in exports {
         builder = builder.fs(|f| f.tag(&tag).custom(fs));
     }
-    let vm = builder
-        .build()
-        .map_err(|_| io::Error::other("sealed VM build failed"))?;
-    build_status.write_all(b"B")?;
-    drop(build_status);
-    vm.enter()
-        .map(|never| match never {})
-        .map_err(|_| io::Error::other("sealed VM enter failed"))
+    super::entry::run(builder, build_status)
 }
 
 #[cfg(test)]

@@ -32,6 +32,7 @@ use tokio::{
 };
 
 mod confined;
+mod entry;
 mod filter;
 #[cfg(test)]
 mod grant_tests;

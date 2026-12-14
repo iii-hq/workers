@@ -69,6 +69,14 @@ pub(crate) enum VmStage {
     Seccomp,
     FilteredRoot,
     VmmBuild,
+    VmmPlacement,
+    VmmFirmware,
+    VmmMemory,
+    VmmDevices,
+    VmmMachineSetup,
+    VmmMachineBuild,
+    VmmConfiguration,
+    VmmEntry,
     GuestInstallGate,
 }
 

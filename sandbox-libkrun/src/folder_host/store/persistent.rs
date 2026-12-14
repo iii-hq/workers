@@ -100,10 +100,31 @@ mod tests {
     use iii_filesystem::FlatRead;
     #[test]
     fn committed_edits_survive_restart_without_replaying_authority() {
+        const EXACT: &str = "folder_host::store::persistent::tests::committed_edits_survive_restart_without_replaying_authority";
+        const ISOLATED: &str = "III_TEST_PERSISTENCE_ISOLATED";
+        if std::env::var_os(ISOLATED).is_none() {
+            // flock belongs to the open file description. A parallel test can
+            // fork while the lock is held; CLOEXEC releases its copy only at
+            // exec. Create the store in a fresh test process with no siblings
+            // sharing its descriptor table. Do not retry a failed acquisition.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", EXACT, "--test-threads=1"])
+                .env_clear()
+                .env(ISOLATED, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed;"),
+                "isolated persistence test: {stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let open = || Persistent::in_directory(File::open(tmp.path()).unwrap());
         let first = open().unwrap();
-        assert!(open().is_err());
+        assert_eq!(open().err().unwrap().kind(), io::ErrorKind::WouldBlock);
         let old = first.owner.generation().unwrap();
         let data = first.owner.publisher();
         let node = data.create(b"notes").unwrap();
@@ -121,6 +142,9 @@ mod tests {
         drop(second);
         drop(open().unwrap());
         std::fs::write(tmp.path().join("checkpoint"), [0; 32]).unwrap();
-        assert!(open().is_err());
+        assert_eq!(
+            open().err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 }

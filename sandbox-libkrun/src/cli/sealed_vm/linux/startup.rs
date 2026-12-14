@@ -1,6 +1,6 @@
 //! Only the trusted pre-VM helper writes these bytes. An absent or unexpected
 //! byte identifies an unconfirmed operation, never a successfully installed VM.
-use super::{VmStage, attempting};
+use super::{VmStage, attempting, entry};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -24,12 +24,19 @@ const CHECKPOINTS: &[(u8, VmStage)] = &[
     (b'F', VmStage::Seccomp),
     (b'H', VmStage::FilteredRoot),
     (b'B', VmStage::VmmBuild),
+    (entry::PLACED, VmStage::VmmPlacement),
 ];
 
 pub(super) async fn checkpoints(mut status: impl AsyncRead + Unpin) -> io::Result<()> {
     for &(expected, stage) in CHECKPOINTS {
         attempting(stage);
-        if status.read_u8().await? != expected {
+        let byte = status.read_u8().await?;
+        if byte != expected {
+            if expected == entry::PLACED
+                && let Some(detail) = entry::failure_stage(byte)
+            {
+                attempting(detail);
+            }
             return Err(io::Error::other("invalid private VMM checkpoint"));
         }
     }
@@ -46,11 +53,11 @@ mod tests {
     #[tokio::test]
     async fn incomplete_or_invalid_progress_returns_only_the_expected_stage() {
         // A fixed child transcript, not a real process or a filter installation.
-        let transcript = b"VNUMRTPKAQIWDCLSFHB";
+        let transcript = b"VNUMRTPKAQIWDCLSFHBX";
         checkpoints(transcript.as_slice()).await.unwrap();
         for (n, &(_, stage)) in CHECKPOINTS.iter().enumerate() {
             let prefix = &transcript[..n];
-            for tail in [b"".as_slice(), b"private fixture text"] {
+            for tail in [b"".as_slice(), b"private fixture text", b"f"] {
                 let input = [prefix, tail].concat();
                 let run = SealRun {
                     vm_id: "fixture".into(),
@@ -69,7 +76,12 @@ mod tests {
                     .map_err(Into::into)
                 });
                 let (result, reply) = tokio::join!(install, control::await_install(manager, run));
-                let expected = || Some(control::Error::Startup(StartupFailure::VmStage(stage)));
+                let reported = if stage == VmStage::VmmPlacement && tail == b"f" {
+                    VmStage::VmmFirmware
+                } else {
+                    stage
+                };
+                let expected = || Some(control::Error::Startup(StartupFailure::VmStage(reported)));
                 assert_eq!(result.err(), expected());
                 assert_eq!(reply.err(), expected());
             }
