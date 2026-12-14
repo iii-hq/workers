@@ -37,8 +37,8 @@ models listing is always read from that endpoint's `/models` sibling.
 - **Catalog:** `GET /models` owns the id list; `src/curated.rs` supplies what
   the listing does not carry — display names, context windows, output
   ceilings, pricing (USD per MTok) and the `reasoning_effort` vocabulary
-  from api-docs.deepseek.com (snapshot 2026-09-10). The live ids are
-  `deepseek-flash` (DeepSeek-V4.1-Flash) and `deepseek-v4-pro`; the retired
+  from api-docs.deepseek.com (snapshot 2026-12-14). The live id is
+  `deepseek-flash` (DeepSeek-V4.1-Flash-1214); the retired
   `deepseek-v4-flash` names are still accepted by the API and get the Flash
   row's metadata under their own id. An id the table does not know still
   lands in the catalog on conservative defaults (64K context, 8K output, no
@@ -47,9 +47,7 @@ models listing is always read from that endpoint's `/models` sibling.
   off-peak (every hour outside 01:00–04:00 and 06:00–10:00 UTC, Monday to
   Friday) is half of it, so reported cost is exact at peak and a 2x ceiling
   off-peak — a time-of-day multiplier is not something the catalog can
-  express. DeepSeek retires V4 Pro on 2026-09-14 12:00 Beijing time: from
-  then `deepseek-v4-pro` requests are answered by V4.1 Flash and billed at
-  the Flash price until V4.1 Pro ships; the row stays while the id is listed.
+  express. V4 Pro is retired and has no row.
 - **Liveness:** `ping` at least every 30s of upstream silence; a failed
   channel write (caller gone / `router::abort`) drops the SSE receiver and
   aborts the in-flight HTTP request. DeepSeek holds an overloaded request
