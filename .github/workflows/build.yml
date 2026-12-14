@@ -191,6 +191,7 @@ jobs:
       unit: ${{ matrix.unit }}
       kind: ${{ matrix.kind }}
       runner: ${{ matrix.runner }}
+      container: ${{ matrix.container }}
 
   assemble:
     needs: [resolve, build]
