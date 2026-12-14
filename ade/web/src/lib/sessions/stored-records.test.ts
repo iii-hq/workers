@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  directCallEnvelope,
   functionOfStoredType,
   observerFiredOf,
   sourceOfStored,
@@ -242,5 +243,52 @@ describe('observerFiredOf', () => {
       function_id: 'ade::ui::asset',
       args: { kind: 'module', path: 'ide/xterm.js' },
     })
+  })
+})
+
+describe('directCallEnvelope', () => {
+  it('reads the wrapper arguments of a direct call', () => {
+    expect(
+      directCallEnvelope({
+        description: '  Read the config ',
+        payload: '{"paths":["a.txt"]}',
+      }),
+    ).toEqual({ description: 'Read the config', payload: { paths: ['a.txt'] } })
+    expect(directCallEnvelope({ payload: { key: 'k' } })).toEqual({
+      payload: { key: 'k' },
+    })
+    // The harness never routed a direct call's namespace.
+    expect(
+      directCallEnvelope({
+        namespace: 'laptop',
+        description: ' ',
+        payload: {},
+      }),
+    ).toEqual({ payload: {} })
+  })
+
+  it('keeps a payload that holds no JSON object as it was sent', () => {
+    for (const payload of ['not json', '{"key":"a"}},"rest":1}', '[1]', 7]) {
+      expect(directCallEnvelope({ description: 'd', payload })).toEqual({
+        description: 'd',
+        payload,
+      })
+    }
+  })
+
+  it("leaves a real function's own arguments alone", () => {
+    for (const args of [
+      { description: 'a skill', name: 's' },
+      { description: 'only a description' },
+      { title: 't', payload: {} },
+      { description: 'd', payload: {}, _partial: true },
+      { function: 'a::b', payload: {} },
+      ['payload'],
+      'payload',
+      null,
+      undefined,
+    ]) {
+      expect(directCallEnvelope(args)).toBeNull()
+    }
   })
 })

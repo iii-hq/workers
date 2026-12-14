@@ -8,6 +8,10 @@
  *   `config` in place of `observer_id`, `function_id`, `args` and `filters`;
  * - activity entry ids, `e_obs<kind>_…`, recorded as `e_trig<kind>_…`.
  *
+ * It also reads a direct call with the wrapper's arguments, which the
+ * harness recorded as the model wrote it until it began recording it as the
+ * `agent_call` it ran as.
+ *
  * Everything here reads; nothing writes the old names.
  */
 
@@ -56,6 +60,55 @@ const recordOf = (value: unknown): Record<string, unknown> | null =>
 
 const stringOf = (value: unknown): string | undefined =>
   typeof value === 'string' && value.length > 0 ? value : undefined
+
+const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+  'description',
+  'payload',
+  'namespace',
+])
+
+/**
+ * The envelope of a direct call recorded as the model wrote it. In
+ * `agent_call` exposure a model sometimes calls the target by its own name
+ * with the wrapper's arguments (`coder::read-file` with `{description,
+ * payload}`), and the harness runs it as it would the wrapper. The harness
+ * now records such a call as `agent_call`; transcripts written before keep
+ * the raw form. The arguments are an envelope when their keys are some of
+ * `description`, `payload` and `namespace`, `payload` among them: the
+ * harness dispatched that payload (a JSON object string parsed) and never
+ * routed the `namespace`. `null` for any other arguments, a real function's
+ * own ones included.
+ */
+export function directCallEnvelope(
+  args: unknown,
+): { description?: string; payload: unknown } | null {
+  const fields = recordOf(args)
+  if (
+    !fields ||
+    !('payload' in fields) ||
+    Object.keys(fields).some((key) => !ENVELOPE_KEYS.has(key))
+  ) {
+    return null
+  }
+  const description =
+    typeof fields.description === 'string' && fields.description.trim()
+      ? fields.description.trim()
+      : undefined
+  return {
+    ...(description ? { description } : {}),
+    payload: payloadOf(fields.payload),
+  }
+}
+
+/** A payload sent as JSON text: the object it holds, or the text as sent. */
+function payloadOf(payload: unknown): unknown {
+  if (typeof payload !== 'string') return payload
+  try {
+    return recordOf(JSON.parse(payload)) ?? payload
+  } catch {
+    return payload
+  }
+}
 
 /**
  * The functions that replaced the engine's and the workers' event types

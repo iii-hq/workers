@@ -15,3 +15,14 @@
   four functions; `on-changed` is observed filtered on the session (`input.transcript_session_id` in
   a sub-agent's transcript), as before. Any other harness, an older engine, a draft or a side chat
   shows nothing. Claude Code's ACP continuation, also removed by #2216, stays removed.
+
+### Fixed
+
+- **A direct call's card shows its description again.** An `agent_call` model sometimes calls
+  the target by its own name with the wrapper's arguments (`coder::read-file` with
+  `{description, payload}`); transcripts written before the harness recorded such a call as
+  `agent_call` keep it that way, and its card named the function with `{description, payload}`
+  under ARGUMENTS. The card now shows the description in its header and the payload as the
+  input, a JSON object string parsed. Arguments count as that envelope only when their keys are
+  some of `description`, `payload` and `namespace`, `payload` among them, which is what the
+  harness dispatched; a function's own arguments are left alone.

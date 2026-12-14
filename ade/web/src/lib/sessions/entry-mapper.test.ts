@@ -802,6 +802,62 @@ describe('entrySegments', () => {
     })
   })
 
+  // Before the harness recorded a direct call as the `agent_call` it ran as,
+  // the transcript kept the wrapper's arguments under the target's name.
+  it('reads a direct call with the wrapper arguments as its envelope', () => {
+    const [call, plain] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'coder::read-file',
+          arguments: {
+            description: 'Reading the config',
+            payload: '{"paths":["a.txt"]}',
+          },
+        },
+        {
+          type: 'function_call',
+          id: 'fc-2',
+          function_id: 'state::get',
+          arguments: { payload: { scope: 's', key: 'k' } },
+        },
+      ]),
+      'sess-1',
+    )
+    expect(call).toMatchObject({
+      functionId: 'coder::read-file',
+      description: 'Reading the config',
+      input: { paths: ['a.txt'] },
+      functionCallId: 'fc-1',
+    })
+    expect((call as FunctionCallMessage).unresolvedTarget).toBeUndefined()
+    expect(plain).toMatchObject({
+      functionId: 'state::get',
+      input: { scope: 's', key: 'k' },
+    })
+    expect((plain as FunctionCallMessage).description).toBeUndefined()
+  })
+
+  it("keeps a real function's own description and arguments", () => {
+    const args = { name: 'review', description: 'A skill that reviews' }
+    const [call] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'directory::skills::create',
+          arguments: args,
+        },
+      ]),
+    )
+    expect(call).toMatchObject({
+      functionId: 'directory::skills::create',
+      input: args,
+    })
+    expect((call as FunctionCallMessage).description).toBeUndefined()
+  })
+
   it('reads the bank of each recalled memory from the hook annotations', () => {
     const item = {
       ...assistantItem('e-a', [{ type: 'text', text: 'hi' }]),
