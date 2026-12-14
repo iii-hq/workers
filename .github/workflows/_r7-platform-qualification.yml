@@ -83,6 +83,6 @@ jobs:
           sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin R7_DISPOSABLE_GITHUB_ACTIONS=1 \
             /bin/bash "$GITHUB_WORKSPACE/trusted/.github/r7-ci/qualify.sh" \
             "$ARCH" "$SCENARIO" "$GITHUB_WORKSPACE/candidate" "$HEAD_SHA"
-          printf 'Trusted base `%s`; candidate `%s`; verified `%s` on `%s`.\n' \
+          printf 'Trusted base %s; candidate %s; verified %s on %s.\n' \
             "$BASE_SHA" "$HEAD_SHA" "$SCENARIO" "$ARCH" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' 'Base verifier: exact ready/stop identity, peer challenge and file effects, connection closure, observed process exit and cgroup retirement.' >> "$GITHUB_STEP_SUMMARY"
