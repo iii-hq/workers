@@ -753,3 +753,37 @@ fn a_subagents_request_names_it() {
     assert_eq!(perm["project"]["name"], "acme-web");
     assert_eq!(perm["host"], "devbox");
 }
+
+// Prevents: a command that reaches another folder reading as inside the
+// project when Claude Code suggests a file rule there instead of adding the
+// folder (`cd ../acme-api && npm test` suggests `Read(//…/acme-api/**)` on
+// 2.1.346, seen on tier 2).
+#[test]
+fn a_suggested_file_rule_outside_the_project_marks_the_command() {
+    let rule = |content: &str| {
+        json!({ "type": "addRules", "rules": [
+            { "toolName": "Read", "ruleContent": content },
+            { "toolName": "Bash", "ruleContent": "npm test *" },
+        ], "behavior": "allow", "destination": "localSettings" })
+    };
+    let req = |content: &str| Request {
+        tool: "Bash".into(),
+        input: json!({ "command": "cd ../acme-api && npm test" }),
+        suggestions: vec![rule(content)],
+        ..Default::default()
+    };
+    let perm = object(&req("//home/dev/acme/acme-api/**"), &place());
+    assert_eq!(perm["risk"]["level"], "high");
+    assert!(mark_names(&perm).contains(&"outside_project".to_string()));
+    let perm = object(&req("~/acme/acme-api/**"), &place());
+    assert!(mark_names(&perm).contains(&"outside_project".to_string()));
+    // Inside, or relative: no mark.
+    for content in ["//home/dev/acme/acme-web/src/**", "src/**", "/docs/**"] {
+        let perm = object(&req(content), &place());
+        assert!(!mark_names(&perm).contains(&"outside_project".to_string()), "{content}");
+    }
+    assert_eq!(rule_path("//a/b/**", None).as_deref(), Some("/a/b"));
+    assert_eq!(rule_path("//a/b/c.txt", None).as_deref(), Some("/a/b/c.txt"));
+    assert_eq!(rule_path("~/x/*.md", Some("/home/dev")).as_deref(), Some("/home/dev/x"));
+    assert_eq!(rule_path("src/**", None), None);
+}

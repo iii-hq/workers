@@ -683,6 +683,29 @@ fn mark(mark: &str, tone: &str, text: String) -> Value {
     json!({ "mark": mark, "tone": tone, "text": labels::sanitize(&text, false) })
 }
 
+/// The folder a file rule's content names when it is absolute
+/// (`//abs/folder/**` reads `/abs/folder`, `~/x/**` reads `<home>/x`); None
+/// for a path relative to a settings file or the project.
+fn rule_path(content: &str, home: Option<&str>) -> Option<String> {
+    let content = content.trim();
+    let path = if let Some(rest) = content.strip_prefix("//") {
+        format!("/{rest}")
+    } else if let Some(rest) = content.strip_prefix("~/") {
+        format!("{}/{rest}", home?.trim_end_matches('/'))
+    } else {
+        return None;
+    };
+    // Up to the first wildcard, without its last part when one is there.
+    let cut = path.find(['*', '?', '[', '{']).unwrap_or(path.len());
+    let head = path[..cut].trim_end_matches('/');
+    let dir = if cut < path.len() {
+        head.to_string()
+    } else {
+        path.trim_end_matches('/').to_string()
+    };
+    (!dir.is_empty()).then_some(dir)
+}
+
 /// The marks that make a request high risk (D19).
 pub const HIGH_MARKS: [&str; 5] = [
     "outside_project",
@@ -762,16 +785,27 @@ pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Val
                 out.push(mark("network", "caution", text));
             }
             // A command Claude Code sees reaching outside the project asks
-            // to add that folder.
+            // to add that folder, or suggests a file rule there
+            // (`Read(//abs/folder/**)`, seen on 2.1.346 for `cd <folder> && …`).
             let dirs = req
                 .suggestions
                 .iter()
-                .filter(|s| s["type"] == "addDirectories");
-            if let Some(dir) = dirs
+                .filter(|s| s["type"] == "addDirectories")
                 .flat_map(|s| s["directories"].as_array().cloned().unwrap_or_default())
-                .filter_map(|d| d.as_str().map(str::to_string))
-                .find(|d| place.outside(d))
-            {
+                .filter_map(|d| d.as_str().map(str::to_string));
+            let rule_dirs = req
+                .suggestions
+                .iter()
+                .filter(|s| s["type"] == "addRules")
+                .flat_map(|s| s["rules"].as_array().cloned().unwrap_or_default())
+                .filter(|r| {
+                    matches!(
+                        r["toolName"].as_str(),
+                        Some("Read" | "Edit" | "Write" | "Glob" | "Grep" | "NotebookEdit")
+                    )
+                })
+                .filter_map(|r| rule_path(r["ruleContent"].as_str()?, place.home.as_deref()));
+            if let Some(dir) = dirs.chain(rule_dirs).find(|d| place.outside(d)) {
                 out.push(mark(
                     "outside_project",
                     "caution",

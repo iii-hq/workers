@@ -749,11 +749,14 @@ impl Worker {
                         .flat_map(|u| u["directories"].as_array().cloned().unwrap_or_default())
                         .filter_map(|d| d.as_str().map(str::to_string)),
                 );
-                place
+                let mut dirs: Vec<String> = place
                     .resolved_dirs()
                     .iter()
                     .map(|d| d.to_string_lossy().into_owned())
-                    .collect()
+                    .collect();
+                dirs.sort();
+                dirs.dedup();
+                dirs
             } else {
                 Vec::new()
             };
