@@ -3524,6 +3524,35 @@ async fn launch_chromium(
             .await
             .map_err(|e| format!("failed to launch Chromium: {e}"))
         }
+        Err(e)
+            if !no_sandbox
+                && crate::chromium::is_no_usable_sandbox(&e.to_string())
+                && matches!(
+                    resolved.source,
+                    crate::chromium::Source::Managed
+                        | crate::chromium::Source::Playwright
+                        | crate::chromium::Source::Puppeteer
+                ) =>
+        {
+            // The probe and sysctls said the sandbox would work, yet Chromium
+            // aborted: remember it (browser::chromium::status then reports
+            // `sandboxed: false`) and relaunch once without the sandbox.
+            crate::chromium::mark_sandbox_failed();
+            tracing::warn!(
+                path = %resolved.path.display(),
+                error = %e,
+                "chromium aborted with \"No usable sandbox\"; relaunching once with --no-sandbox"
+            );
+            Browser::launch(build_browser_config(
+                cfg,
+                &resolved.path,
+                true,
+                headless,
+                profile,
+            )?)
+            .await
+            .map_err(|e| format!("failed to launch Chromium: {e}"))
+        }
         Err(e) => Err(format!("failed to launch Chromium: {e}")),
     }
 }

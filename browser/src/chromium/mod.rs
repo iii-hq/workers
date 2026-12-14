@@ -518,11 +518,35 @@ pub fn userns_sandbox_blocked() -> bool {
         read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref() == Some("1")
             || read("/proc/sys/kernel/unprivileged_userns_clone").as_deref() == Some("0")
             || read("/proc/sys/user/max_user_namespaces").as_deref() == Some("0")
+            || !userns_creatable()
     }
     #[cfg(not(target_os = "linux"))]
     {
         false
     }
+}
+
+/// Whether this process may create a user namespace right now. The sysctls
+/// above are absent on EKS/amzn2023, where a seccomp profile denies
+/// `unshare(CLONE_NEWUSER)` instead, so ask the kernel. A forked child does
+/// the `unshare` (it would change the calling thread's namespaces, and fails
+/// with EINVAL in a multi-threaded process); it only makes async-signal-safe
+/// calls. Cached: the answer does not change while the worker runs.
+#[cfg(target_os = "linux")]
+fn userns_creatable() -> bool {
+    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| unsafe {
+        match libc::fork() {
+            -1 => true, // cannot probe; keep the sandbox
+            0 => libc::_exit(i32::from(libc::unshare(libc::CLONE_NEWUSER) != 0)),
+            pid => {
+                let mut status = 0;
+                libc::waitpid(pid, &mut status, 0) == pid
+                    && libc::WIFEXITED(status)
+                    && libc::WEXITSTATUS(status) == 0
+            }
+        }
+    })
 }
 
 /// Whether a Chromium from `source` must run with `--no-sandbox` when
@@ -539,9 +563,27 @@ pub fn runs_without_sandbox(source: Source, userns_blocked: bool) -> bool {
         )
 }
 
+/// Set once a launch aborted with Chromium's no-usable-sandbox signature
+/// although the probe and sysctls said the sandbox would work (another
+/// seccomp or LSM setup); from then on [`needs_no_sandbox`] says so.
+static SANDBOX_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn mark_sandbox_failed() {
+    SANDBOX_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a failed launch's message is Chromium refusing to start without a
+/// sandbox (its stderr is part of the launch error).
+pub fn is_no_usable_sandbox(error: &str) -> bool {
+    error.contains("No usable sandbox")
+}
+
 /// [`runs_without_sandbox`] for this machine.
 pub fn needs_no_sandbox(resolved: &Resolved) -> bool {
-    runs_without_sandbox(resolved.source, userns_sandbox_blocked())
+    runs_without_sandbox(
+        resolved.source,
+        userns_sandbox_blocked() || SANDBOX_FAILED.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// What `browser::doctor` says when sessions run unsandboxed.
@@ -816,6 +858,30 @@ mod tests {
         for source in [Source::System, Source::Configured, Source::Env] {
             assert!(!runs_without_sandbox(source, true), "{source:?}");
         }
+    }
+
+    /// The probe must agree with a plain `unshare -U` in a fresh process; the
+    /// docker run in the PR runs this under a seccomp profile that denies it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn userns_probe_matches_unshare() {
+        let shell = std::process::Command::new("unshare")
+            .args(["-U", "true"])
+            .status()
+            .map(|s| s.success());
+        if let Ok(ok) = shell {
+            assert_eq!(userns_creatable(), ok);
+        }
+    }
+
+    #[test]
+    fn no_usable_sandbox_signature() {
+        assert!(is_no_usable_sandbox(
+            "failed to launch Chromium: ... stderr: BrowserStderr(\"FATAL:zygote_host_impl_linux.cc: No usable sandbox! ...\")"
+        ));
+        assert!(!is_no_usable_sandbox(
+            "failed to launch Chromium: not found"
+        ));
     }
 
     #[test]
