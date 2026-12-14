@@ -1594,79 +1594,100 @@ impl SessionService {
         req: MessagesTailRequest,
     ) -> Result<MessagesTailResponse, SessionError> {
         self.meta_or_not_found(&req.session_id).await?;
-        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
-        let by_id: HashMap<&str, &EntrySummary> =
-            summaries.iter().map(|e| (e.id.as_str(), e)).collect();
-        let Some(leaf) = self.store.get_active_leaf(&req.session_id).await? else {
-            return Ok(MessagesTailResponse {
-                messages: vec![],
-                has_more: false,
-                oldest_entry_id: None,
-            });
-        };
-        // Custom entries default to included here: a transcript reader wants
-        // compaction markers and wake records in place, and dropping them
-        // after blocking would leave a page whose blocks no longer match
-        // what the caller sees.
-        let include_custom = req.include_custom.unwrap_or(true);
-        let path: Vec<&EntrySummary> = active_path(&by_id, &leaf)?
-            .into_iter()
-            .filter(|e| include_custom || e.is_message())
-            .collect();
-        let members: Vec<bool> = path.iter().map(|e| e.run_member).collect();
-        let blocks = pagination::blocks_of(&members);
-
-        // Both anchors name an entry the caller already holds, so "not on
-        // the path" means the path changed under it (fork, leaf switch):
-        // the same signal `session::messages` gives, so callers share one
-        // reload-from-the-top fallback.
-        let block_of = |entry_id: &str, what: &str| -> Result<usize, SessionError> {
-            let idx = path.iter().position(|e| e.id == entry_id).ok_or_else(|| {
-                SessionError::InvalidCursor(format!("{what} {entry_id} is not on the active path"))
-            })?;
-            Ok(pagination::block_index_of(&blocks, idx).expect("every path index lies in a block"))
-        };
-
-        let end = match &req.before_entry_id {
-            Some(id) => block_of(id, "before_entry_id")?,
-            None => blocks.len(),
-        };
-        let limit = self.clamp_limit(req.limit).await;
-        let mut start = end.saturating_sub(limit);
-        if let Some(until) = &req.until_entry_id {
-            // Only ever widens the page: a target inside or newer than the
-            // page is already covered.
-            start = start.min(block_of(until, "until_entry_id")?);
-        }
-
-        let elide_images = !req.include_image_data.unwrap_or(true);
-        let page_start = blocks.get(start).map_or(0, |b| b.start);
-        let page_end = blocks.get(end.wrapping_sub(1)).map_or(0, |b| b.end);
-        let page = if start < end {
-            self.read_page(&req.session_id, &path[page_start..page_end])
-                .await?
-        } else {
-            Vec::new()
-        };
-        let mut messages = Vec::new();
-        for block in &blocks[start..end] {
-            let run: Vec<&SessionEntry> = page[block.start - page_start..block.end - page_start]
-                .iter()
-                .collect();
-            let run = run.as_slice();
-            let kept = match block.kind {
-                BlockKind::ActivityRun => pagination::kept_in_collapsed_run(run),
-                BlockKind::Single => vec![true; run.len()],
+        // The page is chosen from summaries, then its bodies are read. An
+        // update in between (a streamed reply gaining or losing its function
+        // calls) can change which entries form an activity run, and with it
+        // the page's blocks and boundaries: such a read starts over from the
+        // summaries. If entries keep changing, the last attempt keeps every
+        // entry whole rather than collapse one by a stale classification.
+        const ATTEMPTS: usize = 3;
+        for attempt in 1..=ATTEMPTS {
+            let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+            let by_id: HashMap<&str, &EntrySummary> =
+                summaries.iter().map(|e| (e.id.as_str(), e)).collect();
+            let Some(leaf) = self.store.get_active_leaf(&req.session_id).await? else {
+                return Ok(MessagesTailResponse {
+                    messages: vec![],
+                    has_more: false,
+                    oldest_entry_id: None,
+                });
             };
-            for (entry, keep) in run.iter().zip(kept) {
-                messages.push(tail_item(entry, !keep, elide_images));
+            // Custom entries default to included here: a transcript reader wants
+            // compaction markers and wake records in place, and dropping them
+            // after blocking would leave a page whose blocks no longer match
+            // what the caller sees.
+            let include_custom = req.include_custom.unwrap_or(true);
+            let path: Vec<&EntrySummary> = active_path(&by_id, &leaf)?
+                .into_iter()
+                .filter(|e| include_custom || e.is_message())
+                .collect();
+            let members: Vec<bool> = path.iter().map(|e| e.run_member).collect();
+            let blocks = pagination::blocks_of(&members);
+
+            // Both anchors name an entry the caller already holds, so "not on
+            // the path" means the path changed under it (fork, leaf switch):
+            // the same signal `session::messages` gives, so callers share one
+            // reload-from-the-top fallback.
+            let block_of = |entry_id: &str, what: &str| -> Result<usize, SessionError> {
+                let idx = path.iter().position(|e| e.id == entry_id).ok_or_else(|| {
+                    SessionError::InvalidCursor(format!(
+                        "{what} {entry_id} is not on the active path"
+                    ))
+                })?;
+                Ok(pagination::block_index_of(&blocks, idx)
+                    .expect("every path index lies in a block"))
+            };
+
+            let end = match &req.before_entry_id {
+                Some(id) => block_of(id, "before_entry_id")?,
+                None => blocks.len(),
+            };
+            let limit = self.clamp_limit(req.limit).await;
+            let mut start = end.saturating_sub(limit);
+            if let Some(until) = &req.until_entry_id {
+                // Only ever widens the page: a target inside or newer than the
+                // page is already covered.
+                start = start.min(block_of(until, "until_entry_id")?);
             }
+
+            let elide_images = !req.include_image_data.unwrap_or(true);
+            let page_start = blocks.get(start).map_or(0, |b| b.start);
+            let page_end = blocks.get(end.wrapping_sub(1)).map_or(0, |b| b.end);
+            let page = if start < end {
+                self.read_page(&req.session_id, &path[page_start..page_end])
+                    .await?
+            } else {
+                Vec::new()
+            };
+            let consistent = page
+                .iter()
+                .zip(&path[page_start..page_end])
+                .all(|(entry, summary)| pagination::is_run_member(entry) == summary.run_member);
+            if !consistent && attempt < ATTEMPTS {
+                continue;
+            }
+            let mut messages = Vec::new();
+            for block in &blocks[start..end] {
+                let run: Vec<&SessionEntry> = page
+                    [block.start - page_start..block.end - page_start]
+                    .iter()
+                    .collect();
+                let run = run.as_slice();
+                let kept = match block.kind {
+                    BlockKind::ActivityRun if consistent => pagination::kept_in_collapsed_run(run),
+                    _ => vec![true; run.len()],
+                };
+                for (entry, keep) in run.iter().zip(kept) {
+                    messages.push(tail_item(entry, !keep, elide_images));
+                }
+            }
+            return Ok(MessagesTailResponse {
+                has_more: start > 0,
+                oldest_entry_id: messages.first().map(|m| m.entry_id.clone()),
+                messages,
+            });
         }
-        Ok(MessagesTailResponse {
-            has_more: start > 0,
-            oldest_entry_id: messages.first().map(|m| m.entry_id.clone()),
-            messages,
-        })
+        unreachable!("the last attempt always returns")
     }
 
     pub async fn messages_range(
@@ -2437,6 +2458,207 @@ fn retain_archived(metas: &mut Vec<&SessionMeta>, forest: &Forest<'_>, filter: A
 mod tests {
     use super::*;
     use crate::types::JsonMap;
+
+    /// An [`FsStore`](crate::store::FsStore) that applies `update` right
+    /// before its first `get_entries`: an update landing between the
+    /// summaries a reader paged by and the bodies it reads.
+    struct UpdateBeforeRead {
+        inner: Arc<crate::store::FsStore>,
+        update: Mutex<Option<(String, SessionEntry)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl SessionStore for UpdateBeforeRead {
+        async fn get_entries(
+            &self,
+            session_id: &str,
+            entry_ids: &[String],
+        ) -> Result<Vec<SessionEntry>, crate::store::StoreError> {
+            let pending = self.update.lock().unwrap().take();
+            if let Some((session, entry)) = pending {
+                self.inner.put_entry(&session, &entry).await?;
+            }
+            self.inner.get_entries(session_id, entry_ids).await
+        }
+        async fn list_entry_summaries(
+            &self,
+            session_id: &str,
+        ) -> Result<Vec<EntrySummary>, crate::store::StoreError> {
+            self.inner.list_entry_summaries(session_id).await
+        }
+        async fn get_meta(&self, s: &str) -> Result<Option<SessionMeta>, crate::store::StoreError> {
+            self.inner.get_meta(s).await
+        }
+        async fn put_meta(&self, m: &SessionMeta) -> Result<(), crate::store::StoreError> {
+            self.inner.put_meta(m).await
+        }
+        async fn delete_meta(&self, s: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.delete_meta(s).await
+        }
+        async fn list_metas(&self) -> Result<Vec<SessionMeta>, crate::store::StoreError> {
+            self.inner.list_metas().await
+        }
+        async fn get_entry(
+            &self,
+            s: &str,
+            e: &str,
+        ) -> Result<Option<SessionEntry>, crate::store::StoreError> {
+            self.inner.get_entry(s, e).await
+        }
+        async fn put_entry(
+            &self,
+            s: &str,
+            e: &SessionEntry,
+        ) -> Result<(), crate::store::StoreError> {
+            self.inner.put_entry(s, e).await
+        }
+        async fn commit_append(
+            &self,
+            s: &str,
+            e: &SessionEntry,
+            explicit: bool,
+        ) -> Result<crate::store::CommitAppendResult, crate::store::StoreError> {
+            self.inner.commit_append(s, e, explicit).await
+        }
+        async fn list_entries(
+            &self,
+            s: &str,
+        ) -> Result<Vec<SessionEntry>, crate::store::StoreError> {
+            self.inner.list_entries(s).await
+        }
+        async fn delete_entries(&self, s: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.delete_entries(s).await
+        }
+        async fn get_active_leaf(
+            &self,
+            s: &str,
+        ) -> Result<Option<String>, crate::store::StoreError> {
+            self.inner.get_active_leaf(s).await
+        }
+        async fn set_active_leaf(&self, s: &str, e: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.set_active_leaf(s, e).await
+        }
+        async fn delete_active_leaf(&self, s: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.delete_active_leaf(s).await
+        }
+        async fn put_attachment(
+            &self,
+            m: &AttachmentMeta,
+            b: &[u8],
+        ) -> Result<(), crate::store::StoreError> {
+            self.inner.put_attachment(m, b).await
+        }
+        async fn get_attachment(
+            &self,
+            s: &str,
+            a: &str,
+        ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, crate::store::StoreError> {
+            self.inner.get_attachment(s, a).await
+        }
+        async fn list_attachments(
+            &self,
+            s: &str,
+        ) -> Result<Vec<AttachmentMeta>, crate::store::StoreError> {
+            self.inner.list_attachments(s).await
+        }
+        async fn delete_attachment(
+            &self,
+            s: &str,
+            a: &str,
+        ) -> Result<bool, crate::store::StoreError> {
+            self.inner.delete_attachment(s, a).await
+        }
+        async fn delete_attachments(&self, s: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.delete_attachments(s).await
+        }
+        async fn stored_sizes(
+            &self,
+            ids: &[String],
+        ) -> Result<HashMap<String, crate::store::StoredSize>, crate::store::StoreError> {
+            self.inner.stored_sizes(ids).await
+        }
+    }
+
+    /// An update that takes an assistant message's function calls away
+    /// between the summaries and the body read must not leave it collapsed
+    /// inside the activity run it no longer belongs to.
+    #[tokio::test]
+    async fn messages_tail_reclassifies_an_entry_updated_while_it_reads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inner = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let store = Arc::new(UpdateBeforeRead {
+            inner: inner.clone(),
+            update: Mutex::new(None),
+        });
+        let service = SessionService::new(store.clone(), &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("race".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let sid = created.session_id;
+        let entry = |id: &str, parent: Option<&str>, revision: u64, message: serde_json::Value| {
+            serde_json::from_value::<SessionEntry>(serde_json::json!({
+                "kind": "message", "id": id, "parent_id": parent, "timestamp": 1,
+                "revision": revision, "message": message
+            }))
+            .expect("entry")
+        };
+        let call = |call_id: &str| {
+            serde_json::json!({ "role": "assistant", "stop_reason": "function_call",
+                "model": "m", "provider": "p", "timestamp": 1,
+                "content": [{ "type": "function_call", "id": call_id, "function_id": "f", "arguments": {} }] })
+        };
+        let result = |call_id: &str| {
+            serde_json::json!({ "role": "function_result", "function_call_id": call_id,
+                "function_id": "f", "timestamp": 1, "content": [{ "type": "text", "text": "ok" }] })
+        };
+        let entries = [
+            entry(
+                "e_u",
+                None,
+                0,
+                serde_json::json!({ "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "go" }] }),
+            ),
+            entry("e_a1", Some("e_u"), 0, call("c1")),
+            entry("e_r1", Some("e_a1"), 0, result("c1")),
+            entry("e_a2", Some("e_r1"), 0, call("c2")),
+            entry("e_r2", Some("e_a2"), 0, result("c2")),
+        ];
+        for e in &entries {
+            inner.put_entry(&sid, e).await.expect("put");
+        }
+        inner.set_active_leaf(&sid, "e_r2").await.expect("leaf");
+        // e_a1 becomes prose, with thinking a collapsed run would strip.
+        let prose = serde_json::json!({ "role": "assistant", "stop_reason": "end",
+            "model": "m", "provider": "p", "timestamp": 1,
+            "content": [{ "type": "thinking", "text": "hmm" }, { "type": "text", "text": "done" }] });
+        *store.update.lock().unwrap() = Some((sid.clone(), entry("e_a1", Some("e_u"), 1, prose)));
+
+        let tail = service
+            .messages_tail(
+                serde_json::from_value(serde_json::json!({ "session_id": sid })).unwrap(),
+            )
+            .await
+            .expect("tail");
+        let a1 = tail
+            .messages
+            .iter()
+            .find(|m| m.entry_id == "e_a1")
+            .expect("e_a1 on the page");
+        assert_eq!(
+            a1.elided, None,
+            "e_a1 was collapsed by its old classification"
+        );
+        assert_eq!(a1.message.as_ref().unwrap().content().len(), 2);
+        assert!(store.update.lock().unwrap().is_none(), "the update ran");
+    }
 
     #[test]
     fn cursor_roundtrip() {

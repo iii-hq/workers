@@ -23,8 +23,18 @@ pub type JsonMap = serde_json::Map<String, Value>;
 /// The text is what `serde_json::to_string` writes for the value (object
 /// keys sorted, as `Value` serializes them), so the wire format and
 /// equality are those of `Value`.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct RawJson(Box<str>);
+
+impl PartialEq for RawJson {
+    /// Equal text is equal JSON; different text can still be equal JSON as
+    /// `Value` compares it (`-0.0` and `0.0`), so that case parses both.
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0 || self.to_value() == other.to_value()
+    }
+}
+
+impl Eq for RawJson {}
 
 impl RawJson {
     pub fn null() -> Self {
@@ -765,6 +775,15 @@ impl SessionMeta {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn raw_json_equality_is_value_equality() {
+        let negative = RawJson::from_value(&json!({ "x": -0.0 }));
+        let positive = RawJson::from_value(&json!({ "x": 0.0 }));
+        assert_ne!(negative.as_str(), positive.as_str());
+        assert_eq!(negative, positive);
+        assert_ne!(negative, RawJson::from_value(&json!({ "x": 1.0 })));
+    }
 
     #[test]
     fn raw_json_keeps_floats_exact_across_writes() {
