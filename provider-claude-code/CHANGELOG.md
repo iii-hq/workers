@@ -116,11 +116,12 @@
     written (`/bin/rm`, `\rm`, `sudo`, `$( )`, backticks), `find -delete`,
     `git push -f`, `git reset --hard`, `git clean -f` are destructive, also
     behind the shell's own words (`do rm`, `then rm`), and so is output sent
-    over a file (`>`, `>|`, `&>`, `2>`; not `>>`, `2>&1` or a device);
+    over a file (`>`, `>|`, `&>`, `2>`, also inside a quoted `$( )` or
+    backticks; not `>>`, `2>&1` or a device);
     curl, wget, ssh, scp, rsync to a host, nc and git clone get `network`
     ("Reaches ‹host› on the internet."), code piped from the internet to a
-    shell or an interpreter, also through `env`, `sudo` or another stage,
-    gets `network` "Runs code downloaded from the internet." (`curl … ||
+    shell or an interpreter, also through `env`, `sudo`, another stage or
+    `|&`, gets `network` "Runs code downloaded from the internet." (`curl … ||
     bash x` does not). An MCP tool named with a read verb first
     (`read_comment`, `get_release`) is a read: comment, reply, post,
     release, share, run, set, merge, deploy and archive are things there,

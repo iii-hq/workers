@@ -555,17 +555,38 @@ fn has_flag(args: &[String], letter: char, long: &str) -> bool {
 /// read-write open (`<>`) or a device under `/dev`.
 fn overwrites_file(command: &str) -> bool {
     let chars: Vec<char> = command.chars().collect();
-    let (mut single, mut double) = (false, false);
+    // The quotes of each command substitution (`$(…)`, backticks), which
+    // runs as a command of its own even inside double quotes: a context
+    // per open one, `(` a nested parenthesis, `` ` `` a backtick.
+    let mut subs: Vec<(char, bool, bool)> = vec![(' ', false, false)];
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        let depth = subs.len() - 1;
+        let (kind, single, double) = subs[depth];
         match c {
             '\\' if !single => {
                 i += 2;
                 continue;
             }
-            '\'' if !double => single = !single,
-            '"' if !single => double = !double,
+            '\'' if !double => subs[depth].1 = !single,
+            '"' if !single => subs[depth].2 = !double,
+            '$' if !single && chars.get(i + 1) == Some(&'(') => {
+                subs.push(('(', false, false));
+                i += 2;
+                continue;
+            }
+            '(' if !single && !double && kind == '(' => subs.push(('(', false, false)),
+            ')' if !single && !double && kind == '(' => {
+                subs.pop();
+            }
+            '`' if !single => {
+                if kind == '`' {
+                    subs.pop();
+                } else {
+                    subs.push(('`', false, false));
+                }
+            }
             '>' if !single && !double => {
                 let after = chars.get(i + 1).copied();
                 let before = i.checked_sub(1).map(|b| chars[b]);
@@ -665,15 +686,18 @@ pub fn runs_downloaded_code(command: &str) -> bool {
                 .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
         })
     };
+    // `|&` pipes stderr too; each stage read once, after a download or not.
     let piped = command
         .replace("||", ";")
+        .replace("|&", "|")
         .split([';', '&', '\n'])
         .any(|line| {
-            let stages: Vec<&str> = line.split('|').collect();
-            stages
-                .iter()
-                .enumerate()
-                .any(|(n, stage)| fetches(stage) && stages[n + 1..].iter().any(|s| interprets(s)))
+            let mut fetched = false;
+            line.split('|').any(|stage| {
+                let runs = fetched && interprets(stage);
+                fetched |= fetches(stage);
+                runs
+            })
         });
     if piped {
         return true;

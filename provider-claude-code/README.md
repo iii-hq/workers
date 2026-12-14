@@ -293,7 +293,8 @@ or a shell command that deletes offers no Always choice: only Allow once and
 Deny (`always: none`), whatever Claude Code suggests. Bash marks: `rm` however
 it is written (also after the shell's `do`, `then`, `if`…), `find -delete`,
 git's force push, hard reset and forced clean, and output sent over a file
-(`>`, `>|`, `&>`, `2>`; not `>>`, `2>&1` or `/dev/…`) are `destructive`; curl,
+(`>`, `>|`, `&>`, `2>`, also inside a quoted `$( )` or backticks; not `>>`,
+`2>&1` or `/dev/…`) are `destructive`; curl,
 wget, ssh, scp, rsync to a host, nc and git clone get `network`, and code
 piped from the internet to a shell or an interpreter (through `env`, `sudo`
 and the like too) gets `network` "Runs code downloaded from the internet.".
