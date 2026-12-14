@@ -688,12 +688,12 @@ fn mark(mark: &str, tone: &str, text: String) -> Value {
 /// for a path relative to a settings file or the project.
 fn rule_path(content: &str, home: Option<&str>) -> Option<String> {
     let content = content.trim();
-    let path = if let Some(rest) = content.strip_prefix("//") {
-        format!("/{rest}")
-    } else if let Some(rest) = content.strip_prefix("~/") {
-        format!("{}/{rest}", home?.trim_end_matches('/'))
-    } else {
-        return None;
+    let path = match content.strip_prefix("//") {
+        Some(rest) => format!("/{rest}"),
+        None => {
+            let rest = content.strip_prefix("~/")?;
+            format!("{}/{rest}", home?.trim_end_matches('/'))
+        }
     };
     // Up to the first wildcard, without its last part when one is there.
     let cut = path.find(['*', '?', '[', '{']).unwrap_or(path.len());
