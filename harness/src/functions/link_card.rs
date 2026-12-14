@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 
@@ -31,7 +32,7 @@ pub async fn handle(deps: &Deps, req: LinkCardRequest) -> Result<LinkCardRespons
     }
     let root = super::metrics::resolve_root(deps, &req.session_id).await?;
     let session = deps.session().await;
-    let mut metadata = session
+    let metadata = session
         .metadata_of(&root)
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session `{root}` does not exist")))?;
@@ -41,10 +42,13 @@ pub async fn handle(deps: &Deps, req: LinkCardRequest) -> Result<LinkCardRespons
             ticket: req.ticket,
         });
     }
-    metadata.insert("kanban_ticket".into(), Value::String(req.ticket.clone()));
-    // ponytail: session::set-meta replaces the whole object, so this read-modify-write can
-    // lose a concurrent metadata update; make session-manager expose an atomic merge if needed.
-    session.set_metadata(&root, metadata).await?;
+    // A merge, not a whole-map write: a concurrent metadata update survives.
+    session
+        .patch_meta(
+            &root,
+            &MetaPatch::set("kanban_ticket", Value::String(req.ticket.clone())),
+        )
+        .await?;
     Ok(LinkCardResponse {
         session_id: root,
         ticket: req.ticket,
@@ -111,12 +115,13 @@ mod tests {
                                 }})
                             })
                             .unwrap_or(Value::Null),
-                        "session::set-meta" => {
+                        "session::patch-meta" => {
                             store.metadata_writes += 1;
-                            store.sessions.insert(
-                                data["session_id"].as_str().unwrap().into(),
-                                data["metadata"].as_object().unwrap().clone(),
-                            );
+                            let session = data["session_id"].as_str().unwrap();
+                            let metadata = store.sessions.get_mut(session).unwrap();
+                            for (key, value) in data["set"].as_object().unwrap() {
+                                metadata.insert(key.clone(), value.clone());
+                            }
                             json!({})
                         }
                         "harness::state::compare-and-set" => {
