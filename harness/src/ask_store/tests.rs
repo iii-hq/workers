@@ -1956,6 +1956,48 @@ async fn the_relay_watch_follows_the_last_state_written() {
     server.abort();
 }
 
+// Prevents: a boot stopped by one failed read of a relay's card: recovery
+// goes on (a saved answer is still delivered) and the watch is set later
+// from the card as it is then, never from the listed snapshot.
+#[tokio::test]
+async fn a_failed_relay_read_does_not_stop_recovery() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    deps.ask_timers.cancel("ask-relay:s/q");
+    accept(&deps, "s", "t", "r", &request(json!({})))
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_close = true;
+    assert!(answer(&deps, response("s", "r")).await.is_err());
+    db.lock().unwrap().fail_ask_reads = 1;
+    Box::pin(recover(&deps)).await.unwrap();
+    assert_eq!(db.lock().unwrap().fail_ask_reads, 0);
+    assert_eq!(
+        get(&deps, "s", "r").await.unwrap().state,
+        AskState::Answered
+    );
+    assert!(
+        eventually(|| deps.ask_timers.is_armed("ask-relay:s/q")).await,
+        "watched again"
+    );
+
+    deps.ask_timers.cancel("ask-relay:s/q");
+    db.lock().unwrap().fail_ask_reads = 1;
+    Box::pin(recover(&deps)).await.unwrap();
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    assert!(eventually(|| !deps.ask_timers.is_armed("ask-relay-rewatch:s/q")).await);
+    assert!(
+        !deps.ask_timers.is_armed("ask-relay:s/q"),
+        "the listed applying state is not watched"
+    );
+    server.abort();
+}
+
 // Prevents: a relay of a multi-select answer that names no choice, so the
 // card cannot say what the person picked.
 #[tokio::test]
@@ -2394,13 +2436,19 @@ async fn a_note_whose_read_failed_is_tried_again() {
 }
 
 // Prevents: a revision a restarted harness hands out again because a
-// reconcile made more changes visible at once than the kept mark covered.
+// reconcile made more changes visible at once than the kept mark covered:
+// the batch waits while its mark cannot be kept, and a mark another run
+// kept further ahead is covered too.
 #[tokio::test]
 async fn a_reconciles_batch_is_kept_before_it_is_visible() {
     use crate::needs_you::approvals::reconcile;
     use std::sync::atomic::{AtomicBool, Ordering};
     let (deps, db, server) = fixture().await;
     crate::needs_you::restore_revision(&deps).await.unwrap();
+    let key = (
+        crate::needs_you::REVISION_SCOPE.to_string(),
+        "revision".to_string(),
+    );
     let records: Vec<Value> = (0..1_100)
         .map(|n| {
             json!({"session_id": "s", "turn_id": "t", "function_call_id": format!("fc{n}"),
@@ -2408,15 +2456,26 @@ async fn a_reconciles_batch_is_kept_before_it_is_visible() {
         })
         .collect();
     db.lock().unwrap().pending = json!({ "pending": records });
+
+    let before = deps.needs_you.revision();
+    db.lock().unwrap().fail_mark_reads = 1;
+    reconcile(&deps).await;
+    assert_eq!(db.lock().unwrap().fail_mark_reads, 0);
+    assert!(needs_you(&deps).is_empty(), "the batch waits");
+    assert_eq!(deps.needs_you.revision(), before);
+
+    let other_run = {
+        let mut db = db.lock().unwrap();
+        let other_run = db.state[&key]["revision"].as_u64().unwrap() + 50_000;
+        db.state
+            .insert(key.clone(), json!({ "revision": other_run }));
+        other_run
+    };
     // What a list read would answer, against the mark kept at that moment.
     let done = Arc::new(AtomicBool::new(false));
     let watcher = {
-        let (deps, db, done) = (deps.clone(), db.clone(), done.clone());
+        let (deps, db, done, key) = (deps.clone(), db.clone(), done.clone(), key.clone());
         tokio::spawn(async move {
-            let key = (
-                crate::needs_you::REVISION_SCOPE.to_string(),
-                "revision".to_string(),
-            );
             let mut ahead = None;
             while !done.load(Ordering::Relaxed) {
                 let visible = deps.needs_you.revision();
@@ -2432,6 +2491,7 @@ async fn a_reconciles_batch_is_kept_before_it_is_visible() {
     reconcile(&deps).await;
     done.store(true, Ordering::Relaxed);
     assert_eq!(needs_you(&deps).len(), 1_100);
+    assert!(deps.needs_you.revision() > other_run + 1_000);
     assert_eq!(
         watcher.await.unwrap(),
         None,
@@ -2479,10 +2539,9 @@ async fn the_kept_mark_is_never_guessed_nor_lowered() {
         .unwrap()
         .state
         .insert(key.clone(), json!({ "revision": higher }));
-    assert!(deps.needs_you.reserve_for(2_000));
-    assert!(crate::needs_you::persist_revision(&deps).await);
+    assert!(crate::needs_you::keep_revisions(&deps, 2_000).await);
     let mark = db.lock().unwrap().state[&key]["revision"].as_u64().unwrap();
-    assert!(mark > higher, "{mark}");
+    assert!(mark > higher + 2_000, "{mark}");
     assert_eq!(deps.needs_you.revision(), higher + 1);
 
     // A mark that cannot be read for good stops the boot.
@@ -2496,7 +2555,8 @@ async fn the_kept_mark_is_never_guessed_nor_lowered() {
 }
 
 // Prevents: a harness that says it is ready with saved cards missing from
-// Needs you because the ask store could not be read at boot.
+// Needs you because the ask store, or one saved card, could not be read at
+// boot.
 #[tokio::test]
 async fn the_boot_rebuild_tries_again_and_never_passes_a_failed_read() {
     let (deps, db, server) = fixture().await;
@@ -2507,6 +2567,25 @@ async fn the_boot_rebuild_tries_again_and_never_passes_a_failed_read() {
         needs_you: crate::needs_you::NeedsYou::starting_at(7),
         ..deps
     };
+    db.lock().unwrap().fail_ask_reads = 1;
+    assert!(crate::needs_you::rebuild_asks(&deps).await.is_err());
+    assert!(needs_you(&deps).is_empty());
+    let retry = format!(
+        "needs-you-note:{}",
+        crate::needs_you::ask_item_id("s", "open")
+    );
+    assert!(!deps.ask_timers.is_armed(&retry), "the boot tries again");
+    db.lock().unwrap().fail_ask_reads = 2;
+    assert_eq!(
+        crate::needs_you::rebuild_asks_at_boot(&deps).await.unwrap(),
+        1
+    );
+    assert_eq!(needs_you(&deps).len(), 1);
+    assert_eq!(db.lock().unwrap().fail_ask_reads, 0);
+    db.lock().unwrap().fail_ask_reads = 100;
+    assert!(crate::needs_you::rebuild_asks_at_boot(&deps).await.is_err());
+    db.lock().unwrap().fail_ask_reads = 0;
+
     db.lock().unwrap().fail_ask_lists = 2;
     assert_eq!(
         crate::needs_you::rebuild_asks_at_boot(&deps).await.unwrap(),

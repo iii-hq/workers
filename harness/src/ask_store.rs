@@ -1076,6 +1076,33 @@ async fn rewatch_relay(deps: &Deps, entry: &Entry) -> Result<(), HarnessError> {
     Ok(())
 }
 
+/// The first wait before [`rewatch_later`] tries again; each next wait
+/// doubles, up to [`RELAY_RETRY_MAX`].
+#[cfg(not(test))]
+const RELAY_REWATCH_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(test)]
+const RELAY_REWATCH_FIRST: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// [`rewatch_relay`] in the background, after `wait`, tried again with a
+/// doubled wait after each state error: boot recovery goes on with the
+/// card meanwhile, and each try reads the card as it is then, never the
+/// listed snapshot.
+fn rewatch_later(deps: &Deps, entry: &Entry, wait: std::time::Duration) {
+    let worker = deps.clone();
+    let entry = entry.clone();
+    let at_ms = AgentMessage::now_ms().saturating_add(wait.as_millis() as i64);
+    deps.ask_timers.arm(
+        format!("ask-relay-rewatch:{}", entry.key()),
+        at_ms,
+        async move {
+            if let Err(error) = rewatch_relay(&worker, &entry).await {
+                tracing::warn!(%error, ?wait, "could not watch a relay again; trying again");
+                rewatch_later(&worker, &entry, (wait * 2).min(RELAY_RETRY_MAX));
+            }
+        },
+    );
+}
+
 /// The first wait before [`fail_quiet_relay`] tries again after a state
 /// error; each next wait doubles, up to [`RELAY_RETRY_MAX`].
 const RELAY_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
@@ -1478,8 +1505,13 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
         } else {
             // Only a card with a relay can have a watch; a relay state
             // written since this read sets its own.
-            if entry.relay.is_some() {
-                rewatch_relay(deps, &entry).await?;
+            // A failed read must not stop recovery (nor the boot): the
+            // watch is set again later, from the card as it is then.
+            if entry.relay.is_some()
+                && let Err(error) = rewatch_relay(deps, &entry).await
+            {
+                tracing::warn!(%error, "ask recovery could not read a relay's card; watching it later");
+                rewatch_later(deps, &entry, RELAY_REWATCH_FIRST);
             }
             if entry.state == AskState::Answering {
                 if let Err(error) = deliver(deps, entry).await {

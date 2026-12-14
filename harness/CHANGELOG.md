@@ -28,7 +28,8 @@
   (`relay_failed`) and approval-gate's held calls (`approval`), rebuilt at start and reconciled
   with `approval::list-pending` on every engine worker change and every minute (a gate that is
   gone holds nothing). A permission item is high risk when its provider says so or a D19 high
-  mark is present; `quick` answers only a normal-risk card with one question. Item ids are
+  mark is present; `quick` answers only a normal-risk card with one question (two
+  `harness::ask::answer` call templates: the client adds `by`). Item ids are
   `ny_q_<n>_<session>.<question>` and `ny_a_<n>_<session>.<call>`; the revision's high-water
   mark is kept in state (`harness_needs_you`), so a restart counts on past it. Agents can call
   none of the new functions.
@@ -45,7 +46,9 @@
   finishing after a newer one cancelled the newer one's watch, and a watch whose state read
   failed gave up. A card's relay write and its watch now go one at a time (boot recovery reads
   the card again first), and the watch tries again, waiting 1 s doubling to 60 s, until the
-  state answers; a newer state still ends it. A relay of a multi-select answer that names no
+  state answers; a newer state still ends it. When boot recovery cannot read such a card, it
+  goes on (a saved answer is still delivered) and watches the card again in the background
+  (1 s doubling to 60 s), from its state then. A relay of a multi-select answer that names no
   `choice` takes the answer's first pick.
 - `harness::ask::open` for a question id that already had a card answered as if the new card
   were shown while the first one stayed. The same open again answers the stored card while it
@@ -62,14 +65,17 @@
 - A Needs-you card could stay under the wrong conversation, or stay after it settled, when a
   session lookup or the note's read of the entry failed and the card got no other write: such
   a note is tried again (2 s doubling to 60 s), reading the entry as it is then, until it
-  finishes. An item that moves to another tree fires `harness::on-needs-you` `clear` for the
-  root it left and `set` for its new one, at one revision.
+  finishes. A note arms or cancels that retry under the card's lock, so an older note no
+  longer cancels a newer one's. An item that moves to another tree fires
+  `harness::on-needs-you` `clear` for the root it left and `set` for its new one, at one
+  revision.
 - Needs-you revisions are kept before anyone can see them. The harness restores the
   high-water mark before it registers `harness::needs-you::list`, and does not start when the
   mark cannot be read or the new one written (20 tries, 250 ms apart; a missing mark is a
-  first run); likewise it is not ready until the cards are rebuilt from the ask store. A mark
-  is never written below the one kept, and a reconcile keeps a mark covering its whole batch
-  before applying it.
+  first run); likewise it is not ready until the cards are rebuilt from the ask store (a saved
+  card that cannot be read fails the try). A mark is never written below the one kept, and a
+  reconcile keeps a mark covering its whole batch, counted from where another run's mark moves
+  the counter, before applying it; when it cannot, the batch waits for the next round.
 
 - Background shells and monitors of another harness (tech-specs/2026-12-chat-harnesses H26).
   A harness can declare `capabilities.background` in its `<namespace>::harness::describe`
