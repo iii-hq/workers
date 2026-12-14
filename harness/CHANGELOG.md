@@ -45,7 +45,9 @@
   finishing after a newer one cancelled the newer one's watch, and a watch whose state read
   failed gave up. A card's relay write and its watch now go one at a time (boot recovery reads
   the card again first), and the watch tries again, waiting 1 s doubling to 60 s, until the
-  state answers; a newer state still ends it. A relay of a multi-select answer that names no
+  state answers; a newer state still ends it. When boot recovery cannot read such a card, it
+  goes on (a saved answer is still delivered) and watches the card again in the background
+  (1 s doubling to 60 s), from its state then. A relay of a multi-select answer that names no
   `choice` takes the answer's first pick.
 - `harness::ask::open` for a question id that already had a card answered as if the new card
   were shown while the first one stayed. The same open again answers the stored card while it

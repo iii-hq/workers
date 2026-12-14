@@ -1870,7 +1870,9 @@ These internal functions serve the owning worker:
   `no update from the provider` and no `attach`. A card's relay write and
   that watch go one at a time, so an older call never ends a newer
   `applying` state's watch, and a watch whose state read fails tries again
-  (1 s doubling to 60 s) until the state answers.
+  (1 s doubling to 60 s) until the state answers. Boot recovery reads each
+  card with a relay again before it watches it; when that read fails, it
+  goes on and watches the card later (same waits), from its state then.
 - `harness::handoff::render { session_id, before_entry_id }`: the
   conversation before `before_entry_id` as text, for an agent session that
   starts on a chat with history. Answers `{ text, omitted: { count,

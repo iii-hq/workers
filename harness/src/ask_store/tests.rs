@@ -1956,6 +1956,48 @@ async fn the_relay_watch_follows_the_last_state_written() {
     server.abort();
 }
 
+// Prevents: a boot stopped by one failed read of a relay's card: recovery
+// goes on (a saved answer is still delivered) and the watch is set later
+// from the card as it is then, never from the listed snapshot.
+#[tokio::test]
+async fn a_failed_relay_read_does_not_stop_recovery() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    deps.ask_timers.cancel("ask-relay:s/q");
+    accept(&deps, "s", "t", "r", &request(json!({})))
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_close = true;
+    assert!(answer(&deps, response("s", "r")).await.is_err());
+    db.lock().unwrap().fail_ask_reads = 1;
+    Box::pin(recover(&deps)).await.unwrap();
+    assert_eq!(db.lock().unwrap().fail_ask_reads, 0);
+    assert_eq!(
+        get(&deps, "s", "r").await.unwrap().state,
+        AskState::Answered
+    );
+    assert!(
+        eventually(|| deps.ask_timers.is_armed("ask-relay:s/q")).await,
+        "watched again"
+    );
+
+    deps.ask_timers.cancel("ask-relay:s/q");
+    db.lock().unwrap().fail_ask_reads = 1;
+    Box::pin(recover(&deps)).await.unwrap();
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    assert!(eventually(|| !deps.ask_timers.is_armed("ask-relay-rewatch:s/q")).await);
+    assert!(
+        !deps.ask_timers.is_armed("ask-relay:s/q"),
+        "the listed applying state is not watched"
+    );
+    server.abort();
+}
+
 // Prevents: a relay of a multi-select answer that names no choice, so the
 // card cannot say what the person picked.
 #[tokio::test]
