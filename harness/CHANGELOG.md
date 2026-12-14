@@ -27,10 +27,11 @@
   session-tree delete cancel a foreign child's turn. H18 stands: an agent's `harness::send` to a
   foreign session is still `agent_send_unsupported`, and its message now points at
   `harness::spawn` with `harness`. The default prompt says how to hand a task to Claude Code.
-  The child's agent runs with the person's own permissions there, so the person approves each
-  delegation: one starts only on the release of approval-gate's hold (which holds every spawn
-  into another harness, whatever the policy; `delegation_needs_approval` otherwise), and an
-  agent can no longer call `harness::function::resolve`. Before anything is read for it: a
+  The child's agent runs with the person's own permissions there. With approval-gate, each
+  delegation needs the person's approval: one starts only on the release of the gate's hold
+  (which holds every spawn into another harness, whatever the policy;
+  `delegation_needs_approval` otherwise). Without approval-gate, delegation follows the engine's
+  trust like every other agent call. An agent can no longer call `harness::function::resolve`. Before anything is read for it: a
   stopping parent starts none (`parent_stopping`), a named `session_id` is letters, digits, `_`
   and `-` (`invalid_session_id`), and the task cannot start with `!`, `/`, `&` or `#`
   (`task_command_prefix`: Claude Code's terminal reads them as commands, `!` running a shell

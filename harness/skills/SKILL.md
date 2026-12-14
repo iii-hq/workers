@@ -97,8 +97,9 @@ Consumer-facing:
   from it (the response's `report` says whether a report will come).
   With `harness` (an id of `harness::harnesses::list` that declares
   `delegation` and `permissions`, such as `claude-code`), an agent's turn starts the child in
-  that harness: linked, counted and reported back like an iii child, approved
-  by the person each time (approval-gate holds it whatever the policy), its
+  that harness: linked, counted and reported back like an iii child; with
+  approval-gate, approved by the person each time (the gate holds it whatever
+  the policy), without it, by the engine's trust like any agent call; its
   permission questions answered by the person (chat-harnesses H32); a direct
   call that names `harness` is refused (`delegation_outside_turn`). The task is
   typed as a message: it cannot start with `!`, `/`, `&` or `#`, nor hold a

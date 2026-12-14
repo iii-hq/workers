@@ -43,14 +43,15 @@ pub struct ChildIds {
 /// path): enforce depth/fan-out, subset the policy against the parent, seed
 /// the child with full linkage, and return its ids immediately. Guard
 /// violations return an `is_error` result (never a throw) so the model can
-/// adapt. `person_approved`: the person's approval released the call
-/// (`approval::gate` held it), which a sub-agent in another harness needs.
+/// adapt. `released_by_gate`: approval-gate held the call and the person's
+/// approval released it, which a sub-agent in another harness needs where
+/// that gate runs ([`crate::delegation::admit`]).
 pub async fn spawn_from_turn(
     deps: &Deps,
     parent: &TurnRecord,
     call_id: &str,
     arguments: &Value,
-    person_approved: bool,
+    released_by_gate: bool,
 ) -> Result<ChildIds, ResultData> {
     let cfg = deps.cfg().await;
     let req: SpawnRequest = serde_json::from_value(arguments.clone()).map_err(|e| {
@@ -62,7 +63,7 @@ pub async fn spawn_from_turn(
     // A sub-agent in another harness (chat-harnesses H32): its own checks
     // come before anything is read for it.
     if let Some(harness) = crate::delegation::foreign_harness(&req) {
-        crate::delegation::admit(deps, parent, &req, harness, person_approved)
+        crate::delegation::admit(deps, parent, &req, harness, released_by_gate)
             .map_err(|e| is_error(e.code(), e.to_string()))?;
     }
     // Depth budget.

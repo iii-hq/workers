@@ -302,6 +302,22 @@ pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
+        Self::observed(false).await
+    }
+    /// A stack whose engine runs approval-gate: `approval::gate` observes
+    /// the pre-call hook (nothing invokes it here).
+    pub(crate) async fn with_approval_gate() -> Self {
+        let stack = Self::observed(true).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !stack.deps.hooks.approval_gate_bound() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the approval gate observes the pre-call hook");
+        stack
+    }
+    async fn observed(approval_gate: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -323,8 +339,12 @@ impl Stack {
                     // An observed, engine-dispatched settle event, so its
                     // calls reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN;
+                    let gate = approval_gate
+                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
+                    } else if gate {
+                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
                     } else {
                         json!([])
                     };

@@ -68,12 +68,16 @@ pub(crate) fn iii_only_options(req: &SpawnRequest) -> Vec<&'static str> {
 }
 
 /// What a spawn into `harness` must pass before anything is read or written
-/// for it, on both of its paths (the turn's own call, the person's
-/// approval releasing it):
+/// for it, on both of its paths (the turn's own call, a hook's hold
+/// releasing it):
 ///
-/// - the person approved it (`person_approved`): its agent runs with the
-///   person's own permissions there, so the approval gate asks the person
-///   for each one, whatever the caller's policy allows;
+/// - where approval-gate runs (its `approval::gate` observes the pre-call
+///   hook), the person approved it (`released_by_gate`): its agent runs
+///   with the person's own permissions there, so the gate asks the person
+///   for each one, whatever the caller's policy allows. A spawn the gate
+///   did not hold and release is refused, so a gate that fails to hold it
+///   (one older than this harness) starts nothing. Where no approval gate
+///   runs, it goes by the engine's trust, as every other agent call does;
 /// - the parent turn is not stopping, so no child starts after the stop
 ///   cascade went by;
 /// - a `session_id` the agent names is one the harness could have made;
@@ -85,16 +89,17 @@ pub(crate) fn admit(
     parent: &TurnRecord,
     req: &SpawnRequest,
     harness: &str,
-    person_approved: bool,
+    released_by_gate: bool,
 ) -> Result<(), HarnessError> {
-    if !person_approved {
+    if !released_by_gate && deps.hooks.approval_gate_bound() {
         return Err(HarnessError::rejected(
             "delegation_needs_approval",
             format!(
-                "A sub-agent in {harness} runs with the person's own permissions there, so the \
-                 person approves each one, and this spawn reached the harness without their \
-                 approval: the approval gate is not running, or it is older than this harness. \
-                 Tell the person; do not retry it."
+                "A sub-agent in {harness} runs with the person's own permissions there, and \
+                 this engine's approval gate asks the person for each one, but this spawn \
+                 reached the harness without their approval: the approval gate is older than \
+                 this harness, or its hook does not cover this call. Tell the person; do not \
+                 retry it."
             ),
             json!({ "harness": harness }),
         ));

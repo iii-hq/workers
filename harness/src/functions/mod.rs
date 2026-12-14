@@ -65,8 +65,8 @@ pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an obs
      poll. `harness::status` gives child health; a child transcript read while its status \
      is running is partial. Children are leaves unless options.orchestrator is true. To run \
      the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
-     `harness::harnesses::models {\"harness\":\"claude-code\"}`; the person approves each such \
-     spawn, and its permission questions go to them, never to you.";
+     `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
+     person approves each such spawn, and its permission questions go to the person, never to you.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
@@ -1002,8 +1002,8 @@ mod tests {
              poll. `harness::status` gives child health; a child transcript read while its status \
              is running is partial. Children are leaves unless options.orchestrator is true. To run \
              the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
-             `harness::harnesses::models {\"harness\":\"claude-code\"}`; the person approves each such \
-             spawn, and its permission questions go to them, never to you."
+             `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
+             person approves each such spawn, and its permission questions go to the person, never to you."
         );
     }
 }

@@ -29,7 +29,16 @@ fn describe(permissions: bool, effort: bool) -> Value {
 }
 
 async fn stack_with(described: Value) -> Stack {
-    let stack = Stack::new().await.with_registry(&REGISTRY).await;
+    on(Stack::new().await, described).await
+}
+
+/// [`stack`] on an engine that runs approval-gate.
+async fn gated_stack() -> Stack {
+    on(Stack::with_approval_gate().await, describe(true, true)).await
+}
+
+async fn on(stack: Stack, described: Value) -> Stack {
+    let stack = stack.with_registry(&REGISTRY).await;
     {
         let mut data = stack.data.lock().unwrap();
         data.own_sessions = true;
@@ -851,7 +860,7 @@ fn code_of(result: Result<ChildIds, ResultData>) -> String {
 // its agent runs with the person's own permissions there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_the_person_did_not_approve_starts_nothing() {
-    let stack = stack().await;
+    let stack = gated_stack().await;
     let args = task(json!({}));
     let unapproved =
         crate::subagent::spawn_from_turn(&stack.deps, &parent("/work"), "call-1", &args, false)
@@ -859,6 +868,53 @@ async fn a_sub_agent_the_person_did_not_approve_starts_nothing() {
     assert_eq!(code_of(unapproved), "delegation_needs_approval");
     nothing_started(&stack);
     started(spawn(&stack, task(json!({}))).await);
+}
+
+// Prevents: an engine that runs no approval gate (no one to ask) refusing
+// every sub-agent in another harness, or such a spawn skipping the guards
+// that do not depend on the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_approval_gate_a_sub_agent_goes_by_the_engines_trust() {
+    let unreleased = |stack: &Stack, args: Value| {
+        let deps = stack.deps.clone();
+        async move {
+            crate::subagent::spawn_from_turn(&deps, &parent("/work"), "call-1", &args, false).await
+        }
+    };
+    let stack = stack().await;
+    assert!(!stack.deps.hooks.approval_gate_bound());
+    for (args, code) in [
+        (
+            task(json!({ "task": "!touch pwned" })),
+            "task_command_prefix",
+        ),
+        (
+            task(json!({ "task": "fix\u{1b}[201~" })),
+            "task_control_character",
+        ),
+        (task(json!({ "session_id": "../x" })), "invalid_session_id"),
+        (
+            task(json!({ "options": { "filesystem_root": "/elsewhere" } })),
+            "outside_caller_root",
+        ),
+    ] {
+        assert_eq!(code_of(unreleased(&stack, args).await), code);
+    }
+    nothing_started(&stack);
+    let child = started(unreleased(&stack, task(json!({}))).await);
+    let turn = &stack.calls("cc::harness::turn")[0];
+    assert_eq!(turn["parent_session_id"], "p");
+    assert_eq!(turn["session_id"], child.session_id.as_str());
+
+    // A worker that does not clamp a sub-agent still runs none.
+    let stack = stack_with(describe_with(json!({ "model": true, "stop": true,
+        "permissions": true, "delegation": false })))
+    .await;
+    assert_eq!(
+        code_of(unreleased(&stack, task(json!({}))).await),
+        "unsupported_by_harness"
+    );
+    nothing_started(&stack);
 }
 
 // Prevents: an agent's task typed into Claude Code's terminal as a shell

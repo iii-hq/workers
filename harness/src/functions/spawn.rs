@@ -167,8 +167,9 @@ pub struct SpawnRequest {
     /// "claude-code"}` (omit it for Claude Code's default). Such a child takes
     /// only `task`, `display`, `model`, `provider`, `session_id` (a child you
     /// started there) and `options.thinking_level` / `options.filesystem_root`
-    /// (a folder inside yours, on its first spawn); the person approves each
-    /// such spawn, and the task cannot start with `!`, `/`, `&` or `#`. It
+    /// (a folder inside yours, on its first spawn); where the approval gate
+    /// runs, the person approves each such spawn, and the task cannot start
+    /// with `!`, `/`, `&` or `#`. It
     /// works in your folder with its own tools, its permission questions go to
     /// the person, never to you, and its end wakes you like any child's. From
     /// your turn only.

@@ -1927,13 +1927,16 @@ and so does deleting the parent's session tree; a parent whose turn is
 stopping starts no sub-agent.
 
 The child's agent runs with the person's own permissions in that harness
-(their Claude Code rules, say), so the person approves each delegation,
-whatever the caller's function policy says: approval-gate holds every
-`harness::spawn` that names another harness for the person, in every mode
-and past an allow rule, a trust entry or an "approve always" grant (a deny
-rule still denies it), and the harness starts one only when the person's
-approval released it. Its permission questions then come to the person as
-Chat cards. The task is typed into the agent's terminal as a message: it
+(their Claude Code rules, say). With approval-gate, each delegation needs
+the person's approval, whatever the caller's function policy says: the gate
+holds every `harness::spawn` that names another harness for the person, in
+every mode and past an allow rule, a trust entry or an "approve always"
+grant (a deny rule still denies it), and where the gate observes the
+pre-call hook the harness starts one only when the gate's hold released it.
+Without approval-gate, delegation follows the engine's trust like every
+other agent call: the spawn starts with no approval. Either way, every other
+guard here stands, and the child's permission questions come to the person
+as Chat cards. The task is typed into the agent's terminal as a message: it
 cannot start with a character the terminal reads as a command (`!`, Claude
 Code's shell mode, which runs with no permission question; `/`, `&`, `#`),
 nor hold a control character, which the terminal reads as a key.
@@ -1960,8 +1963,9 @@ stays the one it started in. A spawn of this kind is refused,
 - `unsupported_by_harness` `{ harness, what: "delegation" }`: the harness
   does not declare both `delegation` and `permissions` (an ACP agent, an
   older worker); `what: "thinking_level"`: it has no effort control.
-- `delegation_needs_approval` `{ harness }`: no person approved it (no
-  approval gate runs, or one older than this harness let it through).
+- `delegation_needs_approval` `{ harness }`: approval-gate runs on this
+  engine and did not hold it for the person (a gate older than this harness,
+  or a hook binding that does not cover the call).
 - `task_command_prefix` `{ harness, prefix }`: the task starts with `!`, `/`,
   `&` or `#`; `task_control_character` `{ harness, character }`: it holds a
   control character other than a newline or a tab.
