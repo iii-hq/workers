@@ -216,6 +216,8 @@ impl Worker {
         if entry["isSidechain"] == true {
             return;
         }
+        // Sub-agents Claude Code says stopped without finishing.
+        self.on_main_entry_for_children(id, entry).await;
         match entry["type"].as_str() {
             Some("assistant") => self.on_assistant(id, entry).await,
             Some("user") => self.on_user(id, entry).await,

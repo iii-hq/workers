@@ -60,6 +60,16 @@
   its sub-agents behind: each child read the transcript it was opened on, in the old
   folder, whose copy no longer changes; it now follows the main conversation to the folder
   Claude Code writes in.
+- **A sub-agent stopped by a Claude Code restart no longer shows as running for good.**
+  A sub-agent whose Claude Code process ends under it (a restart, a move to the account's
+  folder, a crash) never gets `finished` in its `.meta.json`, so its conversation stayed
+  `working`. Now it reads `done` with the reason `stopped` when Claude Code says so in the
+  main transcript (a `<task-notification>` for it with a status other than `completed`,
+  queued or delivered; one older than the sub-agent's newest line does nothing), when the
+  worker starts Claude Code again for the conversation (sub-agents last written before that
+  start), and when the worker restarts and finds the conversation's Claude Code no longer
+  running, or running in a process (`ps -o etime=`) that started after the sub-agent last
+  wrote. A later resume revives it as above.
 - **A permission answered in the Chat no longer leaves the turn waiting on Claude Code's
   terminal** (chat-harnesses H19). Claude Code 2.1.346 does not take the hook's answer for
   a tool that asks the person each time, such as claude-artifacts' `read_all_comments`

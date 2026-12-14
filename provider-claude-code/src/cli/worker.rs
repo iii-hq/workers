@@ -562,6 +562,19 @@ impl Worker {
         // told once an observer is known.
         let me = self.clone();
         tokio::spawn(async move { me.bg_announce(changed).await });
+        // Sub-agents left running whose Claude Code process is gone.
+        let mains: Vec<String> = {
+            let w = self.world();
+            w.sessions
+                .values()
+                .filter(|s| s.parent.is_none())
+                .map(|s| s.session_id.clone())
+                .collect()
+        };
+        for id in mains {
+            let me = self.clone();
+            tokio::spawn(async move { me.end_children_of_a_gone_process(&id).await });
+        }
 
         // Hooks: the dialogs as Chat cards.
         let on_hook: hooks::OnHook = {

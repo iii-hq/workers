@@ -10,14 +10,27 @@
 //! ends), and writes the message into the transcript as a meta line from the
 //! coordinator. Its child conversation reads `working` again and is followed
 //! as before (`revive_if_resumed`), and shows the message.
+//!
+//! A sub-agent can also stop without finishing: its Claude Code process ends
+//! under it (a restart, a move to another account's folder, a crash). Its
+//! `.meta.json` never says `finished`, so its conversation ends here instead
+//! (`done`, reason `stopped`): when Claude Code says so in the main
+//! transcript (a `<task-notification>` with a status other than
+//! `completed`), when this worker starts Claude Code again for the
+//! conversation, and when this worker restarts and finds the conversation's
+//! Claude Code gone or started after the sub-agent last wrote. A later resume
+//! revives it as above.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
+use futures::future::BoxFuture;
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::cli::background::{Seen, parse_entry, timestamp_ms};
+use crate::cli::bg;
 use crate::cli::chat::{child_session_id, user_text};
 use crate::cli::config::NS;
 use crate::cli::sess::Sess;
@@ -56,6 +69,76 @@ fn status_check_due(c: &mut Sess, now: u64) -> bool {
     }
     c.status_checked_at = now;
     true
+}
+
+/// The reason a sub-agent's conversation reads with `done` when it stopped
+/// without finishing (the harness's own for a stopped turn).
+pub const STOPPED_REASON: &str = "stopped";
+
+/// How much earlier than `ps` says a process may have started: it counts
+/// whole seconds.
+const AGE_SLACK_MS: u64 = 2_000;
+
+/// The tasks a line of the main transcript says stopped without finishing:
+/// Claude Code's `<task-notification>` with a status other than `completed`
+/// (`stopped` for a sub-agent whose process ended under it). A finished
+/// sub-agent is its `.meta.json`'s to say. Every task's: the caller keeps
+/// its sub-agents'.
+fn stopped_in(entry: &Value) -> Vec<String> {
+    parse_entry(entry)
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Notification(n) if n.status.as_deref().is_some_and(|s| s != "completed") => {
+                Some(n.task_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `ps -o etime=`'s elapsed time (`[[dd-]hh:]mm:ss`, on Linux and macOS), in
+/// milliseconds.
+fn parse_etime(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (days, clock) = match text.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, text),
+    };
+    let parts: Vec<u64> = clock
+        .split(':')
+        .map(|p| p.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    let (h, m, sec) = match parts[..] {
+        [m, sec] => (0, m, sec),
+        [h, m, sec] => (h, m, sec),
+        _ => return None,
+    };
+    Some((((days * 24 + h) * 60 + m) * 60 + sec) * 1000)
+}
+
+/// How long ago the process `pid` started, as `ps` says.
+async fn process_age_ms(pid: u32) -> Option<u64> {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::process::Command::new("ps")
+            .args(["-o", "etime=", "-p", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_etime(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// When `file` was last written, in milliseconds since the epoch.
+fn modified_ms(file: &Path) -> Option<u64> {
+    let at = std::fs::metadata(file).ok()?.modified().ok()?;
+    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
 }
 
 /// Marks a finished sub-agent as running again: Claude Code resumed it.
@@ -439,6 +522,147 @@ impl Worker {
             .await;
         }
         self.save_state();
+    }
+
+    /// Ends the running sub-agent `cid` that stopped without finishing: its
+    /// conversation reads `done`, reason `stopped`. Its last lines are read
+    /// first, so a later line is new (`revive_if_resumed`). Nothing happens
+    /// when it wrote a line after `unless_after` (a timestamp: it was resumed
+    /// since), or when it is not running. Boxed: reading the main transcript
+    /// is what may get here, and this reads a transcript too.
+    fn end_stopped_child<'a>(
+        self: &'a Arc<Self>,
+        cid: &'a str,
+        unless_after: Option<u64>,
+        why: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.with(cid, |c| c.ready && !c.done) != Some(true) {
+                return;
+            }
+            // A read running now may have taken the file's size before the
+            // last lines: the next one reads them.
+            for _ in 0..20 {
+                if self.poll_session(cid).await {
+                    break;
+                }
+                sleep_ms(50).await;
+            }
+            let ended = self.with(cid, |c| {
+                let resumed = unless_after.is_some_and(|at| {
+                    c.last_ts
+                        .as_deref()
+                        .and_then(timestamp_ms)
+                        .is_some_and(|last| last > at)
+                });
+                if c.done || resumed {
+                    return false;
+                }
+                c.done = true;
+                // Not "just finished" (`wake_reason`): it stopped.
+                c.done_at = 0;
+                true
+            });
+            if ended != Some(true) {
+                return;
+            }
+            let agent = self
+                .with(cid, |c| c.agent_id.clone())
+                .flatten()
+                .unwrap_or_default();
+            tracing::info!(%agent, child = %cid, %why, "sub-agent stopped");
+            self.write(
+                "session::set-status",
+                json!({ "session_id": cid, "status": "done", "reason": STOPPED_REASON }),
+            )
+            .await;
+            self.save_state();
+        })
+    }
+
+    /// A line of the main conversation `id`'s transcript: the sub-agents
+    /// Claude Code says stopped without finishing end
+    /// ([`Self::end_stopped_child`]). Claude Code writes each notification
+    /// more than once (queued, then delivered, at once); a copy finds it
+    /// ended already, and one older than its newest line does nothing: it
+    /// was resumed since.
+    pub async fn on_main_entry_for_children(self: &Arc<Self>, id: &str, entry: &Value) {
+        let stopped = stopped_in(entry);
+        if stopped.is_empty() {
+            return;
+        }
+        let at = entry["timestamp"].as_str().and_then(timestamp_ms);
+        for agent in stopped {
+            let Some(cid) = self
+                .with(id, |s| {
+                    s.children
+                        .iter()
+                        .find(|(a, _)| *a == agent)
+                        .map(|(_, c)| c.clone())
+                })
+                .flatten()
+            else {
+                continue;
+            };
+            self.end_stopped_child(&cid, at, "Claude Code says it stopped")
+                .await;
+        }
+    }
+
+    /// Ends every running sub-agent of the conversation `id` whose
+    /// transcript was last written before `started` (when the Claude Code
+    /// process that runs the conversation now started): nothing writes it
+    /// any more. One that this process resumed has written since.
+    pub async fn end_children_stopped_before(self: &Arc<Self>, id: &str, started: u64, why: &str) {
+        let children: Vec<String> = self
+            .with(id, |s| s.children.iter().map(|(_, c)| c.clone()).collect())
+            .unwrap_or_default();
+        for cid in children {
+            if self.with(&cid, |c| c.ready && !c.done) != Some(true) {
+                continue;
+            }
+            let Some(written) = self.jsonl_path(&cid).as_deref().and_then(modified_ms) else {
+                continue;
+            };
+            if written < started {
+                self.end_stopped_child(&cid, None, why).await;
+            }
+        }
+    }
+
+    /// At this worker's start: the sub-agents still running when it stopped
+    /// end when the conversation's Claude Code no longer runs, or runs in a
+    /// process that started after they last wrote (Claude Code restarted
+    /// meanwhile). Nothing when Claude Code cannot say.
+    pub async fn end_children_of_a_gone_process(self: &Arc<Self>, id: &str) {
+        let Some((bg_id, running)) = self.with(id, |s| (s.bg.clone(), s.children.clone())) else {
+            return;
+        };
+        let any = running
+            .iter()
+            .any(|(_, cid)| self.with(cid, |c| c.ready && !c.done) == Some(true));
+        let Some(bg_id) = bg_id.filter(|_| any) else {
+            return;
+        };
+        let started = match bg::find(&self.claude_config(id), &bg_id).await {
+            Ok(Some(row)) if row.running() => {
+                let Some(pid) = row.pid else {
+                    return;
+                };
+                let Some(age) = process_age_ms(pid).await else {
+                    return;
+                };
+                now_ms().saturating_sub(age).saturating_sub(AGE_SLACK_MS)
+            }
+            // No process: none of them runs.
+            Ok(_) => u64::MAX,
+            Err(error) => {
+                tracing::debug!(%error, session = %id, "listing the background sessions failed; its sub-agents are left as they are");
+                return;
+            }
+        };
+        self.end_children_stopped_before(id, started, "its Claude Code process is gone")
+            .await;
     }
 
     /// A sub-agent that writes lines runs: its conversation reads `working`.
@@ -954,6 +1178,70 @@ mod tests {
             .collect()
     }
 
+    /// The (status, reason) pairs written since [`record_calls`].
+    fn ends(w: &Worker) -> Vec<(String, Option<String>)> {
+        recorded(w)
+            .into_iter()
+            .filter(|(function, _)| function == "session::set-status")
+            .map(|(_, payload)| {
+                (
+                    payload["status"].as_str().unwrap_or_default().to_string(),
+                    payload["reason"].as_str().map(str::to_string),
+                )
+            })
+            .collect()
+    }
+
+    fn stopped() -> (String, Option<String>) {
+        ("done".into(), Some(STOPPED_REASON.into()))
+    }
+
+    /// Claude Code's notice, in the main transcript, that a task stopped
+    /// without finishing: delivered (a user line), or queued.
+    fn stop_notice(task: &str, at: &str, queued: bool) -> Value {
+        let text = format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<status>stopped</status>\n<summary>Background agent \"Android parity\" didn't finish before the previous session ended</summary>\n</task-notification>"
+        );
+        if queued {
+            json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": at, "content": text })
+        } else {
+            json!({ "type": "user", "uuid": format!("n-{at}"), "timestamp": at, "message": { "role": "user", "content": text } })
+        }
+    }
+
+    /// Sets when `file` was last written to `ago` before now.
+    fn written_ago(file: &Path, ago: std::time::Duration) {
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - ago)
+            .unwrap();
+    }
+
+    /// `claude` for `w` that lists `agents` as `rows`.
+    fn fake_claude(w: &Worker, rows: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = &w.config.claude_bin;
+        std::fs::write(
+            bin,
+            format!("#!/bin/sh\ncase \"$1\" in agents) echo '{rows}' ;; esac\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// `a1` opened and running, its prompt read; the main conversation runs
+    /// in the background session `ab12cd34`.
+    async fn opened_and_running(w: &Arc<Worker>) -> String {
+        w.with("main", |s| s.bg = Some("ab12cd34".into()));
+        scan(w).await;
+        let cid = the_child(w);
+        assert!(w.poll_session(&cid).await);
+        assert_eq!(w.with(&cid, |c| c.done), Some(false));
+        cid
+    }
+
     /// The user messages appended since [`record_calls`], as (entry id, text).
     fn messages(w: &Worker) -> Vec<(String, String)> {
         recorded(w)
@@ -1135,5 +1423,171 @@ mod tests {
         );
         // The old folder's copy was never written again.
         assert_eq!(std::fs::metadata(agent_file(&slot)).unwrap().len(), old);
+    }
+
+    #[test]
+    fn a_stop_notice_names_the_stopped_task_in_each_of_its_forms() {
+        let at = "2026-12-14T11:01:13.198Z";
+        assert_eq!(stopped_in(&stop_notice("a1", at, false)), ["a1"]);
+        assert_eq!(stopped_in(&stop_notice("a1", at, true)), ["a1"]);
+        let queued = json!({ "type": "attachment", "timestamp": at, "attachment": {
+            "type": "queued_command", "prompt": stop_notice("a1", at, true)["content"] } });
+        assert_eq!(stopped_in(&queued), ["a1"]);
+        // Finished: the `.meta.json` says so. A monitor's event has no status.
+        let completed = json!({ "type": "user", "timestamp": at, "message": { "role": "user", "content":
+            "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>" } });
+        assert!(stopped_in(&completed).is_empty());
+        let event = json!({ "type": "user", "timestamp": at, "message": { "role": "user", "content":
+            "<task-notification>\n<task-id>b1</task-id>\n<event>line</event>\n</task-notification>" } });
+        assert!(stopped_in(&event).is_empty());
+    }
+
+    #[test]
+    fn ps_elapsed_times_read_on_linux_and_macos() {
+        assert_eq!(parse_etime("05:07"), Some(307_000));
+        assert_eq!(parse_etime("      33:21\n"), Some(2_001_000));
+        assert_eq!(parse_etime("01:02:03"), Some(3_723_000));
+        assert_eq!(parse_etime("2-01:02:03"), Some(176_523_000));
+        assert_eq!(parse_etime(""), None);
+        assert_eq!(parse_etime("ELAPSED"), None);
+        assert_eq!(parse_etime("1:2:3:4"), None);
+    }
+
+    // Prevents: a sub-agent whose Claude Code process ended under it (a
+    // restart) shown as running for good: its `.meta.json` never says
+    // `finished`, and Claude Code says so only in the main transcript.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agent_claude_code_says_stopped_ends_and_a_resume_revives_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let folder = w.config.config_dir.clone();
+        lay_out(&folder);
+        main_conversation(&w);
+        record_calls(&w);
+        let cid = opened_and_running(&w).await;
+        // A turn runs: the notice does not wake Claude Code here.
+        w.with("main", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+        });
+        assert!(w.poll_session("main").await);
+
+        // Claude Code restarted: it queues the notice, then delivers it.
+        record_calls(&w);
+        let main_file = project(&folder).join("u1.jsonl");
+        append(
+            &main_file,
+            &[
+                stop_notice("a1", "2026-12-14T10:59:13.198Z", true),
+                stop_notice("a1", "2026-12-14T10:59:13.364Z", false),
+            ],
+        );
+        assert!(w.poll_session("main").await);
+        assert_eq!(ends(&w), [stopped()]);
+        assert_eq!(w.with(&cid, |c| c.done), Some(true));
+
+        // The main agent resumes it: running again.
+        record_calls(&w);
+        write_meta(&folder, false);
+        append(
+            &agent_file(&folder),
+            &resumed("m1", 14, "Resume where you stopped."),
+        );
+        scan(&w).await;
+        assert_eq!(statuses(&w), ["working"]);
+
+        // A notice older than its newest line (it was resumed since) does nothing.
+        record_calls(&w);
+        assert!(w.poll_session(&cid).await);
+        append(
+            &main_file,
+            &[stop_notice("a1", "2026-12-14T11:00:05.000Z", false)],
+        );
+        assert!(w.poll_session("main").await);
+        assert_eq!(ends(&w), vec![]);
+        assert_eq!(w.with(&cid, |c| c.done), Some(false));
+    }
+
+    // Prevents: sub-agents left running when this worker starts Claude Code
+    // again (a move to the account's folder, another model): their process
+    // is gone, and Claude Code may say nothing about them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sub_agents_last_written_before_claude_code_started_again_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        lay_out(&w.config.config_dir);
+        main_conversation(&w);
+        record_calls(&w);
+        let cid = opened_and_running(&w).await;
+        let file = agent_file(&w.config.config_dir);
+
+        // Written since the process started: kept.
+        record_calls(&w);
+        w.end_children_stopped_before("main", now_ms() - 60_000, "test")
+            .await;
+        assert_eq!(recorded(&w), vec![]);
+        assert_eq!(w.with(&cid, |c| c.done), Some(false));
+
+        written_ago(&file, std::time::Duration::from_secs(5));
+        w.end_children_stopped_before("main", now_ms(), "test")
+            .await;
+        assert_eq!(ends(&w), [stopped()]);
+        assert_eq!(w.with(&cid, |c| c.done), Some(true));
+    }
+
+    // Prevents: after this worker restarts, sub-agents saved as running kept
+    // `working` though the conversation's Claude Code is gone or restarted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn after_a_restart_sub_agents_of_a_gone_claude_code_process_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let folder = w.config.config_dir.clone();
+        lay_out(&folder);
+        main_conversation(&w);
+        record_calls(&w);
+        let cid = opened_and_running(&w).await;
+        w.save_state();
+        w.flush_state().await;
+        let restored = || async {
+            let again = worker(dir.path());
+            again.load_state().await;
+            assert_eq!(again.with(&cid, |c| c.done), Some(false));
+            record_calls(&again);
+            again
+        };
+
+        // Claude Code cannot be asked: left as it is.
+        let again = restored().await;
+        again.end_children_of_a_gone_process("main").await;
+        assert_eq!(recorded(&again), vec![]);
+
+        // Still running, in a process that started after its last line:
+        // ended. One it wrote since that start is kept.
+        let process = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let rows = format!(
+            "[{{\"id\":\"ab12cd34\",\"pid\":{},\"status\":\"busy\",\"state\":\"working\"}}]",
+            process.id()
+        );
+        fake_claude(&again, &rows);
+        again.end_children_of_a_gone_process("main").await;
+        assert_eq!(recorded(&again), vec![]);
+        written_ago(&agent_file(&folder), std::time::Duration::from_secs(60));
+        let again = restored().await;
+        fake_claude(&again, &rows);
+        again.end_children_of_a_gone_process("main").await;
+        assert_eq!(ends(&again), [stopped()]);
+        let mut process = process;
+        let _ = process.kill();
+        let _ = process.wait();
+
+        // Not running any more: every running one ends.
+        append(&agent_file(&folder), &[prompt("p2", 2, "fresh")]);
+        let again = restored().await;
+        fake_claude(&again, "[]");
+        again.end_children_of_a_gone_process("main").await;
+        assert_eq!(ends(&again), [stopped()]);
+        assert_eq!(again.with(&cid, |c| c.done), Some(true));
     }
 }

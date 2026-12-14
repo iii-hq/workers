@@ -221,6 +221,9 @@ impl Worker {
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
         let flags = self.launch_flags(model.as_deref(), effort.as_deref());
+        // Sub-agents last written before this start ran in the process that
+        // is gone (stopped above, or ended by itself).
+        let launched_at = now_ms();
         let result = match (&claude, has_transcript) {
             // The same session again (it reads its settings file anew).
             (Some(uuid), true) if fits_flags && fits_folder => {
@@ -281,6 +284,13 @@ impl Worker {
             return Err(EnsureError::Failed("conversation gone".into()));
         }
         self.save_state();
+        {
+            let (me, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move {
+                me.end_children_stopped_before(&id, launched_at, "Claude Code started again")
+                    .await
+            });
+        }
         let how = format!(
             "{}{}",
             model
