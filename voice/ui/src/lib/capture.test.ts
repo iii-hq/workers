@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { resampleTo16kMonoInt16 } from './capture'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resampleTo16kMonoInt16, startCapture } from './capture'
 
 describe('resampleTo16kMonoInt16', () => {
   it('keeps length unchanged when already 16kHz', () => {
@@ -36,5 +36,42 @@ describe('resampleTo16kMonoInt16', () => {
     const b = resampleTo16kMonoInt16(input, 44100)
     expect(Array.from(a)).toEqual(Array.from(b))
     expect(input).toEqual(new Float32Array([0.1, -0.4, 0.9, -0.9, 0.02]))
+  })
+})
+
+describe('startCapture', () => {
+  const options = { onChunk: () => {} }
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('explains how to use the microphone on an insecure page without requesting access', async () => {
+    const getUserMedia = vi.fn()
+    vi.stubGlobal('isSecureContext', false)
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+
+    await expect(startCapture(options)).rejects.toThrow(/secure connection.*localhost.*HTTPS/)
+    expect(getUserMedia).not.toHaveBeenCalled()
+  })
+
+  it.each([{ label: 'mediaDevices', mediaDevices: undefined }, { label: 'getUserMedia', mediaDevices: {} }])(
+    'reports the microphone API as unavailable when $label is missing on a secure page',
+    async ({ mediaDevices }) => {
+      vi.stubGlobal('isSecureContext', true)
+      vi.stubGlobal('navigator', { mediaDevices })
+
+      await expect(startCapture(options)).rejects.toThrow('The microphone API is unavailable in this browser.')
+    },
+  )
+
+  it.each([
+    ['NotAllowedError', 'microphone access was denied'],
+    ['NotFoundError', 'no microphone was found'],
+  ])('preserves the browser error for %s', async (name, message) => {
+    const getUserMedia = vi.fn().mockRejectedValue(new DOMException('Capture failed', name))
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+
+    await expect(startCapture(options)).rejects.toThrow(message)
+    expect(getUserMedia).toHaveBeenCalledOnce()
   })
 })

@@ -139,9 +139,16 @@ export interface CaptureHandle {
 }
 
 export async function startCapture(options: StartCaptureOptions): Promise<CaptureHandle> {
+  if (globalThis.isSecureContext === false) {
+    throw new Error('Microphone access requires a secure connection. Open the Console on localhost or use HTTPS with a trusted certificate for remote access.')
+  }
+  const mediaDevices = globalThis.navigator?.mediaDevices
+  if (typeof mediaDevices?.getUserMedia !== 'function') {
+    throw new Error('The microphone API is unavailable in this browser. Try another browser.')
+  }
   let stream: MediaStream
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    stream = await mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     })
   } catch (err) {
