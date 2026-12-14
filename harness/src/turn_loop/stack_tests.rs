@@ -537,10 +537,10 @@ async fn a_regeneration_over_a_finished_reply_marks_it_streaming_again() {
     assert_eq!(clear["streaming"], true, "{clear:?}");
 }
 
-/// The reply's writes that carry content: the streamed revisions, then the
-/// final one.
-fn reply_writes(calls: &[(String, Value)]) -> Vec<&Value> {
-    calls
+/// The reply's writes that carry content, split into the streamed revisions
+/// and the final write.
+fn reply_writes(calls: &[(String, Value)]) -> (Vec<&Value>, &Value) {
+    let mut writes: Vec<&Value> = calls
         .iter()
         .filter(|(f, data)| {
             f == "session::update-message"
@@ -548,39 +548,53 @@ fn reply_writes(calls: &[(String, Value)]) -> Vec<&Value> {
                 && data["content"] != json!([])
         })
         .map(|(_, data)| data)
-        .collect()
+        .collect();
+    let last = writes.pop().expect("the reply is written");
+    assert!(last.get("streaming").is_none(), "the final write: {last}");
+    assert!(writes.iter().all(|w| w["streaming"] == true), "{writes:?}");
+    (writes, last)
 }
 
-/// `hold_reply` with its call made under the target's own name.
-fn direct_hold_reply(arguments: Value) -> Value {
+/// `hold_reply` with `content`.
+fn reply_with(content: Value) -> Value {
     let mut reply = hold_reply()["message"].clone();
-    reply["content"][0]["function_id"] = json!("test::hold");
-    reply["content"][0]["arguments"] = arguments;
+    reply["content"] = content;
     reply
 }
 
+/// A call to `test::hold` made under the target's own name.
+fn direct_hold(id: &str, arguments: Value) -> Value {
+    json!({"type": "function_call", "id": id, "function_id": "test::hold",
+        "arguments": arguments})
+}
+
+fn thinking(text: &str) -> Value {
+    json!({"type": "thinking", "text": text, "signature": format!("sig-{text}")})
+}
+
 /// A call the model made under its target's own name runs as an
-/// `agent_call` and is recorded as one: every write of the reply, streamed
-/// or final, holds the wrapper form under the model's call id, so readers
-/// show its description, and the target gets the payload object.
+/// `agent_call` and is recorded as one in the final write, under the model's
+/// call id, so readers show its description; the target gets the payload
+/// object. Streamed revisions keep what the model emitted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_direct_call_is_recorded_as_the_agent_call_it_ran_as() {
-    let (result, calls, _) = generate(direct_hold_reply(
+    let written = direct_hold(
+        "call_hold",
         json!({"description": "Hold for a moment", "payload": "{\"n\":1}"}),
-    ))
-    .await;
+    );
+    let (result, calls, _) = generate(reply_with(json!([written.clone()]))).await;
     assert_eq!(result.expect("the step advances").next_step, Some(2));
-    let writes = reply_writes(&calls);
-    assert!(writes.len() >= 2, "streamed and final: {writes:?}");
-    for write in writes {
-        assert_eq!(
-            write["content"],
-            json!([{"type": "function_call", "id": "call_hold", "function_id": "agent_call",
-                "arguments": {"function": "test::hold", "description": "Hold for a moment",
-                    "payload": {"n": 1}}}]),
-            "{write}"
-        );
+    let (streamed, last) = reply_writes(&calls);
+    assert!(!streamed.is_empty(), "the done frame streams the reply");
+    for write in streamed {
+        assert_eq!(write["content"], json!([written.clone()]), "{write}");
     }
+    assert_eq!(
+        last["content"],
+        json!([{"type": "function_call", "id": "call_hold", "function_id": "agent_call",
+            "arguments": {"function": "test::hold", "description": "Hold for a moment",
+                "payload": {"n": 1}}}])
+    );
     let (_, sent) = calls
         .iter()
         .find(|(f, _)| f == "test::hold")
@@ -589,19 +603,71 @@ async fn a_direct_call_is_recorded_as_the_agent_call_it_ran_as() {
     assert!(sent.get("payload").is_none() && sent.get("description").is_none());
 }
 
+/// Whether a call may be recorded depends on what follows it: with thinking
+/// interleaved, a call a later thinking block follows keeps its form. Only
+/// the final write records calls, so no streamed revision flips a call to
+/// the wrapper form and back (nor the `{}` placeholder of a call just
+/// started), and the final form is the one the whole reply allows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_revision_never_records_a_direct_call() {
+    let a = direct_hold(
+        "call_a",
+        json!({"description": "First", "payload": {"n": 1}}),
+    );
+    let b = direct_hold(
+        "call_b",
+        json!({"description": "Second", "payload": {"n": 2}}),
+    );
+    let started = direct_hold("call_a", json!({}));
+    let frame = |kind: &str, content: Value| json!({"type": kind, "partial": reply_with(content)});
+    let frames = json!([
+        frame("thinking_end", json!([thinking("one")])),
+        frame("functioncall_start", json!([thinking("one"), started])),
+        frame("functioncall_end", json!([thinking("one"), a.clone()])),
+        frame(
+            "thinking_end",
+            json!([thinking("one"), a.clone(), thinking("two")])
+        ),
+        frame(
+            "functioncall_end",
+            json!([thinking("one"), a.clone(), thinking("two"), b.clone()])
+        ),
+    ]);
+    let reply = reply_with(json!([thinking("one"), a.clone(), thinking("two"), b]));
+    let (result, calls, _) = generate_observed(reply, json!({ "stream_frames": frames })).await;
+    assert_eq!(result.expect("the step advances").next_step, Some(2));
+    let (streamed, last) = reply_writes(&calls);
+    assert!(streamed.len() >= 5, "every frame is written: {streamed:?}");
+    for write in streamed {
+        let content = write["content"].as_array().unwrap();
+        assert!(
+            content
+                .iter()
+                .all(|block| block["function_id"] != "agent_call"),
+            "{write}"
+        );
+    }
+    assert_eq!(
+        last["content"],
+        json!([thinking("one"), a, thinking("two"),
+            {"type": "function_call", "id": "call_b", "function_id": "agent_call",
+                "arguments": {"function": "test::hold", "description": "Second",
+                    "payload": {"n": 2}}}])
+    );
+}
+
 /// A direct call the turn loop refuses keeps what the model wrote: the
 /// refusal quotes that text, and nothing ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_direct_call_is_recorded_as_the_model_wrote_it() {
-    let arguments = json!({"description": "Hold", "payload": "{\"n\":1}},\"m\":2}"});
-    let (result, calls, _) = generate(direct_hold_reply(arguments.clone())).await;
+    let written = direct_hold(
+        "call_hold",
+        json!({"description": "Hold", "payload": "{\"n\":1}},\"m\":2}"}),
+    );
+    let (result, calls, _) = generate(reply_with(json!([written.clone()]))).await;
     assert_eq!(result.expect("the step advances").next_step, Some(2));
-    let writes = reply_writes(&calls);
-    assert!(!writes.is_empty());
-    for write in writes {
-        assert_eq!(write["content"][0]["function_id"], "test::hold", "{write}");
-        assert_eq!(write["content"][0]["arguments"], arguments, "{write}");
-    }
+    let (_, last) = reply_writes(&calls);
+    assert_eq!(last["content"], json!([written]));
     assert!(!calls.iter().any(|(f, _)| f == "test::hold"));
 }
 
@@ -3444,6 +3510,13 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     let stored_turn = turn.clone();
     let generated_turn = turn.clone();
     let narrow_during_generate = hooks["narrow_during_generate"].as_bool() == Some(true);
+    // `stream_frames`: content frames the provider streams before its `done`,
+    // each one written to the reply (no coalescing).
+    let stream_frames: Vec<String> = hooks["stream_frames"]
+        .as_array()
+        .map(|frames| frames.iter().map(Value::to_string).collect())
+        .unwrap_or_default();
+    let every_frame = !stream_frames.is_empty();
     let observed_hooks = observed_hook_points(&hooks);
     let server = tokio::spawn(async move {
         let mut queue = serde_json::Map::new();
@@ -3473,9 +3546,17 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     });
                     turn["functions_acknowledged"] = json!([999]);
                 }
-                let frame = tokio_tungstenite::tungstenite::Message::Text(done.clone().into());
+                let frames: Vec<_> = stream_frames
+                    .iter()
+                    .chain(std::iter::once(&done))
+                    .map(|frame| {
+                        tokio_tungstenite::tungstenite::Message::Text(frame.clone().into())
+                    })
+                    .collect();
                 tokio::spawn(async move {
-                    let _ = stream.send(frame).await;
+                    for frame in frames {
+                        let _ = stream.send(frame).await;
+                    }
                     let _ = stream.close(None).await;
                 });
             }
@@ -3649,10 +3730,14 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     });
     let iii = Arc::new(register_worker(&url, InitOptions::default()));
     ready_rx.await.unwrap();
-    let cfg = Arc::new(crate::config::WorkerConfig {
+    let mut cfg = crate::config::WorkerConfig {
         session_timeout_ms: 2_000,
         ..Default::default()
-    });
+    };
+    if every_frame {
+        cfg.stream_coalesce_ms = 0;
+    }
+    let cfg = Arc::new(cfg);
     let deps = Deps::new(
         iii.clone(),
         Arc::new(RwLock::new(cfg)),

@@ -214,16 +214,18 @@
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the
   function and showed `{description, payload}` under ARGUMENTS, and the model saw its own
   direct calls in its history. The harness now records such a call as the `agent_call` it ran
-  as, `{function, description?, payload}` under the same call id, on every streamed revision
-  and on the final write, before the reply is ever sent back to the model. A stringified
-  payload is recorded as the object that ran; a call with no `payload` records the arguments
-  its target got. Readers that unwrap the wrapper (the cards, the reconciliation intent, the
-  description `pre_call` hooks such as approval-gate get, the chat files,
-  `session::messages-tail` labels, eval) read it like any wrapper call. Left as written: native exposure, the harness's own tools,
-  `submit_result`, real wrappers, arguments the turn loop refuses (`_partial`, `_raw`,
-  `_invalid`, a payload that is not an object: the refusal quotes that text), and a call with
-  a thinking block after it in the same message, whose signature covers the call. Stored
-  transcripts are not rewritten.
+  as, `{function, description?, payload}` under the same call id, in the reply's final write,
+  before any hook or dispatch reads it and before the reply is ever sent back to the model.
+  Streamed revisions keep the call as the model emitted it (whether a call may be recorded
+  depends on what follows it), so its card turns into the wrapper's when the reply ends. A
+  stringified payload is recorded as the object that ran; a call with no `payload` records the
+  arguments its target got. Readers that unwrap the wrapper (the cards, the reconciliation
+  intent, the description `pre_call` hooks such as approval-gate get, the chat files,
+  `session::messages-tail` labels, eval) read it like any wrapper call. Left as written: native
+  exposure, the harness's own tools, `submit_result`, real wrappers, arguments the turn loop
+  refuses (`_partial`, `_raw`, `_invalid`, a payload that is not an object: the refusal quotes
+  that text), and a call with a thinking block after it in the same message, whose signature
+  covers the call. Stored transcripts are not rewritten.
 
 ## 1.15.0
 

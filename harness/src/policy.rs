@@ -643,8 +643,10 @@ fn plan_call(id: &str, function_id: &str, arguments: &Value, expose: ExposeMode)
 ///   thinking block is free: the block's signature does not cover it, and
 ///   later blocks are produced from the recorded form.
 ///
-/// It runs on each streamed revision and on the final message, before the
-/// message is ever sent back to the model, and never on a stored transcript.
+/// The turn loop runs it once, on the whole reply before its final write,
+/// before any hook or dispatch reads it and before it is ever sent back to
+/// the model; streamed revisions and stored transcripts keep the form the
+/// model wrote.
 pub fn recorded_calls(content: &[ContentBlock], expose: ExposeMode) -> Option<Vec<ContentBlock>> {
     if expose != ExposeMode::AgentCall {
         return None;
@@ -692,10 +694,22 @@ fn direct_call_envelope(id: &str, function_id: &str, arguments: &Value) -> Optio
     let Value::Object(written) = arguments else {
         return None;
     };
-    if written.get("function").is_some_and(Value::is_string) {
+    // The cheap refusals first, before planning copies anything: a target
+    // named in `function`, a degradation marker (planning carries it into
+    // the payload), a payload that cannot hold an object.
+    if written.get("function").is_some_and(Value::is_string)
+        || DEGRADED_MARKERS
+            .iter()
+            .any(|marker| written.contains_key(*marker))
+        || written
+            .get("payload")
+            .is_some_and(|payload| !payload.is_object() && !payload.is_string())
+    {
         return None;
     }
     let call = plan_call(id, function_id, arguments, ExposeMode::AgentCall);
+    // A string payload that held no object, or text after one (marked), or a
+    // payload carrying a marker of its own is refused too.
     let Value::Object(payload) = call.arguments else {
         return None;
     };
@@ -1781,7 +1795,10 @@ mod tests {
             json!({ "description": "d", "payload": "not json" }),
             json!({ "description": "d", "payload": ["a"] }),
             json!({ "description": "d", "payload": null }),
+            json!({ "description": "d", "payload": 7 }),
             json!({ "description": "d", "payload": { "key": "a" }, "_partial": true }),
+            json!({ "description": "d", "payload": { "key": "a", "_partial": true } }),
+            json!({ "description": "d", "payload": { "key": "a" }, "_invalid": { "error": "e" } }),
             json!({ "_raw": "{\"description\":\"d\",\"payl" }),
             json!({ "key": "a", "_invalid": { "error": "e" }, "_partial": true }),
             json!("{\"key\":\"a\"}"),
