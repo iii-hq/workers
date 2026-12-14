@@ -199,6 +199,7 @@ impl ExtTurnRecord {
             // later turns keep its parent through the record.
             effort: false,
             permissions: false,
+            delegation: false,
         }
     }
 }

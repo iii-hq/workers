@@ -16,11 +16,16 @@ const REGISTRY: [&str; 4] = [
     "cc::harness::models",
 ];
 
-fn describe(permissions: bool, effort: bool) -> Value {
+fn describe_with(capabilities: Value) -> Value {
     json!({
         "id": "cc", "name": "Claude Code", "worker": "provider-claude-code", "state": "ready",
-        "capabilities": { "model": true, "effort": effort, "stop": true, "permissions": permissions },
+        "capabilities": capabilities,
     })
+}
+
+fn describe(permissions: bool, effort: bool) -> Value {
+    describe_with(json!({ "model": true, "effort": effort, "stop": true,
+        "permissions": permissions, "delegation": true }))
 }
 
 async fn stack_with(described: Value) -> Stack {
@@ -239,6 +244,34 @@ async fn only_a_harness_that_asks_the_person_runs_a_sub_agent() {
     assert!(message.contains("\"what\":\"delegation\""), "{message}");
     nothing_started(&stack);
     assert!(report_binding(&stack).await.is_none());
+}
+
+// Prevents: a sub-agent run by a worker that predates H32 (provider-claude-code
+// 0.7.0 declares `permissions` but ignores `parent_session_id`, so the child
+// would run with the person's own flags, bypass included), whatever the order
+// the harness and its worker are deployed in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_does_not_declare_delegation_runs_no_sub_agent() {
+    for capabilities in [
+        json!({ "model": true, "effort": true, "stop": true, "permissions": true }),
+        json!({ "model": true, "effort": true, "stop": true, "permissions": true,
+            "delegation": false }),
+        json!({ "model": true, "effort": true, "stop": true, "delegation": true }),
+    ] {
+        let stack = stack_with(describe_with(capabilities.clone())).await;
+        let message = refusal(spawn(&stack, task(json!({}))).await);
+        assert!(
+            message.contains("\"code\":\"unsupported_by_harness\""),
+            "{capabilities}: {message}"
+        );
+        assert!(message.contains("\"what\":\"delegation\""), "{message}");
+        assert!(
+            message.contains("Update the provider-claude-code worker"),
+            "{message}"
+        );
+        nothing_started(&stack);
+        assert!(report_binding(&stack).await.is_none());
+    }
 }
 
 // Prevents: an option that configures an iii sub-agent silently dropped, so

@@ -6,7 +6,9 @@
 //! report that wakes the parent with the child's final reply, the stop
 //! cascade and the tree delete. Its agent works with its own permissions,
 //! so only a harness that declares `permissions` (its agent's questions
-//! reach the person as cards) runs one, and an agent still never drives it
+//! reach the person as cards) and `delegation` (its worker runs a sub-agent
+//! with no more permission than the person's own) runs one, and an agent
+//! still never drives it
 //! (H18): no send, no answer, no turn control. Its only follow-up is another
 //! spawn into the same child.
 
@@ -115,13 +117,18 @@ pub(crate) async fn spawn(
             "{harness} resolved to the iii harness"
         )));
     };
-    if !target.permissions {
+    // Both, from the harness's own description: `permissions` (its agent's
+    // questions reach the person) and `delegation` (its worker clamps a
+    // sub-agent's permissions). A worker that predates H32 declares
+    // `permissions` but would run the child with the person's own flags.
+    if !(target.permissions && target.delegation) {
         return Err(HarnessError::rejected(
             "unsupported_by_harness",
             format!(
-                "{} cannot run a sub-agent: its agent's permission questions would not reach \
-                 the person.",
-                target.name
+                "{} cannot run a sub-agent here: its worker does not run one with the person \
+                 answering its permission questions. Update the {} worker, or use another \
+                 harness.",
+                target.name, target.worker
             ),
             json!({ "harness": target.harness, "what": "delegation" }),
         ));

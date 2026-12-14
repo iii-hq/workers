@@ -396,6 +396,10 @@ permission than the person's own conversations:
   would answer the card), and so is a delegated turn for a conversation the
   person already started.
 
+The description declares `capabilities.delegation: true` for this: the
+harness starts a sub-agent only in a harness that declares it (and
+`permissions`), so an older worker is never handed one.
+
 ### Background shells and monitors
 
 The harness declares `capabilities.background` and registers, internal,

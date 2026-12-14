@@ -13,7 +13,9 @@
   through `<ns>::harness::turn` with `parent_session_id` (kept on the turn record), the named
   `model`/`provider` (checked against `harness::harnesses::models`), `thinking_level` only for a
   harness that declares `effort`, and the caller's folder as `cwd` (or `options.filesystem_root`
-  inside it). Only a harness that declares `permissions` runs one; options that configure an iii
+  inside it). Only a harness that declares both `permissions` and the new catalogue capability
+  `delegation` (its worker clamps a sub-agent's permissions; iii declares `false`) runs one, so an
+  older worker is never handed one whatever the deploy order; options that configure an iii
   agent are refused by name, and a direct `harness::spawn` call that names `harness` is refused.
   The agent re-tasks only its own sub-agent (a spawn with its `session_id`, queued behind a
   running turn, never steered), and never while a card waits on the person. New

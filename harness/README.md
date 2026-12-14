@@ -1917,10 +1917,16 @@ agent wrote, or `child ended: … status=failed error=…`; a cancelled child is
 silent. The parent's Stop reaches the child (`<namespace>::harness::cancel`),
 and so does deleting the parent's session tree.
 
-Only a harness that declares `permissions` (its agent's permission
-questions come to the person as Chat cards) runs a sub-agent: the child's
-agent works with that harness's own permissions, so the person must keep
-deciding what it may do. The agent never answers those cards
+Only a harness that declares both `permissions` (its agent's permission
+questions come to the person as Chat cards) and `delegation` (its worker runs
+a sub-agent's turns with no more permission than the person's own
+conversations: provider-claude-code drops bypass, starts it on its own
+settings and refuses a sub-agent turn on a chat the person started) runs a
+sub-agent: the child's agent works with that harness's own permissions, so
+the person must keep deciding what it may do. `delegation` is the worker's
+own opt-in, so an older worker (provider-claude-code 0.7.0 declares
+`permissions` but does not know `parent_session_id`) is never handed one,
+whichever of the two is deployed first. The agent never answers those cards
 (`harness::ask::answer` stays forbidden), never sends into the child's
 session (`agent_send_unsupported` stands), and never calls the child's turn
 controls. Its one follow-up is a spawn naming the child's `session_id` again,
@@ -1931,8 +1937,8 @@ this kind is refused, `harness/rejected`, before anything is written, with a
 `code`:
 
 - `unsupported_by_harness` `{ harness, what: "delegation" }`: the harness
-  does not declare `permissions` (an ACP agent, say); `what:
-  "thinking_level"`: it has no effort control.
+  does not declare both `delegation` and `permissions` (an ACP agent, an
+  older worker); `what: "thinking_level"`: it has no effort control.
 - `iii_only_options` `{ harness, options }`: options that configure an iii
   agent (`agent`, `options.system_prompt`, `system_prompt_strategy`,
   `max_turns`, `max_output_tokens`, `output`, `max_validation_retries`,

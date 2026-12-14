@@ -51,9 +51,9 @@ struct Store {
     entries: BTreeMap<String, Vec<Value>>,
     /// Every harness -> engine call: `(function_id, data)`.
     calls: Vec<(String, Value)>,
-    /// The fake declares `permissions` (its agent's questions reach the
-    /// person).
-    permissions: bool,
+    /// The fake declares `delegation` (it runs a sub-agent safely), as well
+    /// as `permissions`; without it, it is a worker that predates H32.
+    delegation: bool,
     /// Observers the harness created (`observe`): id to `(target, metadata)`.
     bindings: HashMap<String, (String, Value)>,
     /// The observed calls the harness reported: `(observer id, observed)`.
@@ -187,7 +187,7 @@ impl Store {
             DESCRIBE => Ok(json!({
                 "id": "cc", "name": "Claude Code", "worker": "fake", "state": "ready",
                 "capabilities": { "stop": true, "model": true, "effort": true,
-                    "permissions": self.permissions },
+                    "permissions": true, "delegation": self.delegation },
             })),
             MODELS => Ok(json!({
                 "providers": [{ "id": "cc", "display_name": "Claude Code" }],
@@ -240,11 +240,11 @@ impl Drop for Stack {
 }
 
 impl Stack {
-    async fn new(permissions: bool) -> Self {
+    async fn new(delegation: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let mut store = Store {
-            permissions,
+            delegation,
             ..Store::default()
         };
         store.sessions.insert(
@@ -536,9 +536,11 @@ async fn a_sub_agent_runs_in_the_worker_and_its_reply_wakes_the_parent() {
     );
 }
 
-// Prevents: a sub-agent in a harness whose agent never asks the person.
+// Prevents: a sub-agent run by a worker that predates H32 (it declares
+// `permissions` but would run the child with the person's own flags),
+// whatever order the harness and its worker are deployed in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_harness_without_permission_cards_runs_no_sub_agent() {
+async fn a_worker_without_delegation_runs_no_sub_agent() {
     let stack = Stack::new(false).await;
     let Err(error) = stack.spawn(spawn_args()).await else {
         panic!("the spawn started");

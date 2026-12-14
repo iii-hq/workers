@@ -399,6 +399,10 @@ impl Worker {
                 background: true,
                 // Permission cards v2, relay states, `claude-code::permissions::*`.
                 permissions: true,
+                // A sub-agent's turn (`parent_session_id`) runs clamped:
+                // never bypass, its own settings, cards only the person
+                // answers (`delegated.rs`, H32).
+                delegation: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -1326,6 +1330,18 @@ mod tests {
         assert!(accounts(&w).await);
         w.stream_on.store(true, Ordering::SeqCst);
         assert!(accounts(&w).await);
+    }
+
+    // Prevents: an agent's sub-agent refused here although this worker runs
+    // it clamped, or started on a worker that would not clamp it (H32: the
+    // harness delegates only to a harness that declares both).
+    #[tokio::test]
+    async fn describe_declares_delegation_with_permission_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let capabilities = w.describe().await["capabilities"].clone();
+        assert_eq!(capabilities["delegation"], true, "{capabilities}");
+        assert_eq!(capabilities["permissions"], true, "{capabilities}");
     }
 
     #[tokio::test]

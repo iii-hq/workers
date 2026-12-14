@@ -245,6 +245,11 @@ pub struct Capabilities {
     /// Permission cards v2, their relay states and the rules screen
     /// (`claude-code::permissions::*`, permission-requests §7.3).
     pub permissions: bool,
+    /// An iii agent's sub-agent runs here safely (chat-harnesses H32): a turn
+    /// with `parent_session_id` never runs with more permission than the
+    /// person's own conversations (`cli/delegated.rs`). The harness starts a
+    /// sub-agent only in a harness that declares it.
+    pub delegation: bool,
 }
 
 /// One Chat turn, as the harness hands it over.

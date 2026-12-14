@@ -15,7 +15,9 @@
   `permissions.disableBypassPermissionsMode`); the rules screen never shows
   bypass for it. A turn for it is refused while a permission card waits (only
   the person answers cards), and a delegated turn for a conversation the
-  person already started is refused.
+  person already started is refused. The description declares
+  `capabilities.delegation: true`: the harness starts a sub-agent only in a
+  harness that declares it.
 - **Permission cards v2** (permission-requests, chat-harnesses H27–H29): a
   `PermissionRequest` opens a card whose request carries a `permission` object
   (kind, plain line, details, risk marks and level, choices) built from the
