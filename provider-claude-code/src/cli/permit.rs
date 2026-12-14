@@ -927,6 +927,12 @@ esac
         }
     }
 
+    /// Waits until the session's screen shows `text` (a redraw under load).
+    async fn drawn(w: &Arc<Worker>, text: &str) {
+        let pane = w.pane("c1").unwrap();
+        until(text, || pane.screen().contains(text)).await;
+    }
+
     fn chose(root: &Path) -> Vec<String> {
         calls(root)
             .into_iter()
@@ -1165,6 +1171,7 @@ esac
         .unwrap();
         std::fs::write(root.join("stuck"), "").unwrap();
         attached(&w).await;
+        drawn(&w, "Read All Comments").await;
         let outcome = w
             .relay_permission(
                 "c1",
@@ -1183,7 +1190,7 @@ esac
         .unwrap();
         std::fs::remove_file(root.join("stuck")).unwrap();
         w.pane("c1").unwrap().write(b"x").unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        drawn(&w, "doc_id: d2").await;
         let answer = w.retry_relay("c1", "cc_p_7").await.unwrap();
         assert_eq!(answer, json!({ "state": "applied" }));
         assert!(chose(root).is_empty(), "{:?}", calls(root));
@@ -1582,6 +1589,7 @@ esac
                 s.turn = Some(turn);
                 s.ready_wait = same;
             });
+            drawn(&w, "Bash command").await;
             let shown = pane::open_dialog(&w.pane("c1").unwrap().screen()).unwrap();
             let dialog = if same {
                 shown
@@ -1797,14 +1805,15 @@ esac
 
     /// Ticks until the terminal card of `w` opened; its question.
     async fn terminal_card_opened(w: &Arc<Worker>) -> String {
-        w.terminal_tick().await;
-        tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 100)).await;
-        w.terminal_tick().await;
-        let question = w
-            .with("c1", |s| s.term_card.clone())
-            .flatten()
-            .map(|(q, _)| q)
-            .expect("a terminal card");
+        let end = now_ms() + 10_000;
+        let question = loop {
+            w.terminal_tick().await;
+            if let Some((q, _)) = w.with("c1", |s| s.term_card.clone()).flatten() {
+                break q;
+            }
+            assert!(now_ms() < end, "no terminal card");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
         until("the card waits", || {
             w.with("c1", |s| !s.asks.is_empty()) == Some(true)
         })
@@ -1825,11 +1834,12 @@ esac
         w.with("c1", |s| {
             s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
         });
+        drawn(&w, "Bash command").await;
         let first = terminal_card_opened(&w).await;
         // Another dialog, the same frame: another file.
         std::fs::write(root.join("held"), "Overwrite file src/other.ts").unwrap();
         w.pane("c1").unwrap().write(b"x").unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        drawn(&w, "src/other.ts").await;
         w.terminal_tick().await;
         let withdrawn: Vec<Value> = crate::cli::worker::tests_support::calls(&w)
             .into_iter()
@@ -1866,8 +1876,16 @@ esac
             "harness::ask::list",
             |_| json!({ "__error": "timeout" }),
         );
-        w.terminal_tick().await;
-        tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 100)).await;
+        drawn(&w, "Bash command").await;
+        let end = now_ms() + 10_000;
+        while !crate::cli::worker::tests_support::calls(&w)
+            .iter()
+            .any(|(f, _)| f == "harness::ask::list")
+        {
+            assert!(now_ms() < end, "the cards were never listed");
+            w.terminal_tick().await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         w.terminal_tick().await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         let functions: Vec<String> = crate::cli::worker::tests_support::calls(&w)
