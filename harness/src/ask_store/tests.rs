@@ -46,6 +46,8 @@ struct Store {
     pending_calls: usize,
     relay_events: Vec<Value>,
     needs_you_events: Vec<Value>,
+    /// This many reads of an ask entry answer an error.
+    fail_ask_reads: usize,
 }
 
 async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
@@ -97,6 +99,10 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.fail_sends = db.fail_sends.saturating_sub(1);
                         rejected = true;
                     }
+                }
+                if scope == SCOPE && function.ends_with("::get") && db.fail_ask_reads > 0 {
+                    db.fail_ask_reads -= 1;
+                    rejected = true;
                 }
                 match function {
                     "state::get" | "harness::state::get" if scope == SCOPE => {
@@ -1843,6 +1849,141 @@ async fn an_applying_relay_that_goes_quiet_fails() {
     deps.ask_timers.cancel("ask-relay:s/q");
     recover(&deps).await.unwrap();
     assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    server.abort();
+}
+
+// Prevents: a card left `applying` for good because the watch's one try hit
+// a state error: it tries again until the state answers, and a watch a newer
+// state replaced still does nothing.
+#[tokio::test]
+async fn a_quiet_relay_still_fails_after_a_state_error() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let wait = std::time::Duration::from_millis(5);
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let since = applying.relay.as_ref().unwrap().at_ms;
+    db.lock().unwrap().fail_ask_reads = 2;
+    fail_quiet_relay(&deps, "s", "q", since, wait).await;
+    assert_eq!(db.lock().unwrap().fail_ask_reads, 0, "both errors were met");
+    let relay_state = get(&deps, "s", "q").await.unwrap().relay.unwrap();
+    assert_eq!(
+        (relay_state.state, relay_state.detail.as_deref()),
+        (RelayState::Failed, Some(RELAY_STALE_DETAIL))
+    );
+
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let since = applying.relay.as_ref().unwrap().at_ms;
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_ask_reads = 1;
+    fail_quiet_relay(&deps, "s", "q", since, wait).await;
+    assert_eq!(
+        get(&deps, "s", "q").await.unwrap().relay.unwrap().state,
+        RelayState::Applied
+    );
+    server.abort();
+}
+
+// Prevents: an older relay handler cancelling (or replacing) the watch a
+// newer `applying` armed, so the card spins with no deadline: a relay write
+// and its watch change hold the card's relay lock, so the watch follows the
+// last state written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_relay_watch_follows_the_last_state_written() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+
+    let held = deps.locks.guard("ask-relay:s/q").await;
+    let waiting = {
+        let deps = deps.clone();
+        tokio::spawn(
+            async move { relay(&deps, relay_req("q", RelayState::Applying), owner()).await },
+        )
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        get(&deps, "s", "q").await.unwrap().relay,
+        None,
+        "waits for the lock"
+    );
+    drop(held);
+    waiting.await.unwrap().unwrap();
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+
+    // Boot recovery reads the card again under the lock, so a snapshot
+    // older than the last state cannot undo its watch.
+    let stale = get(&deps, "s", "q").await.unwrap();
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    rewatch_relay(
+        &deps,
+        &Entry {
+            relay: Some(Relay {
+                state: RelayState::Applied,
+                ..stale.relay.clone().unwrap()
+            }),
+            ..stale
+        },
+    )
+    .await
+    .unwrap();
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    server.abort();
+}
+
+// Prevents: a relay of a multi-select answer that names no choice, so the
+// card cannot say what the person picked.
+#[tokio::test]
+async fn a_multi_select_answer_gives_the_relay_its_pick() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.worker_answer = json!({"delivered": true});
+        db.registrants
+            .insert("acp-fake::harness::answer".into(), "acp-worker".into());
+    }
+    let request: AskRequest = serde_json::from_value(json!({"questions": [{"header": "Permission",
+        "question": "Allow which?", "multi_select": true,
+        "options": [{"label": "Allow once"}, {"label": "Reject"}]}],
+        "about": {"class": "security"}}))
+    .unwrap();
+    accept_with(&deps, "s", "t", "q", &request, Some("acp-fake".into()))
+        .await
+        .unwrap();
+    let answered: AnswerRequest = serde_json::from_value(json!({"session_id": "s",
+        "question_id": "q", "answers": [{"header": "Permission", "choices": ["Allow once"]}],
+        "by": {"channel": "chat"}}))
+    .unwrap();
+    answer(&deps, answered).await.unwrap();
+
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    assert_eq!(
+        applying.relay.unwrap().choice.as_deref(),
+        Some("Allow once")
+    );
+    // A choice the worker names comes first.
+    let named = relay(
+        &deps,
+        RelayRequest {
+            choice: Some("Reject".into()),
+            ..relay_req("q", RelayState::Applied)
+        },
+        owner(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(named.relay.unwrap().choice.as_deref(), Some("Reject"));
     server.abort();
 }
 

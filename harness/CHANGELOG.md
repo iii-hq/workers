@@ -41,6 +41,12 @@
 
 - A worker's relay state set while its card's answer was in delivery left the card
   `answering`: the close now keeps it.
+- The 120 s watch of an `applying` relay could be lost: an older `harness::ask::relay` call
+  finishing after a newer one cancelled the newer one's watch, and a watch whose state read
+  failed gave up. A card's relay write and its watch now go one at a time (boot recovery reads
+  the card again first), and the watch tries again, waiting 1 s doubling to 60 s, until the
+  state answers; a newer state still ends it. A relay of a multi-select answer that names no
+  `choice` takes the answer's first pick.
 
 - Background shells and monitors of another harness (tech-specs/2026-12-chat-harnesses H26).
   A harness can declare `capabilities.background` in its `<namespace>::harness::describe`
