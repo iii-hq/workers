@@ -529,23 +529,41 @@ pub fn userns_sandbox_blocked() -> bool {
 /// Whether this process may create a user namespace right now. The sysctls
 /// above are absent on EKS/amzn2023, where a seccomp profile denies
 /// `unshare(CLONE_NEWUSER)` instead, so ask the kernel. A forked child does
-/// the `unshare` (it would change the calling thread's namespaces, and fails
-/// with EINVAL in a multi-threaded process); it only makes async-signal-safe
-/// calls. Cached: the answer does not change while the worker runs.
+/// does a `clone(CLONE_NEWUSER)` (the call Chromium makes) as a child that
+/// only `_exit`s, so no namespace is entered by a worker thread. Any answer
+/// but a clear denial keeps the sandbox. Cached: it does not change while the
+/// worker runs.
 #[cfg(target_os = "linux")]
 fn userns_creatable() -> bool {
     static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHE.get_or_init(|| unsafe {
-        match libc::fork() {
-            -1 => true, // cannot probe; keep the sandbox
-            0 => libc::_exit(i32::from(libc::unshare(libc::CLONE_NEWUSER) != 0)),
-            pid => {
-                let mut status = 0;
-                libc::waitpid(pid, &mut status, 0) == pid
-                    && libc::WIFEXITED(status)
-                    && libc::WEXITSTATUS(status) == 0
+        // clone(CLONE_NEWUSER) is what Chromium itself calls; seccomp filters per syscall.
+        let pid = libc::syscall(
+            libc::SYS_clone,
+            libc::CLONE_NEWUSER | libc::SIGCHLD,
+            0,
+            0,
+            0,
+            0,
+        );
+        if pid < 0 {
+            // Denied outright: not creatable if the kernel said EPERM/EACCES/ENOSYS/EINVAL-ish
+            // from the namespace call; any other errno (ENOMEM...) cannot decide.
+            return !matches!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EPERM | libc::EACCES | libc::ENOSYS | libc::EINVAL)
+            );
+        }
+        if pid == 0 {
+            libc::_exit(0);
+        }
+        let mut status = 0;
+        while libc::waitpid(pid as libc::pid_t, &mut status, 0) < 0 {
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                return true; // cannot probe; keep the sandbox, the relaunch fallback covers a real block
             }
         }
+        true
     })
 }
 
@@ -580,16 +598,18 @@ pub fn is_no_usable_sandbox(error: &str) -> bool {
 
 /// [`runs_without_sandbox`] for this machine.
 pub fn needs_no_sandbox(resolved: &Resolved) -> bool {
-    runs_without_sandbox(
-        resolved.source,
-        userns_sandbox_blocked() || SANDBOX_FAILED.load(std::sync::atomic::Ordering::Relaxed),
-    )
+    runs_without_sandbox(resolved.source, sandbox_blocked())
+}
+
+/// The sysctls and the probe, plus a launch that already aborted on the sandbox.
+pub fn sandbox_blocked() -> bool {
+    userns_sandbox_blocked() || SANDBOX_FAILED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What `browser::doctor` says when sessions run unsandboxed.
 pub const NO_SANDBOX_HOW: &str = "install Chromium or Google Chrome from your distribution (its \
      package ships the AppArmor profile the sandbox needs), or allow unprivileged user \
-     namespaces; until then the downloaded Chromium runs with --no-sandbox";
+     namespaces (in a container, allow `CLONE_NEWUSER` in its seccomp profile); until then the downloaded Chromium runs with --no-sandbox";
 
 // ---------------------------------------------------------------------------
 // The "not found" story
