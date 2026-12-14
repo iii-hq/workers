@@ -428,7 +428,11 @@ impl RpcClient {
             if let Some(pending) = self.shared.pending.lock().unwrap().as_mut() {
                 pending.remove(&id);
             }
-            self.shared.fenced.lock().unwrap().remove(&id);
+            // The fence still comes, so a caller waiting for it reads the error now.
+            let fenced = self.shared.fenced.lock().unwrap().remove(&id);
+            if let Some(inbound) = self.shared.inbound.upgrade().filter(|_| fenced) {
+                let _ = inbound.send(Inbound::Fence(id));
+            }
             return Err(error);
         }
         Ok(waiting)
@@ -1094,5 +1098,14 @@ mod tests {
             client.request("late", json!({})).await,
             Err(RpcError::Closed)
         );
+    }
+
+    #[tokio::test]
+    async fn a_fenced_request_that_cannot_be_sent_still_gets_its_fence() {
+        let (client, mut inbound, _agent) = connect(MAX_FRAME_BYTES);
+        client.close_input();
+        let (id, answer) = client.send_fenced("session/prompt", json!({}));
+        assert_eq!(inbound.try_recv(), Ok(Inbound::Fence(id)));
+        assert_eq!(answer.await, Err(RpcError::Closed));
     }
 }

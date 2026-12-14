@@ -609,13 +609,14 @@ impl Manager {
             }
             .await;
             if outcome.is_err() && agent.rpc.refused_v2() {
-                self.record_v2(&entry.key, true).await;
+                self.record_v2(&entry.key, &entry.fingerprint(), true).await;
                 agent.stop(grace).await;
                 offer = Wire::V1;
                 continue;
             }
             if agent.rpc.wire() == Wire::V2 {
-                self.record_v2(&entry.key, false).await;
+                self.record_v2(&entry.key, &entry.fingerprint(), false)
+                    .await;
             }
             break (agent, replay, outcome);
         };

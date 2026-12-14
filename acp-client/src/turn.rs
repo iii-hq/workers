@@ -440,7 +440,9 @@ impl Turn {
                 }
             };
             if opened.is_err() && process.rpc.refused_v2() {
-                self.manager.record_v2(&self.entry.key, true).await;
+                self.manager
+                    .record_v2(&self.entry.key, &self.entry.fingerprint(), true)
+                    .await;
                 process.stop(self.timings().stop_grace).await;
                 offer = Wire::V1;
                 continue;
@@ -572,6 +574,8 @@ impl Turn {
             .record_outcome(&key, |c| {
                 if let Some(session) = &new {
                     c.absorb_session(session);
+                } else if let Some(commands) = &values.available_commands {
+                    c.available_commands = Some(commands.clone());
                 }
                 // A session opened, so the agent works now, whatever the
                 // last probe found.
@@ -1123,11 +1127,12 @@ impl Turn {
                 let live = slot.take().expect("the turn's process is up");
                 return Err(self.exited(live.process).await);
             }
-            Ended::Answer(answer) | Ended::Idle(answer) => answer,
-            Ended::Closed | Ended::Killed => {
+            // A v2 prompt that could not be sent after a stop: the process is gone too.
+            Ended::Closed | Ended::Killed | Ended::Idle(Err(RpcError::Closed)) => {
                 self.stop_live(slot).await;
                 return Ok(StopReason::Aborted);
             }
+            Ended::Answer(answer) | Ended::Idle(answer) => answer,
             Ended::Quiet => {
                 let params = json!({"sessionId": live.acp_session_id});
                 let _ = rpc.notify("session/cancel", params);
@@ -1170,8 +1175,12 @@ impl Turn {
         };
         // The agent got the prompt, also when it refused it: a block too long
         // for it must not come back on every turn. A sign-in error came
-        // before the agent read anything, so the context stays owed.
+        // before the agent read anything, so the context stays owed. On v2 a
+        // stop can end the turn before Codex took its own prompt in: still
+        // unanswered, or answered "request cancelled" (-32800).
         let read = match &answer {
+            _ if prompts.iter().any(|p| p.own) => false,
+            Err(RpcError::Remote { code: -32800, .. }) if v2 => false,
             Ok(_) => true,
             Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
             Err(RpcError::Closed) => false,
@@ -1774,8 +1783,15 @@ fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: In
         {
             let update = &params["update"];
             let kind = update.get("sessionUpdate").and_then(Value::as_str);
-            if let Some("config_option_update" | "current_mode_update" | "usage_update") = kind {
-                values.absorb_update(update);
+            match kind {
+                Some("config_option_update" | "current_mode_update" | "usage_update") => {
+                    values.absorb_update(update);
+                }
+                // v2 puts the resume answer's list here; a v1 load may replay an old one.
+                Some("available_commands_update") if rpc.wire() == Wire::V2 => {
+                    values.absorb_update(update);
+                }
+                _ => {}
             }
         }
         Inbound::Notification { .. }

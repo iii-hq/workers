@@ -170,6 +170,10 @@ impl Terminal {
             let partial = partial.count();
             bytes.drain(..partial);
         }
+        // A drain keeps the capacity: an oversized snapshot's would stay held.
+        if bytes.capacity() > 2 * MAX_TERMINAL_BYTES {
+            bytes.shrink_to_fit();
+        }
         self.output = bytes;
     }
 }
@@ -363,23 +367,21 @@ impl Normalizer {
             "terminal_output_chunk" => self.chunk(session, &u, now),
             "plan_update" => {
                 let plan = u.get("plan").cloned().unwrap_or_default();
-                let entries = match plan["type"].as_str() {
-                    Some("items") => plan["entries"].clone(),
+                let plan = match plan["type"].as_str() {
+                    Some("items") => json!({"sessionUpdate": "plan", "entries": plan["entries"]}),
                     Some("markdown") => {
                         let lines = plan["content"].as_str().unwrap_or_default().lines();
                         let lines = lines.map(str::trim).filter(|l| !l.is_empty());
-                        // shortcut: the card counts a longer plan as one past its cap, count every line if that misleads.
-                        let lines = lines.take(crate::transcript::MAX_PLAN_ENTRIES + 1);
-                        lines
+                        let entries: Vec<Value> = (lines.clone())
+                            .take(crate::transcript::MAX_PLAN_ENTRIES)
                             .map(|l| json!({"content": l, "status": "pending"}))
-                            .collect()
+                            .collect();
+                        // Past the card's cap only the count is kept.
+                        json!({"sessionUpdate": "plan", "entries": entries, "total": lines.count()})
                     }
                     _ => return vec![update(session, Value::Object(u))],
                 };
-                vec![update(
-                    session,
-                    json!({"sessionUpdate": "plan", "entries": entries}),
-                )]
+                vec![update(session, plan)]
             }
             "config_option_update" => {
                 if let Some(options) = u.get_mut("configOptions") {
@@ -983,7 +985,7 @@ mod tests {
         assert_eq!(
             updates(&v2(&mut n, "t", markdown, at)),
             [
-                json!({"sessionUpdate": "plan", "entries": [{"content": "1. Add the mapping.", "status": "pending"}]})
+                json!({"sessionUpdate": "plan", "entries": [{"content": "1. Add the mapping.", "status": "pending"}], "total": 1})
             ]
         );
     }
@@ -1204,6 +1206,14 @@ mod tests {
         assert!(text.ends_with("xtail"));
     }
 
+    #[test]
+    fn an_oversized_terminal_output_gives_back_its_memory() {
+        let mut t = Terminal::default();
+        t.set_output(vec![b'x'; 1 << 20]);
+        assert_eq!(t.output.len(), MAX_TERMINAL_BYTES);
+        assert!(t.output.capacity() <= 2 * MAX_TERMINAL_BYTES);
+    }
+
     fn replay_frames() -> Vec<Value> {
         vec![
             json!({"messageId": "client-user-1", "content": [], "_meta": null, "sessionUpdate": "user_message"}),
@@ -1309,14 +1319,14 @@ mod tests {
     }
 
     #[test]
-    fn a_long_markdown_plan_keeps_one_line_past_what_the_card_shows() {
+    fn a_long_markdown_plan_keeps_what_the_card_shows_and_its_line_count() {
         let mut n = Normalizer::default();
-        let content = "- step\n".repeat(100_000);
+        let content = "- step\n\n".repeat(100_000);
         let markdown = json!({"plan": {"planId": "p", "content": content, "type": "markdown"}, "sessionUpdate": "plan_update"});
-        let entries = &updates(&v2(&mut n, "t", markdown, now()))[0]["entries"];
-        // One past the card's cap, so the card still says more were left out.
+        let plan = &updates(&v2(&mut n, "t", markdown, now()))[0];
         let shown = crate::transcript::MAX_PLAN_ENTRIES;
-        assert_eq!(entries.as_array().unwrap().len(), shown + 1);
+        assert_eq!(plan["entries"].as_array().unwrap().len(), shown);
+        assert_eq!(plan["total"], 100_000);
     }
 
     #[test]

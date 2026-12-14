@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use acp_client::history::Loaded;
 use acp_client::probe::initialize_params;
-use acp_client::runtime::RunTimings;
+use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::wire::{self, Wire};
 use serde_json::{Value, json};
 use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run, wants_v2};
@@ -204,6 +204,32 @@ async fn an_unknown_auth_status_then_a_signed_out_notification_is_sign_in() {
         };
         assert_eq!(cache.status, expected, "{state}: {:?}", cache.detail);
     }
+}
+
+#[tokio::test]
+async fn a_signed_out_notification_then_a_signed_in_one_is_not_sign_in() {
+    let notified = |state: &str| json!({"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": state}});
+    let script = json!({"protocol": 2, "auth_status": true,
+        "answers": {"auth/status": {"result": {"state": "unknown"}}},
+        "after": {"auth/status": [notified("unauthenticated"), notified("authenticated")]}});
+    let s = boot(script.clone(), wants_v2(), fast_run()).await;
+    let cache = s.manager.cache("fake").await.unwrap();
+    assert_eq!(
+        cache.status,
+        acp_client::cache::ProbeStatus::Ready,
+        "{:?}",
+        cache.detail
+    );
+    let mut refusing = script;
+    refusing["answers"]["session/new"] = json!({"error": {"code": -32603, "message": "boom"}});
+    let s = boot(refusing, wants_v2(), fast_run()).await;
+    let cache = s.manager.cache("fake").await.unwrap();
+    assert_eq!(
+        cache.status,
+        acp_client::cache::ProbeStatus::Failed,
+        "{:?}",
+        cache.detail
+    );
 }
 
 #[tokio::test]
@@ -1001,6 +1027,29 @@ async fn a_later_turn_resumes_the_session_without_a_replay() {
 }
 
 #[tokio::test]
+async fn a_resumed_session_keeps_the_commands_of_the_resume_answer() {
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let steps = json!([{"updates": [msg("ok")]}]);
+    let s = boot(v2_steps(steps.clone()), wants_v2(), run).await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+    let resumed = json!({"result": {"availableCommands": [{"name": "resumed", "description": "Resumed",
+        "input": null, "type": "command"}]}});
+    s.agent
+        .rewrite(json!({"protocol": 2, "prompts": steps, "answers": {"session/resume": resumed}}));
+    assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "completed");
+    assert_eq!(logged(&s, "session/resume").len(), 1);
+    let commands = s.manager.cache("fake").await.unwrap().available_commands;
+    assert_eq!(commands.unwrap()[0]["name"], "resumed");
+}
+
+#[tokio::test]
 async fn traffic_after_the_idle_is_written_between_turns() {
     // A turn Codex starts on its own right after ours: running, text, idle.
     let later = [state("running"), msg("between"), {
@@ -1486,4 +1535,72 @@ async fn a_quiet_v2_agent_is_stopped_without_waiting_out_the_stop_grace() {
         "{:?}",
         started.elapsed()
     );
+}
+
+const RENDER: &str = "harness::handoff::render";
+
+fn ctx(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn owed(s: &Started) -> Value {
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
+    row["context_owed"].clone()
+}
+
+fn prompted(s: &Started) -> Vec<Value> {
+    let prompts = logged(s, "session/prompt").into_iter();
+    prompts.map(|p| p["prompt"].clone()).collect()
+}
+
+/// Starts t1 with the earlier messages and stops it once the agent has its prompt.
+async fn stop_once_prompted(s: &Started) {
+    s.host
+        .answer(RENDER, json!({"text": "EARLIER", "omitted": null}));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the prompt at the agent", || async {
+        logged(s, "session/prompt").len() == 1
+    })
+    .await;
+    cancel(s, "t1").await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_v2_stop_before_codex_takes_the_message_in_keeps_the_context_owed() {
+    let cancelled = json!({"code": -32800, "message": "Request cancelled"});
+    // Codex's two orders: the cancelled idle before the rejection, and after it.
+    for after_idle in [true, false] {
+        let steps = json!([
+            {"reject": cancelled, "reject_after_idle": after_idle, "then": "stall"},
+            {"updates": [msg("ok")]},
+        ]);
+        let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+        stop_once_prompted(&s).await;
+        assert_eq!(owed(&s), true, "after_idle: {after_idle}");
+        assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "completed");
+        assert_eq!(prompted(&s)[1], json!([ctx("EARLIER"), ctx("hi")]));
+        eventually("nothing is owed", || async { owed(&s) == false }).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stop_that_ends_on_an_idle_from_before_the_prompt_keeps_the_context_owed() {
+    // An idle Codex wrote before it read the prompt, and no answer.
+    let script = json!({"protocol": 2, "before": {"session/prompt": [idle()]},
+        "answers": {"session/prompt": {"hang": true}}});
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let s = boot(script, wants_v2(), run).await;
+    stop_once_prompted(&s).await;
+    assert_eq!(owed(&s), true);
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+    s.agent.rewrite(v2_steps(json!([{"updates": [msg("ok")]}])));
+    assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "completed");
+    assert_eq!(prompted(&s)[1], json!([ctx("EARLIER"), ctx("hi")]));
 }

@@ -220,12 +220,11 @@ async fn talk(
         Ok(session) => session,
         Err(failure) => {
             // The agent may have said it is signed out before it refused.
+            let mut sign_in = false;
             while let Ok(message) = inbound.try_recv() {
-                if signed_out(agent, message, asked) {
-                    return Err(Failure::SignIn);
-                }
+                sign_in = signed_out(agent, message, asked).unwrap_or(sign_in);
             }
-            return Err(failure);
+            return Err(if sign_in { Failure::SignIn } else { failure });
         }
     };
     cache.absorb_session(&session);
@@ -238,7 +237,7 @@ async fn talk(
     // Sign-in found from here on is reported after the session is closed.
     let mut sign_in = false;
     let deadline = Instant::now() + timings.usage_wait;
-    while !sign_in && (cache.context_size.is_none() || cache.available_commands.is_none()) {
+    while cache.context_size.is_none() || cache.available_commands.is_none() {
         let Ok(Some(message)) = timeout_at(deadline, inbound.recv()).await else {
             break;
         };
@@ -246,7 +245,7 @@ async fn talk(
             Inbound::Notification { method, params } if method == "session/update" => {
                 cache.absorb_update(&params["update"]);
             }
-            other => sign_in = signed_out(agent, other, asked),
+            other => sign_in = signed_out(agent, other, asked).unwrap_or(sign_in),
         }
     }
 
@@ -263,11 +262,13 @@ async fn talk(
     let closed = loop {
         tokio::select! {
             closed = &mut close => break closed,
-            Some(message) = inbound.recv() => sign_in |= signed_out(agent, message, asked),
+            Some(message) = inbound.recv() => {
+                sign_in = signed_out(agent, message, asked).unwrap_or(sign_in);
+            }
         }
     };
     while let Ok(message) = inbound.try_recv() {
-        sign_in |= signed_out(agent, message, asked);
+        sign_in = signed_out(agent, message, asked).unwrap_or(sign_in);
     }
     if let Some(Err(failure)) = closed {
         let error = match failure {
@@ -282,18 +283,22 @@ async fn talk(
     }
 }
 
-/// Whether, after `auth/status`, the agent tells it is signed out in a
-/// notification (Codex answers `unknown` and says it there); else `refuse`.
-fn signed_out(agent: &AgentProcess, message: Inbound, asked: bool) -> bool {
+/// Whether, after `auth/status`, a notification tells the agent is signed
+/// out (Codex answers `unknown` and says it there), or signed in again; the
+/// latest that tells wins. `None` for anything else, which is `refuse`d.
+fn signed_out(agent: &AgentProcess, message: Inbound, asked: bool) -> Option<bool> {
     if let Inbound::Notification { method, params } = &message
         && asked
         && method == "auth/status_update"
-        && params["state"] == "unauthenticated"
     {
-        return true;
+        match params["state"].as_str() {
+            Some("unauthenticated") => return Some(true),
+            Some("authenticated" | "not_required") => return Some(false),
+            _ => {}
+        }
     }
     refuse(agent, message);
-    false
+    None
 }
 
 /// A permission request or a question: nobody can answer it in the probe.

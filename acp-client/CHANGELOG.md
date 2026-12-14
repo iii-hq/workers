@@ -20,8 +20,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - On version 2, a Codex turn ends when Codex reports it idle, command output
   shows in the tool card, permission cards ask Codex's own question and say
   why, and continuing a session with its earlier messages replays them
-  through `session/resume`. A Codex that says it is signed out in a
-  notice, after the probe asked, is shown as needing sign-in.
+  through `session/resume`. A Codex whose latest notice, after the probe
+  asked, says it is signed out is shown as needing sign-in.
 
 ### Removed
 

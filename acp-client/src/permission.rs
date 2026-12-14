@@ -204,14 +204,18 @@ pub(crate) fn unique_labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec
 
 /// `single_line`, ending in `…` within `max` when it cuts.
 /// What `label` dropped of `name`, as a line that goes on from it
-/// (`…<the rest>`), when the name did not fit.
+/// (`…<the rest>`), when the label does not hold the whole name.
 pub(crate) fn dropped(label: &str, name: &str) -> Option<String> {
     let full = single_line(name, usize::MAX);
-    if full.chars().count() <= MAX_LABEL_CHARS {
+    let kept = label
+        .chars()
+        .zip(full.chars())
+        .take_while(|(l, f)| l == f)
+        .count();
+    if kept == full.chars().count() {
         return None;
     }
-    let kept = label.chars().zip(full.chars()).take_while(|(l, f)| l == f);
-    let rest: String = full.chars().skip(kept.count()).collect();
+    let rest: String = full.chars().skip(kept).collect();
     Some(cut_line(
         &format!("…{}", rest.trim_start()),
         MAX_DESCRIPTION_CHARS,
@@ -406,9 +410,10 @@ mod tests {
             let pick = answered(json!({"header": "Permission", "choice": label}), false);
             assert_eq!(outcome_for(&card, None, &pick), selected(id));
         }
-        // A description is cut too, with the same mark; one that fits has none.
+        // A description is cut too, with the same mark; a label that holds the whole name has none.
         assert_eq!(dropped(&"z".repeat(80), &"z".repeat(80)), None);
-        assert_eq!(dropped("ab…", "ab   cd"), None);
+        assert_eq!(dropped("ab…", "ab   cd"), Some("…cd".into()));
+        assert_eq!(dropped("Yes (2)", "Yes"), None);
         let long = "y".repeat(300);
         let card = super::card(
             &params(vec![
@@ -424,6 +429,28 @@ mod tests {
         assert_eq!(
             description,
             format!("…{}…", "y".repeat(MAX_DESCRIPTION_CHARS - 2))
+        );
+    }
+
+    #[test]
+    fn the_cut_copy_of_two_identical_names_that_fit_gets_its_rest() {
+        let name = "z".repeat(78);
+        let card = card(
+            &params(vec![
+                option("a", &name, "allow_once"),
+                option("b", &name, "allow_always"),
+                option("r", "No", "reject_once"),
+            ]),
+            "Fake",
+        )
+        .unwrap();
+        assert_eq!(
+            card.request["questions"][0]["options"],
+            json!([
+                {"label": name},
+                {"label": format!("{}… (2)", "z".repeat(73)), "description": "…zzzzz"},
+                {"label": "No"},
+            ])
         );
     }
 
