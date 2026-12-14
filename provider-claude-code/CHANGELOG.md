@@ -166,8 +166,9 @@
     for a dialog that closed while it was set up or while the cards were
     listed, nor while the harness cannot list them. A terminal card opened
     while a launch waits for Claude Code's prompt keeps the launch's turn
-    (its message is still to type), and a message sent then answers the
-    card; Stop on it ends that turn as cancelled, with nothing typed. A
+    (its message is still to type), and a message sent then waits in the
+    queue (the card's answer or Stop moves the launch on); Stop on it ends
+    that turn as cancelled, with nothing typed. A
     resumed worker that withdrew a stale terminal card attaches to the
     session, so its dialog gets a card again. No trust card opens for a
     turn the person stopped while the folder lookups ran.

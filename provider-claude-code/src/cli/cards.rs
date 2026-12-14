@@ -1450,12 +1450,12 @@ mod tests {
         assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
     }
 
-    // Prevents: a message answering a card opened while a launch waits for
-    // Claude Code's prompt queued behind that launch (the turn still runs,
-    // and a dialog refuses messages), so the card never got its answer
-    // (PR #2225 review).
+    // Prevents: a message sent while a launch waits on a card taken as the
+    // card's answer (an ordinary message consumed, or bound to whichever
+    // card is open by then) (PR #2225 review): it waits in the queue, and
+    // the card keeps waiting for its own answer.
     #[tokio::test]
-    async fn a_message_during_a_launch_answers_its_card() {
+    async fn a_message_during_a_launch_on_a_card_waits_in_the_queue() {
         let root = tempfile::tempdir().unwrap();
         let w = worker(root.path());
         w.mark_resumed();
@@ -1470,19 +1470,17 @@ mod tests {
         let taken = w
             .on_steer(json!({
                 "session_id": "c1", "turn_id": "t1", "user_entry_id": "e1",
-                "message": { "role": "user", "content": "Permission: Allow once" },
+                "message": { "role": "user", "content": "Please summarize the changes" },
             }))
             .await;
-        assert_eq!(taken["accepted"], true, "{taken}");
-        for _ in 0..100 {
-            if !calls_to(&w, "harness::ask::answer").is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let answered = calls_to(&w, "harness::ask::answer");
-        assert_eq!(answered.len(), 1, "{answered:?}");
-        assert_eq!(answered[0]["question_id"], "cc_p_r1");
+        assert_eq!(taken["accepted"], false, "{taken}");
+        assert!(
+            taken["reason"].as_str().unwrap().contains("card"),
+            "{taken}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(calls_to(&w, "harness::ask::answer").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
         assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
     }
 

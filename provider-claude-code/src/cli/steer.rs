@@ -73,14 +73,11 @@ impl Worker {
         if let Some(why) = message_refusal(&message) {
             return refuse(why);
         }
-        // A card opened while a launch waits for Claude Code's prompt keeps
-        // the launch's turn: a message sent then is the card's answer (as a
-        // turn's would be), not one to type behind the dialog.
+        // A launch held by a card (its message not typed yet): the message
+        // waits in the queue; the card's own answer, or Stop, moves the
+        // launch on.
         if self.with(&id, |s| s.ready_wait && !s.asks.is_empty()) == Some(true) {
-            tracing::info!(session = %id, turn = %turn_id, "a message sent while a launch waits on a card answers the card");
-            let me = self.clone();
-            tokio::spawn(async move { me.answer_by_message(&id, &message).await });
-            return json!({ "accepted": true });
+            return refuse("Claude Code waits on a card: answer it, or stop the turn");
         }
         match self.pane(&id).filter(|p| p.alive()) {
             Some(p) if pane::shows_dialog(&p.screen()) => {
