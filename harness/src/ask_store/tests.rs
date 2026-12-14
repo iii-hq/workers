@@ -2787,9 +2787,12 @@ async fn a_gone_gate_holds_nothing_and_a_cut_list_clears_nothing() {
 
 // ── cards answered by the person's next message ──
 
-/// A text message to `session`, as an app's card Send or composer sends it.
+/// A text message to `session`, as an app's card Send or composer sends it:
+/// with an idempotency key of its own.
 fn person_send(session: &str, text: &str) -> crate::functions::send::SendRequest {
-    serde_json::from_value(json!({"session_id": session, "message": text})).unwrap()
+    serde_json::from_value(json!({"session_id": session, "message": text,
+        "idempotency_key": format!("msg-{}", uuid::Uuid::new_v4())}))
+    .unwrap()
 }
 
 /// `harness::send` as registered, with the settle it starts awaited.
@@ -3061,6 +3064,7 @@ async fn only_a_persons_message_to_the_session_settles_its_card() {
         .unwrap();
     end_turn(&deps, "s").await;
     let attachment_only: SendRequest = serde_json::from_value(json!({"session_id": "s",
+        "idempotency_key": "msg-attachment",
         "message": {"role": "user", "timestamp": 1, "content": [
             {"type": "text", "text": "  "},
             {"type": "image", "data": "aGk=", "mime": "image/png"}]}}))
@@ -3083,39 +3087,59 @@ async fn only_a_persons_message_to_the_session_settles_its_card() {
     server.abort();
 }
 
-// Prevents: guest code sending through code-runner (no session stamp)
-// settling the card of the agent that ran it with any text: only the card's
-// own formatted answer settles it, and its send is not stamped a person's.
+// Prevents: a send no person's client made settling a card with free text.
+// A person's client always sends with an idempotency key; an unkeyed send
+// (the iii CLI or a script an agent runs, a worker it triggers: no session
+// stamp on a nested call) is no person's.
 #[tokio::test]
-async fn a_guests_send_settles_a_card_only_with_its_formatted_answer() {
+async fn an_unkeyed_send_settles_nothing() {
     let (deps, db, server) = fixture().await;
     accept(&deps, "s", "t", "q", &request(json!({})))
         .await
         .unwrap();
     asked_ago(&db, "s", "q", 1_000);
-    let guest = || invocation(None, false, Some("code-runner"));
-    let keyed = |text: &str, key: &str| -> crate::functions::send::SendRequest {
-        serde_json::from_value(json!({"session_id": "s", "message": text, "idempotency_key": key}))
-            .unwrap()
-    };
-
-    iii_sdk::scope(
-        guest(),
-        Box::pin(send_settled(&deps, keyed("Isolate, I guess", "guest-1"))),
-    )
-    .await;
+    let unkeyed: crate::functions::send::SendRequest =
+        serde_json::from_value(json!({"session_id": "s", "message": "Builds: Isolate"})).unwrap();
+    let (_, settle) = Box::pin(crate::functions::send::send_and_settle(&deps, unkeyed))
+        .await
+        .unwrap();
+    assert!(settle.is_none());
     assert_eq!(state_of(&db, "s", "q"), "open");
-    assert_eq!(idem_record(&db, "guest-1").get("person"), None);
 
+    // The same text, keyed, from an app: the person's answer.
     end_turn(&deps, "s").await;
     iii_sdk::scope(
-        guest(),
-        Box::pin(send_settled(&deps, keyed("Builds: Isolate", "guest-2"))),
+        invocation(None, false, Some("iii-app")),
+        Box::pin(send_settled(&deps, person_send("s", "Isolate, please"))),
     )
     .await;
-    let entry = get(&deps, "s", "q").await.unwrap();
-    assert_eq!(entry.state, AskState::Answered);
-    assert_eq!(entry.answer_text.as_deref(), Some("Builds: Isolate"));
+    assert_eq!(
+        get(&deps, "s", "q").await.unwrap().answer_text.as_deref(),
+        Some("Isolate, please")
+    );
+    server.abort();
+}
+
+// Prevents: a worker that sends into conversations on its own (with a key)
+// settling a card, even with the card's own formatted answer: guest code
+// through code-runner could answer its agent's card.
+#[tokio::test]
+async fn a_keyed_send_from_an_automated_worker_settles_nothing() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    asked_ago(&db, "s", "q", 1_000);
+    for worker in crate::functions::send::AUTOMATED_SENDERS {
+        iii_sdk::scope(
+            invocation(None, false, Some(worker)),
+            Box::pin(send_settled(&deps, person_send("s", "Builds: Isolate"))),
+        )
+        .await;
+        assert_eq!(state_of(&db, "s", "q"), "open", "{worker}");
+        end_turn(&deps, "s").await;
+    }
+    assert!(db.lock().unwrap().events.is_empty());
     server.abort();
 }
 
@@ -3147,10 +3171,16 @@ async fn a_persons_send_stamps_its_idempotency_record() {
     );
     iii_sdk::scope(stamped, Box::pin(send_settled(&deps, keyed("agent-1")))).await;
     end_turn(&deps, "s").await;
+    iii_sdk::scope(
+        invocation(None, false, Some("kanban")),
+        Box::pin(send_settled(&deps, keyed("kanban-1"))),
+    )
+    .await;
+    end_turn(&deps, "s").await;
     crate::functions::send::handle(&deps, keyed("in-process-1"))
         .await
         .unwrap();
-    for key in ["agent-1", "in-process-1"] {
+    for key in ["agent-1", "kanban-1", "in-process-1"] {
         assert_eq!(idem_record(&db, key).get("person"), None, "{key}");
     }
     server.abort();
@@ -3217,13 +3247,7 @@ async fn closing_a_card_gives_up_after_a_bounded_number_of_tries() {
     }
     let settled = tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        settle_by_message(
-            &deps,
-            "s",
-            AgentMessage::now_ms(),
-            "Builds: Isolate",
-            MessageFrom::Person,
-        ),
+        settle_by_message(&deps, "s", AgentMessage::now_ms(), "Builds: Isolate"),
     )
     .await
     .unwrap();
@@ -3259,7 +3283,7 @@ async fn a_card_asked_after_the_message_stays_open() {
 
     // The direct form: a message sent before the card was asked.
     let asked = asked_ago(&db, "s", "after", 1_000);
-    let settled = settle_by_message(&deps, "s", asked, "Builds: Isolate", MessageFrom::Person)
+    let settled = settle_by_message(&deps, "s", asked, "Builds: Isolate")
         .await
         .unwrap();
     assert!(settled.is_empty());
@@ -3730,37 +3754,52 @@ async fn the_heal_reads_each_session_once_and_skips_one_it_cannot_read() {
 }
 
 #[test]
-fn a_formatted_answer_has_one_header_line_per_question_in_order() {
-    let card = |headers: &[&str]| -> Entry {
-        let questions: Vec<Value> = headers
-            .iter()
-            .map(|header| json!({"header": header, "question": "?", "options": []}))
-            .collect();
+fn a_formatted_answer_names_each_questions_options_in_order() {
+    let card = |questions: Value| -> Entry {
         serde_json::from_value(json!({"session_id": "s", "question_id": "q",
             "turn_id": "t", "questions": questions, "about": {}, "asked_at": 1,
             "on_expiry": "block", "state": "open"}))
         .unwrap()
     };
-    let two = card(&["Builds", "Scope"]);
+    let option = |label: &str| json!({"label": label});
+    let two = card(json!([
+        {"header": "Builds", "question": "?", "options": [option("Isolate"), option("Allow-list")]},
+        {"header": "Scope", "question": "?", "multi_select": true,
+            "options": [option("Repo"), option("Org, all"), option("Team")]},
+    ]));
     for text in [
         "Builds: Isolate\nScope: Repo",
-        "  Builds: Isolate, Allow-list\nScope: a note\nover two lines \n",
-        "Builds: (skipped)\nScope: Repo",
+        "  Builds: Allow-list\nScope: Repo, Org, all, Team \n",
+        "Builds: Isolate\nScope: Org, all",
+        "Builds: Isolate\nScope: Repo, Team",
     ] {
         assert!(is_formatted_answer(&two, text), "{text:?}");
     }
     for text in [
+        // An Other text, or prose that looks like an answer.
+        "Builds: Isolate it\nScope: Repo",
+        "Builds: Isolate\nScope: the whole repo",
+        // Out of option order, repeated, or empty.
+        "Builds: Isolate\nScope: Team, Repo",
+        "Builds: Isolate\nScope: Repo, Repo",
+        "Builds: Isolate\nScope: ",
+        // A single-select question takes one label.
+        "Builds: Isolate, Allow-list\nScope: Repo",
         "Builds: Isolate",
         "Scope: Repo\nBuilds: Isolate",
-        "Builds: \nScope: Repo",
         "Builds:Isolate\nScope: Repo",
         "builds: Isolate\nScope: Repo",
-        "Isolate",
+        "Builds: (skipped)\nScope: Repo",
+        "Builds: Isolate\nScope: Repo\nMore",
         "",
     ] {
         assert!(!is_formatted_answer(&two, text), "{text:?}");
     }
-    assert!(!is_formatted_answer(&card(&[]), "Builds: Isolate"));
+    let deploy = card(json!([{"header": "Deploy", "question": "?",
+        "options": [option("Staging"), option("Production")]}]));
+    assert!(is_formatted_answer(&deploy, "Deploy: Staging"));
+    assert!(!is_formatted_answer(&deploy, "Deploy: staging is live"));
+    assert!(!is_formatted_answer(&card(json!([])), "Builds: Isolate"));
 }
 
 #[test]
@@ -3819,5 +3858,226 @@ async fn a_message_steering_the_asking_turn_answers_its_card() {
     assert_eq!(sent.turn_id, record.turn_id, "merged into the asking turn");
     assert_eq!(sent.queued, Some(true));
     assert_eq!(state_of(&db, "s", "q"), "answered");
+    server.abort();
+}
+
+/// Set when person stamps began, as an earlier boot left it.
+fn stamps_since(db: &Arc<Mutex<Store>>, at: i64) {
+    db.lock()
+        .unwrap()
+        .rows
+        .insert(PERSON_STAMPS_KEY.into(), json!({ PERSON_STAMPS_FIELD: at }));
+}
+
+// Prevents: a heal that takes an agent's formatted-looking text for an
+// answer after person stamps began, or that moves when they began. Only a
+// message sent before then may answer a card unstamped.
+#[tokio::test]
+async fn after_stamps_began_only_a_stamped_message_heals() {
+    let (deps, db, server) = fixture().await;
+    let began = AgentMessage::now_ms() - 120_000;
+    stamps_since(&db, began);
+    for session in ["old", "new", "stamped"] {
+        accept(&deps, session, "t", "q", &request(json!({})))
+            .await
+            .unwrap();
+    }
+    let old = asked_ago(&db, "old", "q", 180_000);
+    let new = asked_ago(&db, "new", "q", 60_000);
+    let stamped_at = asked_ago(&db, "stamped", "q", 60_000);
+    let stamped = sent_with_key(&db, "msg-1", "stamped", true);
+    {
+        let mut db = db.lock().unwrap();
+        for (session, row) in [
+            (
+                "old",
+                user_row("e_old", "Builds: Isolate", old + 1_000, None),
+            ),
+            (
+                "new",
+                user_row("e_new", "Builds: Isolate", new + 1_000, None),
+            ),
+            (
+                "stamped",
+                user_row(&stamped, "Builds: Isolate", stamped_at + 1_000, None),
+            ),
+        ] {
+            db.transcripts
+                .insert(session.into(), vec![card_result("t", "q"), row]);
+        }
+    }
+
+    let pass = heal_answered(&deps, None).await.unwrap();
+    assert_eq!((pass.settled, pass.failed.len()), (2, 0));
+    assert_eq!(state_of(&db, "old", "q"), "answered");
+    assert_eq!(state_of(&db, "new", "q"), "open");
+    assert_eq!(state_of(&db, "stamped", "q"), "answered");
+    // The marker stays as the first boot wrote it, and is no ask entry.
+    assert_eq!(
+        db.lock().unwrap().rows[PERSON_STAMPS_KEY][PERSON_STAMPS_FIELD],
+        began
+    );
+    let listed = list(&deps, ListRequest::default()).await.unwrap().entries;
+    assert_eq!(listed.len(), 3);
+    server.abort();
+}
+
+// Prevents: a harness that never records when person stamps began (every
+// formatted-looking message would stay a legacy answer) or rewrites it on
+// each boot.
+#[tokio::test]
+async fn the_first_heal_records_when_stamps_began_once() {
+    let (deps, db, server) = fixture().await;
+    let before = AgentMessage::now_ms();
+    heal_answered(&deps, None).await.unwrap();
+    let began = db.lock().unwrap().rows[PERSON_STAMPS_KEY][PERSON_STAMPS_FIELD]
+        .as_i64()
+        .unwrap();
+    assert!(began >= before, "{began} < {before}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    heal_answered(&deps, None).await.unwrap();
+    assert_eq!(
+        db.lock().unwrap().rows[PERSON_STAMPS_KEY][PERSON_STAMPS_FIELD],
+        began
+    );
+    server.abort();
+}
+
+// The shape of a real stuck card: a header and an exact option label, with
+// accents, answered through the card before stamps began, heals; prose that
+// starts like an answer to a card does not.
+#[tokio::test]
+async fn a_legacy_card_answer_heals_and_lookalike_prose_does_not() {
+    let (deps, db, server) = fixture().await;
+    let questions = |header: &str, labels: [&str; 2]| {
+        request(json!({"questions": [{"header": header, "question": "Como?",
+            "options": [{"label": labels[0]}, {"label": labels[1]}]}]}))
+    };
+    accept(
+        &deps,
+        "acesso",
+        "t",
+        "q",
+        &questions("Acesso", ["Só com senha", "Com biometria"]),
+    )
+    .await
+    .unwrap();
+    accept(
+        &deps,
+        "deploy",
+        "t",
+        "q",
+        &questions("Deploy", ["Staging", "Production"]),
+    )
+    .await
+    .unwrap();
+    let acesso = asked_ago(&db, "acesso", "q", 60_000);
+    let deploy = asked_ago(&db, "deploy", "q", 60_000);
+    {
+        let mut db = db.lock().unwrap();
+        db.transcripts.insert(
+            "acesso".into(),
+            vec![
+                card_result("t", "q"),
+                user_row("e_a", "Acesso: Só com senha", acesso + 1_000, None),
+            ],
+        );
+        db.transcripts.insert(
+            "deploy".into(),
+            vec![
+                card_result("t", "q"),
+                user_row("e_d", "Deploy: staging is live", deploy + 1_000, None),
+            ],
+        );
+    }
+
+    let pass = heal_answered(&deps, None).await.unwrap();
+    assert_eq!((pass.settled, pass.failed.len()), (1, 0));
+    assert_eq!(
+        get(&deps, "acesso", "q")
+            .await
+            .unwrap()
+            .answer_text
+            .as_deref(),
+        Some("Acesso: Só com senha")
+    );
+    assert_eq!(state_of(&db, "deploy", "q"), "open");
+    server.abort();
+}
+
+// Prevents: a settle that fails for good being retried forever: after
+// SETTLE_ATTEMPTS tries it is left to the boot heal.
+#[tokio::test]
+async fn a_failing_message_settle_stops_after_its_attempts() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    asked_ago(&db, "s", "q", 1_000);
+    db.lock().unwrap().fail_ask_lists = 1_000;
+    let retry = MessageSettle {
+        session_id: "s".into(),
+        sent_at: AgentMessage::now_ms(),
+        text: "Builds: Isolate".into(),
+        attempt: 2,
+    };
+    let id = retry.timer_id();
+    assert_eq!(
+        id,
+        MessageSettle {
+            attempt: 7,
+            ..MessageSettle {
+                session_id: "s".into(),
+                sent_at: retry.sent_at,
+                text: "Builds: Isolate".into(),
+                attempt: 2,
+            }
+        }
+        .timer_id(),
+        "one timer per message"
+    );
+    settle_by_message_later(&deps, retry, std::time::Duration::from_millis(1));
+    let tries = || 1_000 - db.lock().unwrap().fail_ask_lists;
+    for _ in 0..100 {
+        if tries() >= SETTLE_ATTEMPTS as usize - 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    assert_eq!(tries(), SETTLE_ATTEMPTS as usize - 1, "tries 2..=10");
+    assert!(!deps.ask_timers.is_armed(&id));
+    assert_eq!(state_of(&db, "s", "q"), "open");
+    server.abort();
+}
+
+// Prevents: a legacy settle that fails for good being retried forever.
+#[tokio::test]
+async fn a_failing_legacy_settle_stops_after_its_attempts() {
+    use crate::ask_settlement::AskOutcome;
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_entry_reads = 1_000;
+    let retry = LegacySettle {
+        session_id: "s".into(),
+        question_id: "q".into(),
+        outcome: AskOutcome::Answered,
+        turn_id: None,
+        attempt: 2,
+    };
+    settle_legacy_later(&deps, retry, std::time::Duration::from_millis(1));
+    let tries = || 1_000 - db.lock().unwrap().fail_entry_reads;
+    for _ in 0..100 {
+        if tries() >= SETTLE_ATTEMPTS as usize - 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    assert_eq!(tries(), SETTLE_ATTEMPTS as usize - 1, "tries 2..=10");
+    assert!(!deps.ask_timers.is_armed("ask-legacy:s/q"));
+    assert_eq!(state_of(&db, "s", "q"), "open");
     server.abort();
 }

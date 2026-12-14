@@ -348,7 +348,8 @@ pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
         .into_iter()
         // Before durable asks, this scope held arrays of the last 32 chat
         // settlements, keyed by session. Those rows still serve old cards.
-        .filter(|row| !row.is_array())
+        // The person-stamp marker ([`PERSON_STAMPS_KEY`]) is no entry either.
+        .filter(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none())
         .filter_map(|row| match serde_json::from_value(row) {
             Ok(entry) => Some(entry),
             Err(error) => {
@@ -1278,46 +1279,45 @@ fn message_answer_text(text: &str) -> String {
     format!("{}…", &text[..cut])
 }
 
-/// Who a message that may answer a card is from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MessageFrom {
-    /// A person's own message: any text answers the card.
-    Person,
-    /// Guest code's, through code-runner: only the card's own formatted
-    /// answer ([`is_formatted_answer`]) answers it.
-    Guest,
+/// Whether `text` is `entry`'s answer as a chat card sends it when the
+/// person picks options: one `Header: answer` line per question, in question
+/// order, each answer one of the question's option labels, or for a
+/// multi-select question several of them in option order joined with `, `
+/// (the apps' `formatAnswer`: Android `ui/agent/Ask.kt`, Apple
+/// `UI/Agent/Ask.swift`). An Other text does not qualify: an agent's prose
+/// can look like one (`Deploy: staging is live`).
+fn is_formatted_answer(entry: &Entry, text: &str) -> bool {
+    let lines: Vec<&str> = text.trim().split('\n').collect();
+    !entry.questions.is_empty()
+        && lines.len() == entry.questions.len()
+        && entry.questions.iter().zip(lines).all(|(question, line)| {
+            line.strip_prefix(question.header.as_str())
+                .and_then(|rest| rest.strip_prefix(": "))
+                .is_some_and(|answer| picks_options(question, answer))
+        })
 }
 
-/// Whether `text` is `entry`'s own answer as a chat card sends it: one
-/// `Header: answer` line per question, in question order, each with an
-/// answer (the apps' `formatAnswer`, Android `ui/agent/Ask.kt` and Apple
-/// `UI/Agent/Ask.swift`, and [`answer_text`] here). An answer may run over
-/// several lines (an Other text): the next question's header line ends it.
-fn is_formatted_answer(entry: &Entry, text: &str) -> bool {
-    if entry.questions.is_empty() {
-        return false;
+/// Whether `answer` names options of `question` as its card sends them.
+fn picks_options(question: &AskQuestion, answer: &str) -> bool {
+    let labels: Vec<&str> = question.options.iter().map(|o| o.label.as_str()).collect();
+    if question.multi_select {
+        joins_in_order(&labels, answer)
+    } else {
+        labels.contains(&answer)
     }
-    let mut rest = text.trim();
-    for (at, question) in entry.questions.iter().enumerate() {
-        let Some(after) = rest
-            .strip_prefix(question.header.as_str())
-            .and_then(|after| after.strip_prefix(": "))
-        else {
-            return false;
-        };
-        let (answer, next) = match entry.questions.get(at + 1) {
-            Some(next) => match after.find(&format!("\n{}: ", next.header)) {
-                Some(end) => (&after[..end], &after[end + 1..]),
-                None => return false,
-            },
-            None => (after, ""),
-        };
-        if answer.trim().is_empty() {
-            return false;
-        }
-        rest = next;
-    }
-    true
+}
+
+/// Whether `answer` is one or more of `labels`, in their order, joined with
+/// `, `.
+fn joins_in_order(labels: &[&str], answer: &str) -> bool {
+    labels.iter().enumerate().any(|(at, label)| {
+        answer.strip_prefix(label).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix(", ")
+                    .is_some_and(|rest| joins_in_order(&labels[at + 1..], rest))
+        })
+    })
 }
 
 /// `entry` closed as answered by the person's message `text`: no answers
@@ -1377,10 +1377,9 @@ async fn close_quietly(
     )))
 }
 
-/// Settle every open card of `session_id` that the message `text`, sent at
-/// `sent_at` (epoch ms), answers: the iii model's cards
-/// ([`answered_by_next_message`]) asked before it, and for a guest's message
-/// only those it gives the formatted answer of. Nothing is delivered and
+/// Settle every open card of `session_id` that the person's message `text`,
+/// sent at `sent_at` (epoch ms), answers: the iii model's cards
+/// ([`answered_by_next_message`]) asked before it. Nothing is delivered and
 /// nothing is appended: the message itself is the answer, and it is already
 /// on its way to the agent. A card asked after `sent_at` (the turn the
 /// message steers posed it meanwhile) is not this message's to answer.
@@ -1391,14 +1390,12 @@ pub async fn settle_by_message(
     session_id: &str,
     sent_at: i64,
     text: &str,
-    from: MessageFrom,
 ) -> Result<Vec<Entry>, HarnessError> {
     let answers = |entry: &Entry| {
         entry.session_id == session_id
             && entry.is_open()
             && answered_by_next_message(entry)
             && entry.asked_at < sent_at
-            && (from == MessageFrom::Person || is_formatted_answer(entry, text))
     };
     let mut settled = Vec::new();
     for entry in all(deps).await?.into_iter().filter(|entry| answers(entry)) {
@@ -1411,56 +1408,65 @@ pub async fn settle_by_message(
     Ok(settled)
 }
 
+/// How many times a settle that fails ([`note_message`],
+/// [`note_legacy_settle`]) is tried, 1 s apart doubling to 60 s, before it
+/// is left to the boot heal ([`heal_answered`]).
+const SETTLE_ATTEMPTS: u32 = 10;
+
 /// [`settle_by_message`] for a send that already landed: never an error. A
 /// settle that fails is tried again in the background (1 s doubling to
-/// 60 s) with the same message, until it answers.
-// ponytail: in-process like the other ask retries; the boot heal settles
-// what a restart cut short.
-pub async fn note_message(
-    deps: &Deps,
-    session_id: &str,
-    sent_at: i64,
-    text: &str,
-    from: MessageFrom,
-) {
-    if let Err(error) = settle_by_message(deps, session_id, sent_at, text, from).await {
+/// 60 s, [`SETTLE_ATTEMPTS`] tries in all); a keyed send's stamp lets the
+/// boot heal settle what is still open after that, or after a restart.
+pub async fn note_message(deps: &Deps, session_id: &str, sent_at: i64, text: &str) {
+    if let Err(error) = settle_by_message(deps, session_id, sent_at, text).await {
         tracing::warn!(session_id, %error, "a message could not settle the cards it answers; trying again");
         let retry = MessageSettle {
-            id: format!("ask-message:{session_id}:{}", uuid::Uuid::new_v4().simple()),
             session_id: session_id.to_owned(),
             sent_at,
             text: text.to_owned(),
-            from,
+            attempt: 2,
         };
         settle_by_message_later(deps, retry, RELAY_RETRY_FIRST);
     }
 }
 
-/// A [`settle_by_message`] to try again, under its own timer id.
+/// A [`settle_by_message`] to try again: its `attempt`th try.
 struct MessageSettle {
-    id: String,
     session_id: String,
     sent_at: i64,
     text: String,
-    from: MessageFrom,
+    attempt: u32,
+}
+
+impl MessageSettle {
+    /// One timer per message: the session, the send's time and its text.
+    fn timer_id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.text.as_bytes());
+        let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        format!("ask-message:{}:{}:{hash}", self.session_id, self.sent_at)
+    }
 }
 
 fn settle_by_message_later(deps: &Deps, retry: MessageSettle, wait: std::time::Duration) {
     let worker = deps.clone();
     let at_ms = AgentMessage::now_ms().saturating_add(wait.as_millis() as i64);
-    deps.ask_timers.arm(retry.id.clone(), at_ms, async move {
-        let settled = settle_by_message(
-            &worker,
-            &retry.session_id,
-            retry.sent_at,
-            &retry.text,
-            retry.from,
-        )
-        .await;
-        if let Err(error) = settled {
-            tracing::warn!(session_id = %retry.session_id, %error, ?wait, "a message could not settle the cards it answers; trying again");
-            settle_by_message_later(&worker, retry, (wait * 2).min(RELAY_RETRY_MAX));
+    deps.ask_timers.arm(retry.timer_id(), at_ms, async move {
+        let settled =
+            settle_by_message(&worker, &retry.session_id, retry.sent_at, &retry.text).await;
+        let Err(error) = settled else {
+            return;
+        };
+        if retry.attempt >= SETTLE_ATTEMPTS {
+            tracing::warn!(session_id = %retry.session_id, %error, attempts = retry.attempt, "a message could not settle the cards it answers; leaving them to the boot heal");
+            return;
         }
+        tracing::warn!(session_id = %retry.session_id, %error, ?wait, "a message could not settle the cards it answers; trying again");
+        let next = MessageSettle {
+            attempt: retry.attempt + 1,
+            ..retry
+        };
+        settle_by_message_later(&worker, next, (wait * 2).min(RELAY_RETRY_MAX));
     });
 }
 
@@ -1515,7 +1521,8 @@ pub async fn settle_legacy(
 /// [`settle_legacy`] once the console's record is kept, then, for a
 /// dismissal that names its turn, [`release_awaiting`]: never an error. A
 /// settle that fails is tried again in the background (1 s doubling to
-/// 60 s), the release after it.
+/// 60 s, [`SETTLE_ATTEMPTS`] tries in all), the release after it; the boot
+/// heal closes what is still open from the record.
 pub async fn note_legacy_settle(
     deps: &Deps,
     session_id: &str,
@@ -1528,19 +1535,26 @@ pub async fn note_legacy_settle(
         question_id: question_id.to_owned(),
         outcome,
         turn_id: turn_id.map(str::to_owned),
+        attempt: 1,
     };
     if let Err(error) = settle.run(deps).await {
         tracing::warn!(session_id, question_id, %error, "ask settled; its entry stays open for now");
-        settle_legacy_later(deps, settle, RELAY_RETRY_FIRST);
+        let retry = LegacySettle {
+            attempt: 2,
+            ..settle
+        };
+        settle_legacy_later(deps, retry, RELAY_RETRY_FIRST);
     }
 }
 
-/// A `harness::ask::settle` whose entry is still to close.
+/// A `harness::ask::settle` whose entry is still to close: its `attempt`th
+/// try.
 struct LegacySettle {
     session_id: String,
     question_id: String,
     outcome: crate::ask_settlement::AskOutcome,
     turn_id: Option<String>,
+    attempt: u32,
 }
 
 impl LegacySettle {
@@ -1565,10 +1579,19 @@ fn settle_legacy_later(deps: &Deps, settle: LegacySettle, wait: std::time::Durat
         format!("ask-legacy:{}/{}", settle.session_id, settle.question_id),
         at_ms,
         async move {
-            if let Err(error) = settle.run(&worker).await {
-                tracing::warn!(session_id = %settle.session_id, question_id = %settle.question_id, %error, ?wait, "ask settled; its entry stays open for now");
-                settle_legacy_later(&worker, settle, (wait * 2).min(RELAY_RETRY_MAX));
+            let Err(error) = settle.run(&worker).await else {
+                return;
+            };
+            if settle.attempt >= SETTLE_ATTEMPTS {
+                tracing::warn!(session_id = %settle.session_id, question_id = %settle.question_id, %error, attempts = settle.attempt, "ask settled; leaving its entry to the boot heal");
+                return;
             }
+            tracing::warn!(session_id = %settle.session_id, question_id = %settle.question_id, %error, ?wait, "ask settled; its entry stays open for now");
+            let next = LegacySettle {
+                attempt: settle.attempt + 1,
+                ..settle
+            };
+            settle_legacy_later(&worker, next, (wait * 2).min(RELAY_RETRY_MAX));
         },
     );
 }
@@ -1588,7 +1611,10 @@ fn is_ask_delivery(entry_id: &str) -> bool {
 /// delivered answer, sent after the card was asked, with text. A message
 /// queued before the card was asked lands after it in the transcript but
 /// keeps its earlier timestamp.
-fn message_after(entry: &crate::clients::session::LoadedEntry, asked_at: i64) -> Option<String> {
+fn message_after(
+    entry: &crate::clients::session::LoadedEntry,
+    asked_at: i64,
+) -> Option<(String, i64)> {
     let Some(AgentMessage::User(user)) = &entry.message else {
         return None;
     };
@@ -1597,7 +1623,44 @@ fn message_after(entry: &crate::clients::session::LoadedEntry, asked_at: i64) ->
     }
     let text = crate::types::content::ContentBlock::join_text(&user.content);
     let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
+    (!text.is_empty()).then(|| (text.to_owned(), user.timestamp))
+}
+
+/// Where the time person stamps began is kept, in this private scope. No
+/// session id is empty, so the key names no entry and no legacy row.
+const PERSON_STAMPS_KEY: &str = "/person-stamps-since";
+const PERSON_STAMPS_FIELD: &str = "person_stamps_since";
+
+/// When this harness began stamping a person's message
+/// ([`crate::types::turn::IdemRecord::person`]): the first boot that asks
+/// writes its own time, and every later one reads it. A message sent since
+/// answers a card at heal only with its stamp; one sent before may still
+/// answer it with the card's own formatted answer.
+async fn person_stamps_since(deps: &Deps) -> Result<i64, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let since = |value: &Value| value.get(PERSON_STAMPS_FIELD).and_then(Value::as_i64);
+    let stored = crate::state::state_get(&deps.iii, SCOPE, PERSON_STAMPS_KEY, timeout).await?;
+    if let Some(at) = since(&stored) {
+        return Ok(at);
+    }
+    let now = AgentMessage::now_ms();
+    let marker = json!({ PERSON_STAMPS_FIELD: now });
+    let expected = (!stored.is_null()).then_some(stored);
+    match crate::state::cas_value(
+        &deps.iii,
+        SCOPE,
+        PERSON_STAMPS_KEY,
+        expected,
+        marker,
+        timeout,
+    )
+    .await?
+    {
+        None => Ok(now),
+        Some(current) => since(&current).ok_or_else(|| {
+            HarnessError::State(format!("unreadable {SCOPE}/{PERSON_STAMPS_KEY}: {current}"))
+        }),
+    }
 }
 
 /// Whether transcript entry `entry_id` of `session_id` is a person's own
@@ -1657,14 +1720,15 @@ pub struct HealPass {
 /// cut short by a restart leaves one too. A card closes when the console's
 /// `harness::ask::settle` record names it (answered or dismissed), or when a
 /// message after it answers it: one stamped as a person's
-/// ([`stamped_by_person`]), or one whose text is the card's own formatted
-/// answer ([`is_formatted_answer`]), the way the apps answer a card. `only`
-/// limits the pass to some sessions. A session that cannot be read is
-/// logged and skipped; the others still settle.
+/// ([`stamped_by_person`]), or one sent before stamps began whose text is
+/// the card's own formatted answer ([`is_formatted_answer`]), the way the
+/// apps answer a card. `only` limits the pass to some sessions. A session
+/// that cannot be read is logged and skipped; the others still settle.
 pub async fn heal_answered(
     deps: &Deps,
     only: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<HealPass, HarnessError> {
+    let since = person_stamps_since(deps).await?;
     let mut sessions: std::collections::BTreeMap<String, Vec<Entry>> = Default::default();
     for entry in all(deps).await? {
         if entry.is_open()
@@ -1679,7 +1743,7 @@ pub async fn heal_answered(
     }
     let mut pass = HealPass::default();
     for (session_id, cards) in sessions {
-        let (settled, failed) = heal_session(deps, &session_id, cards).await;
+        let (settled, failed) = heal_session(deps, &session_id, cards, since).await;
         pass.settled += settled;
         if let Some(error) = failed {
             tracing::warn!(session_id, %error, "could not check whether the open cards of a session were answered");
@@ -1690,11 +1754,13 @@ pub async fn heal_answered(
 }
 
 /// [`heal_answered`] for one session's open cards: the cards it settled,
-/// and the first error, after trying every card it could.
+/// and the first error, after trying every card it could. `since`: when
+/// person stamps began ([`person_stamps_since`]).
 async fn heal_session(
     deps: &Deps,
     session_id: &str,
     cards: Vec<Entry>,
+    since: i64,
 ) -> (usize, Option<HarnessError>) {
     let mut settled = 0;
     let mut failed = None;
@@ -1713,6 +1779,7 @@ async fn heal_session(
             question_id: card.question_id.clone(),
             outcome: record.outcome,
             turn_id: Some(card.turn_id.clone()),
+            attempt: 1,
         };
         match settle.run(deps).await {
             Ok(closed) => settled += usize::from(closed.is_some()),
@@ -1738,10 +1805,11 @@ async fn heal_session(
             .map_or(0, |at| at + 1);
         let mut answer = None;
         for row in &rows[after..] {
-            let Some(text) = message_after(row, card.asked_at) else {
+            let Some((text, sent_at)) = message_after(row, card.asked_at) else {
                 continue;
             };
-            let answers = if is_formatted_answer(card, &text) {
+            // Only a message from before stamps can go unstamped.
+            let answers = if sent_at < since && is_formatted_answer(card, &text) {
                 Ok(true)
             } else {
                 stamped_by_person(deps, session_id, &row.entry_id, &mut seen).await

@@ -8,7 +8,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ask_store::MessageFrom;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -339,13 +338,13 @@ pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, Harne
     handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, false).await
 }
 
-/// The registered `harness::send`: [`handle`], then the message settles the
-/// open cards of the iii model it answers
+/// The registered `harness::send`: [`handle`], then a person's message
+/// settles the open cards of the iii model it answers
 /// ([`crate::ask_store::settle_by_message`]), in the background: the send's
 /// result and latency never depend on the ask store. Every client answers
 /// such a card with an ordinary send of its `Header: answer` lines, the way
-/// the card's tool result tells the agent its answer arrives. In-process
-/// sends (a side chat's summary prompt) are no person's message.
+/// the card's tool result tells the agent its answer arrives. Which sends
+/// are a person's: [`person_text`].
 pub async fn handle_call(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
     Ok(send_and_settle(deps, req).await?.0)
 }
@@ -356,8 +355,7 @@ pub(crate) async fn send_and_settle(
     req: SendRequest,
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
-    let sent = sent_message(iii_sdk::current_invocation().as_ref(), &req);
-    let person = matches!(sent, Some((_, MessageFrom::Person)));
+    let answer = person_text(iii_sdk::current_invocation().as_ref(), &req);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
         deps,
@@ -365,16 +363,16 @@ pub(crate) async fn send_and_settle(
         false,
         DeliveryChannel::Direct,
         false,
-        person,
+        answer.is_some(),
     ))
     .await?;
     // A deduplicated retry appended nothing: its card, if any, was the
     // original send's to settle, and a card asked since is not its own.
-    let settle = match sent {
-        Some((text, from)) if response.deduplicated.is_none() => {
+    let settle = match answer {
+        Some(text) if response.deduplicated.is_none() => {
             let (deps, session_id) = (deps.clone(), response.session_id.clone());
             Some(tokio::spawn(async move {
-                crate::ask_store::note_message(&deps, &session_id, sent_at, &text, from).await;
+                crate::ask_store::note_message(&deps, &session_id, sent_at, &text).await;
             }))
         }
         _ => None,
@@ -382,21 +380,46 @@ pub(crate) async fn send_and_settle(
     Ok((response, settle))
 }
 
-/// The worker whose guests' calls the engine names as its own: code a
-/// `code-runner::run` executes calls `harness::send` with no session stamp.
-const CODE_RUNNER_WORKER: &str = "code-runner";
+/// The workers of this repository that send into conversations on their
+/// own, with an idempotency key: none of their sends is a person's answer.
+/// The engine names the calling connection's worker (`caller.worker_name`),
+/// which a caller cannot set. Person relays send keyed too and are not here:
+/// `slack` and `telegram-bot` (people's messages; Slack's bot messages are
+/// dropped), `harness-tui` (a person's terminal client) and
+/// `provider-claude-code` (prompts typed in a Claude Code terminal, into its
+/// own sessions, which hold no card of the iii model).
+pub(crate) const AUTOMATED_SENDERS: [&str; 10] = [
+    // A surface action, as a custom row (never text).
+    "a2ui",
+    // Another agent's task (`<ns>::task`).
+    "acp-client",
+    // Guest code: an agent could answer its own card.
+    "code-runner",
+    // The writer's summaries and the controller's status prompts.
+    "control-plane",
+    // Evaluation runs.
+    "eval",
+    // A hand-off into a chat.
+    "iii-cloud",
+    // A board card's dispatch.
+    "kanban",
+    "security-scan",
+    // Investigations.
+    "sentinel",
+    // Workflow nodes and their corrections.
+    "workflow",
+];
 
-/// The text of a send to an existing session that may answer a card, and
-/// who it is from. `None` for an observer's activation, a call an agent made
-/// (its harness stamps the session it calls for: a send to another session,
-/// a child's report, a binding's wake), `/compact`, and a message with no
-/// text (attachments only, or a custom row). A guest's send through
-/// code-runner (the engine stamps the calling connection's name, which a
-/// guest cannot set) is no person's.
-fn sent_message(
-    ctx: Option<&iii_sdk::InvocationCtx>,
-    req: &SendRequest,
-) -> Option<(String, MessageFrom)> {
+/// The text of a send that is a person's own message to an existing
+/// session, `None` for anything else. A person's client always sends with an
+/// `idempotency_key` (the apps, the ADE, the terminal client), so a send
+/// without one is no person's: the iii CLI or a script an agent runs, or a
+/// worker it triggers (a nested call carries no session stamp). Nor is an
+/// observer's activation, a call an agent made (its harness stamps the
+/// session it calls for: a send to another session, a child's report, a
+/// binding's wake), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
+/// or a message with no text (attachments only, or a custom row).
+fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
     let automated = ctx.is_some_and(|ctx| {
         ctx.activation.is_some()
             || ctx
@@ -404,23 +427,20 @@ fn sent_message(
                 .as_ref()
                 .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
                 .is_some()
+            || ctx
+                .caller
+                .as_ref()
+                .and_then(|caller| caller.worker_name.as_deref())
+                .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
     });
-    if automated || req.session_id.is_none() || compact_command(&req.message).is_some() {
+    if automated
+        || req.session_id.is_none()
+        || req.idempotency_key.is_none()
+        || compact_command(&req.message).is_some()
+    {
         return None;
     }
-    let text = Some(message_text(&req.message)).filter(|text| !text.is_empty())?;
-    let guest = ctx
-        .and_then(|ctx| ctx.caller.as_ref())
-        .and_then(|caller| caller.worker_name.as_deref())
-        == Some(CODE_RUNNER_WORKER);
-    Some((
-        text,
-        if guest {
-            MessageFrom::Guest
-        } else {
-            MessageFrom::Person
-        },
-    ))
+    Some(message_text(&req.message)).filter(|text| !text.is_empty())
 }
 
 /// Trusted in-process ask delivery. Reserved keys never cross the public
@@ -2930,35 +2950,35 @@ mod tests {
                 baggage: None,
             }
         };
-        let person = |text: &str| Some((text.to_owned(), MessageFrom::Person));
-        let text = send(serde_json::json!({"session_id": "s", "message": " Builds: Isolate \n"}));
-        assert_eq!(sent_message(None, &text), person("Builds: Isolate"));
-        let traced = ctx(Some(serde_json::json!({"k": 1})), false, Some("iii-app"));
+        let text = send(serde_json::json!({"session_id": "s",
+            "message": " Builds: Isolate \n", "idempotency_key": "msg-1"}));
+        assert_eq!(person_text(None, &text).as_deref(), Some("Builds: Isolate"));
+        let app = ctx(Some(serde_json::json!({"k": 1})), false, Some("iii-app"));
         assert_eq!(
-            sent_message(Some(&traced), &text),
-            person("Builds: Isolate")
-        );
-        let guest = ctx(None, false, Some(CODE_RUNNER_WORKER));
-        assert_eq!(
-            sent_message(Some(&guest), &text),
-            Some(("Builds: Isolate".to_owned(), MessageFrom::Guest))
+            person_text(Some(&app), &text).as_deref(),
+            Some("Builds: Isolate")
         );
         let stamped = ctx(
             Some(crate::clients::engine::session_stamp("agent")),
             false,
             None,
         );
-        assert_eq!(sent_message(Some(&stamped), &text), None);
-        assert_eq!(sent_message(Some(&ctx(None, true, None)), &text), None);
+        assert_eq!(person_text(Some(&stamped), &text), None);
+        assert_eq!(person_text(Some(&ctx(None, true, None)), &text), None);
+        for worker in AUTOMATED_SENDERS {
+            let automated = ctx(None, false, Some(worker));
+            assert_eq!(person_text(Some(&automated), &text), None, "{worker}");
+        }
         for other in [
-            serde_json::json!({"message": "Builds: Isolate"}),
-            serde_json::json!({"session_id": "s", "message": "/compact"}),
-            serde_json::json!({"session_id": "s", "message": "   "}),
-            serde_json::json!({"session_id": "s", "message": {"role": "custom",
-                "custom_type": "note", "content": [{"type": "text", "text": "x"}],
-                "timestamp": 1}}),
+            serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
+            serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "/compact", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "   ", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "idempotency_key": "msg-1",
+                "message": {"role": "custom", "custom_type": "note",
+                "content": [{"type": "text", "text": "x"}], "timestamp": 1}}),
         ] {
-            assert_eq!(sent_message(None, &send(other.clone())), None, "{other}");
+            assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
         }
     }
 

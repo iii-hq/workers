@@ -1062,31 +1062,33 @@ card without an ask entry. The ask result tells the model both may happen.
 
 **Answered by the next message.** The ask result tells the model the answer
 arrives as the person's next message, and the apps answer the card that way:
-an ordinary `harness::send` of its `Header: answer` lines. Such a send settles
-every open card of the iii model in that session asked before it was sent, as
-`answered` with `by: {channel: "message"}`, the message text as `answer_text`
-(at most 4,096 bytes) and no `answers`; `harness::on-ask-settled` fires and the
-card leaves the Needs-you index, and nothing is delivered (the message is the
-answer). The settle runs in the background once the send has answered, and is
-tried again when it fails. A person's own message settles a card with any
-text. Guest code's send through code-runner (the engine names `code-runner` as
-the caller) settles one only with the card's own formatted answer: one
-`Header: answer` line per question, in question order. Nothing else counts: not
-an agent's send (the harness stamps the session an agent calls for), an
-observer's activation, the harness's own in-process sends, `/compact`, a
-message without text, or a deduplicated retry. A card asked after the message
-was sent stays open, and a worker's card (`deliver_to`, or a `permission`,
-`trust` or `terminal` object) is answered through `harness::ask::answer` only.
-A person's send with an `idempotency_key` marks its idempotency record
-`person: true`. The legacy `harness::ask::settle` (the console's record for
-cards from before ask entries) closes a card's entry too, with nothing
+an ordinary `harness::send` of its `Header: answer` lines. A person's send
+settles every open card of the iii model in that session asked before it was
+sent, as `answered` with `by: {channel: "message"}`, the message text as
+`answer_text` (at most 4,096 bytes) and no `answers`; `harness::on-ask-settled`
+fires and the card leaves the Needs-you index, and nothing is delivered (the
+message is the answer). The settle runs just after the send has answered, and
+is tried again (10 tries) when it fails. A send is a person's only when it
+carries an `idempotency_key` (every app, ADE and terminal-client send does),
+has no session stamp (the harness stamps every call an agent makes), is no
+observer's activation, and its engine-stamped caller is not a worker that
+sends on its own: `a2ui`, `acp-client`, `code-runner`, `control-plane`, `eval`,
+`iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`. `/compact`, a
+message without text, a deduplicated retry and the harness's own in-process
+sends never are; an unkeyed send (the iii CLI, a script) settles nothing. A
+card asked after the message was sent stays open, and a worker's card
+(`deliver_to`, or a `permission`, `trust` or `terminal` object) is answered
+through `harness::ask::answer` only. A person's send marks its idempotency
+record `person: true`. The legacy `harness::ask::settle` (the console's record
+for cards from before ask entries) closes a card's entry too, with nothing
 delivered: `answered` (`by.channel` `chat`) or `dismissed`. At boot the harness
 closes, in the background, every open card of the iii model that the console's
 `harness::ask::settle` record names, or whose transcript after the card's
 result holds a later user message (no origin, not a card's delivered answer,
-sent after the card was asked) that is marked a person's or is the card's own
-formatted answer: a card an earlier harness left open clears without anyone
-writing.
+sent after the card was asked) marked a person's or, sent before the harness
+began marking, made of the card's own option labels (one `Header: label` line
+per question, a multi-select's labels in option order joined with `, `): a
+card an earlier harness left open clears without anyone writing.
 
 `harness::ask::dismiss { session_id, question_id, by }` clears a question
 the person knows has gone stale, for any class. It closes the entry as
