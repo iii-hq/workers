@@ -153,7 +153,7 @@ pub(crate) fn enabled_cases() -> Vec<ProviderCase> {
     #[cfg(feature = "provider-deepseek")]
     cases.push(openai_chat_case(
         "deepseek",
-        "deepseek-v4-pro",
+        "deepseek-flash",
         "deepseek-v4-flash",
         "/chat/completions",
         |iii| {

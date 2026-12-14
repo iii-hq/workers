@@ -83,7 +83,7 @@ export function HarnessPicker({
         disabled={disabled}
         data-harness-trigger={current.id}
       >
-        <HarnessMark harnessId={current.id} name={current.name} />
+        <HarnessMark harness={current} />
         <span className="max-w-32 truncate">{current.name}</span>
         <ChevronDown aria-hidden className="size-4 shrink-0" />
       </PopoverTrigger>
@@ -150,7 +150,7 @@ export function HarnessPicker({
                     aria-hidden
                     className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-surface-selected text-ink"
                   >
-                    <HarnessMark harnessId={entry.id} name={entry.name} />
+                    <HarnessMark harness={entry} />
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="flex min-w-0 items-baseline gap-2">

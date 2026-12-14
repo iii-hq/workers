@@ -293,7 +293,6 @@ export async function previewConversation(
 }
 // shortcut: the built-in agents' ids only; an entry under another key is not offered. Read it from the catalogue when a harness can say which histories it continues.
 const SOURCE_HARNESS: Partial<Record<ConversationSource, string>> = {
-  'claude-code': 'acp-claude',
   codex: 'acp-codex',
 }
 

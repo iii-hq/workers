@@ -126,6 +126,33 @@ def test_release_build_validates_rust_targets_and_oci_platforms():
     assert '(.target // .platform // "none") == $target' in text
 
 
+def test_glibc_targets_build_in_the_container_the_matrix_names():
+    # The glibc a binary needs is the build system's; the matrix pins it
+    # (deployment_targets.GLIBC_BUILD_IMAGE) instead of the runner pool's image.
+    build = yaml.safe_load(body(BUILD))["jobs"]["build"]
+    assert build["with"]["container"] == "${{ matrix.container }}"
+
+    reusable = yaml.safe_load(body("_deploy-build.yml"))
+    assert reusable[True]["workflow_call"]["inputs"]["container"] == {
+        "required": False, "type": "string", "default": "",
+    }
+    job = reusable["jobs"]["build"]
+    assert job["container"] == "${{ inputs.container }}"
+    # The bare image gets git before the checkout, or the checkout is no repository.
+    prepare, checkout = job["steps"][:2]
+    assert prepare["name"] == "Prepare the build container"
+    assert prepare["if"] == "inputs.container != ''"
+    for tool in ("sudo", "git", "python3", "jq", "build-essential", "lsb-release"):
+        assert tool in prepare["run"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    # Rust caches restored from a runner image with a newer glibc hold build
+    # scripts the container cannot run.
+    cache = next(step for step in job["steps"] if step.get("name") == "Cache Rust build")
+    assert cache["with"]["shared-key"].endswith(
+        "${{ inputs.container != '' && format('-{0}', inputs.container) || '' }}"
+    )
+
+
 def test_aarch64_gnu_unit_points_capng_at_the_arm64_library():
     # capng's build.rs reads only LIBCAPNG_LIB_PATH; LIBRARY_PATH alone may not link.
     text = body("_deploy-build.yml")

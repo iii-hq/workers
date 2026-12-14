@@ -534,7 +534,19 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
     drop(topology);
 
     // Signal EVERY member first, even when the selected root is terminal.
-    // Never interpret a stop acknowledgement as terminality.
+    // Never interpret a stop acknowledgement as terminality. A member another
+    // harness runs (a sub-agent there, chat-harnesses H32) is told to stop
+    // too; its record goes, and its agent is cancelled again, when the
+    // session is deleted (`ext_turn::forget`).
+    for id in &op.members {
+        let stop = super::stop::StopRequest {
+            session_id: id.clone(),
+            ..Default::default()
+        };
+        if let Err(error) = super::ext_turn::stop(deps, &stop).await {
+            tracing::warn!(session_id = %id, %error, "could not stop a foreign member before its deletion");
+        }
+    }
     let mut records = Vec::new();
     for id in &op.members {
         if let Some(record) = state::get_turn_unhydrated(&deps.iii, id, timeout).await? {
@@ -721,6 +733,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::filesystem_grants::purge(&deps.iii, id, timeout).await?;
     crate::budget::purge(deps, id, timeout).await?;
     crate::context_snapshot::delete(&deps.iii, id, timeout).await?;
+    crate::todo::delete(&deps.iii, id, timeout).await?;
     crate::ask_settlement::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
     crate::side_chat::delete_lock(deps, id).await?;
@@ -1072,6 +1085,45 @@ mod tests {
                 .attempt,
             1
         );
+    }
+
+    // Prevents: a deleted tree whose sub-agent in another harness keeps
+    // working (chat-harnesses H32).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deleting_a_tree_stops_a_member_another_harness_runs() {
+        use crate::functions::ext_turn::tests::{Stack, foreign_session, start};
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        let turn = start(&stack, "work").await;
+        let mut op = Operation {
+            snapshot: Snapshot {
+                operation_id: "op".into(),
+                attempt: 1,
+                session_id: "parent".into(),
+                status: DeletionStatus::Deleting,
+                deleted_session_ids: vec![],
+                error: None,
+            },
+            deadline: AgentMessage::now_ms() + DEADLINE_MS,
+            members: vec!["parent".into(), "s1".into()],
+            parent: None,
+            name: "parent".into(),
+            planned: true,
+            notified: false,
+        };
+        // What follows the stop (the iii records, the erase) is not this test's.
+        let _ = prepare(&stack.deps, &mut op).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while stack.calls("acp-fake::harness::cancel").is_empty()
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            stack.calls("acp-fake::harness::cancel"),
+            vec![json!({ "session_id": "s1", "turn_id": turn })]
+        );
+        assert!(stack.record("s1").await.stopping);
     }
 
     #[test]

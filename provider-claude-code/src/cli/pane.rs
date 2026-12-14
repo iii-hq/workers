@@ -1,0 +1,908 @@
+//! A background session's terminal, as the worker sees and types into it: a
+//! `claude attach <id>` client in a pseudo-terminal, whose output feeds an
+//! in-memory screen (vt100). Several clients can watch one session at once,
+//! so the person can attach from their own terminal at the same time.
+//!
+//! When the session stops (by `claude stop`, or by itself after a long idle
+//! stretch), the client prints "Session <id> has exited." and leaves.
+
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+use crate::cli::config::{Config, clean_env, home_dir};
+use crate::cli::util::now_ms;
+
+/// The size the daemon gives a background session's terminal.
+pub const ROWS: u16 = 50;
+pub const COLS: u16 = 200;
+
+pub struct Pane {
+    pub id: String,
+    writer: Mutex<Box<dyn Write + Send>>,
+    parser: Arc<Mutex<vt100::Parser>>,
+    alive: Arc<AtomicBool>,
+    last_output: Arc<AtomicU64>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    _master: Mutex<Box<dyn MasterPty + Send>>,
+}
+
+impl Pane {
+    /// Attaches a client to the background session `id`.
+    pub fn attach(config: &Config, id: &str) -> Result<Arc<Pane>> {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: ROWS,
+                cols: COLS,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .context("opening a pseudo-terminal")?;
+        let mut command = CommandBuilder::new(&config.claude_bin);
+        command.args(["attach", id]);
+        command.env_clear();
+        for (key, value) in clean_env(config) {
+            command.env(key, value);
+        }
+        if let Some(home) = home_dir() {
+            command.cwd(home);
+        }
+        let mut child = pair
+            .slave
+            .spawn_command(command)
+            .context("starting claude attach")?;
+        drop(pair.slave);
+        let killer = child.clone_killer();
+        let mut reader = pair.master.try_clone_reader()?;
+        let writer = pair.master.take_writer()?;
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, 0)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let last_output = Arc::new(AtomicU64::new(now_ms()));
+        {
+            let (parser, alive, last_output) = (parser.clone(), alive.clone(), last_output.clone());
+            let id = id.to_string();
+            std::thread::Builder::new()
+                .name(format!("attach-{id}"))
+                .spawn(move || {
+                    let exited = format!("Session {id} has exited.");
+                    let mut tail = String::new();
+                    let mut buf = [0u8; 16 * 1024];
+                    loop {
+                        match reader.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                last_output.store(now_ms(), Ordering::SeqCst);
+                                if let Ok(mut p) = parser.lock() {
+                                    p.process(&buf[..n]);
+                                }
+                                tail.push_str(&String::from_utf8_lossy(&buf[..n]));
+                                if tail.len() > 512 {
+                                    let cut = tail.len() - 256;
+                                    let cut = (cut..tail.len())
+                                        .find(|i| tail.is_char_boundary(*i))
+                                        .unwrap_or(tail.len());
+                                    tail.drain(..cut);
+                                }
+                                if tail.contains(&exited) {
+                                    alive.store(false, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                    }
+                    alive.store(false, Ordering::SeqCst);
+                    let _ = child.wait();
+                })?;
+        }
+        Ok(Arc::new(Pane {
+            id: id.to_string(),
+            writer: Mutex::new(writer),
+            parser,
+            alive,
+            last_output,
+            killer: Mutex::new(killer),
+            _master: Mutex::new(pair.master),
+        }))
+    }
+
+    /// Whether the client still shows the session.
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// When the terminal last drew something.
+    pub fn last_output_ms(&self) -> u64 {
+        self.last_output.load(Ordering::SeqCst)
+    }
+
+    /// The screen as text, one line per row, without trailing blanks.
+    pub fn screen(&self) -> String {
+        let Ok(parser) = self.parser.lock() else {
+            return String::new();
+        };
+        screen_text(parser.screen())
+    }
+
+    pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("terminal writer poisoned"))?;
+        writer.write_all(bytes)?;
+        writer.flush()?;
+        Ok(())
+    }
+
+    /// Pastes `text` as one bracketed paste, then presses Enter, unless
+    /// `stopped` says the turn was stopped while the paste settled: the
+    /// draft is erased instead. Answers whether Enter was pressed.
+    pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
+        // The terminal must not read the end-of-paste marker inside the text.
+        let text = text.replace("\u{1b}[201~", "");
+        let mut bytes = b"\x1b[200~".to_vec();
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(b"\x1b[201~");
+        self.write(&bytes)?;
+        let settle = 200 + (text.len() as u64 / 20).min(1500);
+        tokio::time::sleep(Duration::from_millis(settle)).await;
+        if stopped() {
+            // The Stop's single Escape leaves a draft in place, and the next
+            // prompt would be typed after it.
+            self.write(&erase_draft(&text))?;
+            return Ok(false);
+        }
+        self.write(b"\r")?;
+        Ok(true)
+    }
+
+    pub fn escape(&self) -> Result<()> {
+        self.write(b"\x1b")
+    }
+
+    /// Leaves the session running and closes this client.
+    pub fn close(&self) {
+        if let Ok(mut killer) = self.killer.lock() {
+            let _ = killer.kill();
+        }
+        self.alive.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// `screen` as [`Pane::screen`] reads it.
+fn screen_text(screen: &vt100::Screen) -> String {
+    let rows: Vec<String> = screen
+        .rows(0, COLS)
+        .map(|row| row.trim_end().to_string())
+        .collect();
+    rows.join("\n")
+}
+
+/// The Backspaces that erase a pasted draft: one per character, eight per
+/// tab (which may be drawn as spaces). Extra ones on an empty prompt do
+/// nothing, and a long paste shown as "[Pasted text …]" is shorter still.
+fn erase_draft(text: &str) -> Vec<u8> {
+    let keys: usize = text.chars().map(|c| if c == '\t' { 8 } else { 1 }).sum();
+    vec![0x7f; keys]
+}
+
+/// Claude Code draws its prompt: ready for a message.
+pub fn shows_prompt(screen: &str) -> bool {
+    screen.contains('❯') || screen.contains("? for shortcuts")
+}
+
+/// Claude Code shows a dialog or a menu (a permission question without the
+/// hooks, a picker), or a command's screen: Enter would choose in it, so
+/// nothing is typed while it shows.
+pub fn shows_dialog(screen: &str) -> bool {
+    static DIALOG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)Do you want|Enter to (confirm|select)|❯ \d+\.").unwrap()
+    });
+    DIALOG.is_match(screen) || screen_of(screen).is_some()
+}
+
+/// The footer Claude Code ends a select dialog with: "enter to confirm ·
+/// esc to exit", a permission dialog's "… · esc to cancel".
+static DIALOG_FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)enter to (confirm|select)|\besc to (exit|cancel)\b").unwrap()
+});
+/// The rule Claude Code draws over a question or a command's screen.
+static DIALOG_RULE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
+/// The top of a dialog's frame (a permission dialog's): a rule from the
+/// terminal's first column. What a dialog shows inside it (a command, a
+/// file's lines) is drawn indented, so a line of `─` there is no frame.
+static DIALOG_FRAME: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^─{20,}").unwrap());
+
+/// The dialog drawn at the bottom of the terminal, as text, when one waits
+/// for a choice: Claude Code ends its select dialogs with a footer such as
+/// "enter to confirm · esc to exit" (a permission dialog: "… · esc to
+/// cancel"). Only the bottom counts, so a message above that quotes such
+/// words is no dialog. The body is what follows the nearest rule above the
+/// footer, a `▔` one or its frame's (else the last lines): nothing above
+/// counts, as the "● Calling …" there blinks while the dialog waits, and
+/// the same dialog must read the same from one look to the next.
+pub fn open_dialog(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen
+        .split('\n')
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let footer = (lines.len().saturating_sub(3)..lines.len())
+        .rev()
+        .find(|i| DIALOG_FOOTER.is_match(lines[*i]))?;
+    let top = lines[..footer]
+        .iter()
+        .rposition(|l| DIALOG_RULE.is_match(l) || DIALOG_FRAME.is_match(l))
+        .map(|i| i + 1)
+        .unwrap_or_else(|| lines.len().saturating_sub(16));
+    Some(
+        lines[top..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Whether `screen` still shows `dialog` (as [`open_dialog`] or
+/// [`permission_dialog`] read it): the same dialog, or, while its footer's
+/// row is cleared or holds a line that is no dialog's footer (a hint such
+/// as "ctrl+d again to cancel", for as long as Claude Code shows it), every
+/// other line of it, last on the screen (Claude Code draws nothing under
+/// a dialog). A dialog that went, or another one (another footer under the
+/// same lines too), is not.
+pub fn still_shows(screen: &str, dialog: &str) -> bool {
+    if open_dialog(screen).is_some_and(|d| dialog_identity(&d) == dialog_identity(dialog)) {
+        return true;
+    }
+    let wanted = identity_lines(dialog);
+    let Some(footer) = (wanted.len().saturating_sub(3)..wanted.len())
+        .rev()
+        .find(|i| DIALOG_FOOTER.is_match(&wanted[*i]))
+    else {
+        return false;
+    };
+    let (body, below) = (&wanted[..footer], &wanted[footer + 1..]);
+    let shown = identity_lines(screen);
+    if body.is_empty() || !shown.ends_with(below) {
+        return false;
+    }
+    let above = &shown[..shown.len() - below.len()];
+    above.ends_with(body)
+        || above.split_last().is_some_and(|(row, rest)| {
+            rest.ends_with(body) && (*row == wanted[footer] || !DIALOG_FOOTER.is_match(row))
+        })
+}
+
+/// The questions Claude Code asks before it continues a session another
+/// account started (2.1.346), as a folder of another account resumes it
+/// (`folder.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountQuestion {
+    /// "This session belongs to another account": Exit Claude Code, Change
+    /// login, or Copy to `<account>` and continue (Exit chosen at first).
+    Belongs { account: Option<String> },
+    /// "Copy this session to `<account>`?": Continue, or Go Back (chosen at
+    /// first).
+    Copy { account: Option<String> },
+}
+
+impl AccountQuestion {
+    /// The account the copy goes to, as Claude Code names it (an email).
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::Belongs { account } | Self::Copy { account } => account.as_deref(),
+        }
+    }
+}
+
+/// [`AccountQuestion`] at the bottom of the terminal, if one shows.
+pub fn account_question(screen: &str) -> Option<AccountQuestion> {
+    static BELONGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)this\s+session\s+belongs\s+to\s+another\s+account").unwrap()
+    });
+    static COPY_TO: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)copy\s+to\s+(\S+)\s+and\s+continue").unwrap()
+    });
+    static COPY_THIS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)copy\s+this\s+session\s+to\s+(\S+?)\s*\?").unwrap()
+    });
+    let dialog = open_dialog(screen)?;
+    if let Some(c) = COPY_THIS.captures(&dialog) {
+        return Some(AccountQuestion::Copy {
+            account: Some(c[1].to_string()),
+        });
+    }
+    if BELONGS.is_match(&dialog) {
+        return Some(AccountQuestion::Belongs {
+            account: COPY_TO.captures(&dialog).map(|c| c[1].to_string()),
+        });
+    }
+    None
+}
+
+/// The option the dialog's `❯` points at, as drawn after it, without its
+/// number ("1. Yes" is "Yes"; options laid out on one line end at a wide
+/// gap).
+pub fn selected_option(dialog: &str) -> Option<String> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\d+\.\s+").unwrap());
+    let line = dialog.lines().rev().find(|l| l.contains('❯'))?;
+    let after = line.split_once('❯')?.1.trim_start();
+    let option = after.split("  ").next().unwrap_or(after).trim();
+    let option = NUMBER.replace(option, "");
+    (!option.is_empty()).then(|| option.to_string())
+}
+
+/// The permission dialog Claude Code draws at the bottom of the terminal
+/// ("Do you want to proceed?", then "1. Yes" … "No"), as text from its
+/// header down: the one it shows when no hook answered, or when it does not
+/// take the hook's answer (a tool that asks the person each time, such as
+/// claude-artifacts' `read_all_comments`, 2.1.346).
+pub fn permission_dialog(screen: &str) -> Option<String> {
+    static ASK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^do you want to (proceed|make this edit|create|overwrite|allow|run)\b",
+        )
+        .unwrap()
+    });
+    static YES: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(❯\s*)?1\.\s+Yes\b").unwrap());
+    static NO: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(❯\s*)?\d\.\s+No\b").unwrap());
+    static RULE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*─{20,}").unwrap());
+    open_dialog(screen)?;
+    let lines: Vec<&str> = screen
+        .split('\n')
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let ask = lines.iter().rposition(|l| ASK.is_match(l.trim()))?;
+    let options = &lines[ask..];
+    if !options.iter().any(|l| YES.is_match(l.trim()))
+        || !options.iter().any(|l| NO.is_match(l.trim()))
+    {
+        return None;
+    }
+    // Its frame; an indented rule only when none shows.
+    let top = lines[..ask]
+        .iter()
+        .rposition(|l| DIALOG_FRAME.is_match(l))
+        .or_else(|| lines[..ask].iter().rposition(|l| RULE.is_match(l)))
+        .map(|i| i + 1)
+        .unwrap_or_else(|| ask.saturating_sub(20));
+    Some(
+        lines[top..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Whether the permission dialog `dialog` asks about the tool `tool`:
+/// Claude Code names an MCP tool by its words ("Read All Comments" for
+/// `mcp__claude-artifacts__read_all_comments`), a built-in one by its kind.
+pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
+    fn letters(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    let short = tool.rsplit("__").next().unwrap_or(tool);
+    // A Write asks "Create file" for a new file, "Overwrite file" for one
+    // that is there.
+    let words: &[&str] = match short {
+        "Write" => &["create", "overwrite", "write"],
+        "WebFetch" => &["fetch"],
+        "MultiEdit" => &["edit"],
+        "NotebookEdit" => &["notebook"],
+        other => &[other],
+    };
+    let shown = letters(dialog);
+    words
+        .iter()
+        .map(|w| letters(w))
+        .any(|w| !w.is_empty() && shown.contains(&w))
+}
+
+/// A dialog as compared with another: every line trimmed, an option row
+/// without its selection marker, so the same dialog with another option
+/// selected reads the same, and another dialog (another command, another
+/// file, `draft  final.txt` for `draft final.txt`) does not.
+pub fn dialog_identity(dialog: &str) -> String {
+    identity_lines(dialog).join("\n")
+}
+
+/// The lines of [`dialog_identity`]. A line's leading `●` (`⏺`) goes too:
+/// Claude Code blinks the one of "● Calling …" while a dialog waits, and a
+/// dialog with no frame is read with the lines above it.
+fn identity_lines(text: &str) -> Vec<String> {
+    static OPTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^❯?\s*(\d+\.\s.*)$").unwrap());
+    text.lines()
+        .map(str::trim)
+        .map(|l| l.strip_prefix(['●', '⏺']).map_or(l, str::trim_start))
+        .map(|l| match OPTION.captures(l) {
+            Some(option) => option[1].to_string(),
+            None => l.to_string(),
+        })
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Claude Code waits at its prompt: no work, no dialog.
+pub fn idle_screen(screen: &str) -> bool {
+    static BUSY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)esc to interrupt|esc to cancel|Esc to|Do you want|Enter to (confirm|select)",
+        )
+        .unwrap()
+    });
+    static MENU: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"❯ \d+\.").unwrap());
+    if BUSY.is_match(screen) || MENU.is_match(screen) {
+        return false;
+    }
+    screen.contains('❯')
+}
+
+/// The screen a command opened, as text, or None when none shows: Claude
+/// Code draws it under a `▔` rule and ends it with a footer such as
+/// "↑/↓ to navigate · esc to close".
+pub fn screen_of(capture: &str) -> Option<String> {
+    static FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\besc to (close|cancel|go back)\b").unwrap()
+    });
+    static RULE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
+    let lines: Vec<&str> = capture.split('\n').map(|l| l.trim_end()).collect();
+    let mut end = lines.len() as isize - 1;
+    while end >= 0 && lines[end as usize].trim().is_empty() {
+        end -= 1;
+    }
+    if end < 0 {
+        return None;
+    }
+    let mut footer: Option<usize> = None;
+    let lowest = (end - 3).max(0);
+    let mut i = end;
+    while i >= lowest {
+        if FOOTER.is_match(lines[i as usize]) {
+            footer = Some(i as usize);
+            break;
+        }
+        i -= 1;
+    }
+    let footer = footer?;
+    let mut top: isize = (footer as isize - 31).max(-1);
+    for i in (0..footer).rev() {
+        if RULE.is_match(lines[i]) {
+            top = i as isize;
+            break;
+        }
+    }
+    let mut body: Vec<&str> = lines[(top + 1) as usize..footer].to_vec();
+    while body.first().is_some_and(|l| l.trim().is_empty()) {
+        body.remove(0);
+    }
+    while body.last().is_some_and(|l| l.trim().is_empty()) {
+        body.pop();
+    }
+    if body.is_empty() {
+        return None;
+    }
+    let indent = body
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start_matches(' ').len())
+        .min()
+        .unwrap_or(0);
+    Some(
+        body.iter()
+            .map(|l| {
+                if l.len() >= indent {
+                    &l[indent..]
+                } else {
+                    l.trim_start()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: an answer for an overwrite of `draft  final.txt` given to
+    // one of `draft final.txt` (spaces folded), while another selected
+    // option still reads as the same dialog (PR #2225 review).
+    #[test]
+    fn a_dialogs_identity_keeps_its_spaces_but_not_its_selection() {
+        let dialog = |name: &str, selected: usize| {
+            let row = |n: usize, text: &str| {
+                if n == selected {
+                    format!("❯ {n}. {text}")
+                } else {
+                    format!("{n}. {text}")
+                }
+            };
+            format!(
+                "Overwrite file\n{name}\nDo you want to overwrite {name}?\n{}\n{}",
+                row(1, "Yes"),
+                row(2, "No")
+            )
+        };
+        assert_eq!(
+            dialog_identity(&dialog("draft  final.txt", 1)),
+            dialog_identity(&dialog("draft  final.txt", 2))
+        );
+        assert_ne!(
+            dialog_identity(&dialog("draft  final.txt", 1)),
+            dialog_identity(&dialog("draft final.txt", 1))
+        );
+    }
+
+    #[test]
+    fn a_command_screen_is_cut_out_of_the_terminal() {
+        let capture = "older output\n▔▔▔▔▔▔▔▔▔▔▔▔\n\n  Status   Config\n\n  Version: 2.1.346\n  Model: Opus\n\n  ↑/↓ to navigate · esc to close\n\n";
+        assert_eq!(
+            screen_of(capture).as_deref(),
+            Some("Status   Config\n\nVersion: 2.1.346\nModel: Opus")
+        );
+        assert_eq!(screen_of("❯ hello\n? for shortcuts"), None);
+    }
+
+    #[test]
+    fn a_stopped_draft_is_erased_key_by_key() {
+        assert_eq!(erase_draft("olá\nok"), vec![0x7f; 6]);
+        assert_eq!(erase_draft("a\tb").len(), 10);
+        assert!(erase_draft("").is_empty());
+    }
+
+    #[test]
+    fn idle_means_the_prompt_and_no_dialog() {
+        assert!(idle_screen("──\n❯ \n──\n⏵⏵ auto mode on"));
+        assert!(!idle_screen("✻ Thinking… (esc to interrupt)\n❯ "));
+        assert!(!idle_screen("Do you want to proceed?\n❯ 1. Yes\n  2. No"));
+    }
+
+    // Prevents: a message sent while Claude Code works typed into a dialog,
+    // whose Enter would choose an option for the person.
+    #[test]
+    fn a_dialog_or_a_screen_takes_no_typing() {
+        assert!(shows_dialog("Do you want to proceed?\n❯ 1. Yes\n  2. No"));
+        assert!(shows_dialog("Select model\n❯ 1. Opus\n  Enter to confirm"));
+        assert!(shows_dialog(
+            "▔▔▔▔▔▔▔▔▔▔▔▔\n  Status\n  Model: Opus\n  esc to close\n"
+        ));
+        assert!(!shows_dialog(
+            "⏺ Reading 3 files…\n✻ Working… (esc to interrupt)\n❯ "
+        ));
+    }
+
+    /// Claude Code 2.1.346 resuming, in sergio's folder, a session another
+    /// account started, after a message was typed (as drawn on the VPS).
+    const BELONGS: &str = "⏺ Done.\n\n❯ Quero que recarregue a skill\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n This session belongs to another account\n\n Started as    another account\n Logged in as  sergio@filho.org\n\n ❯ Exit Claude Code\n   Change login\n   Copy to sergio@filho.org and continue\n\n enter to confirm · esc to exit\n";
+    const COPY: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n Copy this session to sergio@filho.org?\n Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.\n\n   Continue\n ❯ Go Back\n\n enter to confirm · esc to cancel\n";
+
+    // Prevents: the prompt's `❯` in the account question taken for the
+    // prompt, and the message's Enter choosing "Exit Claude Code" (the Easy
+    // Ponto conversation on the VPS, 2026-12-13).
+    #[test]
+    fn the_account_question_is_a_dialog_not_the_prompt() {
+        assert!(shows_prompt(BELONGS));
+        assert!(open_dialog(BELONGS).is_some());
+        assert_eq!(
+            account_question(BELONGS),
+            Some(AccountQuestion::Belongs {
+                account: Some("sergio@filho.org".into())
+            })
+        );
+        let dialog = open_dialog(BELONGS).unwrap();
+        assert!(dialog.starts_with("This session belongs"), "{dialog}");
+        assert_eq!(
+            selected_option(&dialog).as_deref(),
+            Some("Exit Claude Code")
+        );
+        assert_eq!(
+            account_question(COPY),
+            Some(AccountQuestion::Copy {
+                account: Some("sergio@filho.org".into())
+            })
+        );
+        assert_eq!(
+            selected_option(&open_dialog(COPY).unwrap()).as_deref(),
+            Some("Go Back")
+        );
+        assert_eq!(
+            selected_option("  Continue   ❯ Go Back").as_deref(),
+            Some("Go Back")
+        );
+    }
+
+    #[test]
+    fn only_a_dialog_at_the_bottom_is_open() {
+        // The prompt, idle or working.
+        assert_eq!(
+            open_dialog("──\n❯ \n──\n⏵⏵ auto mode on (shift+tab to cycle) · ← for agents"),
+            None
+        );
+        assert_eq!(open_dialog("✻ Working… (esc to interrupt)\n❯ "), None);
+        // A message that quotes a dialog's footer, above the prompt.
+        assert_eq!(
+            open_dialog(
+                "⏺ It says \"enter to confirm · esc to exit\".\n──\n❯ \n──\n? for shortcuts"
+            ),
+            None
+        );
+        assert_eq!(
+            account_question("⏺ This session belongs to another account, it said.\n❯ "),
+            None
+        );
+        // A picker.
+        assert!(
+            open_dialog("Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit")
+                .is_some()
+        );
+        // A permission dialog: nothing is typed into it either.
+        assert!(open_dialog(READ_ALL).is_some());
+    }
+
+    /// Claude Code 2.1.346 asking to run an MCP tool that asks the person
+    /// each time, as drawn on the VPS (demo arguments).
+    const READ_ALL: &str = "● Calling Claude Artifacts…
+────────────────────────────────────────────────────────────────────────────────
+ Tool use
+ Claude Artifacts — Read All Comments Tool: (MCP)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ slug: \"0000-demo\"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ About the Claude Artifacts — Read All Comments Tool:
+ │ Read the comment threads that read_comments held back. The user is asked before each read.
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+─────────────────────────────────────────────────────────── demo ─";
+
+    // Prevents: an answer Claude Code did not take from the hook left its
+    // permission dialog open for good (the Easy Ponto conversation's
+    // read_all_comments, 2026-12-13), and a dialog read as some other one.
+    #[test]
+    fn a_permission_dialog_is_read_with_its_tool_and_options() {
+        let dialog = permission_dialog(READ_ALL).expect("a permission dialog");
+        assert!(dialog.starts_with("Tool use\n"), "{dialog}");
+        assert!(dialog_names_tool(
+            &dialog,
+            "mcp__claude-artifacts__read_all_comments"
+        ));
+        assert!(!dialog_names_tool(
+            &dialog,
+            "mcp__claude-artifacts__read_comments_x"
+        ));
+        assert!(!dialog_names_tool(&dialog, "Bash"));
+        assert_eq!(
+            selected_option(&open_dialog(READ_ALL).unwrap()).as_deref(),
+            Some("Yes")
+        );
+        let bash = "────────────────────────────────────────\n Bash command\n   npm test\n   Run the tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /home/dev/app\n   3. No, and tell Claude what to do differently (esc)\n\n esc to cancel";
+        let dialog = permission_dialog(bash).expect("a permission dialog");
+        assert!(dialog_names_tool(&dialog, "Bash"));
+        assert!(!dialog_names_tool(&dialog, "WebFetch"));
+        // Not a permission dialog: the prompt, a picker, the account question.
+        assert_eq!(
+            permission_dialog("⏺ Do you want to proceed?\n──\n❯ \n──\n? for shortcuts"),
+            None
+        );
+        assert_eq!(
+            permission_dialog(
+                "Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit"
+            ),
+            None
+        );
+        assert_eq!(permission_dialog(BELONGS), None);
+    }
+
+    /// What `claude attach` receives while Claude Code 2.1.346 waits on an
+    /// MCP tool's permission dialog, step by step, shaped as on the VPS on
+    /// 2026-12-14 (placeholder words): the screen drawn whole; the `●` of
+    /// "Calling …", two rows above the dialog's frame, blinking (one cell
+    /// drawn, the cursor parked again); for a moment a hint in place of
+    /// the footer ("ctrl+d again to cancel"), then the footer again; and
+    /// the screen drawn whole again, as for a client that attaches.
+    fn waiting_steps() -> Vec<Vec<u8>> {
+        let draw = || {
+            let rows: Vec<(u16, String)> = vec![
+                (28, "● Placeholder answer about the demo.".into()),
+                (30, "  Placeholder detail, Demo Notes again".into()),
+                (32, "● Placeholder reply that goes on. · demo".into()),
+                (33, "● Calling Demo Notes…".into()),
+                (35, "─".repeat(160)),
+                (36, " Tool use".into()),
+                (37, " Demo Notes — Read All Notes Tool: (MCP)".into()),
+                (38, "╌".repeat(160)),
+                (39, " slug: \"0000-demo\"".into()),
+                (40, "╌".repeat(160)),
+                (41, " About the Demo Notes — Read All Notes Tool:".into()),
+                (42, " │ Read the notes that read_notes held back.".into()),
+                (43, " │ The user is asked before each read.".into()),
+                (45, " Do you want to proceed?".into()),
+                (46, " ❯ 1. Yes".into()),
+                (47, "   2. No".into()),
+                (49, FOOTER_49.into()),
+                (50, format!("{} demo ─", "─".repeat(150))),
+            ];
+            let mut bytes = b"\x1b[2J\x1b[H".to_vec();
+            for (row, text) in rows {
+                bytes.extend(format!("\x1b[{row};1H{text}").as_bytes());
+            }
+            bytes.extend(b"\x1b[50;1H\x1b[46;2H");
+            bytes
+        };
+        const FOOTER_49: &str =
+            " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel";
+        let blink = |cell: &str| {
+            format!("\x1b[H\r\x1b[32B\x1b[38;2;153;153;153m{cell}\x1b[39m\x1b[50;1H\x1b[46;2H")
+                .into_bytes()
+        };
+        let footer = |text: &str| {
+            format!(
+                "\x1b[H\r\x1b[1C\x1b[48B\x1b[38;2;153;153;153m{text}\x1b[39m\x1b[K\x1b[50;1H\x1b[46;2H"
+            )
+            .into_bytes()
+        };
+        vec![
+            draw(),
+            blink(" "),
+            blink("●"),
+            blink(" "),
+            footer("ctrl+d again to cancel"),
+            footer(FOOTER_49.trim_start()),
+            blink("●"),
+            draw(),
+            blink(" "),
+        ]
+    }
+
+    // Prevents: a terminal card withdrawn as "replaced" a second after it
+    // opened, and none opened again for minutes, while the same
+    // read_all_comments dialog waited (VPS, 2026-12-14): the dialog read
+    // as the screen's last 16 lines took in the blinking "● Calling …"
+    // above its frame, so every blink made it another dialog.
+    #[test]
+    fn a_dialog_reads_the_same_through_blinks_and_redraws() {
+        let mut parser = vt100::Parser::new(ROWS, COLS, 0);
+        let mut seen = Vec::new();
+        let mut first: Option<(String, String)> = None;
+        for (step, bytes) in waiting_steps().iter().enumerate() {
+            parser.process(bytes);
+            let screen = screen_text(parser.screen());
+            if screen.contains("ctrl+d again") {
+                // No footer for that moment: no dialog reads, and the one
+                // read before still shows.
+                assert_eq!(open_dialog(&screen), None, "step {step}");
+                let (dialog, permission) = first.as_ref().unwrap();
+                assert!(still_shows(&screen, dialog), "step {step}");
+                assert!(still_shows(&screen, permission), "step {step}");
+                continue;
+            }
+            let dialog = open_dialog(&screen).unwrap_or_else(|| panic!("step {step}: {screen}"));
+            // From the dialog's frame down: nothing above it.
+            assert!(dialog.starts_with("Tool use\n"), "step {step}: {dialog}");
+            let permission = permission_dialog(&screen).expect("a permission dialog");
+            seen.push((dialog_identity(&dialog), dialog_identity(&permission)));
+            first.get_or_insert((dialog, permission));
+        }
+        assert_eq!(seen.len(), 8);
+        assert!(seen.iter().all(|s| *s == seen[0]), "{seen:#?}");
+    }
+
+    // Prevents: a card withdrawn, or a turn opened, while its dialog waits
+    // under a hint in place of its footer, for as long as the hint shows;
+    // and one kept for a dialog that went or that another replaced.
+    #[test]
+    fn a_dialog_still_shows_under_a_hint_but_not_once_gone() {
+        const FOOTER: &str = " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel";
+        let dialog = open_dialog(READ_ALL).unwrap();
+        assert!(still_shows(READ_ALL, &dialog));
+        let moved = READ_ALL.replace(" ❯ 1. Yes\n   2. No", "   1. Yes\n ❯ 2. No");
+        assert!(still_shows(&moved, &dialog));
+        let hint = READ_ALL.replace(FOOTER, " ctrl+d again to cancel");
+        assert_eq!(open_dialog(&hint), None);
+        assert!(still_shows(&hint, &dialog));
+        let cleared = READ_ALL.replace(&format!("{FOOTER}\n"), "");
+        assert!(still_shows(&cleared, &dialog));
+        // Gone, another dialog (under a hint too), a row missing.
+        assert!(!still_shows(
+            "⏺ Done.\n──\n❯ \n──\n? for shortcuts",
+            &dialog
+        ));
+        let other = hint.replace("0000-demo", "1111-demo");
+        assert!(!still_shows(&other, &dialog));
+        let partial = hint.replace(" Do you want to proceed?\n", "");
+        assert!(!still_shows(&partial, &dialog));
+        // The same lines under another footer: another dialog, not a hint.
+        let refooted = READ_ALL.replace(FOOTER, " enter to confirm · esc to cancel");
+        assert!(!still_shows(&refooted, &dialog));
+    }
+
+    // Prevents: Escape for a card's dialog pressed on another that ends the
+    // same way, or the blinking line read into a dialog again: a dialog
+    // starts at its own frame, the rule from the terminal's first column
+    // nearest above its footer, not at a line of `─` drawn inside it
+    // (indented), nor at a `▔` rule further up (PR #2233 review).
+    #[test]
+    fn a_dialog_starts_at_its_own_frame() {
+        let bash = |command: &str| {
+            format!(
+                "────────────────────────────────────────\n Bash command\n   {command}\n   ────────────────────────────\n   echo done\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel"
+            )
+        };
+        let (a, b) = (bash("make build"), bash("rm -rf build"));
+        let reads: [fn(&str) -> Option<String>; 2] = [open_dialog, permission_dialog];
+        for read in reads {
+            let (da, db) = (read(&a).unwrap(), read(&b).unwrap());
+            assert!(da.starts_with("Bash command\n"), "{da}");
+            assert_ne!(dialog_identity(&da), dialog_identity(&db));
+        }
+        let under =
+            |bullet: &str| format!("▔▔▔▔▔▔▔▔▔▔▔▔\n  Status\n{bullet} Calling Demo Notes…\n{a}");
+        let (lit, dark) = (
+            open_dialog(&under("●")).unwrap(),
+            open_dialog(&under(" ")).unwrap(),
+        );
+        assert!(lit.starts_with("Bash command\n"), "{lit}");
+        assert_eq!(dialog_identity(&lit), dialog_identity(&dark));
+        // A dialog with no frame is read with its last lines: the rule the
+        // conversation draws (indented) is none, and the blinking `●` above
+        // it does not make it another dialog.
+        let picker = |bullet: &str| {
+            format!(
+                "{bullet} Calling Demo Notes…\n  ────────────────────────────\n  More text.\nSelect model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit"
+            )
+        };
+        let (lit, dark) = (
+            open_dialog(&picker("●")).unwrap(),
+            open_dialog(&picker(" ")).unwrap(),
+        );
+        assert!(lit.contains("More text."), "{lit}");
+        assert_eq!(dialog_identity(&lit), dialog_identity(&dark));
+    }
+
+    // Prevents: Claude Code's overwrite prompt (a Write to a file that
+    // exists, 2.1.346) taken for some other dialog: its card said "dialog",
+    // and an answer given in the terminal for it would not be (tier 2).
+    #[test]
+    fn the_overwrite_prompt_is_a_permission_dialog() {
+        let screen = "────────────────────────────────────────\n Overwrite file                                    │\n src/new.ts                                        │\n Do you want to overwrite new.ts?                  │\n ❯ 1. Yes                                          │\n   2. No                                           │\n tab to amend · esc to cancel                      │";
+        let dialog = permission_dialog(screen).unwrap();
+        // Prevents: a Write over an existing file never matched to its card
+        // (its dialog says "Overwrite", not "Create"), so an answer Claude
+        // Code did not take was never given in the terminal.
+        assert!(dialog_names_tool(&dialog, "Write"));
+        assert!(!dialog_names_tool(&dialog, "Bash"));
+        assert!(!dialog_names_tool(&dialog, "Edit"));
+        let create = screen
+            .replace("Overwrite file", "Create file")
+            .replace("overwrite", "create");
+        assert!(dialog_names_tool(
+            &permission_dialog(&create).unwrap(),
+            "Write"
+        ));
+    }
+}

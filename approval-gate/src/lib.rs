@@ -20,6 +20,7 @@
 
 pub mod config;
 pub mod configuration;
+pub mod credentials;
 pub mod decision;
 pub mod denial;
 pub mod error;
@@ -28,10 +29,12 @@ pub mod filesystem_access;
 pub mod filesystem_access_state;
 pub mod functions;
 pub mod harness;
+pub mod ladder;
 pub mod manifest;
 pub mod observed;
 pub mod pending;
 pub mod permissions;
+pub mod policy;
 pub mod redact;
 pub mod session;
 pub mod settings;

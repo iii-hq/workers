@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  ACP_BACKGROUND_FUNCTIONS,
   CAPABILITY_FUNCTIONS,
   capabilitiesFromCatalog,
   getChatCapabilities,
@@ -66,10 +65,10 @@ describe('chat capabilities (spec §0.2)', () => {
       autocompact: false,
       harnesses: false,
       harnessModels: false,
-      acpBackground: false,
       sessionPreview: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
+      backgroundHarnesses: [],
     })
   })
 
@@ -99,10 +98,10 @@ describe('chat capabilities (spec §0.2)', () => {
       autocompact: false,
       harnesses: false,
       harnessModels: false,
-      acpBackground: false,
       sessionPreview: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
+      backgroundHarnesses: [],
     })
   })
 
@@ -123,11 +122,11 @@ describe('chat capabilities (spec §0.2)', () => {
     const caps = capabilitiesFromCatalog({
       functions: [
         { function_id: 'acp-x::harness::adopt' },
-        { function_id: 'acp-claude::harness::adopt' },
-        { function_id: 'acp-claude::harness::describe' },
+        { function_id: 'acp-codex::harness::adopt' },
+        { function_id: 'acp-codex::harness::describe' },
       ],
     })
-    expect(caps.adoptHarnesses).toEqual(['acp-claude', 'acp-x'])
+    expect(caps.adoptHarnesses).toEqual(['acp-codex', 'acp-x'])
     expect(capabilitiesFromCatalog(engineList()).adoptHarnesses).toEqual([])
   })
 
@@ -135,13 +134,36 @@ describe('chat capabilities (spec §0.2)', () => {
     const caps = capabilitiesFromCatalog({
       functions: [
         { function_id: 'acp-opencode::harness::sessions' },
-        { function_id: 'acp-claude::harness::sessions' },
-        { function_id: 'acp-claude::harness::adopt' },
+        { function_id: 'acp-codex::harness::sessions' },
+        { function_id: 'acp-codex::harness::adopt' },
       ],
     })
-    expect(caps.sessionHarnesses).toEqual(['acp-claude', 'acp-opencode'])
-    expect(caps.adoptHarnesses).toEqual(['acp-claude'])
+    expect(caps.sessionHarnesses).toEqual(['acp-codex', 'acp-opencode'])
+    expect(caps.adoptHarnesses).toEqual(['acp-codex'])
     expect(capabilitiesFromCatalog(engineList()).sessionHarnesses).toEqual([])
+  })
+
+  it('lists the harnesses with all four of their internal background functions (chat harnesses H26)', () => {
+    const four = (harness: string) =>
+      ['list', 'read', 'stop', 'on-changed'].map((name) => ({
+        function_id: `${harness}::background::${name}`,
+      }))
+    const caps = (functions: Array<{ function_id: string }>) =>
+      capabilitiesFromCatalog({ functions }).backgroundHarnesses
+    expect(caps([...four('codex'), ...four('claude-code')])).toEqual([
+      'claude-code',
+      'codex',
+    ])
+    // The tray calls list, read and stop and observes on-changed: any one
+    // missing (an older or partial worker) leaves the harness out.
+    const all = four('claude-code')
+    for (const missing of all) {
+      const rest = all.filter((row) => row !== missing)
+      expect(caps(rest), missing.function_id).toEqual([])
+    }
+    expect(capabilitiesFromCatalog(engineList()).backgroundHarnesses).toEqual(
+      [],
+    )
   })
 
   it('reads harness::projects::list alone as the old folder catalogue, not projects', () => {
@@ -201,26 +223,6 @@ describe('chat capabilities (spec §0.2)', () => {
       caps(['harness::harnesses::list', 'harness::harnesses::models']),
     ).toMatchObject({ harnesses: true, harnessModels: true })
     expect(caps([])).toMatchObject({ harnesses: false, harnessModels: false })
-  })
-
-  it("turns the background tray on only with all four of acp-client's internal background functions (acp-agents §3)", () => {
-    expect(CAPABILITY_FUNCTIONS.acpBackground).toBe(
-      'acp-client::background::list',
-    )
-    const caps = (ids: string[]) =>
-      capabilitiesFromCatalog({
-        functions: ids.map((function_id) => ({ function_id })),
-      })
-    // The tray calls list, read and stop and observes on-changed: any one
-    // missing (an older or partial acp-client) keeps it off.
-    expect(ACP_BACKGROUND_FUNCTIONS).toContain(
-      CAPABILITY_FUNCTIONS.acpBackground,
-    )
-    for (const missing of ACP_BACKGROUND_FUNCTIONS) {
-      const rest = ACP_BACKGROUND_FUNCTIONS.filter((id) => id !== missing)
-      expect(caps(rest).acpBackground, missing).toBe(false)
-    }
-    expect(caps([...ACP_BACKGROUND_FUNCTIONS]).acpBackground).toBe(true)
   })
 
   it('turns auto-compact on with harness::autocompact::models, read with internal functions (D168)', async () => {

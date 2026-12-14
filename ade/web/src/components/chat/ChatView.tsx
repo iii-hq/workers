@@ -143,6 +143,7 @@ import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   ALL_HARNESS_CAPABILITIES,
+  compactIsCommand,
   DEFAULT_HARNESS_ID,
   harnessEntry,
   harnessSwitchBlock,
@@ -247,7 +248,7 @@ import {
   filesystemDecisionText,
 } from './approval-announcements'
 import { ByAgentPill } from './ByAgentPill'
-import { isAcpHarness } from './background/background-items'
+import { backgroundHarness } from './background/background-items'
 import {
   BackgroundStoreContext,
   useBackgroundStore,
@@ -273,6 +274,9 @@ import {
   type ConversationDetailsSection,
 } from './ConversationDetailsDialog'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
+import { ChecklistDock } from './checklist/ChecklistDock'
+import { checklistRefreshKey, checklistShown } from './checklist/checklist'
+import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -673,7 +677,7 @@ export function ChatView({
   })
   harnessSendRef.current = {
     harness: harnessUi ? harnessId : undefined,
-    compact: harnessControls.compact,
+    compact: compactIsCommand(harnessId, harnessControls),
   }
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
@@ -1024,21 +1028,22 @@ export function ChatView({
   const messagesRef = useRef(conversation.messages)
   messagesRef.current = conversation.messages
 
-  // Claude Code's background shells and monitors, as acp-client follows them
-  // (acp-agents §3, §4): the tray above the composer, the chip on the call
-  // that started a shell, the live card under a Monitor call. A store outside
-  // React's tree: this view holds it and never redraws on a notice; the tray,
-  // each chip and each card read their own slice.
+  // The background shells and monitors the conversation's harness reports
+  // (chat harnesses H26; Claude Code's, on `claude-code`): the tray above the
+  // composer, the chip on the call that started a shell, the live card under
+  // a Monitor call. Only for a harness whose row declares
+  // `capabilities.background` on an engine with its four
+  // `<harness>::background::*` functions. A store outside React's tree: this
+  // view holds it and never redraws on a notice; the tray, each chip and each
+  // card read their own slice.
   const backgroundStore = useBackgroundStore({
     sessionId: conversation.id,
-    enabled:
-      realBackend &&
-      chatCaps.acpBackground &&
-      !side &&
-      conversation.draft !== true &&
-      isAcpHarness(conversation.harness),
+    harness:
+      realBackend && harnessUi && conversation.draft !== true
+        ? backgroundHarness(harness, chatCaps.backgroundHarnesses)
+        : null,
     // A sub-agent's transcript (its harness is the agent's, `metadata.agent`):
-    // acp-client answers for its own items and tags their notices with it.
+    // the harness answers for its own items and tags their notices with it.
     transcript: conversation.parentId !== undefined,
   })
 
@@ -1748,6 +1753,16 @@ export function ChatView({
     conversation.harness,
     streamingIndicator,
   ])
+  // One read for the strip and the context pane's Checklists.
+  const checklists = useChecklist({
+    read: backend.checklist,
+    conversationId: conversation.id,
+    draft: Boolean(conversation.draft),
+    // The connection state too: a read lost to a drop is made again on
+    // reconnect. And the harness: another harness's session carries no list.
+    refreshKey: `${checklistRefreshKey(conversation.messages)}|${connectionState ?? ''}|${conversation.harness ?? ''}`,
+    streaming: streamingIndicator,
+  })
   const reportedContext =
     contextReport?.id === conversation.id &&
     contextReport.harness === conversation.harness
@@ -2482,7 +2497,8 @@ export function ChatView({
       // `/compact` starts no turn (the harness runs it as a compaction), so
       // the row is flagged `command` and never marks the session working.
       // Text after the command is one-shot guidance for the summariser.
-      // `/compact` is a command only on a harness that takes it (D10).
+      // `/compact` is a command only in iii; another harness that takes it
+      // gets it as its turn's message, like any prompt (H21).
       const compact = harnessSendRef.current.compact
         ? parseCompactCommand(trimmed)
         : null
@@ -4323,7 +4339,7 @@ export function ChatView({
                 data-chat-harness-mark={harness.id}
                 className="flex shrink-0 items-center text-ink-faint"
               >
-                <HarnessMark harnessId={harness.id} name={harness.name} />
+                <HarnessMark harness={harness} />
               </span>
             ) : null}
             <h2
@@ -4582,7 +4598,7 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-[760px]">
               {modelSwitchPanel}
-              {/* An ACP sub-agent's transcript is read-only, and its
+              {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
               <ConversationBackground
@@ -4619,6 +4635,12 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {checklistShown(checklists.list) ? (
+                <ChecklistDock
+                  list={checklists.list}
+                  running={streamingIndicator}
+                />
+              ) : null}
               {queuedStrip.length > 0 ? (
                 <section
                   className="mb-1 rounded-xl bg-surface"
@@ -4919,6 +4941,7 @@ export function ChatView({
             pendingQuote={pendingQuote}
             onPendingQuoteChange={setPendingQuote}
             contextItems={contextItems.items}
+            finishedChecklists={checklists.finished}
             itemCount={contextCount}
             engineSideChats={engineSideChats}
             onSideChatsChanged={contextItems.refresh}

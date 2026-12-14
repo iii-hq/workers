@@ -138,9 +138,11 @@ fp::batch { calls: [
   `id` defaults to the position. `ok` is true only when every call answered.
 - Defaults: 10 s per call (`timeout_ms`, per call or per request), 16 KB per
   result (`max_entry_bytes`; a bigger result comes back as the first bytes
-  of its JSON text with `truncated: true` and the full `chars`), 12 calls
-  per request (`max_calls`; more still runs, with a warning that the
-  response may be too large to deliver; hard ceiling 64).
+  of its JSON text ending in `… [truncated: N chars in all; call <function>
+  directly for the whole result]`, all within `max_entry_bytes`, with
+  `truncated: true` and the full `chars`), 12 calls per request
+  (`max_calls`; more still runs, with a warning that the response may be too
+  large to deliver; hard ceiling 64).
 - A default `session::read-attachment` window is larger than 16 KB. Give each
   one in a batch `max_chars: 4000` and read the rest of a long file with direct
   calls from its `next_offset`.

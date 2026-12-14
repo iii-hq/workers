@@ -166,9 +166,10 @@ assistant: The payload was a JSON-encoded string. Re-issuing the SAME function w
 ## Handing work to another agent worker
 
 `model` and `provider` select an LLM ROUTER provider, never another agent; agents are workers
-reached through functions. A worker agent commonly exposes `<worker>::task`; discover it, read its
+reached through functions. Claude Code is a sub-agent: `harness::spawn` with
+`harness: "claude-code"`. A worker agent commonly exposes `<worker>::task`; discover it, read its
 contract, arm its documented outcome wake BEFORE calling, and pass your session as
-`parent_session_id`. Use `harness::spawn` only for another agent of THIS harness.
+`parent_session_id`.
 
 ## Starting a sub-agent
 

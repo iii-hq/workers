@@ -88,6 +88,10 @@ pub struct StatusReport {
     /// the first generate.
     #[serde(default)]
     pub context: Option<crate::context_snapshot::ContextSnapshotV1>,
+    /// The agent's own execution list, when the session has one. Lean and
+    /// verbose, so a parent watching a child sees it.
+    #[serde(default)]
+    pub todo: Option<crate::todo::TodoList>,
 }
 
 const LEAN_RESULT_CHAR_LIMIT: usize = 600;
@@ -144,6 +148,15 @@ impl Serialize for StatusReport {
         report.serialize_entry("children", &self.children)?;
         report.serialize_entry("expects_wake", &self.expects_wake)?;
         report.serialize_entry("open_asks", &self.open_asks)?;
+        if verbose {
+            serialize_optional(&mut report, "todo", &self.todo)?;
+        } else if let Some(todo) = self.todo.as_ref().filter(|todo| !todo.items.is_empty()) {
+            let current = crate::todo::TodoList {
+                finished: Vec::new(),
+                ..todo.clone()
+            };
+            report.serialize_entry("todo", &current)?;
+        }
 
         if verbose {
             serialize_non_empty(&mut report, "armed_wakes", &self.armed_wakes)?;
@@ -301,6 +314,12 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
     } else {
         None
     };
+    let todo = crate::todo::get(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(session_id = %req.session_id, %error, "stored todo list unreadable");
+            None
+        });
     let children = record
         .spawned_children()
         .into_iter()
@@ -354,6 +373,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         armed_wakes,
         context,
+        todo,
     }))
 }
 
@@ -478,6 +498,77 @@ mod tests {
         let verbose = serde_json::to_value(&report).unwrap();
         assert_eq!(verbose["failure"], failure);
         assert_eq!(verbose["account"], account);
+    }
+
+    #[test]
+    fn a_todo_list_shows_in_the_lean_and_verbose_report() {
+        use crate::todo::{TodoItem, TodoList, TodoStatus};
+        let expected = json!({
+            "items": [{ "label": "A", "status": "in_progress", "group": "G" }],
+            "updated_at_ms": 5
+        });
+        let mut report = lean_report(None);
+        report.todo = Some(TodoList {
+            items: vec![TodoItem {
+                label: "A".into(),
+                status: TodoStatus::InProgress,
+                group: Some("G".into()),
+                detail: None,
+            }],
+            updated_at_ms: 5,
+            finished: vec![],
+        });
+        assert_eq!(serde_json::to_value(&report).unwrap()["todo"], expected);
+
+        report.pending_function_calls = Some(Vec::new());
+        assert_eq!(serde_json::to_value(&report).unwrap()["todo"], expected);
+
+        report.todo = None;
+        assert!(serde_json::to_value(&report).unwrap().get("todo").is_none());
+        report.pending_function_calls = None;
+        assert!(serde_json::to_value(&report).unwrap().get("todo").is_none());
+    }
+
+    #[test]
+    fn only_the_verbose_report_carries_finished_lists() {
+        use crate::todo::{FinishedTodo, TodoItem, TodoList, TodoStatus};
+        let item = |status| TodoItem {
+            label: "A".into(),
+            status,
+            group: None,
+            detail: None,
+        };
+        let finished = vec![FinishedTodo {
+            items: vec![item(TodoStatus::Completed)],
+            finished_at_ms: 3,
+        }];
+        let mut report = lean_report(None);
+        report.todo = Some(TodoList {
+            items: vec![item(TodoStatus::Pending)],
+            updated_at_ms: 5,
+            finished: finished.clone(),
+        });
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["todo"],
+            json!({ "items": [{ "label": "A", "status": "pending" }], "updated_at_ms": 5 })
+        );
+        report.pending_function_calls = Some(Vec::new());
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["todo"]["finished"],
+            json!([{ "items": [{ "label": "A", "status": "completed" }], "finished_at_ms": 3 }])
+        );
+
+        // Only finished lists remain: verbose shows them, lean shows no list.
+        report.todo = Some(TodoList {
+            items: vec![],
+            updated_at_ms: 6,
+            finished,
+        });
+        let verbose = serde_json::to_value(&report).unwrap();
+        assert_eq!(verbose["todo"]["items"], json!([]));
+        assert_eq!(verbose["todo"]["finished"][0]["finished_at_ms"], 3);
+        report.pending_function_calls = None;
+        assert!(serde_json::to_value(&report).unwrap().get("todo").is_none());
     }
 
     #[test]

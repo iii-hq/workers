@@ -88,6 +88,11 @@ rules:
   # harness, fp and code-runner refuse these whatever a policy says.
   - '!acp-client::*'
   - '!acp-*::harness::*'
+  # provider-claude-code's Chat harness `claude-code` (the Claude Code CLI in
+  # background sessions): its harness contract (which the harness also
+  # refuses to agents whatever a policy says), its session::on-deleted
+  # observer, and the person's list of its terminals.
+  - '!claude-code::*'
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
@@ -523,9 +528,12 @@ rules:
   - harness::status
   # harness::set-description writes only the calling turn's own conversation
   # (the turn loop answers it with the trusted session id; a direct call
-  # fails). harness::projects::list is a read; its description asks for
-  # `version: 2` (without it, the D26 shim answers the saved folders).
+  # fails). harness::todo likewise writes only the calling turn's own list,
+  # and a direct call fails at once. harness::projects::list is a read; its
+  # description asks for `version: 2` (without it, the D26 shim answers the
+  # saved folders).
   - harness::set-description
+  - harness::todo
   - harness::projects::list
   - eval::status
   - eval::result

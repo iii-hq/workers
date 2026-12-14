@@ -95,7 +95,7 @@ struct Inner {
     caches: HashMap<String, AgentCache>,
     shell: ShellRead,
     /// The file of each row the latest detection that returned found, by
-    /// key: the one a recheck watches (`claude` for Claude Code through `npx`).
+    /// key: the one a recheck watches (`codex` for Codex through `npx`).
     found_files: HashMap<String, FileStamp>,
     /// For a built-in whose last probe failed: its file as the detection
     /// before that probe saw it. A recheck probes it again only once its
@@ -283,7 +283,7 @@ impl Manager {
                 .values()
                 .filter(|e| !e.disabled)
                 // A built-in and an entry of the person's can run the same
-                // launch (the bare `claude-agent-acp`): neither keeps the other's state.
+                // launch (the bare `codex-acp`): neither keeps the other's state.
                 .filter(|e| {
                     enabled(old, &e.key).is_none_or(|o| {
                         o.fingerprint() != e.fingerprint() || o.builtin != e.builtin

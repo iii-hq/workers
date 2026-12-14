@@ -46,11 +46,22 @@ use crate::observed::{Delivered, delivered_event};
 pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
-     description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, capabilities: \
-     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to } }] }. iii \
-     (this worker's own loop) comes first, then every harness an agent worker describes with \
-     `<namespace>::harness::describe`. Only `ready` harnesses can start a conversation; one with \
-     `model` lists its models in harness::harnesses::models.";
+     description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
+     icon_svg?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
+     switch_to, accounts, retry, steer, background, permissions, delegation } }] }. iii (this worker's own loop) comes first, \
+     then every \
+     harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
+     can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
+     with `accounts` runs each turn on a Claude Code account the harness resolves (the conversation's \
+     `claude_account`, its project's pin, else tmux's global); one with `retry` takes harness::retry \
+     after a failed turn; one with `steer` takes a message sent while its turn runs into that turn \
+     (harness::send answers merged: true), else the message waits in the queue; one with \
+     `background` lists the conversation's background shells and monitors in \
+     `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes \
+     the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
+     card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
+     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32). `mark` names the \
+     provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
@@ -105,6 +116,21 @@ pub const CANCEL_SUFFIX: &str = "::harness::cancel";
 /// What a routable harness registers to take a question card's answer.
 pub const ANSWER_SUFFIX: &str = "::harness::answer";
 
+/// What a harness that declares `steer` registers to take a message sent
+/// while its turn runs into that turn (chat-harnesses H24).
+pub const STEER_SUFFIX: &str = "::harness::steer";
+
+/// What a harness that declares `background` registers for the
+/// conversation's background shells and monitors (chat-harnesses H26): the
+/// person's tray calls them; agents may not (they would read and stop another
+/// agent's processes).
+pub const BACKGROUND_SUFFIXES: [&str; 4] = [
+    "::background::list",
+    "::background::read",
+    "::background::stop",
+    "::background::on-changed",
+];
+
 /// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
 pub const RELEASE_SUFFIX: &str = "::harness::release";
 
@@ -131,6 +157,9 @@ const MAX_ID_LEN: usize = 64;
 const MAX_NAME_CHARS: usize = 48;
 const MAX_DESCRIPTION_CHARS: usize = 160;
 const MAX_DETAIL_CHARS: usize = 200;
+/// Largest `icon_svg` a description may carry: llm-router's bound for a
+/// provider's.
+const MAX_ICON_SVG_BYTES: usize = 32 * 1024;
 
 /// Whether a harness can start a conversation now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -178,7 +207,9 @@ pub struct HarnessCapabilities {
     /// Images and files attached to a message.
     #[serde(default)]
     pub attachments: bool,
-    /// The `/compact` command.
+    /// The `/compact` command. iii compacts its own transcript; another
+    /// harness that names it gets `/compact` as its turn's message and its
+    /// agent compacts. Without it, `harness::send` refuses `/compact`.
     #[serde(default)]
     pub compact: bool,
     /// Stopping a running turn.
@@ -192,6 +223,49 @@ pub struct HarnessCapabilities {
     /// (`harness::switch`).
     #[serde(default)]
     pub switch_to: bool,
+    /// Each turn runs on a Claude Code account (tmux's): the harness resolves
+    /// it as it does for iii's `claude-code` turns (D139) and hands it to the
+    /// worker as the turn's `account`, so the Chat's account controls, usage
+    /// limit card and "Continue in" apply to the conversation.
+    #[serde(default)]
+    pub accounts: bool,
+    /// `harness::retry` re-runs the conversation's failed last turn: the
+    /// worker is handed a turn with `retry: true` and no message, and
+    /// continues the conversation on a newly resolved account.
+    #[serde(default)]
+    pub retry: bool,
+    /// A message sent while a turn runs reaches that turn at its agent's
+    /// next model step, as iii's own steering does: the harness hands it to
+    /// `<namespace>::harness::steer` and, when the worker takes it, appends
+    /// it to the transcript and answers the send `merged: true`. Without it,
+    /// or when the worker does not take it, the message waits in the queue
+    /// for the turn to end.
+    #[serde(default)]
+    pub steer: bool,
+    /// The conversation's background shells and monitors, in
+    /// `<id>::background::list|read|stop|on-changed` with acp-client's wire
+    /// (chat-harnesses H26): the Chat shows its background tray when the
+    /// four are listed. This harness keeps the flag and passes it on; iii's
+    /// own loop has none.
+    #[serde(default)]
+    pub background: bool,
+    /// The permission rules its conversations use, listed and removed in
+    /// `<id>::permissions::list|remove`, and a failed card relay retried in
+    /// `<id>::permissions::retry-relay` (chat-harnesses H27–H29): the apps
+    /// show the Permission rules screen when it is set. This harness keeps
+    /// the flag and passes it on; iii's own loop has none.
+    #[serde(default)]
+    pub permissions: bool,
+    /// Its worker runs an iii agent's sub-agent safely (chat-harnesses H32):
+    /// a turn that carries `parent_session_id` never runs with more
+    /// permission than the person's own conversations (no bypass mode, its
+    /// own settings), its permission questions are cards only the person
+    /// answers, and a sub-agent turn for a conversation the person started
+    /// is refused. `harness::spawn { harness }` starts a child only in a
+    /// harness that declares it and `permissions`. iii's own loop runs its
+    /// sub-agents itself and declares none.
+    #[serde(default)]
+    pub delegation: bool,
 }
 
 /// One harness in the catalogue.
@@ -210,6 +284,15 @@ pub struct HarnessEntry {
     /// What to do about the state ("Run `codex login` on this computer").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The provider mark that stands for the harness, by provider id
+    /// (`claude-code`, `openai-codex`): it runs that provider's agent. A
+    /// client that carries the mark draws it in its brand colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// The harness's own mark: one monochrome `<svg>` document, for a client
+    /// that carries none for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
     pub capabilities: HarnessCapabilities,
 }
 
@@ -239,6 +322,12 @@ struct Description {
     state: HarnessState,
     #[serde(default)]
     detail: Option<String>,
+    // Read as any JSON value: a mark or icon of the wrong type is dropped
+    // alone (H20), where a typed field would leave the harness out.
+    #[serde(default)]
+    mark: Option<Value>,
+    #[serde(default)]
+    icon_svg: Option<Value>,
     #[serde(default)]
     capabilities: HarnessCapabilities,
 }
@@ -252,6 +341,8 @@ pub fn iii_entry() -> HarnessEntry {
         worker: "harness".into(),
         state: HarnessState::Ready,
         detail: None,
+        mark: None,
+        icon_svg: None,
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
@@ -261,6 +352,12 @@ pub fn iii_entry() -> HarnessEntry {
             stop: true,
             switch_from: false,
             switch_to: false,
+            accounts: true,
+            retry: true,
+            steer: true,
+            background: false,
+            permissions: false,
+            delegation: false,
         },
     }
 }
@@ -345,11 +442,19 @@ pub fn catalogue<'a>(
 ) -> HarnessesListResponse {
     let mut entries: Vec<(HarnessEntry, bool)> = Vec::new();
     for (function_id, value) in described {
+        let declared = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
+        let (declared_mark, declared_icon) = (declared("mark"), declared("icon_svg"));
         match entry_from(function_id, value) {
             Ok(entry) if entry.id == III => {
                 tracing::warn!(%function_id, "a harness cannot claim iii; description left out");
             }
             Ok(entry) => {
+                if declared_mark && entry.mark.is_none() {
+                    tracing::warn!(%function_id, "harness mark is not a provider id; left out");
+                }
+                if declared_icon && entry.icon_svg.is_none() {
+                    tracing::warn!(%function_id, "harness icon_svg is not an <svg> document within 32 KiB; left out");
+                }
                 let own = namespace_of(function_id) == entry.id;
                 match entries.iter_mut().find(|(e, _)| e.id == entry.id) {
                     None => entries.push((entry, own)),
@@ -400,6 +505,18 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         .filter(|w| !w.is_empty())
         .unwrap_or_else(|| namespace.to_string());
     let capabilities = description.capabilities;
+    let mark = description
+        .mark
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| is_harness_id(m))
+        .map(str::to_string);
+    let icon_svg = description
+        .icon_svg
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(accepted_icon_svg);
     Ok(HarnessEntry {
         id: description.id,
         name: clipped(name, MAX_NAME_CHARS),
@@ -410,8 +527,21 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
             .detail
             .map(|d| clipped(d.trim(), MAX_DETAIL_CHARS))
             .filter(|d| !d.is_empty()),
+        mark,
+        icon_svg,
         capabilities,
     })
+}
+
+/// The `<svg>` document a description gives, trimmed, when it is one and
+/// within [`MAX_ICON_SVG_BYTES`]: llm-router's rule for a provider's
+/// `icon_svg`, so the clients' guards read both alike. Anything else leaves
+/// the harness without its own mark, not out of the list.
+fn accepted_icon_svg(svg: &str) -> Option<String> {
+    let svg = svg.trim();
+    let starts_like_svg = svg.starts_with("<svg") || svg.starts_with("<?xml");
+    (starts_like_svg && svg.ends_with("</svg>") && svg.len() <= MAX_ICON_SVG_BYTES)
+        .then(|| svg.to_string())
 }
 
 /// A group of models in the picker: for `iii`, a `router::provider::list`
@@ -884,6 +1014,26 @@ pub struct ForeignTarget {
     pub namespace: String,
     pub name: String,
     pub worker: String,
+    /// The harness declares `accounts`: each turn gets a Claude Code account.
+    pub accounts: bool,
+    /// The harness declares `retry`: `harness::retry` re-runs a failed turn.
+    pub retry: bool,
+    /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
+    /// passes the command to it as its turn's message instead of refusing it.
+    pub compact: bool,
+    /// The harness declares `steer`: a send while its turn runs is handed to
+    /// `<namespace>::harness::steer` before it would be queued.
+    pub steer: bool,
+    /// The harness declares `effort`: a turn's `thinking_level` reaches its
+    /// effort control.
+    pub effort: bool,
+    /// The harness declares `permissions`: its agent's permission questions
+    /// reach the person as Chat cards and the Needs-you index.
+    pub permissions: bool,
+    /// The harness declares `delegation`: its worker runs an agent's
+    /// sub-agent safely. With `permissions`, it may run one
+    /// (`harness::spawn { harness }`, chat-harnesses H32).
+    pub delegation: bool,
 }
 
 /// Where a send runs.
@@ -929,6 +1079,13 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 namespace: namespace.to_string(),
                 name: entry.name,
                 worker: entry.worker,
+                accounts: entry.capabilities.accounts,
+                retry: entry.capabilities.retry,
+                compact: entry.capabilities.compact,
+                steer: entry.capabilities.steer,
+                effort: entry.capabilities.effort,
+                permissions: entry.capabilities.permissions,
+                delegation: entry.capabilities.delegation,
             },
         );
     }
@@ -1161,7 +1318,131 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
-        assert!(LIST_DESC.contains("stop, switch_from, switch_to }"));
+        assert!(LIST_DESC.contains(
+            "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
+             delegation }"
+        ));
+    }
+
+    // Prevents: a harness that runs Claude Code accounts or takes a retry
+    // routed as one that does neither, and an older one read as either.
+    #[test]
+    fn accounts_and_retry_are_read_from_the_description_and_reach_the_route() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "accounts": true, "retry": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude.clone()),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        let iii = &list.harnesses[0];
+        assert!(iii.capabilities.accounts && iii.capabilities.retry);
+        assert!(list.harnesses[1].capabilities.accounts);
+        assert!(list.harnesses[1].capabilities.retry);
+        assert!(!list.harnesses[2].capabilities.accounts);
+        assert!(!list.harnesses[2].capabilities.retry);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][2]["capabilities"]["accounts"], false);
+        assert_eq!(wire["harnesses"][2]["capabilities"]["retry"], false);
+
+        let found = targets(&[
+            ("claude-code::harness::describe".into(), claude),
+            ("codex::harness::describe".into(), codex("ready")),
+        ]);
+        let claude = &found["claude-code"];
+        assert!(claude.accounts && claude.retry);
+        assert_eq!(claude.worker, "provider-claude-code");
+        assert!(!found["codex"].accounts && !found["codex"].retry);
+    }
+
+    // Prevents: a harness that takes a message into its running turn routed
+    // as one that does not (its sends queued), or an older one read as one
+    // that does (its sends handed to a function it never registered).
+    #[test]
+    fn steer_is_read_from_the_description_and_reaches_the_route() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "steer": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude.clone()),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        // iii steers its own turns.
+        assert!(list.harnesses[0].capabilities.steer);
+        assert!(list.harnesses[1].capabilities.steer);
+        assert!(!list.harnesses[2].capabilities.steer);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][2]["capabilities"]["steer"], false);
+        assert!(LIST_DESC.contains("one with `steer` takes a message sent"));
+
+        let found = targets(&[
+            ("claude-code::harness::describe".into(), claude),
+            ("codex::harness::describe".into(), codex("ready")),
+        ]);
+        assert!(found["claude-code"].steer);
+        assert!(!found["codex"].steer);
+    }
+
+    // Prevents: the background tray offered for a harness whose worker does
+    // not keep its background items, or hidden for one that does (H26).
+    #[test]
+    fn background_is_passed_on_from_the_description() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "background": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        // iii's own loop has none.
+        assert!(!list.harnesses[0].capabilities.background);
+        assert!(list.harnesses[1].capabilities.background);
+        assert!(!list.harnesses[2].capabilities.background);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["background"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["background"], true);
+        assert_eq!(wire["harnesses"][2]["capabilities"]["background"], false);
+        assert!(LIST_DESC.contains("`<id>::background::list|read|stop|on-changed`"));
+    }
+
+    // Prevents: the Permission rules screen hidden for a harness that keeps
+    // its rules (permission-requests P75), or offered for one that doesn't.
+    #[test]
+    fn permissions_is_passed_on_from_the_description() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "permissions": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        assert!(!list.harnesses[0].capabilities.permissions);
+        assert!(list.harnesses[1].capabilities.permissions);
+        assert!(!list.harnesses[2].capabilities.permissions);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["permissions"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["permissions"], true);
+        assert!(LIST_DESC.contains("`<id>::permissions::list|remove`"));
+    }
+
+    // Prevents: the delegation gate reading a flag the catalogue drops, or
+    // iii's own loop offered as a harness to delegate to (H32).
+    #[test]
+    fn delegation_is_passed_on_from_the_description() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "permissions": true, "delegation": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        assert!(!list.harnesses[0].capabilities.delegation);
+        assert!(list.harnesses[1].capabilities.delegation);
+        assert!(!list.harnesses[2].capabilities.delegation);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["delegation"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["delegation"], true);
+        assert!(LIST_DESC.contains("one with `delegation` and"));
     }
 
     #[test]
@@ -1449,6 +1730,130 @@ mod tests {
         Arc::new(snapshot)
     }
 
+    // Prevents: a harness drawn with the generic glyph because the catalogue
+    // dropped the mark it describes, a malformed mark or icon (a wrong string,
+    // a wrong type, an icon past llm-router's 32 KiB) taking the whole harness
+    // out of the list, or one dropped without a word in the log.
+    #[test]
+    fn a_description_names_its_mark_and_icon() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>"#;
+        let sized =
+            |bytes: usize| format!("<svg>{}</svg>", "x".repeat(bytes - "<svg></svg>".len()));
+        #[derive(Clone, Default)]
+        struct Logs(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Logs {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Logs::default();
+        let sink = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let listed = tracing::subscriber::with_default(subscriber, || {
+            catalogue([
+                (
+                    "claude-tmux::harness::describe",
+                    json!({ "id": "claude-tmux", "name": "Claude Code (tmux)", "state": "ready",
+                        "mark": " claude-code ", "icon_svg": format!("  {svg}\n") }),
+                ),
+                (
+                    "odd::harness::describe",
+                    json!({ "id": "odd", "name": "Odd", "state": "ready",
+                        "mark": "Claude Code", "icon_svg": "<img src=x>" }),
+                ),
+                (
+                    "typed::harness::describe",
+                    json!({ "id": "typed", "name": "Typed", "state": "ready",
+                        "mark": 7, "icon_svg": { "svg": svg } }),
+                ),
+                (
+                    "edge::harness::describe",
+                    json!({ "id": "edge", "name": "Edge", "state": "ready",
+                        "mark": null, "icon_svg": sized(MAX_ICON_SVG_BYTES) }),
+                ),
+                (
+                    "big::harness::describe",
+                    json!({ "id": "big", "name": "Big", "state": "ready",
+                        "icon_svg": sized(MAX_ICON_SVG_BYTES + 1) }),
+                ),
+            ])
+        });
+        let by_id = |id: &str| {
+            listed
+                .harnesses
+                .iter()
+                .find(|h| h.id == id)
+                .unwrap_or_else(|| panic!("{id} listed"))
+                .clone()
+        };
+        let tmux = by_id("claude-tmux");
+        assert_eq!(tmux.mark.as_deref(), Some("claude-code"));
+        assert_eq!(tmux.icon_svg.as_deref(), Some(svg));
+        for id in ["odd", "typed"] {
+            let entry = by_id(id);
+            assert_eq!((entry.mark, entry.icon_svg), (None, None), "{id}");
+        }
+        let edge = by_id("edge");
+        assert_eq!(edge.mark, None);
+        assert_eq!(edge.icon_svg.map(|s| s.len()), Some(MAX_ICON_SVG_BYTES));
+        assert_eq!(by_id("big").icon_svg, None);
+        let iii = by_id(III);
+        assert_eq!((iii.mark, iii.icon_svg), (None, None));
+        let row = serde_json::to_value(&listed.harnesses[0]).unwrap();
+        assert!(
+            row.get("mark").is_none() && row.get("icon_svg").is_none(),
+            "{row}"
+        );
+
+        // One warning per dropped field, naming its describe function; a
+        // field that is absent, null or accepted says nothing.
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let warned = |what: &str| -> Vec<&str> {
+            logs.lines()
+                .filter(|l| l.contains(what))
+                .filter_map(|l| l.split("function_id=").nth(1))
+                .filter_map(|rest| rest.split_whitespace().next())
+                .collect()
+        };
+        assert_eq!(
+            warned("harness mark is not a provider id"),
+            ["odd::harness::describe", "typed::harness::describe"],
+            "{logs}"
+        );
+        assert_eq!(
+            warned("harness icon_svg is not an <svg> document"),
+            [
+                "odd::harness::describe",
+                "typed::harness::describe",
+                "big::harness::describe"
+            ],
+            "{logs}"
+        );
+    }
+
+    // Prevents: `/compact` sent to a harness that never said it takes it, or
+    // refused on one that did.
+    #[test]
+    fn a_target_takes_compact_only_when_its_capabilities_say_so() {
+        let found = targets(&[
+            ("acp-x::harness::describe".into(), acp("acp-x", "X")),
+            (
+                "claude-tmux::harness::describe".into(),
+                json!({ "id": "claude-tmux", "name": "Claude Code (tmux)", "state": "ready",
+                    "capabilities": { "compact": true } }),
+            ),
+        ]);
+        assert!(!found["acp-x"].compact);
+        assert!(found["claude-tmux"].compact);
+    }
+
     fn acp(id: &str, name: &str) -> Value {
         json!({ "id": id, "name": name, "worker": "acp-client", "state": "ready" })
     }
@@ -1513,6 +1918,13 @@ mod tests {
                 namespace: "acp-x".into(),
                 name: "OpenCode".into(),
                 worker: "acp-client".into(),
+                accounts: false,
+                retry: false,
+                compact: false,
+                steer: false,
+                effort: false,
+                permissions: false,
+                delegation: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());

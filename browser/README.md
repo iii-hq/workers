@@ -167,7 +167,9 @@ A Chrome you install yourself later therefore wins over the download without
 anything being removed.
 
 On a Linux that blocks unprivileged user namespaces for programs without an
-AppArmor profile (Ubuntu 23.10 and later), a Chromium from a user cache — the
+AppArmor profile (Ubuntu 23.10 and later), or whose container seccomp profile
+denies `unshare(CLONE_NEWUSER)` (the worker probes it with a forked child; EKS
+nodes show no sysctl for it), a Chromium from a user cache — the
 download, Playwright, Puppeteer — cannot start its sandbox ("No usable
 sandbox!"), so the worker launches those with `--no-sandbox`, as Playwright
 does; `browser::chromium::status` reports `sandboxed: false` and

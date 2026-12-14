@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   appendEvents,
   type BackgroundItem,
+  backgroundFunctions,
+  backgroundHarness,
   chipLabel,
   collapseCarriageReturns,
   formatClock,
   formatSpan,
-  isAcpHarness,
   itemMeta,
   itemOutcome,
   itemTitle,
@@ -30,7 +31,7 @@ import {
 
 const T0 = 1_765_357_200_000
 
-/** acp-client's wire shape (README "Background shells and monitors"). */
+/** The wire shape (acp-client 0.1.9's README "Background shells and monitors", H26). */
 function wire(extra: Record<string, unknown> = {}) {
   return {
     id: 'bpn6s5zzb',
@@ -310,15 +311,42 @@ describe('the tray', () => {
       '1 event · 0:05',
     )
   })
+})
 
-  it('knows acp-client harnesses', () => {
-    expect(isAcpHarness('acp-claude')).toBe(true)
-    expect(isAcpHarness('iii')).toBe(false)
-    expect(isAcpHarness(undefined)).toBe(false)
+describe("the harness's background functions (H26)", () => {
+  const row = (id: string, background: boolean) => ({
+    id,
+    capabilities: { background },
+  })
+
+  it("names the four functions after the harness's id", () => {
+    expect(backgroundFunctions('claude-code')).toEqual({
+      list: 'claude-code::background::list',
+      read: 'claude-code::background::read',
+      stop: 'claude-code::background::stop',
+      onChanged: 'claude-code::background::on-changed',
+    })
+  })
+
+  it('shows a harness whose row declares background and whose functions the engine has', () => {
+    expect(
+      backgroundHarness(row('claude-code', true), ['claude-code', 'other']),
+    ).toBe('claude-code')
+  })
+
+  it('shows nothing without the capability, without the functions, or without a row', () => {
+    // The functions alone are not enough: the row must declare it.
+    expect(backgroundHarness(row('claude-code', false), ['claude-code'])).toBe(
+      null,
+    )
+    // The row alone is not enough: an engine without the four functions.
+    expect(backgroundHarness(row('claude-code', true), [])).toBe(null)
+    expect(backgroundHarness(row('claude-code', true), ['codex'])).toBe(null)
+    expect(backgroundHarness(null, ['claude-code'])).toBe(null)
   })
 })
 
-describe("acp-client's additions (W1: transcript_session_id, stopped_by, now_ms, stop_error)", () => {
+describe("the wire's additions (W1: transcript_session_id, stopped_by, now_ms, stop_error)", () => {
   it('reads the transcript that holds the call, and who stopped it', () => {
     const stopped = {
       transcript_session_id: 's_child',

@@ -43,12 +43,15 @@ pub struct ChildIds {
 /// path): enforce depth/fan-out, subset the policy against the parent, seed
 /// the child with full linkage, and return its ids immediately. Guard
 /// violations return an `is_error` result (never a throw) so the model can
-/// adapt.
+/// adapt. `released_by_gate`: approval-gate held the call and the person's
+/// approval released it, which a sub-agent in another harness needs where
+/// that gate runs ([`crate::delegation::admit`]).
 pub async fn spawn_from_turn(
     deps: &Deps,
     parent: &TurnRecord,
     call_id: &str,
     arguments: &Value,
+    released_by_gate: bool,
 ) -> Result<ChildIds, ResultData> {
     let cfg = deps.cfg().await;
     let req: SpawnRequest = serde_json::from_value(arguments.clone()).map_err(|e| {
@@ -57,6 +60,12 @@ pub async fn spawn_from_turn(
             format!("invalid spawn arguments: {e}"),
         )
     })?;
+    // A sub-agent in another harness (chat-harnesses H32): its own checks
+    // come before anything is read for it.
+    if let Some(harness) = crate::delegation::foreign_harness(&req) {
+        crate::delegation::admit(deps, parent, &req, harness, released_by_gate)
+            .map_err(|e| is_error(e.code(), e.to_string()))?;
+    }
     // Depth budget.
     if parent.depth + 1 > cfg.max_depth {
         return Err(is_error(
@@ -87,6 +96,21 @@ pub async fn spawn_from_turn(
         turn_id: parent.turn_id.clone(),
         function_call_id: call_id.to_string(),
     };
+    // A child another harness runs (chat-harnesses H32): same link, guards
+    // and report, through that harness's turn path.
+    if let Some(harness) = crate::delegation::foreign_harness(&req) {
+        return crate::delegation::spawn(
+            deps,
+            &cfg,
+            &req,
+            harness,
+            &parent_link,
+            parent,
+            reuses_existing,
+        )
+        .await
+        .map_err(|e| is_error(e.code(), e.to_string()));
+    }
     seed_child(
         deps,
         &cfg,
@@ -196,12 +220,16 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
 /// Direct-call entry (a consumer starting a linked child). No parent linkage
 /// or subsetting — the request's policy applies as-is, minus the leaf deny
 /// set unless the spawn passed `options.orchestrator: true`. A named
-/// `parent_session_id` gets the child's report.
+/// `parent_session_id` gets the child's report. A child in another harness
+/// starts only from a turn ([`crate::delegation`]).
 pub async fn spawn_child(
     deps: &Deps,
     req: &SpawnRequest,
     parent: Option<&ParentLink>,
 ) -> Result<ChildIds, HarnessError> {
+    if let Some(harness) = crate::delegation::foreign_harness(req) {
+        return Err(crate::delegation::outside_turn(harness));
+    }
     let cfg = deps.cfg().await;
     seed_child(deps, &cfg, req, parent, None, false).await
 }
@@ -1201,7 +1229,7 @@ fn merged_display(
     }
 }
 
-fn normalize_display(
+pub(crate) fn normalize_display(
     display: Option<&SubagentDisplay>,
 ) -> Result<Option<SubagentDisplay>, HarnessError> {
     let Some(display) = display else {
@@ -1274,7 +1302,7 @@ fn rescoped_session_metadata(
 
 /// `judge_provider` is the spawning turn's (its baggage): a sub-agent keeps
 /// its parent's judge from then on, like it keeps the parent's model.
-fn child_session_metadata(
+pub(crate) fn child_session_metadata(
     parent: Option<&ParentLink>,
     display_parent_session_id: Option<&str>,
     depth: u32,
@@ -1328,7 +1356,7 @@ fn child_session_metadata(
 /// run never spawns human-facing chats (an `e2e` suite's sub-agents stay
 /// `e2e`). Costs one `session::get`, and only on the paths that create a
 /// session; a parentless spawn takes session-manager's default.
-async fn parent_session_kind(
+pub(crate) async fn parent_session_kind(
     session: &SessionClient,
     parent: Option<&ParentLink>,
 ) -> Result<Option<String>, HarnessError> {
@@ -1416,7 +1444,7 @@ fn child_filesystem_scope(
 /// not exist yet as written. `None` when that part could lead elsewhere once
 /// created — a `..`, or an entry that exists but does not resolve (a dangling
 /// symlink).
-fn resolve_confined(path: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_confined(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let (mut cur, mut missing) = (path, Vec::new());
     loop {
         if let Ok(resolved) = std::fs::canonicalize(cur) {
@@ -1461,7 +1489,7 @@ fn keeps_own_root(explicit_root: Option<&str>, previous_child: Option<&TurnRecor
 /// transcript and leaves the console nesting under the original parent.
 /// Parentless (direct) spawns are not guarded — forks and reaction delivery
 /// legitimately target foreign sessions, and there is no caller to check.
-fn validate_turn_reuse(
+pub(crate) fn validate_turn_reuse(
     caller_session_id: &str,
     target_session_id: &str,
     existing_parent: Option<&str>,
@@ -1765,6 +1793,7 @@ mod tests {
             provider: provider.map(str::to_string),
             session_id: None,
             parent_session_id: None,
+            harness: None,
             options: None,
         }
     }

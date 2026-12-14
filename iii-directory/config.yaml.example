@@ -12,8 +12,8 @@
 # editing `./data/configuration/iii-directory.yaml` directly.
 #
 # Tunable fields hot-reload on change (registry_url, download_timeout_ms,
-# registry_cache_ttl_ms, filter_unregistered, function_search_mode and all
-# function_search_judge_* options). Topology fields require a
+# registry_cache_ttl_ms, filter_unregistered, claude_skills_folder,
+# function_search_mode and all function_search_judge_* options). Topology fields require a
 # worker restart (skills_folder, local_skills_folder, agents_folder,
 # global_agents_folder, agents_skills_folder, global_agents_skills_folder,
 # auto_download, function_search_model_path, function_search_model_download).
@@ -51,6 +51,13 @@ agents_folder: ./agents
 # scan and read-only contract as agents_skills_folder; namespaces present in
 # the managed roots or the project agents root shadow the same namespace here.
 # global_agents_skills_folder: ~/.agents/skills
+
+# Where a kit's Claude Code skills go (hot-reloadable). A kit that ships
+# `skills/claude-code/<name>/SKILL.md` gets each such folder copied to
+# `<this>/<name>/` as well as to its iii skills, so Claude Code sessions on
+# this machine load it. `~` is the worker process's home. `null` (or "")
+# turns the copy off; `.claude/skills` would make them project-scoped.
+# claude_skills_folder: ~/.claude/skills
 
 # Workers registry base URL — used by `directory::skills::download` and
 # the `directory::registry::*` proxies when a `worker=` source is

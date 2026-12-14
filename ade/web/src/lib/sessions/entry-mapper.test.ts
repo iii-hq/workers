@@ -2180,6 +2180,7 @@ describe('elided placeholders', () => {
     entryId: string,
     functionCallId: string,
     functionId = 'shell::run',
+    isError = false,
   ): TranscriptItem {
     return {
       entry_id: entryId,
@@ -2190,7 +2191,7 @@ describe('elided placeholders', () => {
         function_id: functionId,
         content: [],
         details: null,
-        is_error: false,
+        is_error: isError,
         timestamp: 3,
       },
     }
@@ -2237,6 +2238,15 @@ describe('elided placeholders', () => {
       running: false,
       pendingApproval: false,
     })
+    expect(messages[0]).not.toHaveProperty('output')
+  })
+
+  it('keeps the error flag of an elided result on the unloaded row', () => {
+    const messages = transcriptToMessages([
+      elidedCall('e_a1', [{ id: 'fc_1', functionId: 'harness::todo' }]),
+      elidedResult('e_r1', 'fc_1', 'harness::todo', true),
+    ])
+    expect(messages[0]).toMatchObject({ unloaded: true, failed: true })
     expect(messages[0]).not.toHaveProperty('output')
   })
 

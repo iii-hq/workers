@@ -95,6 +95,15 @@ Consumer-facing:
   session with the child's final reply; called directly (outside a turn), it
   wakes the session named in `parent_session_id` the same way, with no policy
   from it (the response's `report` says whether a report will come).
+  With `harness` (an id of `harness::harnesses::list` that declares
+  `delegation` and `permissions`, such as `claude-code`), an agent's turn starts the child in
+  that harness: linked, counted and reported back like an iii child; with
+  approval-gate, approved by the person each time (the gate holds it whatever
+  the policy), without it, by the engine's trust like any agent call; its
+  permission questions answered by the person (chat-harnesses H32); a direct
+  call that names `harness` is refused (`delegation_outside_turn`). The task is
+  typed as a message: it cannot start with `!`, `/`, `&` or `#`, nor hold a
+  control character.
 - `harness::observe` / `harness::unobserve` — the agent's observe tools,
   intercepted by the turn loop for the calling session (see Agent observers).
   Called directly (outside a turn) they need `session_id`, the session to act
@@ -123,6 +132,12 @@ Consumer-facing:
   turn's own session, so a direct call fails. Only in a session that runs as
   an agent profile; at most 4 profiles per session, and a profile already
   added answers `extended: false` and changes nothing.
+- `harness::todo { items }` — your execution list for this conversation:
+  `items` is the whole list (`{ label, status, group?, detail? }`, status
+  `pending | in_progress | completed`, at most 50) and replaces the previous
+  one; an empty `items` clears it. Model-facing and answered by the turn loop
+  for the turn's own session, so a direct call fails. Read a session's list
+  through `harness::status` (`todo`).
 - `harness::projects::list { version: 2 }` — the chat projects: named,
   coloured groups of folders; a conversation's `metadata.project_id` names
   its project (`"none"` = kept out on purpose). Always send `version: 2`;

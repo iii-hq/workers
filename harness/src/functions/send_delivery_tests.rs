@@ -2013,6 +2013,7 @@ async fn a_spawned_child_charges_its_parents_run_ledger() {
         &parent,
         "call-1",
         &json!({"task": "check it", "model": "m"}),
+        false,
     )
     .await
     .unwrap();
@@ -2065,9 +2066,10 @@ async fn a_spawned_child_inherits_its_parents_extensions_only_with_its_profile()
             .state
             .retain(|(_, key), _| !key.contains("created-child"));
         async move {
-            let child = crate::subagent::spawn_from_turn(&deps, &parent, "call-1", &arguments)
-                .await
-                .unwrap();
+            let child =
+                crate::subagent::spawn_from_turn(&deps, &parent, "call-1", &arguments, false)
+                    .await
+                    .unwrap();
             crate::state::get_turn(&deps.iii, &child.session_id, 1000)
                 .await
                 .unwrap()
@@ -2107,6 +2109,7 @@ async fn a_spawned_child_inherits_its_parents_extensions_only_with_its_profile()
         &parent,
         "call-1",
         &json!({"task": "check it", "model": "m"}),
+        false,
     )
     .await
     .err()
@@ -3393,7 +3396,7 @@ mod child_reports {
         parent: &crate::types::turn::TurnRecord,
         args: Value,
     ) -> Result<crate::subagent::ChildIds, crate::call::ResultData> {
-        crate::subagent::spawn_from_turn(&stack.deps, parent, "call-1", &args).await
+        crate::subagent::spawn_from_turn(&stack.deps, parent, "call-1", &args, false).await
     }
 
     fn report_keys(stack: &Stack) -> Vec<String> {

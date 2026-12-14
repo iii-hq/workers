@@ -1291,6 +1291,7 @@ export type FcallPatch = Partial<
     | 'functionId'
     | 'unresolvedTarget'
     | 'unloaded'
+    | 'failed'
     | 'resultEntryId'
   >
 >
@@ -1380,6 +1381,7 @@ export function applyEntryUpsert(
                 unloaded: true,
                 functionId: result.function_id,
                 unresolvedTarget: false,
+                ...(result.is_error ? { failed: true } : {}),
               }
       : (row: FunctionCallMessage): FcallPatch =>
           row.unloaded && row.input === undefined

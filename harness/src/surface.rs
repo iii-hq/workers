@@ -89,6 +89,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::ask_store::ListRequest, crate::ask_store::ListResponse>(
             crate::ask_store::LIST_ID,
         ),
+        spec::<crate::ask_store::RelayRequest, crate::ask_store::Entry>(crate::ask_store::RELAY_ID),
+        spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
+            crate::needs_you::LIST_ID,
+        ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
@@ -118,6 +122,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::agent_extend::ExtendRequest, crate::agent_extend::ExtendResponse>(
             crate::agent_extend::EXTEND_ID,
         ),
+        spec::<crate::todo::TodoRequest, crate::todo::TodoResponse>(crate::todo::TODO_ID),
         spec::<folders::FoldersListRequest, folders::FoldersListResponse>(folders::LIST_ID),
         spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(folders::UPSERT_ID),
         spec::<folders::FolderDeleteRequest, folders::FolderDeleteResponse>(folders::DELETE_ID),

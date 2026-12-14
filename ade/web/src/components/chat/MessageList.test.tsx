@@ -108,6 +108,26 @@ describe('MessageList function-call groups', () => {
     expect(html).toContain('The update is complete.')
   })
 
+  it('folds harness::todo calls into one checklist notice', () => {
+    const todo = (id: string): FunctionCallMessage => ({
+      ...call(id),
+      functionId: 'harness::todo',
+      input: { items: [{ label: 'A', status: 'pending' }] },
+    })
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[todo('t1'), call('c1'), todo('t2')]}
+        defaultOpenCalls
+      />,
+    )
+
+    expect(html).not.toContain('harness::todo')
+    expect(html).not.toContain('data-message-row="t1"')
+    expect(html).toContain('data-message-row="t1:checklist"')
+    expect(html).toContain('Checklist started · 1 step')
+    expect(html).toContain('data-message-row="c1"')
+  })
+
   it('renders every call when groups default to expanded', () => {
     const html = renderToStaticMarkup(
       <MessageList messages={transcript()} defaultOpenCalls />,

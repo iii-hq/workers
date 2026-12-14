@@ -116,7 +116,9 @@ agents, pair with the `skills` worker.
 - `shell::status`: fetch one job's full record: state, exit code, and captured
   stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged
   truncated when there is more, and the kept output once it ends. A missing id
-  (never existed or aged out) returns an `S211` ("no such job") error.
+  (never existed, aged out past `job_retention_secs`, or lost when the worker
+  restarted; job records live only in its memory) returns an `S211` ("no such
+  job") error.
 - `shell::list`: enumerate current jobs as lightweight summaries (no argv,
   stdout, or stderr).
 - `shell::kill`: terminate a running background job by `job_id`.

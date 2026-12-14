@@ -49,14 +49,14 @@ it('uses read discovery/preview functions and imports only explicitly selected i
 it('asks the import to continue in the agent only when told to', async () => {
   const call = vi.fn().mockResolvedValue({})
   vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
-  await importConversation('claude-code', 'a', 'acp-claude')
-  await importConversation('claude-code', 'a')
+  await importConversation('codex', 'a', 'acp-codex')
+  await importConversation('codex', 'a')
   expect(call.mock.calls).toEqual([
     [
       'ade::conversations::import',
-      { source: 'claude-code', id: 'a', continue_in: 'acp-claude' },
+      { source: 'codex', id: 'a', continue_in: 'acp-codex' },
     ],
-    ['ade::conversations::import', { source: 'claude-code', id: 'a' }],
+    ['ade::conversations::import', { source: 'codex', id: 'a' }],
   ])
 })
 
@@ -65,14 +65,6 @@ it("offers to continue only in the source's own ready harness that has adopt", (
     default: 'iii',
     harnesses: [
       {
-        id: 'acp-claude',
-        name: 'Claude Code',
-        description: '',
-        worker: 'acp-client',
-        state,
-        capabilities: ALL_HARNESS_CAPABILITIES,
-      },
-      {
         id: 'acp-codex',
         name: 'Codex',
         description: '',
@@ -80,29 +72,45 @@ it("offers to continue only in the source's own ready harness that has adopt", (
         state,
         capabilities: ALL_HARNESS_CAPABILITIES,
       },
+      {
+        id: 'acp-opencode',
+        name: 'OpenCode',
+        description: '',
+        worker: 'acp-client',
+        state,
+        capabilities: ALL_HARNESS_CAPABILITIES,
+      },
+      // A person's own entry under the key `claude`: another ACP agent.
+      {
+        id: 'acp-claude',
+        name: 'My agent',
+        description: '',
+        worker: 'acp-client',
+        state,
+        capabilities: ALL_HARNESS_CAPABILITIES,
+      },
     ],
   })
-  expect(
-    continueHarness('claude-code', catalog('ready'), ['acp-claude'])?.id,
-  ).toBe('acp-claude')
+  expect(continueHarness('codex', catalog('ready'), ['acp-codex'])?.id).toBe(
+    'acp-codex',
+  )
   // An older acp-client without adopt.
-  expect(continueHarness('claude-code', catalog('ready'), [])).toBeNull()
-  expect(
-    continueHarness('claude-code', catalog('sign_in'), ['acp-claude']),
-  ).toBeNull()
-  expect(
-    continueHarness('claude-code', { default: 'iii', harnesses: [] }, [
-      'acp-claude',
-    ]),
-  ).toBeNull()
-  expect(
-    continueHarness('codex', catalog('ready'), ['acp-claude', 'acp-codex'])?.id,
-  ).toBe('acp-codex')
-  // Adopt on the other agent only.
-  expect(continueHarness('codex', catalog('ready'), ['acp-claude'])).toBeNull()
+  expect(continueHarness('codex', catalog('ready'), [])).toBeNull()
   expect(continueHarness('codex', catalog('sign_in'), ['acp-codex'])).toBeNull()
   expect(
-    continueHarness('claude-code', catalog('ready'), ['acp-codex']),
+    continueHarness('codex', { default: 'iii', harnesses: [] }, ['acp-codex']),
+  ).toBeNull()
+  // Adopt on another agent only.
+  expect(
+    continueHarness('codex', catalog('ready'), ['acp-opencode']),
+  ).toBeNull()
+  // No ACP agent continues a Claude Code history: Claude Code is the
+  // `claude-code` harness, and `acp-claude` is not Claude Code.
+  expect(
+    continueHarness('claude-code', catalog('ready'), [
+      'acp-claude',
+      'acp-codex',
+    ]),
   ).toBeNull()
 })
 
@@ -404,7 +412,6 @@ it('offers as listed sources the ready and signed-out agents that list, apart fr
     default: 'iii',
     harnesses: [
       entry('iii'),
-      entry('acp-claude'),
       entry('acp-codex'),
       entry('acp-opencode'),
       entry('acp-grok', 'sign_in'),
@@ -414,7 +421,6 @@ it('offers as listed sources the ready and signed-out agents that list, apart fr
   }
   expect(
     listedHarnesses(catalog, [
-      'acp-claude',
       'acp-codex',
       'acp-grok',
       'acp-kimi',

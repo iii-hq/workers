@@ -63,7 +63,10 @@ pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an obs
      the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
      failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
      poll. `harness::status` gives child health; a child transcript read while its status \
-     is running is partial. Children are leaves unless options.orchestrator is true.";
+     is running is partial. Children are leaves unless options.orchestrator is true. To run \
+     the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
+     `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
+     person approves each such spawn, and its permission questions go to the person, never to you.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
@@ -340,6 +343,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::agent_extend::TOOL_DESC,
         |_d, r| async move { crate::agent_extend::direct_handle(r).await },
     );
+    // Same pattern: the turn loop answers it with the turn's own session.
+    register(
+        iii,
+        deps,
+        crate::todo::TODO_ID,
+        crate::todo::TOOL_DESC,
+        |_d, r| async move { crate::todo::direct_handle(r).await },
+    );
     register_internal(
         iii,
         deps,
@@ -367,6 +378,25 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::ask_store::LIST_ID,
         "List durable asks, including closed entries, with optional session and state filters.",
         |d, r| async move { crate::ask_store::list(&d, r).await },
+    );
+    // The worker an answer went to reports its relay; the caller is checked
+    // in the handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        crate::ask_store::RELAY_ID,
+        crate::ask_store::RELAY_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            crate::ask_store::relay(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::needs_you::LIST_ID,
+        crate::needs_you::LIST_DESC,
+        |d, r| async move { crate::needs_you::list(&d, r).await },
     );
     register(
         iii,
@@ -895,10 +925,11 @@ mod tests {
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::set-description` and
-    /// `harness::agent::extend`, which the model must find. The sidechat
-    /// functions of phase 2 are control-plane too (D37), and so are phase
-    /// 4's `harness::retry` and `harness::metrics::account-split`.
+    /// `harness::link-card`) plus `harness::set-description`,
+    /// `harness::agent::extend` and `harness::todo`, which the model must
+    /// find. The sidechat functions of phase 2 are control-plane too (D37),
+    /// and so are phase 4's `harness::retry` and
+    /// `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_model_facing_functions_are_on_the_default_catalog() {
         let seen = registered_visibility().await;
@@ -931,6 +962,8 @@ mod tests {
             "harness::harnesses::on-models-changed",
             "harness::turn::report",
             "harness::ask::open",
+            "harness::ask::relay",
+            "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
         ] {
@@ -961,6 +994,7 @@ mod tests {
                 "harness::set-description",
                 "harness::spawn",
                 "harness::status",
+                "harness::todo",
                 "harness::unobserve",
             ]
         );
@@ -976,7 +1010,10 @@ mod tests {
              the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
              failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
              poll. `harness::status` gives child health; a child transcript read while its status \
-             is running is partial. Children are leaves unless options.orchestrator is true."
+             is running is partial. Children are leaves unless options.orchestrator is true. To run \
+             the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
+             `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
+             person approves each such spawn, and its permission questions go to the person, never to you."
         );
     }
 }

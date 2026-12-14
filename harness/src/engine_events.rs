@@ -57,6 +57,9 @@ pub struct RecoveryKicks {
     /// The liveness check of turns other harnesses run; a started foreign
     /// turn rings it too.
     pub ext_turns: Arc<Notify>,
+    /// The Needs-you index's reconcile with approval-gate's held calls; see
+    /// [`crate::needs_you::approvals`].
+    pub needs_you: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every
@@ -109,6 +112,7 @@ pub fn kick(kicks: &RecoveryKicks, change: EngineChange) {
     kicks.bindings.notify_one();
     kicks.turns.notify_one();
     kicks.ext_turns.notify_one();
+    kicks.needs_you.notify_one();
     if change == EngineChange::WorkerAnnounced {
         kicks.catalog.notify_one();
     }

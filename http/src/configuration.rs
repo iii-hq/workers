@@ -406,10 +406,27 @@ async fn reload_listeners(
         return Ok(());
     }
     let previous = cell.read().await.clone();
-    let normal_changed = previous.host != cfg.host || previous.port != cfg.port;
+    // A requested port the live listener already holds (it fell back onto it
+    // earlier) keeps that listener: binding again would fall back past it.
+    let live_port = control
+        .lock()
+        .await
+        .as_ref()
+        .map(|server| server.local_addr.port());
+    let already_serving = previous.host == cfg.host && cfg.port != 0 && live_port == Some(cfg.port);
+    let normal_changed =
+        (previous.host != cfg.host || previous.port != cfg.port) && !already_serving;
     let webhook_changed = previous.webhook_listener != cfg.webhook_listener;
     let normal_listener = if normal_changed {
-        Some(TcpListener::bind((cfg.host.as_str(), cfg.port)).await?)
+        Some(
+            crate::server::bind_in_range(
+                &cfg.host,
+                cfg.port,
+                cfg.port_up_to,
+                &crate::server::fallback_skips(&cfg),
+            )
+            .await?,
+        )
     } else {
         None
     };

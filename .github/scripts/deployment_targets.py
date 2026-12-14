@@ -58,6 +58,16 @@ TARGET_LARGER_RUNNERS = {
     "aarch64-pc-windows-msvc": "windows-latest",
 }
 
+# A binary links against the glibc of the system that builds it, so the glibc
+# targets build in this pinned image and need at most its glibc (2.39), whatever
+# image the runner pool moves to. On 2026-12-10 the release pool moved with
+# GitHub's ubuntu-latest to Ubuntu 26.04 (glibc 2.43), and iii-directory 1.4.0,
+# built there, failed to start on Ubuntu 24.04 and on Debian.
+GLIBC_TARGETS = frozenset({"x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf"})
+GLIBC_BUILD_IMAGE = "ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3"
+# The newest glibc a released binary of a glibc target may need: the build image's.
+GLIBC_CEILING = (2, 39)
+
 
 def go_target_env(target: str) -> dict[str, str]:
     """Map the Registry's binary triples to Go's cross-compilation variables."""

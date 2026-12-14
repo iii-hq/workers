@@ -20,8 +20,11 @@ pub(crate) struct Data {
     pub(crate) harness: Value,
     /// The stored `harness` `session::ensure` answers; unset, `harness`.
     pub(crate) ensured_harness: Value,
-    /// `acp-fake::harness::turn` answers an error.
+    /// `acp-fake::harness::turn`, and the turn of a harness a test
+    /// describes, answer an error.
     pub(crate) fail_turn: bool,
+    /// `session::get` answers an error.
+    pub(crate) fail_session_get: bool,
     /// The ids `engine::functions::list` answers.
     pub(crate) registry: Vec<String>,
     /// The session is `working` (`session::get`, `session::list`).
@@ -44,7 +47,29 @@ pub(crate) struct Data {
     pub(crate) fail_set_harness: bool,
     /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
     pub(crate) children: Vec<Value>,
+    /// What `tmux::accounts::list` answers: unset, it is not registered;
+    /// `"down"`, it fails.
+    pub(crate) tmux: Value,
+    /// What `*::harness::steer` answers: unset, `{"accepted":true}`;
+    /// `"error"`, an error; `"hang"`, no answer at all.
+    pub(crate) steer: Value,
+    /// What a described harness's `*::harness::models` answers; unset, an
+    /// error.
+    pub(crate) models: Value,
+    /// The metadata `session::ensure` answers; unset, `{}`.
+    pub(crate) ensured_metadata: Value,
+    /// Sessions kept apart: `session::create` stores the session it creates
+    /// here (not in `harness`/`metadata`), and `session::get` and
+    /// `session::ensure` answer one listed here with its own row.
+    pub(crate) own_sessions: bool,
+    pub(crate) sessions: BTreeMap<String, Value>,
+    /// A stop that comes during a call: answering the function named here
+    /// fires the cancel of the turn named here first.
+    pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
 }
+
+/// What the mock engine's `rpc` answers to leave a call without a reply.
+pub(crate) const NO_REPLY: &str = "__no_reply__";
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
@@ -54,6 +79,11 @@ impl Data {
     }
     fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), p.clone()));
+        if let Some((during, cancels, turn)) = &self.stop_during
+            && during == function
+        {
+            cancels.fire(turn);
+        }
         if action["type"] == "enqueue" {
             return Ok(json!({"message_receipt_id":"inert"}));
         }
@@ -127,7 +157,11 @@ impl Data {
                 }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
+            "session::get" if self.fail_session_get => Err("store unavailable".into()),
             "session::get" if self.gone => Ok(Value::Null),
+            "session::get" if self.sessions.contains_key(session) => {
+                Ok(json!({"meta": self.sessions[session]}))
+            }
             "session::get" => {
                 let status = if self.working { "working" } else { "idle" };
                 let metadata = if self.metadata.is_null() {
@@ -143,15 +177,30 @@ impl Data {
                 json!({"sessions":[{"session_id":"s1","status":"working","harness":self.harness}]}),
             ),
             "session::list" => Ok(json!({"sessions":[]})),
+            "session::ensure" if self.sessions.contains_key(session) => {
+                Ok(json!({"created":false,"meta": self.sessions[session]}))
+            }
             "session::ensure" => {
                 let harness = if self.ensured_harness.is_null() {
                     &self.harness
                 } else {
                     &self.ensured_harness
                 };
+                let metadata = if self.ensured_metadata.is_null() {
+                    json!({})
+                } else {
+                    self.ensured_metadata.clone()
+                };
                 Ok(
-                    json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":harness}}),
+                    json!({"created":false,"meta":{"session_id":session,"metadata":metadata,"harness":harness}}),
                 )
+            }
+            "session::create" if self.own_sessions => {
+                self.sessions.insert(
+                    "s-new".into(),
+                    json!({"session_id":"s-new","metadata":p["metadata"],"harness":p["harness"]}),
+                );
+                Ok(json!({"session_id":"s-new"}))
             }
             "session::create" => {
                 // What it stores is what a later `session::get` answers.
@@ -165,6 +214,11 @@ impl Data {
             "session::messages" => {
                 Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            "session::get-message" => Ok(self
+                .messages
+                .get(session)
+                .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
+                .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
             "session::append" if self.fail_append => Err("store unavailable".into()),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
@@ -188,6 +242,38 @@ impl Data {
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             crate::events::ON_ASK_SETTLED_FN => Ok(json!({})),
+            "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
+            "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
+            "tmux::accounts::list" => Ok(self.tmux.clone()),
+            f if f.ends_with("::harness::steer") && self.steer == "hang" => Err(NO_REPLY.into()),
+            f if f.ends_with("::harness::steer") && self.steer == "error" => {
+                Err("steer crashed".into())
+            }
+            f if f.ends_with("::harness::steer") => Ok(if self.steer.is_null() {
+                json!({"accepted":true})
+            } else {
+                self.steer.clone()
+            }),
+            f if f.ends_with("::harness::models") && !self.models.is_null() => {
+                Ok(self.models.clone())
+            }
+            f if f
+                .strip_suffix("::harness::cancel")
+                .is_some_and(|ns| self.describe.contains_key(ns)) =>
+            {
+                Ok(json!({"cancelling":true}))
+            }
+            // A harness a test describes runs its turns.
+            f if f
+                .strip_suffix("::harness::turn")
+                .is_some_and(|ns| self.describe.contains_key(ns)) =>
+            {
+                if self.fail_turn {
+                    Err("no agent here".into())
+                } else {
+                    Ok(json!({"accepted":true}))
+                }
+            }
             _ => Err(format!("unexpected isolated foreign-turn RPC {function}")),
         }
     }
@@ -216,6 +302,22 @@ pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
+        Self::observed(false).await
+    }
+    /// A stack whose engine runs approval-gate: `approval::gate` observes
+    /// the pre-call hook (nothing invokes it here).
+    pub(crate) async fn with_approval_gate() -> Self {
+        let stack = Self::observed(true).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !stack.deps.hooks.approval_gate_bound() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the approval gate observes the pre-call hook");
+        stack
+    }
+    async fn observed(approval_gate: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -237,8 +339,12 @@ impl Stack {
                     // An observed, engine-dispatched settle event, so its
                     // calls reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN;
+                    let gate = approval_gate
+                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
+                    } else if gate {
+                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
                     } else {
                         json!([])
                     };
@@ -250,6 +356,9 @@ impl Stack {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
+                    if matches!(&result, Err(error) if error == NO_REPLY) {
+                        continue;
+                    }
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
@@ -291,7 +400,7 @@ impl Stack {
         Self { deps, data, server }
     }
     /// `acp-fake`'s functions in the registry snapshot routing reads.
-    async fn with_fake_worker(self) -> Self {
+    pub(crate) async fn with_fake_worker(self) -> Self {
         crate::discovery::apply_with_internal(
             &self.deps.functions,
             vec![],
@@ -566,6 +675,53 @@ async fn compact_is_refused_on_a_foreign_harness() {
     assert!(stack.calls("session::append").is_empty());
 }
 
+// Prevents: `/compact` refused on a harness whose agent compacts its own
+// conversation and says so in its capabilities, or the capability opening
+// iii's own compaction (`harness::compact`) on that harness's transcript.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compact_goes_to_a_foreign_harness_that_takes_it() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().describe.insert(
+        "acp-fake".into(),
+        json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+            "capabilities":{"compact":true}}),
+    );
+
+    let response = handle(
+        &stack.deps,
+        request(json!({
+            "session_id": "s1", "message": "/compact keep the plan", "idempotency_key": "k1"
+        })),
+    )
+    .await
+    .unwrap();
+
+    assert!(response.accepted);
+    assert!(response.compaction.is_none());
+    let appended = stack.appended("s1");
+    assert_eq!(appended.len(), 1);
+    assert_eq!(appended[0]["entry_id"], "e_idem_k1");
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["message"], appended[0]["message"]);
+    assert_eq!(
+        turns[0]["message"]["content"][0]["text"],
+        "/compact keep the plan"
+    );
+
+    let function = crate::functions::compact::handle(
+        &stack.deps,
+        serde_json::from_value(json!({ "session_id": "s1", "model": "m" })).unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        function.rejected_code().as_deref(),
+        Some("unsupported_by_harness")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_harness_that_differs_is_a_mismatch() {
     let stack = Stack::new().await.with_fake_worker().await;
@@ -625,6 +781,13 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         namespace: "acp-fake".into(),
         name: "Fake".into(),
         worker: "fake".into(),
+        accounts: false,
+        retry: false,
+        compact: false,
+        steer: false,
+        effort: false,
+        permissions: false,
+        delegation: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -683,6 +846,15 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         cwd: None,
         reason: None,
         result_error: None,
+        accounts: false,
+        retry: false,
+        steer: false,
+        account: None,
+        failure: None,
+        undelivered_entry_id: None,
+        parent_session_id: None,
+        user_entry_id: None,
+        ended_at: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -742,6 +914,10 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
         error_notice: None,
         context: None,
         harness_ended: false,
+        failure: None,
+        phase: None,
+        detail: None,
+        undelivered: false,
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
@@ -802,6 +978,15 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         cwd: None,
         reason: None,
         result_error: None,
+        accounts: false,
+        retry: false,
+        steer: false,
+        account: None,
+        failure: None,
+        undelivered_entry_id: None,
+        parent_session_id: None,
+        user_entry_id: None,
+        ended_at: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -1571,6 +1756,15 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         cwd: None,
         reason: None,
         result_error: None,
+        accounts: false,
+        retry: false,
+        steer: false,
+        account: None,
+        failure: None,
+        undelivered_entry_id: None,
+        parent_session_id: None,
+        user_entry_id: None,
+        ended_at: None,
     }
 }
 
@@ -1700,6 +1894,30 @@ async fn the_pass_settles_a_working_foreign_session_without_a_record() {
     );
 }
 
+// Prevents: every live claude-code sub-agent ended as a lost turn by the
+// minute pass. A child stores its agent's harness, has no record of its own,
+// and its agent owns its status (`metadata.agent`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pass_leaves_a_working_sub_agent_child_alone() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.working = true;
+        data.metadata = json!({
+            "agent": "claude-code", "parent_session_id": "parent", "spawned_by": "agent",
+            "read_only": true, "claude_agent_id": "a1",
+        });
+    }
+
+    for now in [T, T + 60_000] {
+        let pass = liveness_pass(&stack.deps, now, ABSENCE_GRACE_MS).await;
+        assert_eq!(pass.finalized, 0);
+    }
+
+    assert!(stack.calls("session::set-status").is_empty());
+}
+
 // Prevents: an agent that runs on after its conversation was deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_a_session_cancels_its_foreign_turn_and_a_later_report_is_stale() {
@@ -1804,6 +2022,105 @@ async fn ask_open_stores_the_entry_for_the_live_turn() {
     assert_eq!(entries[0].turn_id, turn);
 }
 
+// Prevents: a second open of a question id answered as if shown while the
+// first card stays (`harness::ask::list` then disagrees with the answer), or
+// a closed card reported as awaiting an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_open_of_a_question_id_is_a_retry_or_refused() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let open = |plain: &str| {
+        ask_open_req(
+            &turn,
+            json!({"permission": {"v": 2, "kind": "shell", "plain": plain}}),
+        )
+    };
+
+    let first = ask_open(&stack.deps, open("Run ls")).await.unwrap();
+    let retry = ask_open(&stack.deps, open("Run ls")).await.unwrap();
+    assert_eq!(retry, first, "the same open answers the same card");
+    let other = ask_open(&stack.deps, open("Run rm -rf build"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        other.rejected_code().as_deref(),
+        Some("ask.question_id_taken"),
+        "{other}"
+    );
+    let entries = cards(&stack).await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].card.permission.as_ref().unwrap()["plain"],
+        "Run ls"
+    );
+
+    crate::ask_store::withdraw(
+        &stack.deps,
+        crate::ask_store::WithdrawRequest {
+            session_id: "s1".into(),
+            question_id: "q".into(),
+            reason: None,
+            detail: None,
+        },
+    )
+    .await
+    .unwrap();
+    let closed = ask_open(&stack.deps, open("Run ls")).await.unwrap_err();
+    assert_eq!(
+        closed.rejected_code().as_deref(),
+        Some("ask.question_closed"),
+        "{closed}"
+    );
+}
+
+// Prevents: a worker's permission card reaching the apps as a bare question,
+// or one carrying two kinds or an oversized object (permission-requests D10).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_open_keeps_one_v2_object_of_at_most_16_kib() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let permission = json!({"v": 2, "kind": "shell", "plain": "Run ls"});
+
+    let card = ask_open(
+        &stack.deps,
+        ask_open_req(&turn, json!({ "permission": permission })),
+    )
+    .await
+    .unwrap();
+
+    let echoed = serde_json::to_value(&card).unwrap();
+    assert_eq!(echoed["permission"], permission);
+    assert_eq!(
+        cards(&stack).await[0]
+            .card
+            .permission
+            .clone()
+            .map(Value::Object),
+        Some(permission)
+    );
+    for (extra, why) in [
+        (
+            json!({"permission": {"v": 2}, "trust": {"v": 2}}),
+            "at most one of",
+        ),
+        (
+            json!({"terminal": {"v": 1, "dialog": "x".repeat(crate::ask::MAX_CARD_OBJECT_BYTES)}}),
+            "terminal must be at most",
+        ),
+    ] {
+        let mut req = ask_open_req(&turn, extra);
+        req.question_id = "q2".into();
+        let refused = ask_open(&stack.deps, req).await.unwrap_err();
+        assert!(
+            matches!(&refused, HarnessError::InvalidRequest(m) if m.contains(why)),
+            "{refused}"
+        );
+    }
+    assert_eq!(cards(&stack).await.len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ask_open_refuses_a_stale_turn_or_an_iii_session() {
     let stack = Stack::new().await.with_fake_worker().await;
@@ -1848,6 +2165,42 @@ async fn ask_open_refuses_a_stale_turn_or_an_iii_session() {
     assert!(cards(&stack).await.is_empty());
 }
 
+// Prevents: a card read as "Claude Code's hook is gone" when its turn only
+// failed to start or was refused: hook_gone is the liveness check's end
+// alone.
+#[test]
+fn only_a_gone_worker_withdraws_with_hook_gone() {
+    use crate::ask_store::WithdrawReason::{HookGone, TurnStopped};
+    let end = |status: TurnStatus, notice: Option<&str>| TurnEnd {
+        status,
+        reason: None,
+        result_error: None,
+        error_notice: notice.map(str::to_owned),
+        context: None,
+        harness_ended: true,
+        failure: None,
+        phase: None,
+        detail: None,
+        undelivered: false,
+    };
+    assert_eq!(
+        withdraw_reason(&end(TurnStatus::Failed, Some("harness_worker_gone"))),
+        HookGone
+    );
+    for (status, notice) in [
+        (TurnStatus::Failed, Some("harness_start_failed")),
+        (TurnStatus::Failed, Some("account_unavailable")),
+        (TurnStatus::Failed, None),
+        (TurnStatus::Cancelled, None),
+    ] {
+        assert_eq!(
+            withdraw_reason(&end(status, notice)),
+            TurnStopped,
+            "{status:?} {notice:?}"
+        );
+    }
+}
+
 // Prevents: a card left open forever when the harness ends a turn its
 // worker cannot end itself, so it cannot withdraw its own card.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1855,29 +2208,45 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
     let open = |turn: &str| ask_open_req(turn, json!({}));
     let settled = |stack: &Stack| stack.calls(crate::events::ON_ASK_SETTLED_FN);
 
-    // The worker is gone for 30 s.
+    // The worker is gone for 30 s. An earlier turn's card is not this
+    // end's to withdraw.
     let stack = Stack::new().await;
     foreign_session(&stack);
     put(&stack, &running("t1")).await;
-    crate::ask_store::accept_with(
-        &stack.deps,
-        "s1",
-        "t1",
-        "q",
-        &open("t1").request,
-        Some("acp-fake".into()),
-    )
-    .await
-    .unwrap();
+    for (turn, question) in [("t0", "earlier"), ("t1", "q")] {
+        crate::ask_store::accept_with(
+            &stack.deps,
+            "s1",
+            turn,
+            question,
+            &open(turn).request.ask,
+            Some("acp-fake".into()),
+        )
+        .await
+        .unwrap();
+    }
     liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
     let gone = liveness_pass(&stack.deps, T + 30_000, ABSENCE_GRACE_MS).await;
     assert_eq!(gone.finalized, 1);
+    let states: Vec<(String, crate::ask_store::AskState)> = cards(&stack)
+        .await
+        .into_iter()
+        .map(|card| (card.question_id, card.state))
+        .collect();
     assert_eq!(
-        cards(&stack).await[0].state,
-        crate::ask_store::AskState::Withdrawn
+        states,
+        [
+            ("earlier".into(), crate::ask_store::AskState::Open),
+            ("q".into(), crate::ask_store::AskState::Withdrawn)
+        ]
     );
     assert_eq!(settled(&stack).len(), 1);
     assert_eq!(settled(&stack)[0]["outcome"], "withdrawn");
+    // Its worker went away: its agent stopped asking.
+    assert_eq!(
+        settled(&stack)[0]["withdraw"],
+        json!({"reason": "hook_gone"})
+    );
     drop(stack);
 
     // The Stop deadline passes without a report.
@@ -1895,6 +2264,13 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         crate::ask_store::AskState::Withdrawn
     );
     assert_eq!(settled(&stack).len(), 1);
+    assert_eq!(
+        cards(&stack).await[0]
+            .withdraw
+            .as_ref()
+            .and_then(|w| w.reason),
+        Some(crate::ask_store::WithdrawReason::TurnStopped)
+    );
     drop(stack);
 
     // The worker reports the end: it withdraws its own card.
@@ -1913,6 +2289,44 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         crate::ask_store::AskState::Open
     );
     assert!(settled(&stack).is_empty());
+}
+
+// Prevents: an ended turn's card left open and answerable because a page of
+// earlier turns' open cards (sorted before it) hid it from the withdrawal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_the_harness_ends_withdraws_its_card_behind_many_older_ones() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    put(&stack, &running("t1")).await;
+    let ask = ask_open_req("t0", json!({})).request.ask;
+    for n in 0..201 {
+        crate::ask_store::accept_with(
+            &stack.deps,
+            "s1",
+            "t0",
+            &format!("a{n:03}"),
+            &ask,
+            Some("acp-fake".into()),
+        )
+        .await
+        .unwrap();
+    }
+    crate::ask_store::accept_with(&stack.deps, "s1", "t1", "q", &ask, Some("acp-fake".into()))
+        .await
+        .unwrap();
+    liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
+    let gone = liveness_pass(&stack.deps, T + 30_000, ABSENCE_GRACE_MS).await;
+    assert_eq!(gone.finalized, 1);
+    let entries = crate::ask_store::all(&stack.deps).await.unwrap();
+    let state = |question: &str| {
+        entries
+            .iter()
+            .find(|e| e.question_id == question)
+            .map(|e| e.state)
+    };
+    assert_eq!(state("q"), Some(crate::ask_store::AskState::Withdrawn));
+    assert_eq!(state("a000"), Some(crate::ask_store::AskState::Open));
+    assert_eq!(state("a200"), Some(crate::ask_store::AskState::Open));
 }
 
 fn direct_observe_req(value: Value) -> crate::functions::observe::DirectObserveRequest {
@@ -2372,3 +2786,824 @@ async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
             .is_err()
     );
 }
+
+// ── Claude Code accounts and retry in a foreign harness (H22, H23) ──
+
+/// A harness that declares `accounts` and `retry`, as provider-claude-code's
+/// does, running session `s1`.
+async fn claude_harness(metadata: Value, tmux: Value) -> Stack {
+    let stack = Stack::new()
+        .await
+        .with_registry(&["cc-fake::harness::describe", "cc-fake::harness::turn"])
+        .await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.insert(
+            "cc-fake".into(),
+            json!({"id":"cc-fake","name":"Claude Code","worker":"provider-claude-code",
+                "state":"ready","capabilities":{"stop":true,"accounts":true,"retry":true}}),
+        );
+        data.harness = json!("cc-fake");
+        data.metadata = metadata;
+        data.tmux = tmux;
+    }
+    stack
+}
+
+fn tmux_accounts() -> Value {
+    json!({"available":true,"global":"main","accounts":[
+        {"id":"main","name":"Main"},{"id":"work","name":"Work"}]})
+}
+
+async fn verbose_status(stack: &Stack) -> Value {
+    let report = status(
+        &stack.deps,
+        &StatusRequest {
+            session_id: "s1".into(),
+            verbose: true,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    serde_json::to_value(report).unwrap()
+}
+
+// Prevents: a Claude Code harness turn that runs on the global account while
+// the conversation (or its project) names another one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_with_accounts_gets_the_conversation_s_account() {
+    let stack = claude_harness(json!({"claude_account":"work"}), tmux_accounts()).await;
+
+    handle(
+        &stack.deps,
+        request(
+            json!({ "session_id": "s1", "message": "hello", "model": "m",
+            "provider": "claude-code" }),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["account"], json!({"id":"work","source":"session"}));
+    assert!(turns[0].get("retry").is_none());
+    let record = stack.record("s1").await;
+    assert_eq!(record.account.as_ref().map(|a| a.id.as_str()), Some("work"));
+    assert!(record.accounts && record.retry);
+    assert_eq!(
+        verbose_status(&stack).await["account"],
+        json!({"id":"work","source":"session"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_that_names_no_account_follows_the_global_one() {
+    for metadata in [json!({}), json!({"claude_account":"global"})] {
+        let stack = claude_harness(metadata, tmux_accounts()).await;
+        handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": "hello" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stack.calls("cc-fake::harness::turn")[0]["account"],
+            json!({"id":"main","source":"global"})
+        );
+    }
+}
+
+// Prevents: a turn failed, or handed a made-up account, where no tmux runs
+// accounts: the worker keeps its own sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_tmux_the_turn_gets_no_account() {
+    let stack = claude_harness(json!({"claude_account":"work"}), Value::Null).await;
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].get("account").is_none(), "{}", turns[0]);
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+}
+
+// Prevents: tmux asked for a harness that does not run accounts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_without_accounts_never_asks_tmux() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    assert!(stack.calls("tmux::accounts::list").is_empty());
+    assert!(
+        stack.calls("acp-fake::harness::turn")[0]
+            .get("account")
+            .is_none()
+    );
+}
+
+// Prevents: a turn pinned to a removed account running on another account's
+// quota, or failing without the row the Chat's account card reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pin_to_a_removed_account_fails_before_the_worker_runs() {
+    let stack = claude_harness(json!({"claude_account":"gone"}), tmux_accounts()).await;
+
+    let response = handle(
+        &stack.deps,
+        request(
+            json!({ "session_id": "s1", "message": "hello", "model": "m",
+            "provider": "claude-code" }),
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert!(stack.calls("cc-fake::harness::turn").is_empty());
+    let record = stack.record("s1").await;
+    assert_eq!(record.turn_id, response.turn_id);
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert_eq!(record.account.as_ref().map(|a| a.id.as_str()), Some("gone"));
+    let row = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == format!("e_{}_error", record.turn_id))
+        .expect("the failure row");
+    assert_eq!(row["custom"]["custom_type"], "error");
+    let data = &row["custom"]["data"];
+    assert_eq!(data["code"], "harness.unknown_account");
+    assert_eq!(data["details"], json!({"account":"gone"}));
+    assert_eq!(data["retryable"], false);
+    assert_eq!(data["phase"], "pre_turn");
+    assert_eq!(data["class"], "llm.unknown");
+    assert_eq!(data["provider"], "claude-code");
+    assert_eq!(data["model"], "m");
+    assert_eq!(
+        data["summary"],
+        "The Claude Code account gone no longer exists."
+    );
+    let report = verbose_status(&stack).await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["failure"]["code"], "harness.unknown_account");
+    assert_eq!(report["failure"]["details"]["account"], "gone");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accounts_that_cannot_be_read_fail_the_turn_as_retryable() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+
+    assert!(stack.calls("cc-fake::harness::turn").is_empty());
+    assert_eq!(
+        stack.calls("tmux::accounts::list").len(),
+        2,
+        "asked once more"
+    );
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert!(record.account.is_none());
+    let failure = record.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+    assert!(failure.retryable);
+    let row = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == format!("e_{}_error", record.turn_id))
+        .unwrap();
+    assert_eq!(row["custom"]["data"]["retryable"], true);
+    assert_eq!(row["custom"]["data"]["class"], "llm.transient");
+    assert!(
+        row["custom"]["data"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("tmux timed out")
+    );
+}
+
+async fn fail_by_usage_limit(stack: &Stack, turn_id: &str) {
+    let ack = report(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "s1", "turn_id": turn_id, "kind": "completed",
+            "status": "failed", "reason": "usage limit",
+            "failure": {"code":"llm.usage_limit","retryable":false,
+                "details":{"usage_limit":true,"window":"five_hour",
+                    "resets_at_ms":1_700_000_000_000_u64,"account":"work"}}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+}
+
+// Prevents: "Continue in" refused on a Claude Code harness conversation, a
+// retry that appends a message the person never sent, or one that keeps the
+// account that hit its limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_is_retried_by_its_worker_on_a_new_account() {
+    let stack = claude_harness(json!({"claude_account":"work"}), tmux_accounts()).await;
+    let first = handle(
+        &stack.deps,
+        request(
+            json!({ "session_id": "s1", "message": "hello", "model": "m",
+            "provider": "claude-code", "options": {"thinking_level": "high"} }),
+        ),
+    )
+    .await
+    .unwrap();
+    fail_by_usage_limit(&stack, &first.turn_id).await;
+    let report = verbose_status(&stack).await;
+    assert_eq!(report["failure"]["code"], "llm.usage_limit");
+    assert_eq!(report["failure"]["details"]["window"], "five_hour");
+    let appended = stack.appended("s1").len();
+    // The person moves the conversation to the global account.
+    stack.data.lock().unwrap().metadata = json!({"claude_account":"main"});
+
+    let retried = crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(
+        turns[1],
+        json!({"session_id":"s1","turn_id":retried.turn_id,"harness":"cc-fake","retry":true,
+            "model":"m","provider":"claude-code","thinking_level":"high",
+            "cwd": turns[0]["cwd"],
+            "account":{"id":"main","source":"session"}})
+    );
+    assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
+    let record = stack.record("s1").await;
+    assert_eq!(record.turn_id, retried.turn_id);
+    assert_eq!(record.status, TurnStatus::Running);
+    assert!(record.failure.is_none());
+}
+
+// Prevents: "Continue in" after a pin to a removed account typing "continue"
+// into a conversation that never got the person's message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_hands_over_the_message_a_refused_turn_never_delivered() {
+    let stack = claude_harness(json!({"claude_account":"gone"}), tmux_accounts()).await;
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello", "model": "m" })),
+    )
+    .await
+    .unwrap();
+    assert!(stack.calls("cc-fake::harness::turn").is_empty());
+    let user_entry = stack.appended("s1")[0]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let record = stack.record("s1").await;
+    assert_eq!(
+        record.undelivered_entry_id.as_deref(),
+        Some(user_entry.as_str())
+    );
+    let appended = stack.appended("s1").len();
+    // The person picks another account on the card.
+    stack.data.lock().unwrap().metadata = json!({"claude_account":"work"});
+    let retry = || {
+        crate::accounts::retry(
+            &stack.deps,
+            crate::accounts::RetryRequest {
+                session_id: "s1".into(),
+                report_to_parent: None,
+            },
+        )
+    };
+
+    let retried = retry().await.unwrap();
+
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["turn_id"], retried.turn_id.as_str());
+    assert_eq!(turns[0]["user_entry_id"], user_entry.as_str());
+    assert_eq!(turns[0]["message"]["content"][0]["text"], "hello");
+    assert!(turns[0].get("retry").is_none(), "{}", turns[0]);
+    assert_eq!(turns[0]["account"], json!({"id":"work","source":"session"}));
+    assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
+
+    // Delivered, a later failure is retried by the worker alone.
+    fail_by_usage_limit(&stack, &retried.turn_id).await;
+    assert!(stack.record("s1").await.undelivered_entry_id.is_none());
+    retry().await.unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["retry"], true);
+    assert!(turns[1].get("message").is_none());
+}
+
+// Prevents: a queued message lost when the conversation's metadata cannot be
+// read as its turn starts: it has left the queue, so its turn must fail with
+// it kept for a retry rather than error out with no record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_metadata_read_that_fails_refuses_the_turn_as_retryable() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    stack.data.lock().unwrap().fail_session_get = true;
+
+    let resolved = crate::accounts::resolve_foreign(&stack.deps, "s1").await;
+
+    let crate::accounts::Resolved::Unavailable(detail) = resolved else {
+        panic!("{resolved:?}");
+    };
+    assert!(detail.contains("store unavailable"), "{detail}");
+    assert_eq!(stack.calls("session::get").len(), 2, "asked once more");
+    assert!(stack.calls("tmux::accounts::list").is_empty());
+}
+
+// Prevents: a retry that types "continue" into a Claude Code session whose
+// worker never took the person's message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_hands_over_the_message_a_failed_start_never_delivered() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    stack.data.lock().unwrap().fail_turn = true;
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    let user_entry = stack.appended("s1")[0]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert_eq!(
+        record.undelivered_entry_id.as_deref(),
+        Some(user_entry.as_str())
+    );
+    stack.data.lock().unwrap().fail_turn = false;
+
+    crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], user_entry.as_str());
+    assert!(turns[1].get("retry").is_none(), "{}", turns[1]);
+}
+
+// Prevents: the first of two queued messages lost when accounts cannot be
+// read: the second's turn took the record, so the retry handed over only
+// the second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_queued_message_holds_the_queue_until_its_retry() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "first" })),
+    )
+    .await
+    .unwrap();
+    for text in ["second", "third"] {
+        handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": text })),
+        )
+        .await
+        .unwrap();
+    }
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    stack.data.lock().unwrap().tmux = json!("down");
+    let complete = |turn_id: String| {
+        let deps = stack.deps.clone();
+        async move {
+            let ack = report(
+                &deps,
+                serde_json::from_value(json!({
+                    "session_id": "s1", "turn_id": turn_id, "kind": "completed"
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert!(ack.ok);
+        }
+    };
+
+    complete(first.turn_id.clone()).await;
+
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert_eq!(
+        record.undelivered_entry_id.as_deref(),
+        Some(rows[0].entry_id.as_str())
+    );
+    let left = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].entry_id, rows[1].entry_id);
+
+    // Accounts are back: the retry hands over the refused message, and its
+    // end starts the one still queued.
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    let retried = crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], rows[0].entry_id.as_str());
+    complete(retried.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[2]["user_entry_id"], rows[1].entry_id.as_str());
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// Prevents: a retry that types "continue" after the worker failed before it
+// typed the person's message (no proxy for a pinned account, say).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failure_the_worker_reports_undelivered_is_retried_with_its_message() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    let user_entry = stack.appended("s1")[0]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "second" })),
+    )
+    .await
+    .unwrap();
+    let ack = report(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "s1", "turn_id": first.turn_id, "kind": "completed",
+            "status": "failed", "reason": "no proxy", "undelivered": true,
+            "failure": {"code":"harness.accounts_unavailable","retryable":true}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+    assert_eq!(
+        stack.record("s1").await.undelivered_entry_id.as_deref(),
+        Some(user_entry.as_str())
+    );
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+    assert_eq!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the next message waits for the retry"
+    );
+
+    crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], user_entry.as_str());
+    assert!(turns[1].get("retry").is_none(), "{}", turns[1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_retry_needs_a_failed_last_turn() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let retry = || {
+        crate::accounts::retry(
+            &stack.deps,
+            crate::accounts::RetryRequest {
+                session_id: "s1".into(),
+                report_to_parent: None,
+            },
+        )
+    };
+    let code = |error: HarnessError| error.rejected_code();
+    assert_eq!(
+        code(retry().await.unwrap_err()).as_deref(),
+        Some("nothing_to_retry")
+    );
+    let first = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code(retry().await.unwrap_err()).as_deref(), Some("busy"));
+    let ack = report(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "s1", "turn_id": first.turn_id, "kind": "completed"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+    assert_eq!(
+        code(retry().await.unwrap_err()).as_deref(),
+        Some("nothing_to_retry")
+    );
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+}
+
+async fn send_text(stack: &Stack, text: &str) -> SendResponse {
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": text })),
+    )
+    .await
+    .unwrap()
+}
+
+async fn complete_turn(stack: &Stack, turn_id: &str) {
+    let ack = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+}
+
+async fn queued_entries(stack: &Stack) -> Vec<String> {
+    crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.entry_id)
+        .collect()
+}
+
+fn error_rows(stack: &Stack) -> usize {
+    stack
+        .appended("s1")
+        .iter()
+        .filter(|e| e["custom"]["custom_type"] == "error")
+        .count()
+}
+
+// Prevents: a send after a held refusal that starts at once, takes the
+// record (the only reference to the refused message) and runs before it and
+// the messages queued behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_after_a_held_refusal_waits_behind_its_redelivery() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = send_text(&stack, "first").await;
+    send_text(&stack, "second").await;
+    send_text(&stack, "third").await;
+    let queued = queued_entries(&stack).await;
+    assert_eq!(queued.len(), 2);
+    stack.data.lock().unwrap().tmux = json!("down");
+    complete_turn(&stack, &first.turn_id).await;
+    let held = stack.record("s1").await;
+    assert_eq!(held.status, TurnStatus::Failed);
+    assert_eq!(
+        held.undelivered_entry_id.as_deref(),
+        Some(queued[0].as_str())
+    );
+    let appended = stack.appended("s1").len();
+
+    // Accounts are back and the person sends again instead of retrying.
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    let fourth = send_text(&stack, "fourth").await;
+
+    assert_eq!(fourth.queued, Some(true));
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], queued[0].as_str());
+    assert!(turns[1].get("retry").is_none(), "{}", turns[1]);
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Running);
+    assert_eq!(record.turn_id, fourth.turn_id);
+    assert_eq!(turns[1]["turn_id"], fourth.turn_id.as_str());
+    assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
+    let waiting = queued_entries(&stack).await;
+    assert_eq!(waiting.len(), 2);
+    assert_eq!(waiting[0], queued[1]);
+
+    // The redelivered message ends, then the queue runs in order.
+    complete_turn(&stack, &fourth.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[2]["user_entry_id"], queued[1].as_str());
+    let next = stack.record("s1").await.turn_id;
+    complete_turn(&stack, &next).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 4);
+    assert_eq!(turns[3]["user_entry_id"], waiting[1].as_str());
+    assert!(queued_entries(&stack).await.is_empty());
+}
+
+// Prevents: a refused message typed into a Claude Code session that is busy
+// with a prompt typed in its terminal (or output it started by itself),
+// and that output shown in the Chat after the refused message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_from_the_harness_worker_starts_at_once_while_a_refusal_holds() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    send_text(&stack, "first").await;
+    assert!(holds_queue(&stack.record("s1").await));
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    let caller = iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "i".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("provider-claude-code".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+
+    let typed = iii_sdk::scope(
+        caller,
+        handle(
+            &stack.deps,
+            request(
+                json!({ "session_id": "s1", "message": "typed in the terminal",
+                "idempotency_key": "cc_typed" }),
+            ),
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert_ne!(typed.queued, Some(true));
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1, "no redelivery of the refused message");
+    assert_eq!(
+        turns[0]["user_entry_id"],
+        crate::ids::idem_user_entry_id("cc_typed").as_str()
+    );
+    let record = stack.record("s1").await;
+    assert_eq!(record.turn_id, typed.turn_id);
+    assert_eq!(record.status, TurnStatus::Running);
+}
+
+// Prevents: a redelivery refused again that lets the new message run, or
+// one that restarts the refused message again and again within one send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivery_refused_again_keeps_the_new_message_queued() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    let first = send_text(&stack, "first").await;
+    let user_entry = stack.appended("s1")[0]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(stack.calls("tmux::accounts::list").len(), 2);
+
+    let second = send_text(&stack, "second").await;
+
+    assert_eq!(second.queued, Some(true));
+    assert!(stack.calls("cc-fake::harness::turn").is_empty());
+    assert_eq!(
+        stack.calls("tmux::accounts::list").len(),
+        4,
+        "one restart, asked twice"
+    );
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert_ne!(record.turn_id, first.turn_id);
+    assert_eq!(record.turn_id, second.turn_id);
+    assert_eq!(
+        record.undelivered_entry_id.as_deref(),
+        Some(user_entry.as_str())
+    );
+    assert_eq!(error_rows(&stack), 2);
+    let waiting = queued_entries(&stack).await;
+    assert_eq!(waiting.len(), 1);
+
+    // The explicit retry still hands the refused message over first.
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    let retried = crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["user_entry_id"], user_entry.as_str());
+    complete_turn(&stack, &retried.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], waiting[0].as_str());
+}
+
+// Prevents: an observer's wake after a held refusal that runs before the
+// refused message and leaves it without a turn record to retry from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_after_a_held_refusal_waits_behind_its_redelivery() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    send_text(&stack, "first").await;
+    let user_entry = stack.appended("s1")[0]["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+
+    let outcome = notice(&stack, "e_condfail_sub_1").await;
+
+    assert!(outcome.queued && !outcome.deduplicated);
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["user_entry_id"], user_entry.as_str());
+    assert_eq!(stack.record("s1").await.turn_id, outcome.turn_id);
+    assert_eq!(queued_entries(&stack).await, vec!["e_condfail_sub_1"]);
+
+    complete_turn(&stack, &outcome.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], "e_condfail_sub_1");
+    assert!(notice(&stack, "e_condfail_sub_1").await.deduplicated);
+}
+
+// Prevents: a send stuck behind a held turn whose refused message is gone
+// from the transcript, so nothing could ever be handed over first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_turn_whose_message_is_gone_lets_a_send_start() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let mut held = running("t1");
+    held.harness = "cc-fake".into();
+    held.namespace = "cc-fake".into();
+    held.status = TurnStatus::Failed;
+    held.retry = true;
+    held.accounts = true;
+    held.failure = Some(TurnFailure {
+        code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE.into(),
+        retryable: true,
+        details: None,
+    });
+    held.undelivered_entry_id = Some("e_gone".into());
+    put(&stack, &held).await;
+
+    let response = send_text(&stack, "hello").await;
+
+    assert!(response.queued.is_none());
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["turn_id"], response.turn_id.as_str());
+    assert_eq!(turns[0]["message"]["content"][0]["text"], "hello");
+}
+
+#[path = "ext_turn_steer_tests.rs"]
+mod steer;

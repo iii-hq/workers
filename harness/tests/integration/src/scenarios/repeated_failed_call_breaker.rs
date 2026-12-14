@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
 use crate::fixtures::ScenarioFixture;
 
@@ -53,7 +53,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request()
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_exact([Message::user(MESSAGE)])
-                    .tools_exact([fail.tool()]),
+                    .tools_exact_after_controls([TODO], [fail.tool()]),
             )
             .respond(Response::function_call("call-1", &fail, arguments.clone(), 8, 4)),
     )
@@ -64,7 +64,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request()
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_subset([Message::user(MESSAGE), called("call-1"), failed("call-1")])
-                    .tools_exact([fail.tool()]),
+                    .tools_exact_after_controls([TODO], [fail.tool()]),
             )
             .respond(Response::function_call("call-2", &fail, arguments.clone(), 8, 4)),
     )
@@ -81,7 +81,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         called("call-2"),
                         failed("call-2"),
                     ])
-                    .tools_exact([fail.tool()]),
+                    .tools_exact_after_controls([TODO], [fail.tool()]),
             )
             .respond(Response::function_call("call-3", &fail, arguments.clone(), 8, 4)),
     )
@@ -102,7 +102,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                                 "is_error": true,
                                 "details": { "error": "repeated_failure", "count": 2 } }),
                     ])
-                    .tools_exact([fail.tool()]),
+                    .tools_exact_after_controls([TODO], [fail.tool()]),
             )
             .respond(Response::text("recorder is down", 18, 2)),
     )

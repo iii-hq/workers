@@ -91,6 +91,21 @@ pub const DANGEROUS_ENV_KEYS: &[&str] = &[
 /// `env` override may still set them deliberately.
 pub const IDENTITY_ENV_KEYS: &[&str] = &["III_WORKER_NAME", "III_NAMESPACE"];
 
+/// The engine address and Compose project keys Compose hands this worker.
+/// A `shell::exec`/`shell::exec_bg` command does not inherit them unless
+/// `env.allow` lists the key: an `iii compose --up`, `iii call` or SDK script
+/// it starts would otherwise reach this worker's engine instead of finding
+/// its own (the working folder's compose file, else `ws://127.0.0.1:49134`).
+/// To reach an engine on purpose, pass `III_URL` in the call's `env` or pass
+/// `--engine`. The console terminal (`shell::pty`) still inherits them.
+pub const COMPOSE_ENV_KEYS: &[&str] = &[
+    "III_URL",
+    "III_COMPOSE_NAMESPACE",
+    "III_COMPOSE_FILE",
+    "III_COMPOSE_DIR",
+    "III_CONFIG_NAME",
+];
+
 /// True if `key` is always rejected. Two layers: (1) family-prefix checks for
 /// the dynamic-loader variables (`LD_*` on glibc, `DYLD_*` on macOS) — the set
 /// of these is open-ended across libc/OS versions, and since the per-call

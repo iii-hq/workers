@@ -1,0 +1,1241 @@
+//! Where each conversation's Claude Code runs: signed in as the account the
+//! Chat shows for it (chat-harnesses H25).
+//!
+//! The tmux worker keeps one Claude Code sign-in per account. The global
+//! account's is the slot's (`~/.claude`, what `claude` uses with
+//! `CLAUDE_CONFIG_DIR` unset); every other account's is in a folder of its
+//! own (`tmux::accounts::list` names it, `dir`). So a conversation runs on:
+//!
+//! - its account's folder, `CLAUDE_CONFIG_DIR=<dir>`, when the turn's
+//!   account is pinned (the conversation's own, or its project's) and is not
+//!   the global one;
+//! - the worker's own folder otherwise (the global account, a pin to the
+//!   account that is global now, or no account): `harness.config_dir`, else
+//!   `~/.claude` as tmux's panes run on it, with the variable unset.
+//!
+//! Every `claude` the worker runs for the conversation (`--bg`, `agents`,
+//! `attach`, `stop`, `rm`, the folder-trust run) gets its folder, and so does
+//! everything the worker reads of Claude Code's for it (its transcript, its
+//! sub-agents, its context window). Claude Code's daemon is one per folder
+//! (its sockets are in `/tmp/cc-daemon-<uid>/<sha256(folder)[..8]>`, its jobs
+//! in `<folder>/jobs`): a background session is listed, attached, stopped and
+//! removed only through the daemon of the folder it runs in, which the
+//! worker keeps per conversation (`sessions.json`'s `config_dir`, and the
+//! folder each launch was made in, [`crate::cli::sess::Launch::config_dir`]).
+//!
+//! The folder is decided anew at the start of each turn that types into
+//! Claude Code (`ensure_claude`): the person may have picked another
+//! account, the project's pin may have changed, or a switch of the global
+//! account may have moved sign-ins (an account made global now lives in the
+//! slot; the old global one, in its folder). When it differs from the one
+//! Claude Code runs in, the idle background session ends there and the same
+//! conversation goes on in the new folder: its transcript is copied there
+//! unless both folders share it (`conversations` linked to `~/.claude`), the
+//! old folder's daemon forgets the session, and the new one starts it with
+//! every flag (`--resume <uuid> --settings …`), which keeps the Claude session
+//! id in a daemon that never knew it. A session Claude Code is busy in
+//! (working, or waiting on the person) is never stopped, for a move or for
+//! another model: the turn types into it as it is, and the change waits for
+//! a turn that finds it idle.
+//!
+//! A session another account started asks, once resumed in the new folder,
+//! whether to copy it to the account signed in there (`owner.rs`): the
+//! worker answers for the person, who chose that account, and follows the
+//! copy. A session held by that question started nothing, so it is not busy.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::accounts::{AccountError, AccountHome};
+use crate::cli::accounts::{Failure, SessAccount};
+use crate::cli::bg;
+use crate::cli::config::{Config, home_dir};
+use crate::cli::worker::{Worker, slug_for};
+
+/// What a turn's start does with the conversation's background session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// It runs as the turn wants it: the turn types into it.
+    Attach,
+    /// It runs, but not as the turn wants it (in another folder, with
+    /// another model, effort or setup), and Claude Code is busy in it: the
+    /// turn types into it as it is, and the change waits for the next turn.
+    Keep,
+    /// It starts (stopped first if it runs), in the folder of the turn's
+    /// account (moved there first if it ran elsewhere).
+    Launch,
+}
+
+/// The start for a session that `running` or not, `fits` the turn (its
+/// folder, model, effort and setup) or not, which Claude Code says it is
+/// `busy` in (asked only of one that runs and does not fit).
+pub fn start_step(running: bool, fits: bool, busy: bool) -> Start {
+    match (running, fits, busy) {
+        (true, true, _) => Start::Attach,
+        (true, false, true) => Start::Keep,
+        _ => Start::Launch,
+    }
+}
+
+/// `text` as one POSIX shell word: as it is when it holds only characters no
+/// shell treats specially, else in single quotes (tmux's `shell_quote`).
+fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./:@%+,-=".contains(c))
+        && !text.starts_with('=');
+    if plain {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// The command that opens background session `bg` in a terminal: `claude
+/// attach <id>` through the daemon of `env_dir`, the `CLAUDE_CONFIG_DIR`
+/// the session's `claude` runs with (none: the slot's).
+pub fn attach_command(env_dir: Option<&Path>, bg: &str) -> String {
+    // The id comes from the daemon's listing: one word, whatever it holds.
+    let bg = shell_word(bg);
+    match env_dir {
+        Some(dir) => format!(
+            "env CLAUDE_CONFIG_DIR={} claude attach {bg}",
+            shell_word(&dir.to_string_lossy())
+        ),
+        None => format!("claude attach {bg}"),
+    }
+}
+
+/// How young a clone is "fresh" (contract §2).
+pub const FRESH_CLONE_MS: u64 = 60 * 60 * 1000;
+/// The most characters of one MCP server's name a trust card shows, and of
+/// all of them (the rest: "and N more"): the card stays far under the
+/// harness's 16 KiB whatever `.mcp.json` holds.
+const MCP_NAME_MAX: usize = 64;
+const MCP_NAMES_MAX: usize = 600;
+
+/// Text a folder wrote, as a trust card shows it: one line, no control,
+/// bidi or invisible character, at most `max` characters.
+fn shown(text: &str, max: usize) -> String {
+    crate::cli::js::clip(&crate::cli::labels::sanitize(text, false), max)
+}
+
+/// MCP server names as a trust card lists them ([`MCP_NAMES_MAX`]).
+fn mcp_names(names: &[String]) -> String {
+    let mut out = String::new();
+    for (n, name) in names.iter().enumerate() {
+        let name = shown(name, MCP_NAME_MAX);
+        if !out.is_empty() && out.chars().count() + name.chars().count() + 2 > MCP_NAMES_MAX {
+            return format!("{out} and {} more", names.len() - n);
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&name);
+    }
+    out
+}
+
+/// What a folder sets up for Claude Code (contract §2's `found`): hooks in
+/// its settings files, MCP servers in `.mcp.json`, a `CLAUDE.md`.
+pub fn trust_found(dir: &Path) -> Vec<serde_json::Value> {
+    let read = |rel: &str| -> Option<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(dir.join(rel)).ok()?).ok()
+    };
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let mut out = Vec::new();
+    for rel in [".claude/settings.json", ".claude/settings.local.json"] {
+        let Some(settings) = read(rel) else {
+            continue;
+        };
+        let hooks: usize = settings["hooks"]
+            .as_object()
+            .into_iter()
+            .flat_map(|events| events.values())
+            .flat_map(|groups| groups.as_array().cloned().unwrap_or_default())
+            .map(|group| group["hooks"].as_array().map_or(0, Vec::len))
+            .sum();
+        let what = if hooks > 0 {
+            plural(hooks, "hook", "hooks")
+        } else {
+            "settings, no hooks".into()
+        };
+        out.push(serde_json::json!({ "file": rel, "what": what }));
+    }
+    if let Some(mcp) = read(".mcp.json") {
+        let names: Vec<String> = mcp["mcpServers"]
+            .as_object()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let what = format!(
+            "{}{}",
+            plural(names.len(), "MCP server", "MCP servers"),
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", mcp_names(&names))
+            }
+        );
+        out.push(serde_json::json!({ "file": ".mcp.json", "what": what }));
+    }
+    if dir.join("CLAUDE.md").is_file() {
+        out.push(serde_json::json!({ "file": "CLAUDE.md", "what": "instructions for Claude" }));
+    }
+    out
+}
+
+/// `origin`'s host and path in a git config (`github.com/acme/web`).
+fn origin_remote(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_origin = line.replace(' ', "") == "[remote\"origin\"]";
+            continue;
+        }
+        if !in_origin {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "url" {
+            continue;
+        }
+        let url = value.trim();
+        let rest = match url.split_once("://") {
+            Some((_, rest)) => rest.to_string(),
+            // scp-like: git@github.com:acme/web.git
+            None => url.replacen(':', "/", 1),
+        };
+        let rest = rest.rsplit_once('@').map_or(rest.as_str(), |(_, r)| r);
+        let rest = rest.trim_end_matches('/');
+        let rest = rest.strip_suffix(".git").unwrap_or(rest);
+        // Written by whoever made the clone: shown, never trusted.
+        let rest = shown(rest, 200);
+        return (!rest.is_empty()).then_some(rest);
+    }
+    None
+}
+
+/// `{cloned_ms, remote}` when the folder is a git clone younger than
+/// [`FRESH_CLONE_MS`] (its `.git`'s birth, else its `config`'s last change).
+pub fn fresh_clone(dir: &Path, now: u64) -> Option<serde_json::Value> {
+    let git = dir.join(".git");
+    let meta = std::fs::metadata(&git).ok()?;
+    let born = meta
+        .created()
+        .or_else(|_| std::fs::metadata(git.join("config")).and_then(|m| m.modified()))
+        .ok()?;
+    let cloned_ms = born.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+    if now.saturating_sub(cloned_ms) > FRESH_CLONE_MS {
+        return None;
+    }
+    let remote = std::fs::read_to_string(git.join("config"))
+        .ok()
+        .and_then(|c| origin_remote(&c));
+    Some(serde_json::json!({ "cloned_ms": cloned_ms, "remote": remote }))
+}
+
+/// The `trust` object of a folder's trust card (contract §2).
+pub fn trust_object(cwd: &str, outside_projects: bool, now: u64) -> serde_json::Value {
+    let dir = Path::new(cwd);
+    let ctx = crate::cli::labels::LabelCtx {
+        cwd: None,
+        home: home_dir().map(|h| h.to_string_lossy().into_owned()),
+    };
+    let fresh = fresh_clone(dir, now);
+    let mut marks = vec![serde_json::json!({
+        "mark": "folder_trust", "tone": "caution",
+        "text": "Trusting lets Claude Code run what this folder sets up.",
+    })];
+    if let Some(fresh) = &fresh {
+        let text = if outside_projects {
+            "New here, and outside your projects".to_string()
+        } else {
+            match fresh["remote"].as_str() {
+                Some(remote) => format!("New here: cloned from {remote} within the hour."),
+                None => "New here: cloned within the hour.".into(),
+            }
+        };
+        marks.insert(
+            0,
+            serde_json::json!({ "mark": "fresh_clone", "tone": "danger", "text": text }),
+        );
+    }
+    serde_json::json!({
+        "v": 2,
+        "path": cwd,
+        "display": crate::cli::labels::sanitize(&crate::cli::labels::request_path(cwd, &ctx), false),
+        "first_time": true,
+        "fresh_clone": fresh,
+        "outside_projects": outside_projects,
+        "found": trust_found(dir),
+        "risk": { "level": "high", "marks": marks },
+        "choices": [
+            { "id": "trust", "label": crate::cli::ask::TRUST, "kind": "trust" },
+            { "id": "dont_trust", "label": crate::cli::ask::DONT_TRUST, "kind": "dont_trust" },
+        ],
+    })
+}
+
+/// Whether `cwd` is under none of `roots` (absolute folders), both as the
+/// file system reaches them (`..` folded, symbolic links followed): a
+/// folder beside a project reached through it is outside. A `cwd` that
+/// cannot be resolved is outside; a root that cannot be, holds nothing.
+pub fn outside_all(cwd: &str, roots: &[String]) -> bool {
+    let Some(cwd) = crate::cli::permission::resolve(cwd) else {
+        return true;
+    };
+    !roots
+        .iter()
+        .filter(|r| !r.is_empty())
+        .filter_map(|r| crate::cli::permission::resolve(r))
+        .any(|r| cwd.starts_with(r))
+}
+
+/// Whether `dir` is the slot, `~/.claude`: never named in
+/// `CLAUDE_CONFIG_DIR` (Claude Code would keep `.claude.json` inside it).
+fn is_slot(dir: &Path) -> bool {
+    home_dir().is_some_and(|home| {
+        let slot = home.join(".claude");
+        let clean = |p: &Path| p.components().collect::<PathBuf>();
+        clean(dir) == clean(&slot)
+            || matches!(
+                (std::fs::canonicalize(dir), std::fs::canonicalize(&slot)),
+                (Ok(a), Ok(b)) if a == b
+            )
+    })
+}
+
+/// Claude Code's transcript of session `uuid` under the config folder
+/// `dir`: `projects/<cwd's folder>/<uuid>.jsonl`, else in any project folder.
+fn find_transcript(dir: &Path, cwd: &str, uuid: &str) -> Option<PathBuf> {
+    crate::cli::worker::transcript_file(dir, cwd, uuid).filter(|p| p.is_file())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// How a copy of a file in the folder a conversation moves to relates to
+/// the one it moves from.
+#[derive(Debug, PartialEq, Eq)]
+enum Relation {
+    /// No copy there.
+    Missing,
+    /// The copy there is where this one started (a prefix of it): replacing
+    /// it loses nothing.
+    Older,
+    /// The copy there holds all of this one, and maybe more (the
+    /// conversation went on there): it stays.
+    Holds,
+    /// Each has lines the other lacks (a `claude --resume` in that folder, a
+    /// worker that forgot the folder, or Claude Code rewriting old lines in
+    /// place): it is set aside, never overwritten.
+    Diverged,
+}
+
+/// Whether the file `short` is the start of the file `long`, byte for byte.
+fn prefix_of(short: &Path, long: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let (mut a, mut b) = (std::fs::File::open(short)?, std::fs::File::open(long)?);
+    if a.metadata()?.len() > b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+fn relation(from: &Path, to: &Path) -> std::io::Result<Relation> {
+    match std::fs::symlink_metadata(to) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Relation::Missing),
+        Err(error) => return Err(error),
+        Ok(meta) if !meta.is_file() => return Ok(Relation::Diverged),
+        Ok(_) => {}
+    }
+    Ok(if prefix_of(from, to)? {
+        Relation::Holds
+    } else if prefix_of(to, from)? {
+        Relation::Older
+    } else {
+        Relation::Diverged
+    })
+}
+
+/// Copies `from` over `to` through a temporary file beside it.
+fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let folder = to.parent().unwrap_or(Path::new("."));
+    let temp = folder.join(format!(
+        ".{}.{}.tmp",
+        to.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let copied = std::fs::copy(from, &temp).and_then(|_| std::fs::rename(&temp, to));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    copied.map(|_| ())
+}
+
+/// Renames `path` to `<name>.diverged-<ms>` beside it (a name Claude Code
+/// does not take for a conversation), and says where it went.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let mut aside = path.with_file_name(format!("{name}.diverged-{}", crate::now_ms()));
+    let mut n = 1;
+    while std::fs::symlink_metadata(&aside).is_ok() {
+        aside = path.with_file_name(format!("{name}.diverged-{}-{n}", crate::now_ms()));
+        n += 1;
+    }
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+/// Makes `to` hold what `from` holds, losing nothing either had: copied when
+/// `to` is missing or older, left when it holds all of `from`, and copied
+/// after setting `to` aside when the two went different ways (its new name
+/// added to `aside`). Whether `to` was left as it was.
+fn carry(from: &Path, to: &Path, aside: &mut Vec<PathBuf>) -> std::io::Result<bool> {
+    match relation(from, to)? {
+        Relation::Holds => return Ok(true),
+        Relation::Missing | Relation::Older => {}
+        Relation::Diverged => aside.push(set_aside(to)?),
+    }
+    copy_file(from, to)?;
+    Ok(false)
+}
+
+/// Carries the files under `from` into `to`, keeping its layout. Links are
+/// not followed.
+fn carry_tree(from: &Path, to: &Path, aside: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            carry_tree(&entry.path(), &target, aside)?;
+        } else if kind.is_file() {
+            carry(&entry.path(), &target, aside)?;
+        }
+    }
+    Ok(())
+}
+
+/// What [`share_transcript`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Shared {
+    /// Both folders see the same file (they share `projects`).
+    Same,
+    /// Copied there. `set_aside`: the copies there that went another way,
+    /// kept beside under another name (`<name>.diverged-<ms>`).
+    Copied { set_aside: Vec<PathBuf> },
+    /// The folder already holds the whole conversation, and maybe more (it
+    /// went on there): it goes on from that copy.
+    Kept { set_aside: Vec<PathBuf> },
+    /// No transcript yet: there is no conversation to carry over.
+    Nothing,
+}
+
+/// Makes the config folder `to_dir` see session `uuid`'s conversation, which
+/// lives under `from_dir`: `<uuid>.jsonl` and its `<uuid>/` folder
+/// (sub-agents, tool results) in the same project folder there, unless it
+/// is already the same file. Nothing either folder had is lost: a copy
+/// there that holds all of this one stays, and one that went another way is
+/// set aside before this one takes its place.
+pub fn share_transcript(
+    from_dir: &Path,
+    to_dir: &Path,
+    cwd: &str,
+    uuid: &str,
+) -> Result<Shared, String> {
+    let Some(source) = find_transcript(from_dir, cwd, uuid) else {
+        return Ok(Shared::Nothing);
+    };
+    let project = source
+        .parent()
+        .and_then(Path::file_name)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(slug_for(cwd)));
+    let folder = to_dir.join("projects").join(project);
+    let target = folder.join(format!("{uuid}.jsonl"));
+    if same_file(&source, &target) {
+        return Ok(Shared::Same);
+    }
+    let fail = |error: std::io::Error| {
+        format!(
+            "the conversation could not be copied to {} ({error})",
+            to_dir.display()
+        )
+    };
+    std::fs::create_dir_all(&folder).map_err(fail)?;
+    let mut set_aside = Vec::new();
+    let kept = carry(&source, &target, &mut set_aside).map_err(fail)?;
+    let sibling = source.with_extension("");
+    if sibling.is_dir() {
+        carry_tree(&sibling, &folder.join(uuid), &mut set_aside).map_err(fail)?;
+    }
+    Ok(if kept {
+        Shared::Kept { set_aside }
+    } else {
+        Shared::Copied { set_aside }
+    })
+}
+
+impl Worker {
+    /// The configuration of the folder the conversation `id` runs in.
+    pub fn claude_config(&self, id: &str) -> Config {
+        self.config
+            .on(self.with(id, |s| s.config_dir.clone()).flatten().as_deref())
+    }
+
+    /// The folder the conversation's account runs in now: `None` for the
+    /// worker's own (no account, the global one, or a pin to the account
+    /// that is global now), else the pinned account's folder, as tmux names
+    /// it. An account tmux does not know, or one signed out, has no folder:
+    /// the turn fails with that account's failure (recorded on the session),
+    /// as a request the proxy could not sign would.
+    pub async fn account_folder(&self, id: &str) -> Result<Option<PathBuf>, String> {
+        let Some(account) = self
+            .with(id, |s| s.account.clone())
+            .flatten()
+            .filter(SessAccount::pinned)
+        else {
+            return Ok(None);
+        };
+        match self.accounts.home(&account.id).await {
+            Ok(AccountHome::Global) => Ok(None),
+            Ok(AccountHome::Folder(dir)) => Ok((!is_slot(&dir)).then_some(dir)),
+            Err(error) => {
+                let message = error.message();
+                tracing::warn!(session = %id, account = %account.id, %message, "the conversation's Claude Code account has no folder to run in");
+                let failure = Failure::Account {
+                    account: account.id.clone(),
+                    unknown: matches!(error, AccountError::UnknownAccount(_)),
+                    message: message.clone(),
+                };
+                self.with(id, |s| {
+                    if s.failure.as_ref().is_none_or(|old| old.yields_to(&failure)) {
+                        s.failure = Some(failure);
+                    }
+                });
+                Err(message)
+            }
+        }
+    }
+
+    /// Whether Claude Code is busy in the background session `bg` (in the
+    /// folder of `config`): working on a turn of its own, or waiting on the
+    /// person (a question, a permission: the job's `blocked` state, with an
+    /// `idle` status). A listing that fails says it is: a restart waits
+    /// rather than stop a session that may be busy.
+    pub async fn claude_busy(&self, config: &Config, bg: &str) -> bool {
+        match bg::find(config, bg).await {
+            Ok(row) => row.is_some_and(|r| {
+                r.status.as_deref() == Some("working") || r.state.as_deref() == Some("blocked")
+            }),
+            Err(error) => {
+                tracing::debug!(%error, "listing the background sessions failed");
+                true
+            }
+        }
+    }
+
+    /// Waits until the daemon of `config`'s folder no longer runs the
+    /// background session `bg` (just stopped, or found ended); an error when
+    /// it still does, or cannot say: started in another folder too, the
+    /// conversation would go on twice.
+    async fn ended_in(&self, config: &Config, bg: &str) -> Result<(), String> {
+        let mut last = String::new();
+        for attempt in 0..ENDED_CHECKS {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(ENDED_PAUSE_MS)).await;
+            }
+            match bg::find(config, bg).await {
+                Ok(None) => return Ok(()),
+                Ok(Some(_)) => last = "it still runs there".into(),
+                Err(error) => last = format!("{error:#}"),
+            }
+        }
+        Err(format!(
+            "the background session {bg} could not be moved out of {} ({last})",
+            config.config_dir.display()
+        ))
+    }
+
+    /// Moves the conversation `id`, whose background session `from` ran in
+    /// (stopped by now), to the folder `to`. In this order, so that a step
+    /// that fails leaves it where it was, to be moved again at the next turn:
+    /// the old folder's daemon must no longer run the session; the
+    /// transcript is carried there unless both share it ([`share_transcript`]);
+    /// the old folder's daemon forgets the session (started there again
+    /// later, it would start a copy under another id), and so does the new
+    /// one's if it knew it from an earlier stay; and the conversation is the
+    /// new folder's from then on, so the launch that follows starts it there.
+    pub async fn move_folder(
+        self: &Arc<Self>,
+        id: &str,
+        from: &Config,
+        to: Option<&Path>,
+    ) -> Result<(), String> {
+        let Some((bg_id, claude, cwd)) = self.with(id, |s| {
+            (s.bg.clone(), s.claude_session_id.clone(), s.cwd.clone())
+        }) else {
+            return Err("conversation gone".into());
+        };
+        let target = self.config.on(to);
+        if let Some(bg_id) = &bg_id {
+            self.ended_in(from, bg_id).await?;
+        }
+        if let Some(uuid) = claude.clone() {
+            let (from_dir, to_dir) = (from.config_dir.clone(), target.config_dir.clone());
+            let shared = tokio::task::spawn_blocking(move || {
+                share_transcript(&from_dir, &to_dir, &cwd, &uuid)
+            })
+            .await
+            .map_err(|error| format!("copying the conversation failed ({error})"))??;
+            match &shared {
+                Shared::Copied { set_aside } | Shared::Kept { set_aside }
+                    if !set_aside.is_empty() =>
+                {
+                    tracing::warn!(session = %id, ?set_aside, "the new folder had another copy of the conversation, set aside")
+                }
+                _ => {}
+            }
+            tracing::info!(session = %id, ?shared, "the conversation's transcript in its new folder");
+        }
+        if let Some(bg_id) = &bg_id {
+            for (folder, config) in [("old", from), ("new", &target)] {
+                if let Err(error) = bg::rm(config, bg_id).await {
+                    // Never known there is the usual answer.
+                    if format!("{error:#}").contains("No session matching") {
+                        tracing::debug!(%error, bg = %bg_id, folder, "forgetting the background session there");
+                    } else {
+                        tracing::warn!(%error, bg = %bg_id, folder, "forgetting the background session there failed");
+                    }
+                }
+            }
+        }
+        self.with(id, |s| s.config_dir = to.map(Path::to_path_buf));
+        self.save_state();
+        if bg_id.is_none() && claude.is_none() {
+            // A new conversation: nothing ran anywhere yet.
+            tracing::info!(
+                session = %id,
+                folder = %target.config_dir.display(),
+                "Claude Code runs in the folder of the conversation's account"
+            );
+        } else {
+            tracing::info!(
+                session = %id,
+                from = %from.config_dir.display(),
+                to = %target.config_dir.display(),
+                "Claude Code moves to the folder of the conversation's account"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// How often, and how far apart, a move asks whether the session it
+/// stopped has ended.
+const ENDED_CHECKS: u32 = if cfg!(test) { 2 } else { 10 };
+const ENDED_PAUSE_MS: u64 = if cfg!(test) { 10 } else { 300 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_session_is_never_restarted() {
+        // As the turn wants it: typed into.
+        assert_eq!(start_step(true, true, false), Start::Attach);
+        assert_eq!(start_step(true, true, true), Start::Attach);
+        // Another folder, model, effort or setup: restarted when idle, kept
+        // as it is while Claude Code works or waits on the person.
+        assert_eq!(start_step(true, false, false), Start::Launch);
+        assert_eq!(start_step(true, false, true), Start::Keep);
+        // Not running: started.
+        assert_eq!(start_step(false, false, false), Start::Launch);
+        assert_eq!(start_step(false, true, false), Start::Launch);
+    }
+
+    #[test]
+    fn the_attach_command_names_the_sessions_folder() {
+        assert_eq!(attach_command(None, "ab12cd34"), "claude attach ab12cd34");
+        assert_eq!(
+            attach_command(
+                Some(Path::new("/home/dev/.local/share/iii/claude-accounts/work")),
+                "ab12cd34"
+            ),
+            "env CLAUDE_CONFIG_DIR=/home/dev/.local/share/iii/claude-accounts/work claude attach ab12cd34"
+        );
+        assert_eq!(
+            attach_command(Some(Path::new("/Users/Me/My Accounts/x")), "ab"),
+            "env CLAUDE_CONFIG_DIR='/Users/Me/My Accounts/x' claude attach ab"
+        );
+        // Prevents: an id with shell syntax run as a command when the person
+        // pastes the line.
+        assert_eq!(
+            attach_command(None, "ab; rm -rf ~"),
+            "claude attach 'ab; rm -rf ~'"
+        );
+        assert_eq!(
+            attach_command(None, "it's$(x)"),
+            r"claude attach 'it'\''s$(x)'"
+        );
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// The files in `folder` set aside by a move.
+    fn diverged(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".diverged-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_transcript_is_copied_unless_both_folders_share_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (slot, work) = (root.path().join("slot"), root.path().join("work"));
+        let cwd = "/home/dev/app";
+        let project = slot.join("projects").join(slug_for(cwd));
+        write(&project.join("s1.jsonl"), "{\"a\":1}\n{\"b\":2}\n");
+        write(&project.join("s1/subagents/agent-x.jsonl"), "{\"c\":3}\n");
+        write(&project.join("s1/tool-results/t.txt"), "out");
+
+        // Copied, with its folder, into the same project folder.
+        assert_eq!(
+            share_transcript(&slot, &work, cwd, "s1"),
+            Ok(Shared::Copied { set_aside: vec![] })
+        );
+        let copied = work.join("projects").join(slug_for(cwd));
+        assert_eq!(read(&copied.join("s1.jsonl")), "{\"a\":1}\n{\"b\":2}\n");
+        assert!(copied.join("s1/subagents/agent-x.jsonl").is_file());
+        assert!(copied.join("s1/tool-results/t.txt").is_file());
+
+        // The conversation went on there: copied back over the copy it
+        // started from.
+        write(
+            &copied.join("s1.jsonl"),
+            "{\"a\":1}\n{\"b\":2}\n{\"d\":4}\n",
+        );
+        assert_eq!(
+            share_transcript(&work, &slot, cwd, "s1"),
+            Ok(Shared::Copied { set_aside: vec![] })
+        );
+        assert!(read(&project.join("s1.jsonl")).ends_with("{\"d\":4}\n"));
+
+        // Folders that share `projects` (a link to the slot's): nothing to copy.
+        let shared = root.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::os::unix::fs::symlink(slot.join("projects"), shared.join("projects")).unwrap();
+        assert_eq!(
+            share_transcript(&slot, &shared, cwd, "s1"),
+            Ok(Shared::Same)
+        );
+
+        // No transcript yet: nothing to carry over.
+        assert_eq!(
+            share_transcript(&slot, &work, cwd, "none"),
+            Ok(Shared::Nothing)
+        );
+    }
+
+    #[test]
+    fn a_move_never_loses_a_line_either_folder_had() {
+        let root = tempfile::tempdir().unwrap();
+        let (slot, work) = (root.path().join("slot"), root.path().join("work"));
+        let cwd = "/home/dev/app";
+        let here = slot.join("projects").join(slug_for(cwd));
+        let there = work.join("projects").join(slug_for(cwd));
+
+        // The copy there holds all of this one and more (it went on there):
+        // it stays, and the conversation goes on from it.
+        write(&here.join("s1.jsonl"), "{\"a\":1}\n");
+        write(&there.join("s1.jsonl"), "{\"a\":1}\n{\"b\":2}\n");
+        assert_eq!(
+            share_transcript(&slot, &work, cwd, "s1"),
+            Ok(Shared::Kept { set_aside: vec![] })
+        );
+        assert_eq!(read(&there.join("s1.jsonl")), "{\"a\":1}\n{\"b\":2}\n");
+
+        // Each went another way, the one there even longer (a `claude
+        // --resume` there, or Claude Code rewriting an old line here): the
+        // one there is set aside, whole, and this one takes its place.
+        write(&here.join("s2.jsonl"), "{\"a\":1}\n{\"here\":2}\n");
+        write(
+            &there.join("s2.jsonl"),
+            "{\"a\":1}\n{\"there\":2}\n{\"there\":3}\n",
+        );
+        write(&here.join("s2/subagents/agent-x.jsonl"), "{\"x\":1}\n");
+        write(&there.join("s2/subagents/agent-x.jsonl"), "{\"y\":1}\n");
+        let Ok(Shared::Copied { set_aside }) = share_transcript(&slot, &work, cwd, "s2") else {
+            panic!("not copied");
+        };
+        assert_eq!(set_aside.len(), 2, "{set_aside:?}");
+        assert_eq!(read(&there.join("s2.jsonl")), "{\"a\":1}\n{\"here\":2}\n");
+        let aside = diverged(&there);
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(aside[0].starts_with("s2.jsonl.diverged-"));
+        assert_eq!(
+            read(&there.join(&aside[0])),
+            "{\"a\":1}\n{\"there\":2}\n{\"there\":3}\n"
+        );
+        assert_eq!(
+            read(&there.join("s2/subagents/agent-x.jsonl")),
+            "{\"x\":1}\n"
+        );
+        assert_eq!(diverged(&there.join("s2/subagents")).len(), 1);
+
+        // Shorter and different there: set aside too, never overwritten.
+        write(&here.join("s3.jsonl"), "{\"a\":1}\n{\"b\":2}\n");
+        write(&there.join("s3.jsonl"), "{\"z\":1}\n");
+        let Ok(Shared::Copied { set_aside }) = share_transcript(&slot, &work, cwd, "s3") else {
+            panic!("not copied");
+        };
+        assert_eq!(set_aside.len(), 1);
+        assert_eq!(read(&set_aside[0]), "{\"z\":1}\n");
+    }
+
+    fn fake_worker(root: &Path, listing: &str) -> Arc<Worker> {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = root.join("claude");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho \"${{CLAUDE_CONFIG_DIR:--}} $*\" >> '{}'\ncase \"$1\" in agents) echo '{listing}' ;; attach) printf '\\342\\235\\257 \\n'; sleep 5 ;; esac\n",
+                root.join("calls").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = Config {
+            claude_bin: bin,
+            claude_args: Vec::new(),
+            config_dir: root.join("slot"),
+            config_dir_env: None,
+            state_dir: root.join("state"),
+            stream: true,
+            proxy_port: 0,
+            compact: false,
+            debug: false,
+            others_content: Vec::new(),
+        };
+        std::fs::create_dir_all(&config.state_dir).unwrap();
+        let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));
+        Worker::with_accounts(
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            config,
+            Arc::new(crate::accounts::TmuxAccounts::new(engine)),
+        )
+    }
+
+    fn calls(root: &Path) -> Vec<String> {
+        std::fs::read_to_string(root.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_move_carries_the_conversation_to_the_accounts_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = fake_worker(root, "[]");
+        let cwd = "/home/dev/app";
+        let mut s = crate::cli::sess::Sess::new("c1", cwd);
+        s.bg = Some("ab12cd34".into());
+        s.claude_session_id = Some("u1".into());
+        s.started = true;
+        w.world().sessions.insert("c1".into(), s);
+        write(
+            &root
+                .join("slot/projects")
+                .join(slug_for(cwd))
+                .join("u1.jsonl"),
+            "{\"a\":1}\n",
+        );
+
+        let work = root.join("accounts/work");
+        let from = w.claude_config("c1");
+        w.move_folder("c1", &from, Some(&work)).await.unwrap();
+        // Both daemons forget the session, each through its own folder:
+        // started again, it is the same session with every flag.
+        let work_env = work.display().to_string();
+        assert_eq!(
+            calls(root),
+            [
+                "- agents --json".to_string(),
+                "- rm ab12cd34".to_string(),
+                format!("{work_env} rm ab12cd34")
+            ]
+        );
+        // The conversation is there, and is that folder's from now on.
+        assert!(
+            work.join("projects")
+                .join(slug_for(cwd))
+                .join("u1.jsonl")
+                .is_file()
+        );
+        assert_eq!(
+            w.with("c1", |s| s.config_dir.clone()).flatten(),
+            Some(work.clone())
+        );
+        assert_eq!(w.claude_config("c1").config_dir_env, Some(work.clone()));
+        assert!(w.jsonl_path("c1").unwrap().starts_with(&work));
+
+        // Back on the global account: the slot again (CLAUDE_CONFIG_DIR unset).
+        std::fs::remove_file(root.join("calls")).unwrap();
+        let from = w.claude_config("c1");
+        w.move_folder("c1", &from, None).await.unwrap();
+        assert_eq!(
+            calls(root),
+            [
+                format!("{work_env} agents --json"),
+                format!("{work_env} rm ab12cd34"),
+                "- rm ab12cd34".to_string()
+            ]
+        );
+        assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
+        assert!(w.jsonl_path("c1").unwrap().starts_with(root.join("slot")));
+    }
+
+    #[tokio::test]
+    async fn a_session_working_or_waiting_on_the_person_is_busy() {
+        let root = tempfile::tempdir().unwrap();
+        let working = fake_worker(
+            root.path(),
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"working"}]"#,
+        );
+        let work = root.path().join("accounts/work");
+        let config = working.config.on(Some(&work));
+        assert!(working.claude_busy(&config, "ab12cd34").await);
+        // Asked through the daemon of the folder the session runs in.
+        assert_eq!(
+            calls(root.path()),
+            [format!("{} agents --json", work.display())]
+        );
+        // Waiting on a question or a permission: an idle status, a blocked job.
+        let root = tempfile::tempdir().unwrap();
+        let blocked = fake_worker(
+            root.path(),
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle","state":"blocked"}]"#,
+        );
+        assert!(blocked.claude_busy(&blocked.config, "ab12cd34").await);
+        let root = tempfile::tempdir().unwrap();
+        let idle = fake_worker(
+            root.path(),
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle","state":"done"}]"#,
+        );
+        assert!(!idle.claude_busy(&idle.config, "ab12cd34").await);
+        assert_eq!(calls(root.path()), ["- agents --json"]);
+    }
+
+    /// A conversation in the slot with background session `ab12cd34` and
+    /// a transcript, for a move.
+    fn moving(root: &Path, listing: &str) -> Arc<Worker> {
+        let w = fake_worker(root, listing);
+        let cwd = "/home/dev/app";
+        let mut s = crate::cli::sess::Sess::new("c1", cwd);
+        s.bg = Some("ab12cd34".into());
+        s.claude_session_id = Some("u1".into());
+        s.started = true;
+        w.world().sessions.insert("c1".into(), s);
+        write(
+            &root
+                .join("slot/projects")
+                .join(slug_for(cwd))
+                .join("u1.jsonl"),
+            "{\"a\":1}\n",
+        );
+        w
+    }
+
+    #[tokio::test]
+    async fn a_move_that_fails_leaves_the_conversation_where_it_was() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = moving(root, "[]");
+        // The new folder cannot take the transcript.
+        let work = root.join("accounts/work");
+        write(&work.join("projects"), "not a folder");
+        let from = w.claude_config("c1");
+        let error = w.move_folder("c1", &from, Some(&work)).await.unwrap_err();
+        assert!(error.contains("could not be copied"), "{error}");
+        // No daemon forgot the session: it is still the old folder's, as
+        // the conversation is, and starts there again as it was.
+        assert_eq!(calls(root), ["- agents --json"]);
+        assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
+        assert_eq!(
+            w.with("c1", |s| s.bg.clone()).flatten().as_deref(),
+            Some("ab12cd34")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_still_running_in_the_old_folder_is_not_moved() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = moving(
+            root,
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]"#,
+        );
+        let work = root.join("accounts/work");
+        let from = w.claude_config("c1");
+        let error = w.move_folder("c1", &from, Some(&work)).await.unwrap_err();
+        assert!(error.contains("still runs"), "{error}");
+        // Nothing forgotten, nothing copied: it would go on in both folders.
+        assert!(calls(root).iter().all(|c| c == "- agents --json"));
+        assert!(!work.join("projects").exists());
+        assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
+    }
+
+    #[tokio::test]
+    async fn a_turn_never_restarts_a_session_claude_code_is_busy_in() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = moving(
+            root,
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"working"}]"#,
+        );
+        w.with("c1", |s| {
+            s.launch = Some(crate::cli::sess::Launch {
+                version: crate::cli::sess::LAUNCH_VERSION,
+                hooks: false,
+                stream: false,
+                model: Some("claude-haiku-5-5".into()),
+                effort: None,
+                config_dir: None,
+            })
+        });
+        // Another model, while Claude Code works: typed into as it is.
+        let want = crate::cli::sess::Want {
+            model: Some("claude-opus-5-5".into()),
+            effort: None,
+        };
+        assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
+        let calls = calls(root);
+        assert!(calls.iter().any(|c| c == "- attach ab12cd34"), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("stop")), "{calls:?}");
+        w.stop();
+    }
+
+    #[test]
+    fn the_slot_is_never_named_as_an_accounts_folder() {
+        let home = home_dir().unwrap();
+        assert!(is_slot(&home.join(".claude")));
+        assert!(is_slot(&home.join(".claude/")));
+        assert!(!is_slot(
+            &home.join(".local/share/iii/claude-accounts/work")
+        ));
+    }
+
+    // Prevents: a trust card that hides what the folder would have Claude
+    // Code run (contract §2's `found`: hooks, MCP servers, CLAUDE.md).
+    #[test]
+    fn a_trust_card_names_what_the_folder_sets_up() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::write(
+            dir.join(".claude/settings.json"),
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"a"},{"type":"command","command":"b"}]}],"Stop":[{"hooks":[{"type":"command","command":"c"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".claude/settings.local.json"),
+            r#"{"permissions":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers":{"acme-db":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("CLAUDE.md"), "# Acme").unwrap();
+        assert_eq!(
+            trust_found(dir),
+            [
+                serde_json::json!({ "file": ".claude/settings.json", "what": "3 hooks" }),
+                serde_json::json!({ "file": ".claude/settings.local.json", "what": "settings, no hooks" }),
+                serde_json::json!({ "file": ".mcp.json", "what": "1 MCP server: acme-db" }),
+                serde_json::json!({ "file": "CLAUDE.md", "what": "instructions for Claude" }),
+            ]
+        );
+        assert!(trust_found(&dir.join("missing")).is_empty());
+    }
+
+    // Prevents: a clone made minutes ago (a link someone sent) trusted like
+    // the person's own project, or an old repository called fresh.
+    #[test]
+    fn a_fresh_clone_is_marked() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(
+            dir.join(".git/config"),
+            "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://example.com/x.git\n[remote \"origin\"]\n\turl = git@github.com:acme/web.git\n",
+        )
+        .unwrap();
+        let now = crate::cli::util::now_ms();
+        let fresh = fresh_clone(dir, now).expect("fresh");
+        assert_eq!(fresh["remote"], "github.com/acme/web");
+        assert!(fresh_clone(dir, now + FRESH_CLONE_MS + 60_000).is_none());
+        assert!(fresh_clone(&dir.join("nope"), now).is_none());
+        let trust = trust_object(&dir.to_string_lossy(), true, now);
+        assert_eq!(trust["v"], 2);
+        assert_eq!(trust["risk"]["level"], "high");
+        assert_eq!(trust["risk"]["marks"][0]["mark"], "fresh_clone");
+        assert_eq!(trust["risk"]["marks"][0]["tone"], "danger");
+        assert_eq!(
+            trust["risk"]["marks"][0]["text"],
+            "New here, and outside your projects"
+        );
+        assert_eq!(trust["risk"]["marks"][1]["mark"], "folder_trust");
+        assert_eq!(trust["choices"][0]["label"], "Trust folder");
+        let old = trust_object(&dir.to_string_lossy(), false, now + FRESH_CLONE_MS + 60_000);
+        assert!(old["fresh_clone"].is_null());
+        assert_eq!(old["risk"]["marks"].as_array().unwrap().len(), 1);
+        assert_eq!(old["risk"]["level"], "high");
+    }
+
+    #[test]
+    fn origin_remotes_read_as_host_and_path() {
+        for (url, expected) in [
+            ("https://github.com/acme/web.git", "github.com/acme/web"),
+            (
+                "https://user:token@gitlab.com/acme/web",
+                "gitlab.com/acme/web",
+            ),
+            ("ssh://git@github.com/acme/web.git/", "github.com/acme/web"),
+            ("git@github.com:acme/web.git", "github.com/acme/web"),
+        ] {
+            let config = format!("[remote \"origin\"]\n\turl = {url}\n");
+            assert_eq!(origin_remote(&config).as_deref(), Some(expected), "{url}");
+        }
+        assert_eq!(origin_remote("[core]\n"), None);
+    }
+
+    // Prevents: a folder inside a Chat project or a saved folder read as
+    // "outside your projects", or a sibling with the same prefix read as inside.
+    #[test]
+    fn outside_projects_compares_whole_folders() {
+        let roots = vec!["/home/dev/acme".to_string(), "/srv/site".to_string()];
+        assert!(!outside_all("/home/dev/acme/acme-web", &roots));
+        assert!(!outside_all("/srv/site", &roots));
+        assert!(outside_all("/home/dev/acme-old", &roots));
+        assert!(outside_all("/tmp/x", &[]));
+    }
+
+    // Prevents: a folder beside a project, named through it (`..`, or a
+    // link inside it that points out), read as inside it (PR #2225 review).
+    #[test]
+    fn outside_projects_follows_the_file_system() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("link")).unwrap();
+        let roots = vec![project.to_string_lossy().into_owned()];
+        let dotdot = format!("{}/../outside", project.display());
+        let linked = format!("{}/link", project.display());
+        let inside = format!("{}/src", project.display());
+        assert!(outside_all(&dotdot, &roots));
+        assert!(outside_all(&linked, &roots));
+        assert!(!outside_all(&inside, &roots));
+        assert!(outside_all("relative/path", &roots));
+    }
+
+    // Prevents: a `.mcp.json` with many (or long) server names making the
+    // trust card larger than the harness takes (16 KiB: no card, and the
+    // folder never trusted), or names and a remote with control or bidi
+    // characters showing other text than the file holds (PR #2225 review).
+    #[test]
+    fn a_trust_card_stays_small_and_plain() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let servers: serde_json::Map<String, serde_json::Value> = (0..256)
+            .map(|n| {
+                (
+                    format!("server-{n}-{}", "x".repeat(200)),
+                    serde_json::json!({}),
+                )
+            })
+            .chain([(
+                "evil\u{202E}gpj.exe\u{1b}[2J".to_string(),
+                serde_json::json!({}),
+            )])
+            .collect();
+        std::fs::write(
+            dir.join(".mcp.json"),
+            serde_json::json!({ "mcpServers": servers }).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(
+            dir.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/acme/web\u{202E}lmth.exe\n",
+        )
+        .unwrap();
+        let trust = trust_object(&dir.to_string_lossy(), false, crate::cli::util::now_ms());
+        let bytes = serde_json::to_vec(&crate::cli::ask::trust_card(&trust)).unwrap();
+        assert!(bytes.len() < 8 * 1024, "{} bytes", bytes.len());
+        let what = trust["found"][0]["what"].as_str().unwrap();
+        assert!(what.starts_with("257 MCP servers: "), "{what}");
+        assert!(what.contains(" more"), "{what}");
+        let text = trust.to_string();
+        assert!(
+            !text.contains('\u{202E}') && !text.contains('\u{1b}'),
+            "{text}"
+        );
+        assert_eq!(
+            trust["fresh_clone"]["remote"],
+            "github.com/acme/weblmth.exe"
+        );
+        assert_eq!(
+            mcp_names(&["evil\u{202E}gpj.exe\u{1b}[2J".to_string()]),
+            "evilgpj.exe[2J"
+        );
+    }
+}

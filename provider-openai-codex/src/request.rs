@@ -12,9 +12,13 @@ use serde_json::{Value, json};
 /// Shared Codex compatibility identity for model discovery and Responses requests.
 ///
 /// Sent as the backend `version` header and discovery `client_version` query
-/// parameter, and displayed in the configuration UI. This identity does not
-/// establish model availability or account entitlement.
-pub(crate) const CODEX_COMPAT_VERSION: &str = "0.169.0";
+/// parameter, and displayed in the configuration UI. It does not establish
+/// account entitlement, but the backend gates models on it. Measured
+/// 2026-12-11: 0.177.0 neither listed `gpt-6.3-astra` nor accepted a request
+/// for it (400 `model_not_found`), and 0.177.1 did both. A model the Codex app
+/// lists and this provider does not means this pin is stale: raise it to the
+/// current Codex CLI release.
+pub(crate) const CODEX_COMPAT_VERSION: &str = "0.177.3";
 
 const SUMMARY_UNSUPPORTED_MODEL: &str = "gpt-5.3-codex-spark";
 
@@ -183,7 +187,7 @@ mod tests {
 
     #[test]
     fn compatibility_version_is_approved_release() {
-        assert_eq!(CODEX_COMPAT_VERSION, "0.169.0");
+        assert_eq!(CODEX_COMPAT_VERSION, "0.177.3");
     }
 
     #[test]
