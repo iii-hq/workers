@@ -76,6 +76,7 @@ import type {
 } from '@/types/chat'
 import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
+import { withChecklistMarkers } from './checklist/checklist'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
@@ -535,7 +536,7 @@ export function resolveRegistrations(
 }
 
 export function MessageList({
-  messages,
+  messages: rawMessages,
   transcriptHydrated = true,
   isThinking,
   thinkingDetail,
@@ -598,9 +599,18 @@ export function MessageList({
   const reducedMotionRef = useRef(reducedMotion)
   reducedMotionRef.current = reducedMotion
 
+  // Every reader below sees the one list: todo calls folded into their
+  // notices (the checklist strip above the composer shows the list itself).
+  const messages = useMemo(
+    () => withChecklistMarkers(rawMessages),
+    [rawMessages],
+  )
+  // Read from the raw transcript: a checklist notice is a system row, which
+  // this attribution takes for a turn boundary, and the calls after it would
+  // leave the reply they follow.
   const fcallsByAssistant = useMemo(
-    () => functionCallsByAssistant(messages),
-    [messages],
+    () => functionCallsByAssistant(rawMessages),
+    [rawMessages],
   )
   // A turn names its agent and model once, on its first reply.
   const headerIds = useMemo(
@@ -798,7 +808,7 @@ export function MessageList({
   // anyway, so it only needs this for a paused reader, the one who gets that
   // correction.
   const frozenRowIndexes =
-    isHistoryPrepend(prevFirstIdRef.current, messages) &&
+    isHistoryPrepend(prevFirstIdRef.current, rawMessages) &&
     (tailStateRef.current === 'paused' || flatRows.length > WINDOW_MIN_ROWS)
       ? flatRows.flatMap((flat, index) =>
           renderedRowKeysRef.current.includes(flat.key) ? [index] : [],
@@ -1273,12 +1283,14 @@ export function MessageList({
   }, [])
   useLayoutEffect(() => {
     const container = containerRef.current
-    const firstId = messages[0]?.id
+    // The raw head: a checklist notice takes its id from the first call it
+    // folds, which an older page can replace.
+    const firstId = rawMessages[0]?.id
     const prevFirstId = prevFirstIdRef.current
     prevFirstIdRef.current = firstId
     if (!container) return
     const previous = prevMetricsRef.current
-    if (previous !== null && isHistoryPrepend(prevFirstId, messages)) {
+    if (previous !== null && isHistoryPrepend(prevFirstId, rawMessages)) {
       writeScrollTop(
         container,
         scrollTopAfterPrepend(
@@ -1291,7 +1303,7 @@ export function MessageList({
       )
     }
     recordScrollMetrics(container)
-  }, [messages, recordScrollMetrics, writeScrollTop])
+  }, [rawMessages, recordScrollMetrics, writeScrollTop])
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current

@@ -292,6 +292,11 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   unloaded?: boolean
   /**
+   * The call's result was an error: the one fact an elided result keeps
+   * (`is_error`), so an unloaded row still knows it.
+   */
+  failed?: boolean
+  /**
    * The transcript entry id of this call's `function_result`, when a read has
    * shown it. It is what lets an open or expand name the exact entries to
    * fetch instead of guessing at ids.

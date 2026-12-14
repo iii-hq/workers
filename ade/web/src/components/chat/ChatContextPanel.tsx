@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ChevronsUp,
   ChevronUp,
+  CircleCheck,
   Copy,
   EllipsisVertical,
   ExternalLink,
@@ -146,6 +147,12 @@ import {
   type SubagentVisualStatus,
 } from './active-subagents'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
+import { ChecklistGroups } from './checklist/ChecklistDock'
+import {
+  checklistProgress,
+  checklistTitle,
+  type FinishedChecklist,
+} from './checklist/checklist'
 import {
   attachmentSize,
   copyLinkEntry,
@@ -174,6 +181,7 @@ const deltaClassName = 'font-mono text-meta leading-4 tabular-nums'
 /** Sub-agents are what people come here for; every other section shows less. */
 const SUBAGENT_CAP = 5
 const SECTION_CAP = 3
+const CHECKLIST_CAP = 5
 /** One row of the four-across strip: three pictures and a "+N". */
 const IMAGE_CAP = 3
 
@@ -216,6 +224,8 @@ interface ChatContextPanelProps {
    * has loaded, as before.
    */
   items?: ContextItems | null
+  /** The checklists the agent finished, newest first: the Checklists section. */
+  finishedChecklists?: readonly FinishedChecklist[]
   /**
    * "Show in conversation": land the transcript on an entry (the engine's
    * lists) or on a loaded row (the local parse).
@@ -228,7 +238,7 @@ interface ChatContextPanelProps {
   phone?: boolean
   /**
    * The engine's side chats (chat-projects §2.3): the Sidechats section,
-   * first, with "+ New". Absent: no section (the pane's own side chat tab).
+   * after Checklists, with "+ New". Absent: no section (the pane's own side chat tab).
    */
   sideChats?: {
     rows: readonly SideChatRow[]
@@ -256,6 +266,7 @@ interface LinkRow {
 /** The phone drawer's filter chips (§1.3.6), and the sections each shows. */
 type ContextFilter =
   | 'all'
+  | 'checklists'
   | 'sidechats'
   | 'subagents'
   | 'prs'
@@ -264,6 +275,7 @@ type ContextFilter =
   | 'images'
 
 const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
+  'checklists',
   'sidechats',
   'subagents',
   'prs',
@@ -273,6 +285,7 @@ const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
 ]
 
 const FILTER_LABELS: Record<Exclude<ContextFilter, 'all'>, string> = {
+  checklists: 'Lists',
   sidechats: 'Side',
   subagents: 'Agents',
   prs: 'PRs',
@@ -337,6 +350,7 @@ export function ChatContextPanel({
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
+  finishedChecklists = [],
   onShowInConversation,
   phone = false,
   sideChats,
@@ -346,6 +360,8 @@ export function ChatContextPanel({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
+  // Finished checklists unfolded by hand, by `finishedAt`; the newest starts open.
+  const [listOpen, setListOpen] = useState<Record<number, boolean>>({})
 
   // git, re-read when a turn ends (status changes) and when the window
   // regains focus: that is when the folder has most likely changed.
@@ -840,6 +856,11 @@ export function ChatContextPanel({
     null
 
   const ticketRowsShown = capRows(tickets, SECTION_CAP, !!expanded.tickets)
+  const checklistRows = capRows(
+    finishedChecklists,
+    CHECKLIST_CAP,
+    !!expanded.checklists,
+  )
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
   const observerRows = capRows(
@@ -887,6 +908,68 @@ export function ChatContextPanel({
   // Each section by id, null while it has nothing to show. The order
   // kept in this browser places them; hidden ones are left out.
   const groups: Record<string, ReactNode> = {
+    checklists:
+      finishedChecklists.length > 0 ? (
+        <Section
+          id="checklists"
+          label="Checklists"
+          count={finishedChecklists.length}
+          brief={
+            <span className="truncate text-ink">
+              {checklistTitle(finishedChecklists[0] as FinishedChecklist)}
+            </span>
+          }
+        >
+          {checklistRows.shown.map((list, index) => {
+            const open = listOpen[list.finishedAt] ?? index === 0
+            const ago = formatRelative(list.finishedAt)
+            return (
+              <div
+                key={list.finishedAt}
+                className={cn(open && 'rounded-sm bg-surface pb-1')}
+              >
+                <Row
+                  icon={<CircleCheck aria-hidden className="text-ok" />}
+                  label={checklistTitle(list)}
+                  description={`${list.items.length} ${list.items.length === 1 ? 'step' : 'steps'} · ${ago === 'just now' ? ago : `${ago} ago`}`}
+                  aria-expanded={open}
+                  onActivate={() =>
+                    setListOpen((current) => ({
+                      ...current,
+                      [list.finishedAt]: !open,
+                    }))
+                  }
+                  meta={
+                    <ChevronDown
+                      aria-hidden
+                      className={cn(
+                        'size-4 motion-safe:transition-transform',
+                        !open && '-rotate-90',
+                      )}
+                    />
+                  }
+                />
+                {open ? (
+                  <div className="pl-5">
+                    <ChecklistGroups
+                      groups={checklistProgress(list).groups}
+                      running={false}
+                      allDetails
+                    />
+                  </div>
+                ) : null}
+              </div>
+            )
+          })}
+          <ShowMore
+            hidden={checklistRows.hidden}
+            expanded={!!expanded.checklists}
+            total={finishedChecklists.length}
+            cap={CHECKLIST_CAP}
+            onToggle={() => toggle('checklists')}
+          />
+        </Section>
+      ) : null,
     tracking: (
       <Section
         id="tracking"
@@ -1679,9 +1762,9 @@ export function ChatContextPanel({
         </Section>
       ) : null,
   }
-  // The six common sections' counts (Sidechats join in phase 2): the empty
-  // pane, and the phone drawer's chips.
+  // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
+    checklists: finishedChecklists.length,
     sidechats: sideChats?.rows.length ?? 0,
     subagents: subagentTotal,
     prs: listedPrs.length,
@@ -1689,6 +1772,7 @@ export function ChatContextPanel({
     attachments: attachmentCount,
     images: images.length,
     total:
+      finishedChecklists.length +
       (sideChats?.rows.length ?? 0) +
       subagentTotal +
       listedPrs.length +
@@ -1696,6 +1780,12 @@ export function ChatContextPanel({
       attachmentCount +
       images.length,
   }
+  // A chip whose section emptied (a new chat, a list not read yet) is gone:
+  // back to All, or the pane would stay blank with no chip to press.
+  const filteredEmpty = filter !== 'all' && commonCounts[filter] === 0
+  useEffect(() => {
+    if (filteredEmpty) setFilter('all')
+  }, [filteredEmpty])
   for (const section of workerSections) {
     groups[section.id] = (
       <WorkerSection
@@ -1719,9 +1809,10 @@ export function ChatContextPanel({
           <div
             role="toolbar"
             aria-label="Show"
-            // The chip pressed now, for tests and reviewers: all, subagents,
-            // prs, links, attachments or images (each chip says it too, with
-            // aria-pressed; each section is a region named by its label).
+            // The chip pressed now, for tests and reviewers: all, checklists,
+            // sidechats, subagents, prs, links, attachments or images (each
+            // chip says it too, with aria-pressed; each section is a region
+            // named by its label).
             data-context-filter={filter}
             className="-mx-2 flex shrink-0 gap-1.5 overflow-x-auto px-2 pb-1"
           >

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
     TruncatedCall,
 };
 use crate::fixtures::ScenarioFixture;
@@ -65,7 +65,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request()
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_exact([Message::user(MESSAGE)])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::truncated_function_call(
                 PARTIAL,
@@ -87,7 +87,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request()
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_subset([Message::user(MESSAGE)])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::function_call(
                 CALL_ID,
@@ -107,7 +107,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request()
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_subset([Message::user(MESSAGE)])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .parked_message(FOLLOW_UP)
             .respond(Response::text("recorded once", 30, 2)),
@@ -119,7 +119,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request()
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_subset([Message::user(MESSAGE)])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::text(FOLLOW_UP_REPLY, 40, 2)),
     )

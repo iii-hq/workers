@@ -43,6 +43,7 @@ function singular(noun: string): string {
   if (noun in IRREGULAR) return noun
   if (/ies$/.test(noun)) return noun.replace(/ies$/, 'y')
   if (/(ch|sh|ss|x)es$/.test(noun)) return noun.replace(/es$/, '')
+  if (/ss$/.test(noun)) return noun
   return noun.replace(/s$/, '')
 }
 

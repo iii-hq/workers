@@ -54,8 +54,9 @@ const stored = (key: string): string[] =>
 describe('the Sections menu', () => {
   it('lists every section in panel order, ticked when shown', () => {
     open()
-    // The six common sections first, then the ADE's own (D11).
+    // Finished checklists, the common sections, then the ADE's own (D11).
     expect(names()).toEqual([
+      'checklists',
       'subagents',
       'prs',
       'links',
@@ -86,7 +87,7 @@ describe('the Sections menu', () => {
     expect(names()[0]).toBe('links')
     expect(stored('iii-context-order')[0]).toBe('links')
     act(() => (button('Reset to default order') as HTMLButtonElement).click())
-    expect(names()[0]).toBe('subagents')
+    expect(names()[0]).toBe('checklists')
     expect(stored('iii-context-order')).toEqual([])
   })
 })

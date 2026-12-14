@@ -274,6 +274,9 @@ import {
   type ConversationDetailsSection,
 } from './ConversationDetailsDialog'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
+import { ChecklistDock } from './checklist/ChecklistDock'
+import { checklistRefreshKey, checklistShown } from './checklist/checklist'
+import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -1750,6 +1753,16 @@ export function ChatView({
     conversation.harness,
     streamingIndicator,
   ])
+  // One read for the strip and the context pane's Checklists.
+  const checklists = useChecklist({
+    read: backend.checklist,
+    conversationId: conversation.id,
+    draft: Boolean(conversation.draft),
+    // The connection state too: a read lost to a drop is made again on
+    // reconnect. And the harness: another harness's session carries no list.
+    refreshKey: `${checklistRefreshKey(conversation.messages)}|${connectionState ?? ''}|${conversation.harness ?? ''}`,
+    streaming: streamingIndicator,
+  })
   const reportedContext =
     contextReport?.id === conversation.id &&
     contextReport.harness === conversation.harness
@@ -4622,6 +4635,12 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {checklistShown(checklists.list) ? (
+                <ChecklistDock
+                  list={checklists.list}
+                  running={streamingIndicator}
+                />
+              ) : null}
               {queuedStrip.length > 0 ? (
                 <section
                   className="mb-1 rounded-xl bg-surface"
@@ -4922,6 +4941,7 @@ export function ChatView({
             pendingQuote={pendingQuote}
             onPendingQuoteChange={setPendingQuote}
             contextItems={contextItems.items}
+            finishedChecklists={checklists.finished}
             itemCount={contextCount}
             engineSideChats={engineSideChats}
             onSideChatsChanged={contextItems.refresh}

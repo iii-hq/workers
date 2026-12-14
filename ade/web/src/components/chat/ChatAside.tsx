@@ -101,6 +101,7 @@ import type { Conversation, SystemMessage } from '@/types/chat'
 import { ChatContextPanel } from './ChatContextPanel'
 import { ChatView } from './ChatView'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
+import type { FinishedChecklist } from './checklist/checklist'
 import {
   ConfirmSideChatDelete,
   forkStripText,
@@ -213,6 +214,8 @@ interface ChatAsideProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
+  /** The checklists the agent finished, newest first (ChatView's read). */
+  finishedChecklists?: readonly FinishedChecklist[]
   /** How many items the pane lists, beside "Context" (0 hides it). */
   itemCount?: number
   /** "Show in conversation" from a pane row; the phone drawer closes first. */
@@ -256,6 +259,7 @@ export function ChatAside({
   onJumpToMessage,
   onAskAgent,
   contextItems = null,
+  finishedChecklists,
   itemCount = 0,
   onShowInConversation,
   onVisibleChange,
@@ -989,6 +993,7 @@ export function ChatAside({
       landBlocked={landBlocked}
       active={visible}
       items={contextItems}
+      finishedChecklists={finishedChecklists}
       phone={phone}
       onShowInConversation={
         onShowInConversation
