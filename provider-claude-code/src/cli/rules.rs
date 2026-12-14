@@ -898,9 +898,27 @@ impl Worker {
     /// The gate for a Claude session no conversation has: what
     /// [`gate_file`] says of it, as while the worker is away, when the file
     /// names it (Some: the answer); None when it does not.
+    ///
+    /// A file there that cannot be read may name it: Some, an ask for every
+    /// call (what it held is not known), so no copy takes the session.
     pub fn gate_saved(&self, event: &Value) -> Option<Option<Value>> {
-        let bytes = std::fs::read(gate_file(&self.config.hook_socket())).ok()?;
-        let saved: Value = serde_json::from_slice(&bytes).ok()?;
+        let unreadable = |error: &dyn std::fmt::Display| {
+            tracing::warn!(%error, "the gate's file could not be read; Claude Code asks");
+            let asks = event["tool_name"]
+                .as_str()
+                .is_some_and(|t| t != "AskUserQuestion");
+            Some(asks.then(|| gate_output("(the gate's file could not be read)")))
+        };
+        let bytes = match std::fs::read(gate_file(&self.config.hook_socket())) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => return unreadable(&error),
+        };
+        let saved = match serde_json::from_slice::<Value>(&bytes) {
+            Ok(saved) if saved.is_object() => saved,
+            Ok(_) => return unreadable(&"not a JSON object"),
+            Err(error) => return unreadable(&error),
+        };
         saved.get(event["session_id"].as_str()?)?;
         Some(gate_offline(&saved, event))
     }

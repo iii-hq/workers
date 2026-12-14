@@ -74,7 +74,8 @@
     rules the worker keeps beside its socket (`hook.removing.json`; a
     remove fails until that file holds the rule, and a file the worker
     cannot read is left as it is). No hook lets a copy on its way take the
-    id of a session that file names. A conversation's ledger that cannot
+    id of a session that file names, nor any id while the file cannot be
+    read (the gate then asks for every call of such a session). A conversation's ledger that cannot
     be read is never taken for an empty one: nothing writes over it, a
     remove fails, and the gate asks from the file what it held. The rule's
     `removeRules` and `removeDirectories` go with every allow until then (a
@@ -115,8 +116,9 @@
     runs (or its outcome is reported) waits and answers its outcome; each
     key of a terminal answer goes from a screen that still shows its
     dialog. A relay answers only the dialog its card was raised by (shown
-    when the answer came): one drawn since gets no keys (the relay reports
-    what the terminal shows, never the answer), and with none seen then
+    when the answer came): one drawn since, also while the relay waits for
+    Claude Code to take the answer, gets no keys (the relay reports what
+    the terminal shows, never the answer), and with none seen then
     the relay fails with the attach command. A terminal card's
     Stop the terminal did not take says so, with the attach command. "The rule … is kept for this conversation" only when
     the ledger holds it; otherwise the notice says Claude Code asks again.

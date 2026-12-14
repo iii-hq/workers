@@ -1533,3 +1533,52 @@ async fn a_ledger_that_cannot_be_read_keeps_what_it_removed() {
     w.rules_tick().await;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
 }
+
+// Prevents: a gate's file that cannot be read taken for one that names no
+// session: a copy on its way then took the id of a session it may name,
+// and a removed rule allowed again (PR #2225 review).
+#[tokio::test]
+async fn an_unreadable_gate_file_lets_no_copy_take_a_session() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, _path) = removing(root.path());
+    let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+    let mut copy = Sess::new("c2", &cwd);
+    copy.copy_pending = true;
+    w.world().sessions.insert("c2".into(), copy);
+    let file = gate_file(&w.config.hook_socket());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // One it cannot parse, then one it cannot read (a folder in its place).
+    for broken in [true, false] {
+        if broken {
+            std::fs::write(&file, "{ \"u9\": [").unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+        }
+        let prompt = json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": "u9", "cwd": cwd, "prompt": "hi",
+        });
+        let answered = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            w.on_hook(prompt, crate::cli::hooks::Abort::default()),
+        )
+        .await
+        .unwrap();
+        assert!(answered.is_none(), "{answered:?}");
+        let event = json!({
+            "hook_event_name": "PreToolUse", "session_id": "u9", "cwd": cwd,
+            "tool_name": "Bash", "tool_input": { "command": "npm test" },
+            crate::cli::hooks::GATE: true,
+        });
+        let asked = w
+            .on_hook(event, crate::cli::hooks::Abort::default())
+            .await
+            .expect("an ask");
+        assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert_eq!(
+            w.with("c2", |s| (s.copy_pending, s.claude_session_id.clone())),
+            Some((true, None)),
+            "broken: {broken}"
+        );
+    }
+}

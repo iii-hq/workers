@@ -334,6 +334,18 @@ impl Worker {
             return (taken(), None);
         };
         let Some(dialog) = self.still_asked(id, &pane, tool).await else {
+            // A first relay's dialog another took the place of meanwhile
+            // (not gone): what the terminal shows, never the answer.
+            let screen = pane.screen();
+            if let Err(Some(raised)) = &retry
+                && pane::permission_dialog(&screen)
+                    .is_some_and(|d| pane::dialog_identity(&d) != *raised)
+            {
+                return (
+                    Relayed::Applied(terminal_outcome(&screen).to_string()),
+                    None,
+                );
+            }
             return (taken(), None);
         };
         let identity = pane::dialog_identity(&dialog);
@@ -2318,6 +2330,47 @@ esac
             w.retry_relay("c1", "cc_p_b").await.unwrap(),
             json!({ "state": "failed" })
         );
+        assert!(chose(root).is_empty(), "{:?}", calls(root));
+        w.stop();
+    }
+
+    // Prevents: a first relay whose card's dialog another took the place of
+    // while it waited for Claude Code to take the answer reporting
+    // `allowed`, which it never saw (PR #2225 review).
+    #[tokio::test]
+    async fn a_dialog_replaced_while_the_relay_waits_is_not_reported_allowed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(
+            root.join("held"),
+            "Claude Artifacts — Read All Comments Tool: (MCP)",
+        )
+        .unwrap();
+        attached(&w).await;
+        drawn(&w, "Read All Comments").await;
+        let pane = w.pane("c1").unwrap();
+        let raised = w.raised_dialog("c1", TOOL);
+        assert!(raised.is_some());
+        let relay = w.relay_permission(
+            "c1",
+            "cc_p_r",
+            TOOL,
+            "Read all comments",
+            Decision::AllowOnce,
+            raised,
+        );
+        let replace = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::fs::write(
+                root.join("held"),
+                "Claude Artifacts — Read All Comments Tool: (MCP) for another call",
+            )
+            .unwrap();
+            pane.write(b"x").unwrap();
+        };
+        let (outcome, ()) = tokio::join!(relay, replace);
+        assert_eq!(outcome, Relayed::Applied(CLOSED_IN_TERMINAL.into()));
         assert!(chose(root).is_empty(), "{:?}", calls(root));
         w.stop();
     }
