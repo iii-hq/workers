@@ -559,7 +559,9 @@ class ProfileContractTests(unittest.TestCase):
         for gone in ("a criterion the stack cannot reproduce", "Verify on the stack", "Stack: unavailable"):
             self.assertNotIn(gone, card)
         self.assertIn("A key or a secret is never written on a card.", card)
-        # A marked item holds on its Verify calls, so the check gives it no `live not checked:` reason.
+        # A marked item holds on its Verify calls, so the check gives it no `live not checked:` reason. Seen live: a call
+        # printed rows a marked criterion could not show, and the check took the label from the Stack recipe's own sentence.
+        self.assertIn("Only what a person supplies and the output or a log says is missing or unavailable, and no mark of the criterion names (rule 2), makes", self.verifier)
         self.assertHasAll(self.verifier, [
             "A criterion is an Acceptance line with its Verify call (one that ends `(not checked live: <reason>)` holds "
             "when its Verify calls do: what that mark names is no reason and no `unsure`)",
@@ -597,8 +599,7 @@ class ProfileContractTests(unittest.TestCase):
     def test_every_way_out_stops_the_stack(self):
         self.assertHasAll(self.verifier, [
             "DOWN runs on every way out, before you submit, whatever the verdict",
-            "when the Long run recipe kills WAIT, a build or a long CALL",
-            "the next pass's SWEEP, and the orchestrator's end sweep, stop the rest"])
+            "when the Long run recipe kills WAIT, a build or a long CALL"])
         self.assertHasAll(self.profile, [
             "When it ends, and a B card has a `Stack:` item, first the end sweep: `shell::exec ",
             "`- A test stack of <W> still runs: <what it printed>. Stop it with: iii kill --compose <the folder it printed>/worker-compose.yaml`",
@@ -614,7 +615,7 @@ class ProfileContractTests(unittest.TestCase):
         """Seen live: a stack call that ran and printed a failure of the card's own code was labelled `live not checked:`, and the lead parked the card."""
         self.assertHasAll(self.verifier, [
             "Any other call without its expected result is a reason, whatever status it prints: `<KEY>: live: <the call>: expected <its result>, observed <what it printed>; <the logs' key line, read as at exit 3, with no secret, or `no log line`>`.",
-            "Only what a person supplies and the output or a log says is missing or unavailable makes the item `unsure` instead, reason `<KEY>: live not checked: <what is missing>`: a missing credential, image, download or service; an engine version, a second engine, a restricted listener or an operating system this recipe never starts; a call you may not make (rule 2).",
+            "Only what a person supplies and the output or a log says is missing or unavailable, and no mark of the criterion names (rule 2), makes the item `unsure` instead, reason `<KEY>: live not checked: <what is missing>`: a missing credential, image, download or service; an engine version, a second engine, a restricted listener or an operating system this recipe never starts; a call you may not make (rule 2).",
             "In `cards`, a card with a `<KEY>: live:` reason is `fail`, and so is the verdict, whatever `live not checked:` or `not finished:` reasons stand beside it; any other card with a Stack item that is `unsure` is `unsure`.",
             "A criterion's check you cannot run, a function you may not call included, is `unsure`.",
             "Otherwise go on with the full check. A test command"])
@@ -640,13 +641,15 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("Only a cause outside the code that a person removes, named in the output or a log", self.verifier)
         self.assertNotIn("read that log before you change code", impl)
     def test_no_call_result_ends_the_call_step(self):
-        """Seen live: on cards with 13 to 18 stack calls the check made 2 to 5, took the stack down and gave the calls it never made the parking label."""
+        """Seen live: on cards with 13 to 18 stack calls the check made 2 to 5, took the stack down and gave the calls it never made the parking label. Seen again with that sentence in place: on a card with 18 calls, 5 of 11 passes stopped after 1 to 3: after a call that failed, after rows a marked criterion could not show, or on a repeated pass."""
         self.assertHasAll(self.verifier, [
-            "5. **CALL**, once per `Verify on the stack:` call, in the cards' order, each while Left is over 2: no call's result ends this step.",
+            "5. **CALL**: every `Verify on the stack:` call, once, in the cards' order, each while Left is over 2: no result, reason or `unsure` of a call ends this step.",
             "Once per check, when a call timed out, was killed or says the stack needs a new start: DOWN, steps 3 and 4 again, then that call again, by the Long run recipe after a timeout; earlier calls keep their results.",
             "A call not made because Left is 2 or under, or killed with the restart spent, is `unsure`, reason `not finished: <the call>` with no `<KEY>:` before it.",
-            "after the last CALL, after a reason or an `unsure` of steps 1 to 4, and when the Long run recipe kills WAIT, a build or a long CALL"])
-        self.assertNotIn("after a reason or an `unsure` above", self.verifier)
+            "once step 5 has no call left, after a reason or an `unsure` of steps 1 to 4, and when the Long run recipe kills WAIT, a build or a long CALL"])
+        # "the last CALL" read as the last call made: the stack went down with calls left.
+        for gone in ("after a reason or an `unsure` above", "after the last CALL"):
+            self.assertNotIn(gone, self.verifier)
         # A killed call has one label, read before the default; a restart neither runs step 1 nor relabels an earlier call.
         self.assertLess(self.verifier.index("A call not made because Left is 2 or under"),
                         self.verifier.index("Any other call without its expected result"))
@@ -655,6 +658,28 @@ class ProfileContractTests(unittest.TestCase):
     def test_a_cut_card_read_is_read_again(self):
         """Seen live: the check read its card through an `fp::batch` entry that came back `truncated: true` and judged the prefix as the card."""
         self.assertIn("Read every `Batch:` card, comments included (cards given in the task are read there). A card read that comes back `truncated` failed: read it again with `kanban::ticket::get`, in a call of its own; cut again: reason `not finished: <the read>`, never a pass.", self.verifier)
+    def test_the_full_check_runs_to_its_end(self):
+        """Seen live: with over a day left, 5 of 11 passes took the stack down with calls still to make, and 14 of 15 left the review unfinished: 10 as a `not finished:` reason, 4 as a note beside another reason."""
+        self.assertIn("The bullets below run to their end whatever verdict their reasons decide: while Left is over 2, make everything they ask for that you have not tried and can, and submit none of it as `not finished:` or a `note:`.", self.verifier)
+        # Only the bullets' own reasons: a failed or blocked claim (rule 1) and the `uncommitted:` exit still end the check before them.
+        self.assertNotIn("whatever verdict a reason or an `unsure` has already decided", self.verifier)
+        # A job the Long run recipe kills keeps the label, said once for every mode.
+        self.assertIn("Long runs follow the Long run recipe: it kills one that stopped writing output or is still going at the Deadline, and you answer `unsure`, with a `not finished: <command>` reason per command that did not finish and a `checks` line per command that finished.", self.verifier)
+        self.assertNotIn("When the Long run recipe kills a job", self.verifier)
+    def test_the_review_reads_every_changed_path(self):
+        """Seen live: on a Range of 33 files no pass read the diff of more than 22 paths; the check cut the tests' diffs with `head`, `tail` and `grep`, and two check-only passes with nothing else to do stopped within two minutes."""
+        self.assertIn("   - Review: read `git diff <Range>`: `--name-only` lists its paths; read each path's diff to its last line (a `head`, `tail` or `grep` of it is no read), a few paths a call, and add those paths to `checks` as `review: <paths>`, until every path this bullet reviews is on such a line.", self.verifier)
+        # The ledger ends where the bullet's own narrowing does: a card already marked `pass`, and an `In range:` card's unchanged paths.
+        self.assertHasAll(self.verifier, ["review only what `git diff <its commit>..HEAD` changes in its paths", "Review nothing else of them."])
+        self.assertIn("do not run it again; run all the others, and do the whole review. At any other HEAD reuse nothing.", self.verifier)
+    def test_a_repeated_pass_makes_what_its_last_verdict_left_unfinished(self):
+        """Seen live: a repeated pass made again the one call that had failed, and submitted the 16 calls its last verdict left `not finished:` once more, unmade."""
+        self.assertIn("dropping one that is only a note or starts `not finished:` (the full check makes what it names), and check the rest first", self.verifier)
+    def test_the_check_types_no_sha(self):
+        """Seen live: the check dropped a character of the claim's sha in its own `git rev-parse --verify` and answered `fail` with a `commit:` reason."""
+        self.assertIn("In the Worktree, run `git rev-parse HEAD`: it must print the claim's commit (a short claim counts).", self.verifier)
+        self.assertIn("HEAD at another sha is `fail` with the reason `commit: report what git rev-parse HEAD prints, observed <HEAD>`", self.verifier)
+        self.assertNotIn("rev-parse --verify", self.verifier)
     def test_a_typed_continue_brings_back_the_cards_the_run_set_aside(self):
         """Seen live: the lead set a card aside as `unverified` and emptied the pointer's `batch`; `resume=<R>` and `continue` re-queued only `unfinished` cards, so 15 turns ended on an empty queue."""
         self.assertHasAll(self.annex, [
