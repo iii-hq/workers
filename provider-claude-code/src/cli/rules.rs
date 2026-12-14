@@ -893,7 +893,7 @@ impl Worker {
             },
             {
                 "where": "global", "title": "All projects · global",
-                "subtitle": format!("{} on this machine", crate::cli::labels::request_path(&global_path.to_string_lossy(), &ctx)),
+                "subtitle": format!("{} on this machine", home_path(&global_path, std::env::var_os("HOME").as_deref())),
                 "file": global_path.to_string_lossy(), "removable": false,
                 "rules": rows(&files[2], "g", false),
             },
@@ -1083,6 +1083,22 @@ fn rule_plain(text: &str, ctx: &LabelCtx) -> String {
         rule["ruleContent"] = json!(content);
     }
     permission::readings(&[json!({ "type": "addRules", "rules": [rule] })], ctx).1
+}
+
+/// A file outside the project, as the rules screen shows it: under `~` when it
+/// is in the home folder, else absolute (permission-requests P77: it read
+/// "../../home/.claude/settings.json", relative to the project).
+fn home_path(path: &Path, home: Option<&std::ffi::OsStr>) -> String {
+    if let Some(home) = home.filter(|h| !h.is_empty())
+        && let Ok(rest) = path.strip_prefix(home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".into()
+        } else {
+            format!("~/{}", rest.display())
+        };
+    }
+    path.display().to_string()
 }
 
 #[cfg(test)]

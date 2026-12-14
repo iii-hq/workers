@@ -824,3 +824,24 @@ fn removals_go_through_links_and_only_into_permission_lists() {
     let v: Value = serde_json::from_slice(&std::fs::read(&real).unwrap()).unwrap();
     assert_eq!(v["permissions"]["additionalDirectories"], json!(["/srv/x"]));
 }
+
+#[test]
+fn a_file_outside_the_project_reads_from_home() {
+    let home = std::ffi::OsStr::new("/home/dev");
+    assert_eq!(
+        home_path(Path::new("/home/dev/.claude/settings.json"), Some(home)),
+        "~/.claude/settings.json"
+    );
+    assert_eq!(
+        home_path(Path::new("/srv/claude/settings.json"), Some(home)),
+        "/srv/claude/settings.json"
+    );
+    assert_eq!(
+        home_path(Path::new("/home/dev2/settings.json"), Some(home)),
+        "/home/dev2/settings.json"
+    );
+    assert_eq!(
+        home_path(Path::new("/srv/settings.json"), None),
+        "/srv/settings.json"
+    );
+}
