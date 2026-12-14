@@ -873,3 +873,25 @@ async fn rule_texts_on_the_list_carry_no_hidden_characters() {
     let answer = w.permissions_remove("c1", &id).await.unwrap();
     assert_eq!(answer["removed"], true);
 }
+
+// Prevents: an unknown conversation reported as a missing rule.
+#[tokio::test]
+async fn an_unknown_conversation_is_named_as_such() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let error = w.permissions_list("nope").unwrap_err().to_string();
+    assert!(error.contains("not_found"), "{error}");
+    assert!(
+        error.contains("No conversation nope on this engine."),
+        "{error}"
+    );
+    let error = w
+        .permissions_remove("nope", "l_allow:0:00000000")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("No conversation nope on this engine."),
+        "{error}"
+    );
+}

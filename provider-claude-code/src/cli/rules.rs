@@ -473,6 +473,16 @@ impl RemoveError {
     }
 }
 
+/// `not_found` for a conversation the worker doesn't know (the rules list or
+/// a remove for a session id that isn't one of its conversations).
+fn unknown_conversation(session_id: &str) -> Error {
+    Error::Remote {
+        code: "not_found".into(),
+        message: format!("No conversation {session_id} on this engine."),
+        stacktrace: None,
+    }
+}
+
 /// Removes the rule `id` (`l_<behavior>:<index>:<sha8>`) from the settings
 /// file `path`, keeping every other key; answers the rule's text.
 pub fn remove_settings_rule(path: &Path, id: &str) -> Result<String, RemoveError> {
@@ -811,7 +821,7 @@ impl Worker {
     pub fn permissions_list(&self, session_id: &str) -> Result<Value, Error> {
         let owner = self
             .rules_owner(session_id)
-            .ok_or_else(|| RemoveError::NotFound.into_error(session_id))?;
+            .ok_or_else(|| unknown_conversation(session_id))?;
         let (cwd, title, folder) = self
             .with(&owner, |s| {
                 (s.cwd.clone(), s.title.clone(), s.config_dir.clone())
@@ -944,7 +954,7 @@ impl Worker {
     ) -> Result<Value, Error> {
         let owner = self
             .rules_owner(session_id)
-            .ok_or_else(|| RemoveError::NotFound.into_error(id))?;
+            .ok_or_else(|| unknown_conversation(session_id))?;
         if id.starts_with("t_") || id.starts_with("g_") {
             return Err(RemoveError::NotRemovable.into_error(id));
         }
