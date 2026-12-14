@@ -913,7 +913,15 @@ mod tests {
         .await
         .unwrap();
         assert!(!out.results[0].success);
-        assert_eq!(out.results[0].error.as_ref().unwrap().code, "C211");
+        let err = out.results[0].error.as_ref().unwrap();
+        assert_eq!(err.code, "C211");
+        // The shared missing-path text (REDACTION INVARIANT), which points at
+        // the protected-path list so the agent can say why.
+        assert_eq!(
+            err.message,
+            CoderError::not_found_or_denied(".env").message()
+        );
+        assert!(err.message.contains("coder::info non_accessible_globs"));
     }
 
     #[tokio::test]
