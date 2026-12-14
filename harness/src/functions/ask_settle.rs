@@ -54,12 +54,21 @@ pub async fn settle(deps: &Deps, req: SettleRequest) -> Result<SettlementsRespon
         deps,
         &req.session_id,
         AskSettlement {
-            question_id: req.question_id,
+            question_id: req.question_id.clone(),
             outcome: req.outcome,
             settled_at: AgentMessage::now_ms(),
         },
     )
     .await?;
+    // A card with an ask entry closes there too (and leaves the Needs-you
+    // index), with nothing delivered: the answer went as the person's
+    // message, or the agent is not told. Before the release below, which
+    // waits for no open entry.
+    if let Err(error) =
+        crate::ask_store::settle_legacy(deps, &req.session_id, &req.question_id, req.outcome).await
+    {
+        tracing::warn!(session_id = %req.session_id, question_id = %req.question_id, %error, "ask settled; its entry stays open");
+    }
     if req.outcome == AskOutcome::Dismissed
         && let Some(turn_id) = req.turn_id.as_deref()
         && let Err(error) =

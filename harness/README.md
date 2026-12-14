@@ -1019,7 +1019,8 @@ answers | dismissed, by }`. `answers` has one row per question, in question orde
 }
 ```
 
-`by.channel` is `chat`, `control-plane`, `kanban`, or `expiry`. The first answer
+`by.channel` is `chat`, `control-plane`, `kanban`, `notification` or `expiry`
+(`message` is the harness's own, below, and refused here). The first answer
 reserves the entry, delivers the same text as the chat card with idempotency
 key `ask:<session_id>/<question_id>`, and closes it. Concurrent or later
 answers fail with `already answered by <channel>`. The delivery reservation
@@ -1059,6 +1060,26 @@ Each line is the header and the question up to its first `?` (whitespace
 collapsed, at most 120 characters). The chat card builds the same text for a
 card without an ask entry. The ask result tells the model both may happen.
 
+**Answered by the next message.** The ask result tells the model the answer
+arrives as the person's next message, and the apps answer the card that way:
+an ordinary `harness::send` of its `Header: answer` lines. Such a send settles
+every open card of the iii model in that session asked before it was sent, as
+`answered` with `by: {channel: "message"}`, the message text as `answer_text`
+(at most 4,096 bytes) and no `answers`; `harness::on-ask-settled` fires and the
+card leaves the Needs-you index, and nothing is delivered (the message is the
+answer). Only a person's own message counts: not an agent's send (the harness
+stamps the session an agent calls for), an observer's activation, `/compact`,
+a message without text, or a deduplicated retry. A card asked after the
+message was sent stays open, and a worker's card (`deliver_to`, or a
+`permission`, `trust` or `terminal` object) is answered through
+`harness::ask::answer` only. The legacy `harness::ask::settle` (the console's
+record for cards from before ask entries) closes a card's entry too, with
+nothing delivered: `answered` (`by.channel` `chat`) or `dismissed`. At boot the
+harness settles, in the background, every open card of the iii model whose
+transcript after the card's result holds a message of the person's (a user
+entry with no origin, not a card's delivered answer) sent after the card was
+asked: a card an earlier harness left open clears without anyone writing.
+
 `harness::ask::dismiss { session_id, question_id, by }` clears a question
 the person knows has gone stale, for any class. It closes the entry as
 `dismissed` and delivers nothing: the agent is not told and no turn starts.
@@ -1097,7 +1118,7 @@ as `harness::ask::open` took it), `relay` once its answer is on the way, and
 
 `harness::on-ask` fires when an entry is
 accepted and `harness::on-ask-settled` fires with the whole entry after an
-answer, dismissal, withdrawal, or default expiry answer.
+answer (one by the next message included), dismissal, withdrawal, or default expiry answer.
 `harness::on-ask-relay { session_id, question_id, relay, root_session_id? }`
 fires when the worker an answer went to reports how it reached its agent
 (below); it is never a second settle. All three ask events also carry

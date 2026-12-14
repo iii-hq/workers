@@ -76,6 +76,25 @@
 
 ### Fixed
 
+- An iii agent's `harness::ask` card stayed `open` (and a `question` item of the Needs-you index
+  for every app) after the person answered it the way its tool result says, with their next
+  message: the apps send the card's `Header: answer` lines through `harness::send`, and only
+  `harness::ask::answer`, dismiss, withdraw, expiry and purge closed the entry. A person's message
+  to the session through `harness::send` now settles the session's open cards of the iii model
+  asked before it was sent: state `answered`, outcome `answered`, `by: {channel: "message"}` (a
+  new channel, set by the harness only: `ask::answer` and `ask::dismiss` refuse it), the message
+  text as `answer_text` (at most 4,096 bytes), and `harness::on-ask-settled` and the Needs-you
+  item as on every settle. Nothing is delivered or appended: the message is the answer. An
+  agent's send (its harness stamps the calling session), an observer's activation, `/compact`, a
+  message without text, a deduplicated retry and the harness's in-process sends settle nothing;
+  a worker's card (`deliver_to`, or a `permission`, `trust` or `terminal` object) is still
+  answered through `harness::ask::answer` only. A settle that fails is tried again (1 s doubling
+  to 60 s). The legacy `harness::ask::settle` closes the card's entry too, delivering nothing
+  (`answered` with `by.channel` `chat`, or `dismissed`). At boot, in the background, each open
+  card of the iii model is settled the same way when the transcript after the card's result
+  holds a message of the person's (a user entry with no origin, not a card's delivered answer)
+  sent after the card was asked, so cards stuck by an earlier harness leave the Needs-you index
+  without anyone writing again.
 - A worker's relay state set while its card's answer was in delivery left the card
   `answering`: the close now keeps it.
 - The 120 s watch of an `applying` relay could be lost: an older `harness::ask::relay` call

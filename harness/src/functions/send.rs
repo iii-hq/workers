@@ -338,6 +338,47 @@ pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, Harne
     handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false).await
 }
 
+/// The registered `harness::send`: [`handle`], then a person's message
+/// settles the open cards of the iii model it answers
+/// ([`crate::ask_store::settle_by_message`]). Every client answers such a
+/// card with an ordinary send of its `Header: answer` lines, the way the
+/// card's tool result tells the agent its answer arrives. In-process sends
+/// (a side chat's summary prompt) are no person's message.
+pub async fn handle_call(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
+    let sent_at = AgentMessage::now_ms();
+    let answer = person_text(iii_sdk::current_invocation().as_ref(), &req);
+    // Boxed: a send's future is deep, and this one wraps it.
+    let response = Box::pin(handle(deps, req)).await?;
+    // A deduplicated retry appended nothing: its card, if any, was the
+    // original send's to settle, and a card asked since is not its own.
+    if let Some(text) = answer
+        && response.deduplicated.is_none()
+    {
+        crate::ask_store::note_person_message(deps, &response.session_id, sent_at, &text).await;
+    }
+    Ok(response)
+}
+
+/// The text of a send to an existing session that is a person's own
+/// message, `None` for anything else: an observer's activation, a call an
+/// agent made (its harness stamps the session it calls for: a send to
+/// another session, a child's report, a binding's wake), `/compact`, and a
+/// message with no text (attachments only, or a custom row).
+fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
+    let automated = ctx.is_some_and(|ctx| {
+        ctx.activation.is_some()
+            || ctx
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
+                .is_some()
+    });
+    if automated || req.session_id.is_none() || compact_command(&req.message).is_some() {
+        return None;
+    }
+    Some(message_text(&req.message)).filter(|text| !text.is_empty())
+}
+
 /// Trusted in-process ask delivery. Reserved keys never cross the public
 /// `harness::send` boundary, so an agent cannot pre-empt a person's answer.
 pub(crate) async fn handle_ask(
@@ -2813,6 +2854,45 @@ mod tests_delivery;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a send that is no person's message settling the cards of the
+    // iii model (only a person's own text answers one).
+    #[test]
+    fn only_a_persons_text_to_an_existing_session_answers_a_card() {
+        let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
+        let ctx = |metadata: Option<Value>, activation: bool| iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: None,
+            activation: activation.then(|| iii_sdk::protocol::Activation {
+                observer_id: "obs".into(),
+                activation_id: None,
+            }),
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: None,
+        };
+        let text = send(serde_json::json!({"session_id": "s", "message": " Builds: Isolate \n"}));
+        assert_eq!(person_text(None, &text).as_deref(), Some("Builds: Isolate"));
+        assert_eq!(
+            person_text(Some(&ctx(Some(serde_json::json!({"k": 1})), false)), &text).as_deref(),
+            Some("Builds: Isolate")
+        );
+        let stamped = ctx(Some(crate::clients::engine::session_stamp("agent")), false);
+        assert_eq!(person_text(Some(&stamped), &text), None);
+        assert_eq!(person_text(Some(&ctx(None, true)), &text), None);
+        for other in [
+            serde_json::json!({"message": "Builds: Isolate"}),
+            serde_json::json!({"session_id": "s", "message": "/compact"}),
+            serde_json::json!({"session_id": "s", "message": "   "}),
+            serde_json::json!({"session_id": "s", "message": {"role": "custom",
+                "custom_type": "note", "content": [{"type": "text", "text": "x"}],
+                "timestamp": 1}}),
+        ] {
+            assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
+        }
+    }
 
     fn catalog_model(row: serde_json::Value) -> Model {
         let mut base = serde_json::json!({

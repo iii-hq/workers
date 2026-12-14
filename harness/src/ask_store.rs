@@ -119,6 +119,9 @@ pub enum Channel {
     // The answer came from a phone or desktop notification's action
     // (permission-requests D2, D171). A plain comment keeps the schema a flat enum.
     Notification,
+    // The person's next message answered the iii model's card: set by the
+    // harness only (`settle_by_message`, the boot heal), never by a caller.
+    Message,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -205,6 +208,7 @@ impl Entry {
             Channel::Kanban => "kanban",
             Channel::Expiry => "expiry",
             Channel::Notification => "notification",
+            Channel::Message => "message",
         });
         HarnessError::InvalidRequest(match channel {
             Some(channel) => format!("already answered by {channel}"),
@@ -613,7 +617,19 @@ pub(crate) fn question_lead(question: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// `message` names the person's next message, which only the harness sees
+/// arrive: a caller cannot claim it.
+fn check_caller_channel(by: &AnswerBy) -> Result<(), HarnessError> {
+    if by.channel == Channel::Message {
+        return Err(invalid(
+            "by.channel message is set by the harness only, when the person's next message answers a card",
+        ));
+    }
+    Ok(())
+}
+
 fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
+    check_caller_channel(&req.by)?;
     if !entry.is_open() {
         return Err(entry.already_answered());
     }
@@ -1177,6 +1193,7 @@ pub(crate) async fn relay_went_quiet(
 /// ended on one, the turn's ask marker is cleared and the status
 /// re-projected, so the chat stops reading "awaiting answer".
 pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessError> {
+    check_caller_channel(&req.by)?;
     let before = get(deps, &req.session_id, &req.question_id).await?;
     if !before.is_open() {
         return Err(before.already_answered());
@@ -1233,6 +1250,303 @@ pub(crate) async fn release_awaiting(
     crate::state::put_turn(&deps.iii, &record, timeout).await?;
     crate::session_status::project(&deps.session().await, &record).await;
     Ok(())
+}
+
+/// Longest `answer_text` a card answered by a message keeps, in bytes.
+pub const MESSAGE_ANSWER_MAX_BYTES: usize = 4_096;
+
+/// The `answer_text` of a card `harness::ask::settle` recorded as answered:
+/// the answer went as the person's message, which that call does not carry.
+pub const LEGACY_ANSWER_TEXT: &str = "(answered in the chat)";
+
+/// Whether the person's next message answers `entry`: the iii model's own
+/// `harness::ask` card, whose tool result tells the agent the answer
+/// arrives as the person's next message. A worker's card (a v2 object, or
+/// any `deliver_to`) takes its answer through `harness::ask::answer` only.
+fn answered_by_next_message(entry: &Entry) -> bool {
+    entry.deliver_to.is_none() && entry.card.is_empty()
+}
+
+/// `text` cut to at most [`MESSAGE_ANSWER_MAX_BYTES`] on a character
+/// boundary, with an ellipsis when cut.
+fn message_answer_text(text: &str) -> String {
+    let text = text.trim();
+    if text.len() <= MESSAGE_ANSWER_MAX_BYTES {
+        return text.to_owned();
+    }
+    let cut = text.floor_char_boundary(MESSAGE_ANSWER_MAX_BYTES - '…'.len_utf8());
+    format!("{}…", &text[..cut])
+}
+
+/// `entry` closed as answered by the person's message `text`: no answers
+/// rows (the message is free text), `by.channel` `message`.
+fn closed_by_message(entry: &Entry, text: &str) -> Entry {
+    Entry {
+        state: AskState::Answered,
+        answers: None,
+        answer_text: Some(message_answer_text(text)),
+        by: Some(AnswerBy {
+            channel: Channel::Message,
+            user: None,
+        }),
+        outcome: Some(Outcome::Answered),
+        settled_at: Some(AgentMessage::now_ms()),
+        ..entry.clone()
+    }
+}
+
+/// Close one entry with what `close` makes of it as it is now, delivering
+/// nothing; `close` answers `None` to leave it (it moved on meanwhile).
+/// Like every other settle: the expiry is cancelled, `harness::on-ask-settled`
+/// announced and the Needs-you item noted. `None` when it was left.
+async fn close_quietly(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    close: impl Fn(&Entry) -> Option<Entry>,
+) -> Result<Option<Entry>, HarnessError> {
+    loop {
+        let Some(before) = find(deps, session_id, question_id).await? else {
+            return Ok(None);
+        };
+        let Some(next) = close(&before) else {
+            return Ok(None);
+        };
+        if cas(deps, Some(&before), &next).await? {
+            deps.ask_timers
+                .cancel(&format!("ask-expiry:{}", next.key()));
+            announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
+            crate::needs_you::note_ask(deps, session_id, question_id).await;
+            return Ok(Some(next));
+        }
+    }
+}
+
+/// Settle every open card of `session_id` that the person's message `text`,
+/// sent at `sent_at` (epoch ms), answers: the iii model's cards
+/// ([`answered_by_next_message`]) asked before it. Nothing is delivered and
+/// nothing is appended: the message itself is the answer, and it is already
+/// on its way to the agent. A card asked after `sent_at` (the turn the
+/// message steers posed it meanwhile) is not this message's to answer.
+pub async fn settle_by_message(
+    deps: &Deps,
+    session_id: &str,
+    sent_at: i64,
+    text: &str,
+) -> Result<Vec<Entry>, HarnessError> {
+    let answers = |entry: &Entry| {
+        entry.session_id == session_id
+            && entry.is_open()
+            && answered_by_next_message(entry)
+            && entry.asked_at < sent_at
+    };
+    let mut settled = Vec::new();
+    for entry in all(deps).await?.into_iter().filter(|entry| answers(entry)) {
+        let closed = close_quietly(deps, session_id, &entry.question_id, |current| {
+            answers(current).then(|| closed_by_message(current, text))
+        })
+        .await?;
+        settled.extend(closed);
+    }
+    Ok(settled)
+}
+
+/// [`settle_by_message`] for a send that already landed: never an error. A
+/// settle that fails is tried again in the background (1 s doubling to
+/// 60 s) with the same message, until it answers.
+// ponytail: in-process like the other ask retries; the boot heal settles
+// what a restart cut short.
+pub async fn note_person_message(deps: &Deps, session_id: &str, sent_at: i64, text: &str) {
+    if let Err(error) = settle_by_message(deps, session_id, sent_at, text).await {
+        tracing::warn!(session_id, %error, "the person's message could not settle the cards it answers; trying again");
+        settle_by_message_later(
+            deps,
+            session_id.to_owned(),
+            sent_at,
+            text.to_owned(),
+            RELAY_RETRY_FIRST,
+        );
+    }
+}
+
+fn settle_by_message_later(
+    deps: &Deps,
+    session_id: String,
+    sent_at: i64,
+    text: String,
+    wait: std::time::Duration,
+) {
+    let worker = deps.clone();
+    let at_ms = AgentMessage::now_ms().saturating_add(wait.as_millis() as i64);
+    deps.ask_timers.arm(
+        format!("ask-message:{session_id}:{sent_at}"),
+        at_ms,
+        async move {
+            if let Err(error) = settle_by_message(&worker, &session_id, sent_at, &text).await {
+                tracing::warn!(session_id, %error, ?wait, "the person's message could not settle the cards it answers; trying again");
+                let next = (wait * 2).min(RELAY_RETRY_MAX);
+                settle_by_message_later(&worker, session_id, sent_at, text, next);
+            }
+        },
+    );
+}
+
+/// `harness::ask::settle` for a card that has an entry: the console's
+/// record that its card was answered (through its own send) or dismissed
+/// closes the entry too, delivering nothing. Only the iii model's own
+/// card: a worker's card is answered through `harness::ask::answer`.
+/// `None` when no such entry is open.
+pub async fn settle_legacy(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    outcome: crate::ask_settlement::AskOutcome,
+) -> Result<Option<Entry>, HarnessError> {
+    use crate::ask_settlement::AskOutcome;
+    close_quietly(deps, session_id, question_id, |current| {
+        if !current.is_open() || !answered_by_next_message(current) {
+            return None;
+        }
+        let (state, outcome, answer_text) = match outcome {
+            AskOutcome::Answered => (
+                AskState::Answered,
+                Outcome::Answered,
+                Some(LEGACY_ANSWER_TEXT.to_owned()),
+            ),
+            // As `harness::ask::dismiss`: no answer text.
+            AskOutcome::Dismissed => (AskState::Dismissed, Outcome::Dismissed, None),
+        };
+        Some(Entry {
+            state,
+            answers: None,
+            answer_text,
+            by: Some(AnswerBy {
+                channel: Channel::Chat,
+                user: None,
+            }),
+            outcome: Some(outcome),
+            settled_at: Some(AgentMessage::now_ms()),
+            ..current.clone()
+        })
+    })
+    .await
+}
+
+/// Whether a transcript entry id is an answer or expiry notice the harness
+/// delivered for a card (`ask:` / `ask-expiry:` idempotency keys): an answer
+/// to that card, not the person's next message.
+fn is_ask_delivery(entry_id: &str) -> bool {
+    ["ask:", "ask-expiry:"]
+        .iter()
+        .any(|key| entry_id.starts_with(&crate::ids::idem_user_entry_id(key)))
+}
+
+/// The text of `entry` when it is the person's own message sent after
+/// `asked_at`: a user message with no origin (a notification, a child's
+/// report and an agent worker's writes carry one), not a card's delivered
+/// answer, with text. A message queued before the card was asked lands
+/// after it in the transcript but keeps its earlier timestamp.
+fn person_answer(entry: &crate::clients::session::LoadedEntry, asked_at: i64) -> Option<String> {
+    let Some(AgentMessage::User(user)) = &entry.message else {
+        return None;
+    };
+    if entry.origin.is_some() || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
+        return None;
+    }
+    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The person's message that answered `entry`, if the transcript has one:
+/// the first [`person_answer`] after the card's own result entry, or on the
+/// whole active path when that entry left it (an earlier message edited).
+async fn later_answer(deps: &Deps, entry: &Entry) -> Result<Option<String>, HarnessError> {
+    let session = deps.session().await;
+    let anchor = crate::ids::function_result_entry_id(&entry.turn_id, &entry.question_id);
+    let entries = match session
+        .messages_after(&entry.session_id, &anchor, false)
+        .await?
+    {
+        Some(after) => after,
+        None => session.messages(&entry.session_id, false).await?,
+    };
+    Ok(entries
+        .iter()
+        .find_map(|message| person_answer(message, entry.asked_at)))
+}
+
+/// Settle the open cards of the iii model that the person already answered
+/// by a message nothing settled them for: a harness from before a message
+/// settled the cards it answers left them open, and in the Needs-you index,
+/// for good; a message whose settle never finished leaves one too. Each card
+/// reads the transcript after its own result entry. Every card is tried;
+/// the first error is answered after the rest, so the caller tries again.
+/// The number of cards settled.
+pub async fn heal_answered(deps: &Deps) -> Result<usize, HarnessError> {
+    let mut settled = 0;
+    let mut failed = None;
+    let open = all(deps)
+        .await?
+        .into_iter()
+        .filter(|entry| entry.is_open() && answered_by_next_message(entry));
+    for entry in open {
+        let closed = match later_answer(deps, &entry).await {
+            Ok(Some(text)) => {
+                close_quietly(deps, &entry.session_id, &entry.question_id, |current| {
+                    (current.is_open()
+                        && answered_by_next_message(current)
+                        && current.asked_at == entry.asked_at)
+                        .then(|| closed_by_message(current, &text))
+                })
+                .await
+            }
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
+        match closed {
+            Ok(closed) => settled += usize::from(closed.is_some()),
+            Err(error) => {
+                tracing::warn!(session_id = %entry.session_id, question_id = %entry.question_id, %error, "could not check whether a message answered an open card");
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(settled),
+    }
+}
+
+/// How many times the boot heal ([`heal_answered`]) is tried, 1 s apart
+/// doubling to 60 s, before it waits for the next boot.
+const HEAL_ATTEMPTS: u32 = 10;
+
+/// [`heal_answered`] after boot, in the background: tried again while the
+/// store or a transcript cannot be read.
+pub async fn heal_answered_at_boot(deps: &Deps) {
+    let mut wait = RELAY_RETRY_FIRST;
+    for attempt in 1..=HEAL_ATTEMPTS {
+        match heal_answered(deps).await {
+            Ok(settled) => {
+                if settled > 0 {
+                    tracing::info!(
+                        settled,
+                        "settled open cards the person had answered by a message"
+                    );
+                }
+                return;
+            }
+            Err(error) if attempt < HEAL_ATTEMPTS => {
+                tracing::warn!(attempt, %error, ?wait, "could not settle the cards answered by a message; trying again");
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RELAY_RETRY_MAX);
+            }
+            Err(error) => {
+                tracing::warn!(attempt, %error, "could not settle the cards answered by a message; giving up until the next boot");
+            }
+        }
+    }
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, HarnessError> {
