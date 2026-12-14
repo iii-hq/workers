@@ -23,6 +23,35 @@ struct Store {
     /// What `acp-fake::harness::answer` answers; null answers an error.
     worker_answer: Value,
     worker_answers: Vec<Value>,
+    /// A relay state the worker reports while its answer is being handed
+    /// over: set on the stored entry when `acp-fake::harness::answer` runs.
+    relay_on_answer: Option<Value>,
+    /// The worker that registered a function, by its name: what
+    /// `engine::workers::info` answers, with `conn-<name>` as the
+    /// connection id. Unset, the function is not registered.
+    registrants: BTreeMap<String, String>,
+    /// `session::get`'s `meta` by session, in place of the default.
+    sessions: BTreeMap<String, Value>,
+    /// What `approval::list-pending` answers; null answers an error,
+    /// `"absent"` that the function is not registered.
+    pending: Value,
+    /// `approval::list-pending` always names a next page.
+    endless_pages: bool,
+    /// `session::get` answers an error.
+    fail_session_get: bool,
+    /// `session::get` answers an error for these sessions.
+    failing_sessions: std::collections::BTreeSet<String>,
+    /// `harness::on-ask` events.
+    ask_events: Vec<Value>,
+    pending_calls: usize,
+    relay_events: Vec<Value>,
+    needs_you_events: Vec<Value>,
+    /// This many reads of an ask entry answer an error.
+    fail_ask_reads: usize,
+    /// This many listings of the ask store answer an error.
+    fail_ask_lists: usize,
+    /// This many reads of the Needs-you revision mark answer an error.
+    fail_mark_reads: usize,
 }
 
 async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
@@ -38,7 +67,15 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
             let Ok(msg) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
                 continue;
             };
-            if msg["type"] == "registerfunction" && msg["id"] == crate::events::ON_ASK_SETTLED_FN {
+            if msg["type"] == "registerfunction"
+                && [
+                    crate::events::ON_ASK_FN,
+                    crate::events::ON_ASK_SETTLED_FN,
+                    crate::events::ON_ASK_RELAY_FN,
+                    crate::events::ON_NEEDS_YOU_FN,
+                ]
+                .contains(&msg["id"].as_str().unwrap_or_default())
+            {
                 let registered = json!({"type":"functionregistered", "id":msg["id"],
                     "revision":1, "observers":[{"id":"settled", "target":"test::settled"}]});
                 socket
@@ -53,6 +90,7 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
             let function = msg["function_id"].as_str().unwrap();
             let data = &msg["data"];
             let mut rejected = false;
+            let mut not_found = false;
             let result = {
                 let mut db = db.lock().unwrap();
                 db.calls.push(function.into());
@@ -65,6 +103,21 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.fail_sends = db.fail_sends.saturating_sub(1);
                         rejected = true;
                     }
+                }
+                if scope == SCOPE && function.ends_with("::get") && db.fail_ask_reads > 0 {
+                    db.fail_ask_reads -= 1;
+                    rejected = true;
+                }
+                if scope == SCOPE && function.ends_with("::list") && db.fail_ask_lists > 0 {
+                    db.fail_ask_lists -= 1;
+                    rejected = true;
+                }
+                if scope == crate::needs_you::REVISION_SCOPE
+                    && function.ends_with("::get")
+                    && db.fail_mark_reads > 0
+                {
+                    db.fail_mark_reads -= 1;
+                    rejected = true;
                 }
                 match function {
                     "state::get" | "harness::state::get" if scope == SCOPE => {
@@ -121,7 +174,26 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                             json!({"swapped": false, "current": current})
                         }
                     }
+                    "session::get"
+                        if db
+                            .failing_sessions
+                            .contains(data["session_id"].as_str().unwrap_or_default()) =>
+                    {
+                        rejected = true;
+                        Value::Null
+                    }
+                    "session::get" if db.fail_session_get => {
+                        rejected = true;
+                        Value::Null
+                    }
                     "session::get" if db.gone => Value::Null,
+                    "session::get"
+                        if db
+                            .sessions
+                            .contains_key(data["session_id"].as_str().unwrap_or_default()) =>
+                    {
+                        json!({"meta": db.sessions[data["session_id"].as_str().unwrap()]})
+                    }
                     "session::get" => {
                         let metadata = db
                             .metadata
@@ -147,13 +219,66 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     }
                     "session::set-meta" => json!({}),
                     "harness::turn" => json!({}),
+                    "engine::workers::info" => {
+                        let name = data["name"].as_str().unwrap_or_default();
+                        assert_eq!(data["namespace"], "default", "the harness's namespace");
+                        let functions: Vec<Value> = db
+                            .registrants
+                            .iter()
+                            .filter(|(_, worker)| worker.as_str() == name)
+                            .map(|(function_id, _)| {
+                                json!({"function_id": function_id,
+                                "namespace": "default", "worker_name": name})
+                            })
+                            .collect();
+                        if functions.is_empty() {
+                            not_found = true;
+                            Value::Null
+                        } else {
+                            json!({"worker": {"name": name, "id": format!("conn-{name}"),
+                                "namespace": "default"}, "functions": functions, "observers": []})
+                        }
+                    }
+                    "approval::list-pending" if db.pending == "absent" => {
+                        not_found = true;
+                        Value::Null
+                    }
+                    "approval::list-pending" => {
+                        db.pending_calls += 1;
+                        rejected = db.pending.is_null();
+                        let mut page = db.pending.clone();
+                        if db.endless_pages {
+                            page["next_cursor"] = json!(format!("c{}", db.pending_calls));
+                        }
+                        page
+                    }
+                    crate::events::ON_ASK_RELAY_FN => {
+                        db.relay_events.push(data.clone());
+                        data.clone()
+                    }
+                    crate::events::ON_NEEDS_YOU_FN => {
+                        db.needs_you_events.push(data.clone());
+                        data.clone()
+                    }
                     "acp-fake::harness::answer" => {
+                        if let Some(relay) = db.relay_on_answer.take() {
+                            let key = format!(
+                                "{}/{}",
+                                data["session_id"].as_str().unwrap(),
+                                data["question_id"].as_str().unwrap()
+                            );
+                            db.rows.get_mut(&key).unwrap()["relay"] = relay;
+                        }
                         db.worker_answers.push(data.clone());
                         rejected = db.worker_answer.is_null();
                         db.worker_answer.clone()
                     }
                     crate::events::ON_ASK_SETTLED_FN => {
                         db.events.push(data.clone());
+                        data.clone()
+                    }
+                    crate::events::ON_ASK_FN => {
+                        db.ask_events.push(data.clone());
                         data.clone()
                     }
                     other => panic!("unexpected function {other}"),
@@ -163,7 +288,9 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                 continue;
             }
             let mut reply = json!({"type":"invocationresult", "function_id":function, "invocation_id":msg["invocation_id"]});
-            if rejected {
+            if not_found {
+                reply["error"] = json!({"code":"NOT_FOUND", "message":"not registered"});
+            } else if rejected {
                 reply["error"] = json!({"code":"rejected", "message":"injected close failure"});
             } else {
                 reply["result"] = result;
@@ -453,6 +580,8 @@ async fn withdrawal_cancels_deadline_and_cannot_close_another_session() {
         WithdrawRequest {
             session_id: "s".into(),
             question_id: "q".into(),
+            reason: None,
+            detail: None,
         },
     )
     .await
@@ -597,6 +726,8 @@ async fn a_dismissed_settlement_for_the_ending_turn_releases_the_wait() {
         WithdrawRequest {
             session_id: "s".into(),
             question_id: "q".into(),
+            reason: None,
+            detail: None,
         },
     )
     .await
@@ -975,6 +1106,22 @@ fn answer_request_tolerates_the_engine_caller_stamp() {
     assert!(request.dismissed);
 }
 
+#[test]
+fn an_answer_from_a_notification_names_its_channel() {
+    // permission-requests D2/D171: the apps answer from a notification's
+    // Allow once / Deny with `by.channel: "notification"`.
+    let request: AnswerRequest = serde_json::from_value(serde_json::json!({
+        "session_id": "s",
+        "question_id": "q",
+        "answers": [{ "header": "Permission", "choice": "Allow once" }],
+        "by": { "channel": "notification", "user": "Pixel · 3f2a" },
+    }))
+    .unwrap();
+    let by = request.by;
+    assert_eq!(by.channel, Channel::Notification);
+    assert_eq!(serde_json::to_value(&by.channel).unwrap(), "notification");
+}
+
 #[tokio::test]
 async fn an_answer_being_delivered_still_counts_as_open() {
     // Board dispatch reads open_asks when a turn ends; a reservation not yet
@@ -1029,7 +1176,8 @@ async fn an_answer_to_a_worker_card_goes_to_its_namespace() {
         store.worker_answers,
         [json!({"session_id":"s","turn_id":"t","question_id":"q",
             "answers":[{"header":"Permission","choice":"Allow once"}],
-            "answer_text":"Permission: Allow once","dismissed":false})]
+            "answer_text":"Permission: Allow once","dismissed":false,
+            "by":{"channel":"chat"}})]
     );
     assert!(store.idem_reads.is_empty() && store.sends.is_empty());
     assert!(
@@ -1172,5 +1320,1392 @@ async fn answer_texts_keep_only_settled_answers_of_the_session() {
             ("go_on".to_string(), "Go on with your judgement".to_string()),
         ])
     );
+    server.abort();
+}
+
+fn owner() -> RelayCaller {
+    RelayCaller {
+        worker_id: Some("conn-acp-worker".into()),
+        worker_name: Some("acp-worker".into()),
+        activation: false,
+    }
+}
+
+fn relay_req(question: &str, state: RelayState) -> RelayRequest {
+    RelayRequest {
+        session_id: "s".into(),
+        question_id: question.into(),
+        state,
+        choice: None,
+        attach: None,
+        detail: None,
+    }
+}
+
+/// The permission object of a v2 card, at `level` risk.
+fn permission_card(level: &str) -> CardObjects {
+    serde_json::from_value(json!({"permission": {"v": 2, "kind": "shell",
+        "plain": "Run ls in acme-web", "risk": {"level": level, "marks": []},
+        "choices": [{"id": "allow_once", "label": "Allow once", "kind": "allow_once"},
+                    {"id": "deny", "label": "Reject", "kind": "deny"}]}}))
+    .unwrap()
+}
+
+/// `acp-fake`'s card `question`, answered "Allow once" and delivered, with
+/// `acp-worker` as the worker that registers `acp-fake::harness::answer`.
+async fn answered_worker_card(deps: &Deps, db: &Arc<Mutex<Store>>, question: &str) -> Entry {
+    {
+        let mut db = db.lock().unwrap();
+        db.worker_answer = json!({"delivered": true});
+        db.registrants
+            .insert("acp-fake::harness::answer".into(), "acp-worker".into());
+    }
+    accept_card(
+        deps,
+        "s",
+        "t",
+        question,
+        &permission_request(),
+        &permission_card("normal"),
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+    answer(deps, permission_answer(question)).await.unwrap()
+}
+
+fn needs_you(deps: &Deps) -> Vec<crate::needs_you::Item> {
+    deps.needs_you
+        .list(&crate::needs_you::ListRequest::default())
+        .items
+}
+
+// Prevents: a worker's v2 object lost between harness::ask::open and what
+// every client reads (ask::list, the ask events), or dropped when the card
+// settles.
+#[tokio::test]
+async fn a_worker_cards_v2_object_is_kept_through_its_life() {
+    let (deps, db, server) = fixture().await;
+    let entry = answered_worker_card(&deps, &db, "q").await;
+    assert_eq!(entry.card, permission_card("normal"));
+    let listed = list(
+        &deps,
+        ListRequest {
+            session_id: Some("s".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.entries[0].card, permission_card("normal"));
+    let settled = db.lock().unwrap().events[0].clone();
+    assert_eq!(settled["permission"]["plain"], "Run ls in acme-web");
+    server.abort();
+}
+
+// Prevents: the worker not knowing which device answered, so what it records
+// cannot say who allowed the call (permission-requests §5, O8).
+#[tokio::test]
+async fn a_worker_answer_says_who_answered() {
+    let (deps, db, server) = fixture().await;
+    db.lock().unwrap().worker_answer = json!({"delivered": true});
+    accept_with(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &permission_request(),
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+    let mut req = permission_answer("q");
+    req.by.user = Some("Pixel · 3f2a".into());
+    answer(&deps, req).await.unwrap();
+    assert_eq!(
+        db.lock().unwrap().worker_answers[0]["by"],
+        json!({"channel": "chat", "user": "Pixel · 3f2a"})
+    );
+    server.abort();
+}
+
+// Prevents: a card that reads answered while the agent still waits in its
+// terminal: the worker's relay state reaches the entry and every client,
+// and never as a second settle.
+#[tokio::test]
+async fn the_owning_worker_relays_how_its_answer_landed() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let state = applying.relay.clone().unwrap();
+    assert_eq!(
+        (state.state, state.choice.as_deref()),
+        (RelayState::Applying, Some("Allow once"))
+    );
+    assert_eq!(applying.state, AskState::Answered);
+    let failed = relay(
+        &deps,
+        RelayRequest {
+            attach: Some("claude attach 4f2c".into()),
+            ..relay_req("q", RelayState::Failed)
+        },
+        owner(),
+    )
+    .await
+    .unwrap();
+    let state = failed.relay.clone().unwrap();
+    assert_eq!(state.attach.as_deref(), Some("claude attach 4f2c"));
+    // The choice carries over from the last state.
+    assert_eq!(state.choice.as_deref(), Some("Allow once"));
+    assert_eq!(get(&deps, "s", "q").await.unwrap(), failed);
+
+    let store = db.lock().unwrap();
+    assert_eq!(store.relay_events.len(), 2);
+    assert_eq!(
+        store.relay_events[1],
+        json!({"session_id": "s", "question_id": "q", "root_session_id": "s",
+            "relay": serde_json::to_value(&state).unwrap()})
+    );
+    assert_eq!(store.events.len(), 1, "settled once, by the answer");
+    server.abort();
+}
+
+// Prevents: anyone but the worker the answer went to marking a card applied
+// or failed: another worker, an observer's activation, a call without an
+// engine-stamped caller, a card that is not answered, or an iii card.
+#[tokio::test]
+async fn only_the_owning_worker_relays_an_answered_card() {
+    let (deps, db, server) = fixture().await;
+    let code = |result: Result<Entry, HarnessError>| result.unwrap_err().rejected_code();
+    db.lock()
+        .unwrap()
+        .registrants
+        .insert("acp-fake::harness::answer".into(), "acp-worker".into());
+    accept_with(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &permission_request(),
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+    let not_owner = Some("ask.relay_not_owner".to_string());
+    assert_eq!(
+        code(relay(&deps, relay_req("q", RelayState::Applied), owner()).await),
+        not_owner,
+        "an open card"
+    );
+
+    db.lock().unwrap().worker_answer = json!({"delivered": true});
+    answer(&deps, permission_answer("q")).await.unwrap();
+    // `decoy` is connected, and registers another worker's functions.
+    db.lock()
+        .unwrap()
+        .registrants
+        .insert("decoy::harness::answer".into(), "decoy".into());
+    for caller in [
+        RelayCaller {
+            worker_id: Some("conn-other-worker".into()),
+            worker_name: Some("other-worker".into()),
+            ..owner()
+        },
+        RelayCaller {
+            worker_id: Some("conn-decoy".into()),
+            worker_name: Some("decoy".into()),
+            ..owner()
+        },
+        RelayCaller {
+            activation: true,
+            ..owner()
+        },
+        // The provider's name on another connection: a worker of another
+        // namespace may carry it.
+        RelayCaller {
+            worker_id: Some("conn-elsewhere".into()),
+            ..owner()
+        },
+        // No engine-stamped connection id.
+        RelayCaller {
+            worker_id: None,
+            ..owner()
+        },
+        RelayCaller::default(),
+    ] {
+        let result = relay(&deps, relay_req("q", RelayState::Applied), caller.clone()).await;
+        assert_eq!(code(result), not_owner, "{caller:?}");
+    }
+    let too_long = relay(
+        &deps,
+        RelayRequest {
+            detail: Some("x".repeat(MAX_RELAY_TEXT_BYTES + 1)),
+            ..relay_req("q", RelayState::Applied)
+        },
+        owner(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&too_long, HarnessError::InvalidRequest(m) if m.starts_with("detail must be at most")),
+        "{too_long}"
+    );
+
+    accept(&deps, "s", "t", "iii-q", &request(json!({})))
+        .await
+        .unwrap();
+    for question in ["iii-q", "missing"] {
+        let result = relay(&deps, relay_req(question, RelayState::Applied), owner()).await;
+        assert_eq!(code(result), not_owner, "{question}");
+    }
+    // Once the answer function is gone, no worker owns the card.
+    db.lock().unwrap().registrants.clear();
+    let result = relay(&deps, relay_req("q", RelayState::Applied), owner()).await;
+    assert_eq!(code(result), not_owner, "unregistered");
+
+    assert!(get(&deps, "s", "q").await.unwrap().relay.is_none());
+    assert!(db.lock().unwrap().relay_events.is_empty());
+    server.abort();
+}
+
+// Prevents: an "Open terminal" button that runs more than one command line:
+// `attach` with a newline, a control character or a script's length.
+#[tokio::test]
+async fn attach_is_one_short_line() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let failed = |attach: String| RelayRequest {
+        attach: Some(attach),
+        ..relay_req("q", RelayState::Failed)
+    };
+    for attach in [
+        "claude attach 4f2c\nrm -rf ~".to_string(),
+        "claude attach 4f2c\r".to_string(),
+        "claude attach \u{1b}[2J".to_string(),
+        "tmux attach -t\u{0}x".to_string(),
+        "   ".to_string(),
+        "x".repeat(MAX_ATTACH_BYTES + 1),
+    ] {
+        let error = relay(&deps, failed(attach.clone()), owner())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, HarnessError::InvalidRequest(m) if m.starts_with("attach must be")),
+            "{attach:?}: {error}"
+        );
+    }
+    assert!(get(&deps, "s", "q").await.unwrap().relay.is_none());
+    let longest = "x".repeat(MAX_ATTACH_BYTES);
+    let kept = relay(&deps, failed(longest.clone()), owner())
+        .await
+        .unwrap();
+    assert_eq!(kept.relay.unwrap().attach, Some(longest));
+    server.abort();
+}
+
+// Prevents: a card stuck answering when its worker reports `applying` from
+// the answer handler, before the harness closes the card.
+#[tokio::test]
+async fn a_relay_state_set_during_delivery_survives_the_close() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.worker_answer = json!({"delivered": true});
+        db.relay_on_answer = Some(json!({"state": "applying", "at_ms": 5, "choice": "Allow once"}));
+    }
+    accept_with(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &permission_request(),
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+
+    let entry = answer(&deps, permission_answer("q")).await.unwrap();
+
+    assert_eq!(
+        (entry.state, entry.outcome),
+        (AskState::Answered, Some(Outcome::Answered))
+    );
+    assert_eq!(
+        entry.relay.as_ref().map(|relay| relay.state),
+        Some(RelayState::Applying)
+    );
+    assert_eq!(get(&deps, "s", "q").await.unwrap(), entry);
+    assert_eq!(db.lock().unwrap().events.len(), 1);
+    server.abort();
+}
+
+// Prevents: a withdrawn card that cannot say why ("Answered in the
+// terminal", "the turn was stopped"), and a newer worker's reason leaving
+// the card open.
+#[tokio::test]
+async fn a_withdrawal_keeps_its_reason() {
+    let (deps, db, server) = fixture().await;
+    for question in ["q1", "q2", "q3"] {
+        accept_with(
+            &deps,
+            "s",
+            "t",
+            question,
+            &permission_request(),
+            Some("acp-fake".into()),
+        )
+        .await
+        .unwrap();
+    }
+    let req = |value: Value| serde_json::from_value::<WithdrawRequest>(value).unwrap();
+
+    let terminal = withdraw(
+        &deps,
+        req(json!({"session_id": "s", "question_id": "q1",
+            "reason": "answered_in_terminal", "detail": "allowed"})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        terminal.withdraw,
+        Some(Withdrawal {
+            reason: Some(WithdrawReason::AnsweredInTerminal),
+            detail: Some("allowed".into()),
+        })
+    );
+    let too_long = withdraw(
+        &deps,
+        req(json!({"session_id": "s", "question_id": "q2",
+            "detail": "x".repeat(MAX_RELAY_TEXT_BYTES + 1)})),
+    )
+    .await;
+    assert!(too_long.is_err());
+    assert_eq!(get(&deps, "s", "q2").await.unwrap().state, AskState::Open);
+    let newer = withdraw(
+        &deps,
+        req(json!({"session_id": "s", "question_id": "q2", "reason": "rule_changed"})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(newer.state, AskState::Withdrawn);
+    assert_eq!(
+        newer.withdraw.and_then(|w| w.reason),
+        Some(WithdrawReason::Other)
+    );
+    // No reason: the entry is what it always was.
+    let plain = withdraw(&deps, req(json!({"session_id": "s", "question_id": "q3"})))
+        .await
+        .unwrap();
+    assert!(
+        serde_json::to_value(&plain)
+            .unwrap()
+            .get("withdraw")
+            .is_none()
+    );
+
+    let events = db.lock().unwrap().events.clone();
+    assert_eq!(
+        events[0]["withdraw"],
+        json!({"reason": "answered_in_terminal", "detail": "allowed"})
+    );
+    server.abort();
+}
+
+// Prevents: a card nobody counts: an open card is a Needs-you item from the
+// moment it opens until it settles, and each change is announced once.
+#[tokio::test]
+async fn an_open_card_needs_you_until_it_settles() {
+    use crate::needs_you::{ItemKind, Risk};
+    let (deps, db, server) = fixture().await;
+    db.lock().unwrap().worker_answer = json!({"delivered": true});
+    accept_card(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &permission_request(),
+        &permission_card("normal"),
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+
+    let items = needs_you(&deps);
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(
+        (
+            item.id.as_str(),
+            item.kind,
+            item.risk,
+            item.summary.as_str()
+        ),
+        (
+            "ny_q_1_s.q",
+            ItemKind::Permission,
+            Risk::Normal,
+            "Run ls in acme-web"
+        )
+    );
+    assert_eq!(
+        (item.root_session_id.as_str(), item.harness.as_str()),
+        ("s", "acp-fake")
+    );
+    let quick = item.quick.clone().unwrap();
+    assert_eq!(quick.allow.function_id, ANSWER_ID);
+    assert_eq!(
+        quick.deny.payload,
+        json!({"session_id": "s", "question_id": "q",
+            "answers": [{"header": "Permission", "choice": "Reject"}], "dismissed": false})
+    );
+
+    answer(&deps, permission_answer("q")).await.unwrap();
+    assert!(needs_you(&deps).is_empty());
+
+    get(&deps, "s", "q").await.unwrap();
+    let events = db.lock().unwrap().needs_you_events.clone();
+    let ops: Vec<&str> = events.iter().map(|e| e["op"].as_str().unwrap()).collect();
+    assert_eq!(
+        ops,
+        ["set", "set", "clear"],
+        "the reserved answer drops the quick answers, then the card settles: {events:?}"
+    );
+    assert_eq!(events[0]["item_id"], "ny_q_1_s.q");
+    assert_eq!(events[0]["root_session_id"], "s");
+    assert!(events[1]["revision"].as_u64() > events[0]["revision"].as_u64());
+    assert!(events[2]["revision"].as_u64() > events[1]["revision"].as_u64());
+    server.abort();
+}
+
+// Prevents: an answer the agent never took going unnoticed once the card
+// reads answered: a failed relay needs the person again, until it applies.
+#[tokio::test]
+async fn a_failed_relay_needs_you_again() {
+    use crate::needs_you::ItemKind;
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    assert!(needs_you(&deps).is_empty());
+
+    relay(&deps, relay_req("q", RelayState::Failed), owner())
+        .await
+        .unwrap();
+    let items = needs_you(&deps);
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        (items[0].kind, items[0].summary.as_str()),
+        (ItemKind::RelayFailed, "The agent didn't take your answer")
+    );
+
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    assert!(needs_you(&deps).is_empty());
+    server.abort();
+}
+
+// Prevents: a card that spins "applying" forever when its worker never
+// says how the answer landed: after RELAY_STALE_MS the harness fails the
+// relay, and the person is told.
+#[tokio::test]
+async fn an_applying_relay_that_goes_quiet_fails() {
+    use crate::needs_you::ItemKind;
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let since = applying.relay.as_ref().unwrap().at_ms;
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    // A watch armed for an older state does nothing.
+    assert_eq!(
+        relay_went_quiet(&deps, "s", "q", since - 1).await.unwrap(),
+        None
+    );
+
+    let failed = relay_went_quiet(&deps, "s", "q", since)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = failed.relay.clone().unwrap();
+    assert_eq!(
+        (
+            state.state,
+            state.detail.as_deref(),
+            state.attach.as_deref(),
+            state.choice.as_deref()
+        ),
+        (
+            RelayState::Failed,
+            Some(RELAY_STALE_DETAIL),
+            None,
+            Some("Allow once")
+        )
+    );
+    assert_eq!(get(&deps, "s", "q").await.unwrap(), failed);
+    assert_eq!(db.lock().unwrap().relay_events.len(), 2);
+    assert_eq!(needs_you(&deps)[0].kind, ItemKind::RelayFailed);
+
+    // The worker's own later state still lands, and ends any watch.
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    assert!(!deps.ask_timers.is_armed("ask-relay:s/q"));
+    assert!(needs_you(&deps).is_empty());
+
+    // A restart watches a relay left applying.
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    deps.ask_timers.cancel("ask-relay:s/q");
+    recover(&deps).await.unwrap();
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    server.abort();
+}
+
+// Prevents: a card left `applying` for good because the watch's one try hit
+// a state error: it tries again until the state answers, and a watch a newer
+// state replaced still does nothing.
+#[tokio::test]
+async fn a_quiet_relay_still_fails_after_a_state_error() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let wait = std::time::Duration::from_millis(5);
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let since = applying.relay.as_ref().unwrap().at_ms;
+    db.lock().unwrap().fail_ask_reads = 2;
+    fail_quiet_relay(&deps, "s", "q", since, wait).await;
+    assert_eq!(db.lock().unwrap().fail_ask_reads, 0, "both errors were met");
+    let relay_state = get(&deps, "s", "q").await.unwrap().relay.unwrap();
+    assert_eq!(
+        (relay_state.state, relay_state.detail.as_deref()),
+        (RelayState::Failed, Some(RELAY_STALE_DETAIL))
+    );
+
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let since = applying.relay.as_ref().unwrap().at_ms;
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_ask_reads = 1;
+    fail_quiet_relay(&deps, "s", "q", since, wait).await;
+    assert_eq!(
+        get(&deps, "s", "q").await.unwrap().relay.unwrap().state,
+        RelayState::Applied
+    );
+    server.abort();
+}
+
+// Prevents: an older relay handler cancelling (or replacing) the watch a
+// newer `applying` armed, so the card spins with no deadline: a relay write
+// and its watch change hold the card's relay lock, so the watch follows the
+// last state written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_relay_watch_follows_the_last_state_written() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+
+    let held = deps.locks.guard("ask-relay:s/q").await;
+    let waiting = {
+        let deps = deps.clone();
+        tokio::spawn(
+            async move { relay(&deps, relay_req("q", RelayState::Applying), owner()).await },
+        )
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        get(&deps, "s", "q").await.unwrap().relay,
+        None,
+        "waits for the lock"
+    );
+    drop(held);
+    waiting.await.unwrap().unwrap();
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+
+    // Boot recovery reads the card again under the lock, so a snapshot
+    // older than the last state cannot undo its watch.
+    let stale = get(&deps, "s", "q").await.unwrap();
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    rewatch_relay(
+        &deps,
+        &Entry {
+            relay: Some(Relay {
+                state: RelayState::Applied,
+                ..stale.relay.clone().unwrap()
+            }),
+            ..stale
+        },
+    )
+    .await
+    .unwrap();
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    server.abort();
+}
+
+// Prevents: a boot stopped by one failed read of a relay's card: recovery
+// goes on (a saved answer is still delivered) and the watch is set later
+// from the card as it is then, never from the listed snapshot.
+#[tokio::test]
+async fn a_failed_relay_read_does_not_stop_recovery() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    deps.ask_timers.cancel("ask-relay:s/q");
+    accept(&deps, "s", "t", "r", &request(json!({})))
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_close = true;
+    assert!(answer(&deps, response("s", "r")).await.is_err());
+    db.lock().unwrap().fail_ask_reads = 1;
+    Box::pin(recover(&deps)).await.unwrap();
+    assert_eq!(db.lock().unwrap().fail_ask_reads, 0);
+    assert_eq!(
+        get(&deps, "s", "r").await.unwrap().state,
+        AskState::Answered
+    );
+    assert!(
+        eventually(|| deps.ask_timers.is_armed("ask-relay:s/q")).await,
+        "watched again"
+    );
+
+    deps.ask_timers.cancel("ask-relay:s/q");
+    db.lock().unwrap().fail_ask_reads = 1;
+    Box::pin(recover(&deps)).await.unwrap();
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    assert!(eventually(|| !deps.ask_timers.is_armed("ask-relay-rewatch:s/q")).await);
+    assert!(
+        !deps.ask_timers.is_armed("ask-relay:s/q"),
+        "the listed applying state is not watched"
+    );
+    server.abort();
+}
+
+// Prevents: a relay of a multi-select answer that names no choice, so the
+// card cannot say what the person picked.
+#[tokio::test]
+async fn a_multi_select_answer_gives_the_relay_its_pick() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.worker_answer = json!({"delivered": true});
+        db.registrants
+            .insert("acp-fake::harness::answer".into(), "acp-worker".into());
+    }
+    let request: AskRequest = serde_json::from_value(json!({"questions": [{"header": "Permission",
+        "question": "Allow which?", "multi_select": true,
+        "options": [{"label": "Allow once"}, {"label": "Reject"}]}],
+        "about": {"class": "security"}}))
+    .unwrap();
+    accept_with(&deps, "s", "t", "q", &request, Some("acp-fake".into()))
+        .await
+        .unwrap();
+    let answered: AnswerRequest = serde_json::from_value(json!({"session_id": "s",
+        "question_id": "q", "answers": [{"header": "Permission", "choices": ["Allow once"]}],
+        "by": {"channel": "chat"}}))
+    .unwrap();
+    answer(&deps, answered).await.unwrap();
+
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    assert_eq!(
+        applying.relay.unwrap().choice.as_deref(),
+        Some("Allow once")
+    );
+    // A choice the worker names comes first.
+    let named = relay(
+        &deps,
+        RelayRequest {
+            choice: Some("Reject".into()),
+            ..relay_req("q", RelayState::Applied)
+        },
+        owner(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(named.relay.unwrap().choice.as_deref(), Some("Reject"));
+    server.abort();
+}
+
+// Prevents: "The agent didn't take your answer" when the harness knows the
+// agent's name from its catalogue.
+#[tokio::test]
+async fn a_failed_relay_names_the_agent_when_known() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let target = crate::functions::harnesses::ForeignTarget {
+        harness: "acp-fake".into(),
+        namespace: "acp-fake".into(),
+        name: "Acme Agent".into(),
+        worker: "acp-worker".into(),
+        accounts: false,
+        retry: false,
+        compact: false,
+        steer: false,
+    };
+    deps.routes.remember(
+        &deps.functions().await,
+        std::collections::HashMap::from([("acp-fake".to_string(), target)]),
+    );
+    relay(&deps, relay_req("q", RelayState::Failed), owner())
+        .await
+        .unwrap();
+    assert_eq!(
+        needs_you(&deps)[0].summary,
+        "Acme Agent didn't take your answer"
+    );
+    server.abort();
+}
+
+// Prevents: an item stuck in the wrong conversation for good because one
+// session lookup failed: a fallback tree is never kept, the next write
+// looks it up again; a tree that was found is kept.
+#[tokio::test]
+async fn a_failed_session_lookup_is_looked_up_again() {
+    use crate::needs_you::approvals::{CREATED_FN, on_event, reconcile};
+    let (deps, db, server) = fixture().await;
+    let record = json!({"session_id": "child", "turn_id": "t", "function_call_id": "fc",
+        "function_id": "shell::exec", "pending_at": 10, "kind": "function"});
+    {
+        let mut db = db.lock().unwrap();
+        db.sessions.insert(
+            "child".into(),
+            json!({"session_id": "child", "title": "Update billing tests",
+                "metadata": {"parent_session_id": "s"}}),
+        );
+        db.sessions.insert(
+            "s".into(),
+            json!({"session_id": "s", "title": "Pricing page review"}),
+        );
+        db.fail_session_get = true;
+    }
+    on_event(&deps, CREATED_FN, &record).await;
+    assert_eq!(needs_you(&deps)[0].root_session_id, "child", "the fallback");
+
+    {
+        let mut db = db.lock().unwrap();
+        db.fail_session_get = false;
+        db.pending = json!({"pending": [record]});
+    }
+    reconcile(&deps).await;
+    let item = needs_you(&deps).remove(0);
+    assert_eq!(
+        (item.root_session_id.as_str(), item.title.as_deref()),
+        ("s", Some("Pricing page review"))
+    );
+
+    let lookups = |db: &Arc<Mutex<Store>>| {
+        db.lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|id| *id == "session::get")
+            .count()
+    };
+    let before = lookups(&db);
+    reconcile(&deps).await;
+    assert_eq!(lookups(&db), before, "a tree that was found is kept");
+    server.abort();
+}
+
+// Prevents: a restarted harness handing out revisions an app already saw
+// (the clock behind the last run's counter): the counter starts past the
+// high-water mark kept in state, and keeps a new one.
+#[tokio::test]
+async fn the_revision_counts_on_past_the_kept_mark() {
+    let (deps, db, server) = fixture().await;
+    let kept = 9_000_000_000_000_u64;
+    let key = (
+        crate::needs_you::REVISION_SCOPE.to_string(),
+        "revision".to_string(),
+    );
+    db.lock()
+        .unwrap()
+        .state
+        .insert(key.clone(), json!({ "revision": kept }));
+    crate::needs_you::restore_revision(&deps).await.unwrap();
+    assert_eq!(deps.needs_you.revision(), kept + 1);
+    let mark = db.lock().unwrap().state[&key]["revision"].as_u64().unwrap();
+    assert!(mark > kept + 1, "a new mark ahead of the counter: {mark}");
+
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(needs_you(&deps)[0].revision, kept + 2);
+    server.abort();
+}
+
+// Prevents: an app receiving every conversation's ask events because it
+// cannot filter on the conversation (P43): each ask event names the root of
+// the asking session's tree, and leaves it out rather than guess when the
+// tree does not resolve.
+#[tokio::test]
+async fn ask_events_name_the_conversations_root() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.worker_answer = json!({"delivered": true});
+        db.registrants
+            .insert("acp-fake::harness::answer".into(), "acp-worker".into());
+        db.sessions.insert(
+            "child".into(),
+            json!({"session_id": "child", "metadata": {"parent_session_id": "s"}}),
+        );
+        db.sessions.insert(
+            "orphan".into(),
+            json!({"session_id": "orphan", "metadata": {"parent_session_id": "broken"}}),
+        );
+        db.failing_sessions.insert("broken".into());
+    }
+    accept_card(
+        &deps,
+        "child",
+        "t",
+        "q",
+        &permission_request(),
+        &permission_card("normal"),
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+    let mut answer_req = permission_answer("q");
+    answer_req.session_id = "child".into();
+    answer(&deps, answer_req).await.unwrap();
+    relay(
+        &deps,
+        RelayRequest {
+            session_id: "child".into(),
+            ..relay_req("q", RelayState::Applied)
+        },
+        owner(),
+    )
+    .await
+    .unwrap();
+    accept(&deps, "s", "t", "own", &request(json!({})))
+        .await
+        .unwrap();
+    accept(&deps, "orphan", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+
+    let store = db.lock().unwrap();
+    let roots = |events: &[Value]| -> Vec<(String, Value)> {
+        events
+            .iter()
+            .map(|e| {
+                (
+                    e["session_id"].as_str().unwrap().to_owned(),
+                    e.get("root_session_id").cloned().unwrap_or(Value::Null),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        roots(&store.ask_events),
+        [
+            ("child".to_string(), json!("s")),
+            ("s".to_string(), json!("s")),
+            // Its parent's lookup failed: no root rather than a guess.
+            ("orphan".to_string(), Value::Null),
+        ]
+    );
+    assert_eq!(roots(&store.events), [("child".to_string(), json!("s"))]);
+    assert_eq!(
+        roots(&store.relay_events),
+        [("child".to_string(), json!("s"))]
+    );
+    // The whole entry still rides along.
+    assert_eq!(
+        store.ask_events[0]["permission"]["plain"],
+        "Run ls in acme-web"
+    );
+    drop(store);
+    server.abort();
+}
+
+// Prevents: a sub-agent's card counted as its own conversation, with no
+// title, so the person cannot tell where it waits.
+#[tokio::test]
+async fn a_sub_agents_card_belongs_to_its_conversation() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.sessions.insert(
+            "child".into(),
+            json!({"session_id": "child", "title": "Update billing tests",
+                "harness": "claude-code", "metadata": {"parent_session_id": "s"}}),
+        );
+        db.sessions.insert(
+            "s".into(),
+            json!({"session_id": "s", "title": "Pricing page review", "metadata": {}}),
+        );
+    }
+    accept(&deps, "child", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+
+    let item = needs_you(&deps).remove(0);
+    assert_eq!(item.kind, crate::needs_you::ItemKind::Question);
+    assert_eq!(item.summary, "How?");
+    assert_eq!(
+        (
+            item.root_session_id.as_str(),
+            item.parent_session_id.as_deref(),
+            item.title.as_deref(),
+            item.harness.as_str(),
+        ),
+        ("s", Some("s"), Some("Pricing page review"), "claude-code")
+    );
+    assert_eq!(
+        item.subagent,
+        Some(crate::needs_you::Subagent {
+            session_id: "child".into(),
+            name: "Update billing tests".into(),
+        })
+    );
+    let in_tree = deps.needs_you.list(&crate::needs_you::ListRequest {
+        root_session_id: Some("s".into()),
+        session_id: None,
+    });
+    assert_eq!(in_tree.items.len(), 1);
+    server.abort();
+}
+
+// Prevents: a restart forgetting what waits on the person: the index is
+// rebuilt from the ask store, settled cards left out.
+#[tokio::test]
+async fn the_index_is_rebuilt_from_the_ask_store() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "done").await;
+    accept(&deps, "s", "t", "open", &request(json!({})))
+        .await
+        .unwrap();
+    let deps = Deps {
+        needs_you: crate::needs_you::NeedsYou::starting_at(7),
+        ..deps
+    };
+    assert!(needs_you(&deps).is_empty());
+    // A first run: no mark kept yet.
+    db.lock().unwrap().state.remove(&(
+        crate::needs_you::REVISION_SCOPE.to_string(),
+        "revision".to_string(),
+    ));
+
+    assert_eq!(crate::needs_you::rebuild_asks(&deps).await.unwrap(), 1);
+
+    let listed = deps
+        .needs_you
+        .list(&crate::needs_you::ListRequest::default());
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["ny_q_1_s.open"]
+    );
+    assert_eq!((listed.revision, listed.items[0].revision), (8, 8));
+    server.abort();
+}
+
+/// Whether `check` holds within 2 s.
+async fn eventually(mut check: impl FnMut() -> bool) -> bool {
+    for _ in 0..200 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    check()
+}
+
+// Prevents: a sub-agent's card stuck in the wrong conversation because a
+// session lookup failed and the card gets no other write: the note is tried
+// again until the tree resolves, an app following the wrong root is told
+// the item left it, and a card settled meanwhile never comes back.
+#[tokio::test]
+async fn an_unresolved_card_is_placed_again_once_its_tree_resolves() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.sessions.insert(
+            "gc".into(),
+            json!({"session_id": "gc", "title": "Run billing tests",
+                "metadata": {"parent_session_id": "child"}}),
+        );
+        db.sessions.insert(
+            "child".into(),
+            json!({"session_id": "child", "title": "Update billing",
+                "metadata": {"parent_session_id": "s"}}),
+        );
+        db.sessions.insert(
+            "s".into(),
+            json!({"session_id": "s", "title": "Pricing page review"}),
+        );
+        db.failing_sessions.insert("child".into());
+    }
+    accept(&deps, "gc", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(needs_you(&deps)[0].root_session_id, "child", "the fallback");
+
+    db.lock().unwrap().failing_sessions.clear();
+    assert!(eventually(|| needs_you(&deps)[0].root_session_id == "s").await);
+    assert_eq!(
+        needs_you(&deps)[0].title.as_deref(),
+        Some("Pricing page review")
+    );
+    assert!(!deps.ask_timers.is_armed("needs-you-note:ny_q_2_gc.q"));
+    assert!(eventually(|| db.lock().unwrap().needs_you_events.len() >= 3).await);
+    let events = db.lock().unwrap().needs_you_events.clone();
+    let seen: Vec<(&str, &str)> = events
+        .iter()
+        .map(|e| {
+            (
+                e["op"].as_str().unwrap(),
+                e["root_session_id"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [("set", "child"), ("clear", "child"), ("set", "s")],
+        "{events:?}"
+    );
+    assert_eq!(events[1]["revision"], events[2]["revision"]);
+
+    // A card settled while its retry waits stays settled.
+    db.lock().unwrap().failing_sessions.insert("child".into());
+    accept(&deps, "gc", "t", "q2", &request(json!({})))
+        .await
+        .unwrap();
+    withdraw(
+        &deps,
+        WithdrawRequest {
+            session_id: "gc".into(),
+            question_id: "q2".into(),
+            reason: None,
+            detail: None,
+        },
+    )
+    .await
+    .unwrap();
+    db.lock().unwrap().failing_sessions.clear();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(needs_you(&deps).len(), 1, "only q waits");
+    server.abort();
+}
+
+// Prevents: a card left in Needs you after it settled because the note's
+// read of the entry failed once: the note is tried again, and reads the
+// entry as it is then.
+#[tokio::test]
+async fn a_note_whose_read_failed_is_tried_again() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(needs_you(&deps).len(), 1);
+    {
+        let mut db = db.lock().unwrap();
+        db.rows.get_mut("s/q").unwrap()["state"] = json!("withdrawn");
+        db.fail_ask_reads = 1;
+    }
+    crate::needs_you::note_ask(&deps, "s", "q").await;
+    assert_eq!(needs_you(&deps).len(), 1, "the failed read changed nothing");
+    assert!(eventually(|| needs_you(&deps).is_empty()).await);
+    server.abort();
+}
+
+// Prevents: a revision a restarted harness hands out again because a
+// reconcile made more changes visible at once than the kept mark covered:
+// the batch waits while its mark cannot be kept, and a mark another run
+// kept further ahead is covered too.
+#[tokio::test]
+async fn a_reconciles_batch_is_kept_before_it_is_visible() {
+    use crate::needs_you::approvals::reconcile;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (deps, db, server) = fixture().await;
+    crate::needs_you::restore_revision(&deps).await.unwrap();
+    let key = (
+        crate::needs_you::REVISION_SCOPE.to_string(),
+        "revision".to_string(),
+    );
+    let records: Vec<Value> = (0..1_100)
+        .map(|n| {
+            json!({"session_id": "s", "turn_id": "t", "function_call_id": format!("fc{n}"),
+                "function_id": "shell::exec", "pending_at": 10, "kind": "function"})
+        })
+        .collect();
+    db.lock().unwrap().pending = json!({ "pending": records });
+
+    let before = deps.needs_you.revision();
+    db.lock().unwrap().fail_mark_reads = 1;
+    reconcile(&deps).await;
+    assert_eq!(db.lock().unwrap().fail_mark_reads, 0);
+    assert!(needs_you(&deps).is_empty(), "the batch waits");
+    assert_eq!(deps.needs_you.revision(), before);
+
+    let other_run = {
+        let mut db = db.lock().unwrap();
+        let other_run = db.state[&key]["revision"].as_u64().unwrap() + 50_000;
+        db.state
+            .insert(key.clone(), json!({ "revision": other_run }));
+        other_run
+    };
+    // What a list read would answer, against the mark kept at that moment.
+    let done = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let (deps, db, done, key) = (deps.clone(), db.clone(), done.clone(), key.clone());
+        tokio::spawn(async move {
+            let mut ahead = None;
+            while !done.load(Ordering::Relaxed) {
+                let visible = deps.needs_you.revision();
+                let kept = db.lock().unwrap().state[&key]["revision"].as_u64().unwrap();
+                if visible > kept {
+                    ahead = Some((visible, kept));
+                }
+                tokio::task::yield_now().await;
+            }
+            ahead
+        })
+    };
+    reconcile(&deps).await;
+    done.store(true, Ordering::Relaxed);
+    assert_eq!(needs_you(&deps).len(), 1_100);
+    assert!(deps.needs_you.revision() > other_run + 1_000);
+    assert_eq!(
+        watcher.await.unwrap(),
+        None,
+        "(revision visible, mark kept)"
+    );
+    server.abort();
+}
+
+// Prevents: a restarted harness that could not read the kept mark handing
+// out revisions below it, or writing a lower mark over it: a failed read is
+// no absent mark (the restore fails, and boot tries it again), and a mark
+// is never written below the one kept.
+#[tokio::test]
+async fn the_kept_mark_is_never_guessed_nor_lowered() {
+    let (deps, db, server) = fixture().await;
+    let key = (
+        crate::needs_you::REVISION_SCOPE.to_string(),
+        "revision".to_string(),
+    );
+    let kept = 9_000_000_000_000_u64;
+    {
+        let mut db = db.lock().unwrap();
+        db.state.insert(key.clone(), json!({ "revision": kept }));
+        db.fail_mark_reads = 1;
+    }
+    let before = deps.needs_you.revision();
+    assert!(crate::needs_you::restore_revision(&deps).await.is_err());
+    assert_eq!(
+        deps.needs_you.revision(),
+        before,
+        "nothing seeded on a guess"
+    );
+    assert_eq!(db.lock().unwrap().state[&key]["revision"], kept);
+
+    db.lock().unwrap().fail_mark_reads = 3;
+    crate::needs_you::restore_revision_at_boot(&deps)
+        .await
+        .unwrap();
+    assert_eq!(deps.needs_you.revision(), kept + 1);
+    assert_eq!(db.lock().unwrap().fail_mark_reads, 0, "tried again");
+
+    // Another run kept a higher mark meanwhile: it is never written over.
+    let higher = kept + 50_000;
+    db.lock()
+        .unwrap()
+        .state
+        .insert(key.clone(), json!({ "revision": higher }));
+    assert!(crate::needs_you::keep_revisions(&deps, 2_000).await);
+    let mark = db.lock().unwrap().state[&key]["revision"].as_u64().unwrap();
+    assert!(mark > higher + 2_000, "{mark}");
+    assert_eq!(deps.needs_you.revision(), higher + 1);
+
+    // A mark that cannot be read for good stops the boot.
+    db.lock().unwrap().fail_mark_reads = 100;
+    assert!(
+        crate::needs_you::restore_revision_at_boot(&deps)
+            .await
+            .is_err()
+    );
+    server.abort();
+}
+
+// Prevents: a harness that says it is ready with saved cards missing from
+// Needs you because the ask store, or one saved card, could not be read at
+// boot.
+#[tokio::test]
+async fn the_boot_rebuild_tries_again_and_never_passes_a_failed_read() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "open", &request(json!({})))
+        .await
+        .unwrap();
+    let deps = Deps {
+        needs_you: crate::needs_you::NeedsYou::starting_at(7),
+        ..deps
+    };
+    db.lock().unwrap().fail_ask_reads = 1;
+    assert!(crate::needs_you::rebuild_asks(&deps).await.is_err());
+    assert!(needs_you(&deps).is_empty());
+    let retry = format!(
+        "needs-you-note:{}",
+        crate::needs_you::ask_item_id("s", "open")
+    );
+    assert!(!deps.ask_timers.is_armed(&retry), "the boot tries again");
+    db.lock().unwrap().fail_ask_reads = 2;
+    assert_eq!(
+        crate::needs_you::rebuild_asks_at_boot(&deps).await.unwrap(),
+        1
+    );
+    assert_eq!(needs_you(&deps).len(), 1);
+    assert_eq!(db.lock().unwrap().fail_ask_reads, 0);
+    db.lock().unwrap().fail_ask_reads = 100;
+    assert!(crate::needs_you::rebuild_asks_at_boot(&deps).await.is_err());
+    db.lock().unwrap().fail_ask_reads = 0;
+
+    db.lock().unwrap().fail_ask_lists = 2;
+    assert_eq!(
+        crate::needs_you::rebuild_asks_at_boot(&deps).await.unwrap(),
+        1
+    );
+    assert_eq!(needs_you(&deps).len(), 1);
+
+    db.lock().unwrap().fail_ask_lists = 100;
+    assert!(crate::needs_you::rebuild_asks_at_boot(&deps).await.is_err());
+    server.abort();
+}
+
+// Prevents: a held call missing from Needs you, or left there after the
+// gate resolved it, whatever order its events arrive in; the gate's list
+// corrects what the events missed.
+#[tokio::test]
+async fn held_calls_need_you_until_the_gate_resolves_them() {
+    use crate::needs_you::approvals::{CREATED_FN, RESOLVED_FN, on_event, reconcile};
+    use crate::needs_you::{ItemKind, Risk};
+    let (deps, db, server) = fixture().await;
+    let record = |call: &str| {
+        json!({"session_id": "s", "turn_id": "t", "function_call_id": call,
+            "function_id": "shell::exec", "pending_at": 10, "kind": "function",
+            "status": "pending", "depth": 0, "arguments_excerpt": {}})
+    };
+    let resolved = |call: &str| {
+        json!({"session_id": "s", "turn_id": "t", "function_call_id": call,
+            "function_id": "shell::exec", "outcome": "allow", "resolved_at": 20})
+    };
+    let ids = |deps: &Deps| -> Vec<String> { needs_you(deps).into_iter().map(|i| i.id).collect() };
+
+    on_event(&deps, CREATED_FN, &record("fc1")).await;
+    let item = needs_you(&deps).remove(0);
+    assert_eq!(
+        (
+            item.id.as_str(),
+            item.kind,
+            item.risk,
+            item.summary.as_str()
+        ),
+        (
+            "ny_a_1_s.fc1",
+            ItemKind::Approval,
+            Risk::High,
+            "Call shell::exec"
+        )
+    );
+    assert!(item.quick.is_none(), "the gate marks no call ordinary");
+    on_event(&deps, RESOLVED_FN, &resolved("fc1")).await;
+    assert!(ids(&deps).is_empty());
+
+    // Resolved before created: the late created event sets nothing.
+    on_event(&deps, RESOLVED_FN, &resolved("fc2")).await;
+    on_event(&deps, CREATED_FN, &record("fc2")).await;
+    assert!(ids(&deps).is_empty());
+
+    // The gate's list: a call the events missed appears, one allowed and
+    // resuming does not.
+    let mut approved = record("fc4");
+    approved["approved"] = json!(true);
+    db.lock().unwrap().pending = json!({"pending": [record("fc3"), approved]});
+    reconcile(&deps).await;
+    assert_eq!(ids(&deps), ["ny_a_1_s.fc3"]);
+    // A failed read changes nothing, nor does a reply without the list; an
+    // empty list clears.
+    db.lock().unwrap().pending = Value::Null;
+    reconcile(&deps).await;
+    assert_eq!(ids(&deps), ["ny_a_1_s.fc3"]);
+    for reply in [
+        json!({}),
+        json!({"pending": null}),
+        json!({"pending": "none"}),
+    ] {
+        db.lock().unwrap().pending = reply.clone();
+        reconcile(&deps).await;
+        assert_eq!(ids(&deps), ["ny_a_1_s.fc3"], "{reply}");
+    }
+    db.lock().unwrap().pending = json!({"pending": []});
+    reconcile(&deps).await;
+    assert!(ids(&deps).is_empty());
+    server.abort();
+}
+
+// Prevents: a held call left in Needs you for good once approval-gate is
+// gone, or cleared by a list cut at its page cap; and an event of another
+// function whose id ends like the gate's taken for the gate's.
+#[tokio::test]
+async fn a_gone_gate_holds_nothing_and_a_cut_list_clears_nothing() {
+    use crate::needs_you::approvals::{CREATED_FN, on_event, reconcile};
+    let (deps, db, server) = fixture().await;
+    let record = |call: &str| {
+        json!({"session_id": "s", "turn_id": "t", "function_call_id": call,
+            "function_id": "shell::exec", "pending_at": 10, "kind": "function"})
+    };
+    let ids = |deps: &Deps| -> Vec<String> { needs_you(deps).into_iter().map(|i| i.id).collect() };
+    on_event(&deps, "acme::approval::on-pending-created", &record("fc0")).await;
+    on_event(&deps, "on-pending-created", &record("fc0")).await;
+    assert!(ids(&deps).is_empty(), "only the gate's own events count");
+
+    on_event(&deps, CREATED_FN, &record("fc1")).await;
+    {
+        let mut db = db.lock().unwrap();
+        db.pending = json!({"pending": [record("fc2")]});
+        db.endless_pages = true;
+    }
+    reconcile(&deps).await;
+    assert_eq!(
+        db.lock().unwrap().pending_calls,
+        20,
+        "the page cap stops the read"
+    );
+    assert_eq!(
+        ids(&deps).len(),
+        2,
+        "fc1 stays, fc2 joins: {:?}",
+        ids(&deps)
+    );
+
+    db.lock().unwrap().pending = json!("absent");
+    reconcile(&deps).await;
+    assert!(ids(&deps).is_empty(), "{:?}", ids(&deps));
     server.abort();
 }

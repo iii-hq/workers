@@ -1,0 +1,222 @@
+{
+  "function_id": "harness::needs-you::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "root_session_id": {
+        "default": null,
+        "description": "Only the items of this conversation tree.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Only the items of this session.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Item": {
+        "description": "One thing that waits on the person (permission-requests §8.2).",
+        "properties": {
+          "harness": {
+            "description": "The harness the session runs in (`iii`, `claude-code`, …).",
+            "type": "string"
+          },
+          "id": {
+            "description": "`ny_q_<n>_<session_id>.<question_id>` for a card and `ny_a_<n>_<session_id>.<function_call_id>` for a held call, `<n>` being the session id's length in bytes: no two items share an id.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/ItemKind"
+          },
+          "parent_session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quick": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Quick"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ref": {
+            "$ref": "#/definitions/ItemRef"
+          },
+          "revision": {
+            "description": "The index revision of this item's last change.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "risk": {
+            "$ref": "#/definitions/Risk"
+          },
+          "root_session_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "Since when it waits (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "subagent": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Subagent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "description": "The conversation's (root session's) title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "harness",
+          "id",
+          "kind",
+          "ref",
+          "revision",
+          "risk",
+          "root_session_id",
+          "session_id",
+          "since_ms",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "ItemKind": {
+        "description": "What waits on the person.",
+        "enum": [
+          "permission",
+          "question",
+          "trust",
+          "terminal",
+          "relay_failed",
+          "approval"
+        ],
+        "type": "string"
+      },
+      "ItemRef": {
+        "description": "The card or held call an item stands for.",
+        "properties": {
+          "function_call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Quick": {
+        "properties": {
+          "allow": {
+            "$ref": "#/definitions/QuickCall"
+          },
+          "deny": {
+            "$ref": "#/definitions/QuickCall"
+          }
+        },
+        "required": [
+          "allow",
+          "deny"
+        ],
+        "type": "object"
+      },
+      "QuickCall": {
+        "description": "A call a notification action runs, as a template: the client adds `by` (who answered, from which channel) to `payload` before it calls; the harness never answers for anyone.",
+        "properties": {
+          "function_id": {
+            "type": "string"
+          },
+          "payload": true
+        },
+        "required": [
+          "function_id",
+          "payload"
+        ],
+        "type": "object"
+      },
+      "Risk": {
+        "description": "Whether a notification may carry actions (`normal`) or the person must open the card (`high`).",
+        "enum": [
+          "normal",
+          "high"
+        ],
+        "type": "string"
+      },
+      "Subagent": {
+        "description": "The sub-agent that asks.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "session_id"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/definitions/Item"
+        },
+        "type": "array"
+      },
+      "revision": {
+        "description": "The index's counter: compare it with the `revision` of `harness::on-needs-you`.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "items",
+      "revision"
+    ],
+    "title": "ListResponse",
+    "type": "object"
+  }
+}
