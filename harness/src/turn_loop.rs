@@ -3238,8 +3238,9 @@ async fn set_description_result(
 }
 
 /// Answer one in-turn `harness::todo` for the turn's own session: decide,
-/// then store the list (an empty one clears the key). Every failure is the
-/// model's to read, never the step's.
+/// then store the list with the session's finished lists carried over (the
+/// key is cleared when nothing is left). Every failure is the model's to
+/// read, never the step's.
 async fn todo_result(
     iii: &IIIClient,
     session_id: &str,
@@ -3250,10 +3251,14 @@ async fn todo_result(
         Ok(list) => list,
         Err(reason) => return crate::todo::refused(&reason),
     };
-    let stored = if list.items.is_empty() {
-        crate::todo::delete(iii, session_id, timeout_ms).await
-    } else {
-        crate::todo::put(iii, session_id, &list, timeout_ms).await
+    // Never write over a row that could not be read: it may hold finished lists.
+    let prev = match crate::todo::get(iii, session_id, timeout_ms).await {
+        Ok(prev) => prev,
+        Err(error) => return crate::todo::write_failed(&error),
+    };
+    let stored = match crate::todo::carry(prev, list.clone()) {
+        Some(row) => crate::todo::put(iii, session_id, &row, timeout_ms).await,
+        None => crate::todo::delete(iii, session_id, timeout_ms).await,
     };
     match stored {
         Ok(()) => crate::todo::result(&list),

@@ -2723,6 +2723,7 @@ fn todo_list(label: &str) -> harness::todo::TodoList {
             detail: None,
         }],
         updated_at_ms: 1,
+        finished: vec![],
     }
 }
 

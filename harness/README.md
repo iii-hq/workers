@@ -1225,9 +1225,13 @@ When the state write fails, the result is an error, `The list was not saved:
 <error>`, with `details` `{ ok: false, reason: "write_failed" }`.
 
 The list is stored as `harness_todo/<session_id>` →
-`{ items, updated_at_ms }`. This private scope is claimed at boot; writes use
+`{ items, updated_at_ms, finished? }`. This private scope is claimed at boot; writes use
 the harness's own compare-and-set accessor, so an agent's public state call
-cannot reach it. An empty list clears it: a stored list is overwritten with
+cannot reach it. `finished` keeps the lists the session finished, oldest
+first, up to 20, each `{ items, finished_at_ms }`: a list is added once when
+every item is `completed`, the same steps sent again or amended update it in
+place, and reopening it removes it. An empty list clears `items`; when nothing
+is finished either, a stored list is overwritten with
 `null` (nothing is written when there is none), and the session then reads
 as having no list. The list belongs to the
 session: a new user turn, a stopped or failed turn, a `harness::spawn` reuse
@@ -1236,7 +1240,8 @@ it. A fork or a side chat starts with no list. `harness::on-session-deleted`
 and `harness::delete-session-tree` purge it with the session.
 
 `harness::status` returns `todo: { items, updated_at_ms }`, in the lean and
-the verbose report, when the session has a list. A parent agent reads its
+the verbose report, when the session has a list. The verbose report returns the
+stored row, with `finished` and possibly `items: []`. A parent agent reads its
 child's list there. A session another harness runs reports no `todo`.
 
 **Turn ending.** A `harness::todo` call is bookkeeping for the turn-ending

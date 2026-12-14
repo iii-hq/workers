@@ -27,6 +27,7 @@ pub const MAX_ITEMS: usize = 50;
 pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_GROUP_CHARS: usize = 40;
 pub const MAX_DETAIL_CHARS: usize = 300;
+pub const MAX_FINISHED: usize = 20;
 
 pub const TOOL_DESC: &str = "Keep your execution list for this conversation: your own steps for work of three or more steps, not notes the user asks to pin or track. Send the whole list on every call; it replaces the previous one. Mark an item in_progress before you start it and completed right after you finish it. Keep one item in_progress at a time unless steps run in parallel. Replace or clear a list left from earlier work. Skip it for short tasks.";
 
@@ -81,6 +82,16 @@ pub struct TodoRequest {
 pub struct TodoList {
     pub items: Vec<TodoItem>,
     pub updated_at_ms: i64,
+    /// The lists this session finished, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finished: Vec<FinishedTodo>,
+}
+
+/// A list the session finished, kept after the agent writes the next one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FinishedTodo {
+    pub items: Vec<TodoItem>,
+    pub finished_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -179,7 +190,48 @@ pub fn decide(args: &Value, now_ms: i64) -> Result<TodoList, String> {
     Ok(TodoList {
         items,
         updated_at_ms: now_ms,
+        finished: Vec::new(),
     })
+}
+
+/// What to store after a call: `next` with the session's finished lists
+/// carried over and updated. `None` = delete the row.
+pub fn carry(prev: Option<TodoList>, mut next: TodoList) -> Option<TodoList> {
+    fn done(items: &[TodoItem]) -> bool {
+        !items.is_empty()
+            && items
+                .iter()
+                .all(|item| item.status == TodoStatus::Completed)
+    }
+    fn same_steps(a: &[TodoItem], b: &[TodoItem]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.label == b.label)
+    }
+    let prev_done = prev.as_ref().is_some_and(|prev| done(&prev.items));
+    let mut finished = prev.map(|prev| prev.finished).unwrap_or_default();
+    // The finished list the previous call stored, when `next` keeps its steps.
+    let again = prev_done
+        && finished
+            .last()
+            .is_some_and(|last| same_steps(&last.items, &next.items));
+    if done(&next.items) {
+        match finished.last_mut() {
+            Some(last) if again => last.items = next.items.clone(),
+            _ => finished.push(FinishedTodo {
+                items: next.items.clone(),
+                finished_at_ms: next.updated_at_ms,
+            }),
+        }
+    } else if again {
+        // Reopened: it is not finished any more.
+        finished.pop();
+    }
+    let excess = finished.len().saturating_sub(MAX_FINISHED);
+    finished.drain(..excess);
+    if next.items.is_empty() && finished.is_empty() {
+        return None;
+    }
+    next.finished = finished;
+    Some(next)
 }
 
 /// Whether a call would store a list with no open item. Degraded or refused
@@ -433,7 +485,8 @@ mod tests {
             decide(&json!({ "items": [] }), 7),
             Ok(TodoList {
                 items: vec![],
-                updated_at_ms: 7
+                updated_at_ms: 7,
+                finished: vec![],
             })
         );
         assert!(decide(&json!({ "items": [], "_caller_worker_id": "w" }), 7).is_ok());
@@ -573,6 +626,109 @@ mod tests {
         for side in [reg_item, off_item] {
             assert_eq!(side["required"], json!(["label", "status"]));
         }
+    }
+
+    /// `decide` stamped `at`, from `(label, completed)` pairs.
+    fn at(at: i64, steps: &[(&str, bool)]) -> TodoList {
+        let items: Vec<Value> = steps
+            .iter()
+            .map(|(label, completed)| {
+                let status = if *completed { "completed" } else { "pending" };
+                json!({ "label": label, "status": status })
+            })
+            .collect();
+        decide(&json!({ "items": items }), at).expect("accepted")
+    }
+
+    fn times(list: &Option<TodoList>) -> Vec<i64> {
+        let list = list.as_ref().expect("stored");
+        list.finished.iter().map(|f| f.finished_at_ms).collect()
+    }
+
+    #[test]
+    fn carry_keeps_each_finished_list_once() {
+        let open = carry(None, at(1, &[("a", true), ("b", false)]));
+        assert_eq!(times(&open), Vec::<i64>::new());
+
+        let first = carry(open, at(2, &[("a", true), ("b", true)]));
+        assert_eq!(times(&first), vec![2]);
+        assert_eq!(first.as_ref().unwrap().items.len(), 2);
+
+        let again = carry(first, at(3, &[("a", true), ("b", true)]));
+        assert_eq!(times(&again), vec![2]);
+
+        let mut amended = at(4, &[("a", true), ("b", true)]);
+        amended.items[1].detail = Some("checked".into());
+        let amended = carry(again, amended);
+        assert_eq!(times(&amended), vec![2]);
+        assert_eq!(
+            amended.as_ref().unwrap().finished[0].items[1]
+                .detail
+                .as_deref(),
+            Some("checked")
+        );
+
+        let other = carry(amended.clone(), at(5, &[("c", true)]));
+        assert_eq!(times(&other), vec![2, 5]);
+
+        let reopened = carry(amended, at(6, &[("a", true), ("b", false)]));
+        assert_eq!(times(&reopened), Vec::<i64>::new());
+        let refinished = carry(reopened, at(7, &[("a", true), ("b", true)]));
+        assert_eq!(times(&refinished), vec![7]);
+
+        let cleared = carry(refinished, at(8, &[])).expect("finished lists kept");
+        assert!(cleared.items.is_empty());
+        assert_eq!(cleared.finished.len(), 1);
+        assert_eq!(cleared.updated_at_ms, 8);
+
+        // The same steps finished after a clear are a new finish.
+        let after_clear = carry(Some(cleared), at(9, &[("a", true), ("b", true)]));
+        assert_eq!(times(&after_clear), vec![7, 9]);
+    }
+
+    #[test]
+    fn carry_forgets_unfinished_lists_and_caps_the_archive() {
+        assert_eq!(carry(None, at(1, &[])), None);
+        let open = carry(None, at(1, &[("a", false)]));
+        assert_eq!(carry(open, at(2, &[])), None);
+
+        let open = carry(None, at(1, &[("a", false)]));
+        let replaced = carry(open, at(2, &[("b", false)]));
+        assert_eq!(times(&replaced), Vec::<i64>::new());
+
+        let mut row = None;
+        for t in 0..(MAX_FINISHED as i64 + 3) {
+            row = carry(row, at(t, &[(&format!("s{t}"), true)]));
+        }
+        let kept = times(&row);
+        assert_eq!(kept.len(), MAX_FINISHED);
+        assert_eq!(kept.first(), Some(&3));
+        assert_eq!(kept.last(), Some(&(MAX_FINISHED as i64 + 2)));
+    }
+
+    #[test]
+    fn a_row_without_finished_lists_parses() {
+        let row: TodoList = serde_json::from_value(json!({
+            "items": [{ "label": "a", "status": "pending" }],
+            "updated_at_ms": 1
+        }))
+        .unwrap();
+        assert!(row.finished.is_empty());
+        assert!(
+            serde_json::to_value(&row)
+                .unwrap()
+                .get("finished")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn carry_adopts_a_list_finished_before_the_archive_existed() {
+        // A row an older harness wrote: finished, with no archive entry.
+        let row = carry(Some(at(1, &[("a", true)])), at(2, &[("a", true)]));
+        assert_eq!(times(&row), vec![2]);
+        let back: TodoList = serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
+        assert_eq!(Some(back), row);
     }
 
     #[tokio::test]

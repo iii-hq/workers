@@ -657,6 +657,26 @@
         ],
         "type": "string"
       },
+      "FinishedTodo": {
+        "description": "A list the session finished, kept after the agent writes the next one.",
+        "properties": {
+          "finished_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/definitions/TodoItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "finished_at_ms",
+          "items"
+        ],
+        "type": "object"
+      },
       "FunctionResultMessage": {
         "properties": {
           "content": {
@@ -1290,6 +1310,13 @@
       "TodoList": {
         "description": "The list as stored for one session.",
         "properties": {
+          "finished": {
+            "description": "The lists this session finished, oldest first.",
+            "items": {
+              "$ref": "#/definitions/FinishedTodo"
+            },
+            "type": "array"
+          },
           "items": {
             "items": {
               "$ref": "#/definitions/TodoItem"
