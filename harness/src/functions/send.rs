@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::ask_store::MessageFrom;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -335,36 +336,67 @@ pub struct StartOutcome {
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false).await
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, false).await
 }
 
-/// The registered `harness::send`: [`handle`], then a person's message
-/// settles the open cards of the iii model it answers
-/// ([`crate::ask_store::settle_by_message`]). Every client answers such a
-/// card with an ordinary send of its `Header: answer` lines, the way the
-/// card's tool result tells the agent its answer arrives. In-process sends
-/// (a side chat's summary prompt) are no person's message.
+/// The registered `harness::send`: [`handle`], then the message settles the
+/// open cards of the iii model it answers
+/// ([`crate::ask_store::settle_by_message`]), in the background: the send's
+/// result and latency never depend on the ask store. Every client answers
+/// such a card with an ordinary send of its `Header: answer` lines, the way
+/// the card's tool result tells the agent its answer arrives. In-process
+/// sends (a side chat's summary prompt) are no person's message.
 pub async fn handle_call(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
+    Ok(send_and_settle(deps, req).await?.0)
+}
+
+/// [`handle_call`], with the handle of the settle it started (tests await it).
+pub(crate) async fn send_and_settle(
+    deps: &Deps,
+    req: SendRequest,
+) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
-    let answer = person_text(iii_sdk::current_invocation().as_ref(), &req);
+    let sent = sent_message(iii_sdk::current_invocation().as_ref(), &req);
+    let person = matches!(sent, Some((_, MessageFrom::Person)));
     // Boxed: a send's future is deep, and this one wraps it.
-    let response = Box::pin(handle(deps, req)).await?;
+    let response = Box::pin(handle_with_delivery_lock(
+        deps,
+        req,
+        false,
+        DeliveryChannel::Direct,
+        false,
+        person,
+    ))
+    .await?;
     // A deduplicated retry appended nothing: its card, if any, was the
     // original send's to settle, and a card asked since is not its own.
-    if let Some(text) = answer
-        && response.deduplicated.is_none()
-    {
-        crate::ask_store::note_person_message(deps, &response.session_id, sent_at, &text).await;
-    }
-    Ok(response)
+    let settle = match sent {
+        Some((text, from)) if response.deduplicated.is_none() => {
+            let (deps, session_id) = (deps.clone(), response.session_id.clone());
+            Some(tokio::spawn(async move {
+                crate::ask_store::note_message(&deps, &session_id, sent_at, &text, from).await;
+            }))
+        }
+        _ => None,
+    };
+    Ok((response, settle))
 }
 
-/// The text of a send to an existing session that is a person's own
-/// message, `None` for anything else: an observer's activation, a call an
-/// agent made (its harness stamps the session it calls for: a send to
-/// another session, a child's report, a binding's wake), `/compact`, and a
-/// message with no text (attachments only, or a custom row).
-fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
+/// The worker whose guests' calls the engine names as its own: code a
+/// `code-runner::run` executes calls `harness::send` with no session stamp.
+const CODE_RUNNER_WORKER: &str = "code-runner";
+
+/// The text of a send to an existing session that may answer a card, and
+/// who it is from. `None` for an observer's activation, a call an agent made
+/// (its harness stamps the session it calls for: a send to another session,
+/// a child's report, a binding's wake), `/compact`, and a message with no
+/// text (attachments only, or a custom row). A guest's send through
+/// code-runner (the engine stamps the calling connection's name, which a
+/// guest cannot set) is no person's.
+fn sent_message(
+    ctx: Option<&iii_sdk::InvocationCtx>,
+    req: &SendRequest,
+) -> Option<(String, MessageFrom)> {
     let automated = ctx.is_some_and(|ctx| {
         ctx.activation.is_some()
             || ctx
@@ -376,7 +408,19 @@ fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Optio
     if automated || req.session_id.is_none() || compact_command(&req.message).is_some() {
         return None;
     }
-    Some(message_text(&req.message)).filter(|text| !text.is_empty())
+    let text = Some(message_text(&req.message)).filter(|text| !text.is_empty())?;
+    let guest = ctx
+        .and_then(|ctx| ctx.caller.as_ref())
+        .and_then(|caller| caller.worker_name.as_deref())
+        == Some(CODE_RUNNER_WORKER);
+    Some((
+        text,
+        if guest {
+            MessageFrom::Guest
+        } else {
+            MessageFrom::Person
+        },
+    ))
 }
 
 /// Trusted in-process ask delivery. Reserved keys never cross the public
@@ -394,7 +438,7 @@ pub(crate) async fn handle_ask(
             "internal ask delivery requires an ask: or ask-expiry: idempotency key".into(),
         ));
     }
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true).await
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true, false).await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is
@@ -416,6 +460,7 @@ pub(crate) async fn handle_from_invoke(
         caller_holds_target_session_lock,
         DeliveryChannel::InvokedAgent,
         false,
+        false,
     )
     .await
 }
@@ -426,6 +471,7 @@ async fn handle_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
+    person: bool,
 ) -> Result<SendResponse, HarnessError> {
     if !allow_reserved_idempotency_key
         && req
@@ -456,7 +502,8 @@ async fn handle_with_delivery_lock(
         return start_compaction(deps, req, command).await;
     }
     let out =
-        start_with_delivery_lock(deps, req, caller_holds_target_session_lock, channel).await?;
+        start_with_delivery_lock(deps, req, caller_holds_target_session_lock, channel, person)
+            .await?;
     Ok(SendResponse {
         session_id: out.session_id,
         turn_id: out.turn_id,
@@ -659,6 +706,7 @@ async fn remember_compact_send(
         turn_id: turn_id.to_string(),
         entry_id: entry_id.to_string(),
         ts: AgentMessage::now_ms(),
+        person: false,
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Err(error) = crate::state::put_idem(&deps.iii, key, &record, timeout).await {
@@ -668,7 +716,7 @@ async fn remember_compact_send(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct).await
+    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false).await
 }
 
 async fn start_with_delivery_lock(
@@ -676,6 +724,7 @@ async fn start_with_delivery_lock(
     req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
+    person: bool,
 ) -> Result<StartOutcome, HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
@@ -1168,13 +1217,16 @@ async fn start_with_delivery_lock(
         .await,
     )?;
 
-    // Record the idempotency mapping (TTL-bound by contract).
+    // Record the idempotency mapping (TTL-bound by contract). It also stamps
+    // a person's message: the transcript row itself cannot say (any origin
+    // marks a row as no person's for memory, search and handoff).
     if let Some(key) = &req.idempotency_key {
         let rec = IdemRecord {
             session_id: session_id.clone(),
             turn_id: outcome.turn_id.clone(),
             entry_id: entry,
             ts: AgentMessage::now_ms(),
+            person,
         };
         let _ = crate::state::put_idem(&deps.iii, key, &rec, cfg.session_timeout_ms).await;
     }
@@ -2860,28 +2912,44 @@ mod tests {
     #[test]
     fn only_a_persons_text_to_an_existing_session_answers_a_card() {
         let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
-        let ctx = |metadata: Option<Value>, activation: bool| iii_sdk::InvocationCtx {
-            function_id: crate::functions::SEND_ID.into(),
-            invocation_id: "inv".into(),
-            caller: None,
-            activation: activation.then(|| iii_sdk::protocol::Activation {
-                observer_id: "obs".into(),
-                activation_id: None,
-            }),
-            observe_depth: 0,
-            metadata,
-            traceparent: None,
-            baggage: None,
+        let ctx = |metadata: Option<Value>, activation: bool, worker: Option<&str>| {
+            iii_sdk::InvocationCtx {
+                function_id: crate::functions::SEND_ID.into(),
+                invocation_id: "inv".into(),
+                caller: worker.map(|name| iii_sdk::protocol::Caller {
+                    worker_name: Some(name.into()),
+                    ..Default::default()
+                }),
+                activation: activation.then(|| iii_sdk::protocol::Activation {
+                    observer_id: "obs".into(),
+                    activation_id: None,
+                }),
+                observe_depth: 0,
+                metadata,
+                traceparent: None,
+                baggage: None,
+            }
         };
+        let person = |text: &str| Some((text.to_owned(), MessageFrom::Person));
         let text = send(serde_json::json!({"session_id": "s", "message": " Builds: Isolate \n"}));
-        assert_eq!(person_text(None, &text).as_deref(), Some("Builds: Isolate"));
+        assert_eq!(sent_message(None, &text), person("Builds: Isolate"));
+        let traced = ctx(Some(serde_json::json!({"k": 1})), false, Some("iii-app"));
         assert_eq!(
-            person_text(Some(&ctx(Some(serde_json::json!({"k": 1})), false)), &text).as_deref(),
-            Some("Builds: Isolate")
+            sent_message(Some(&traced), &text),
+            person("Builds: Isolate")
         );
-        let stamped = ctx(Some(crate::clients::engine::session_stamp("agent")), false);
-        assert_eq!(person_text(Some(&stamped), &text), None);
-        assert_eq!(person_text(Some(&ctx(None, true)), &text), None);
+        let guest = ctx(None, false, Some(CODE_RUNNER_WORKER));
+        assert_eq!(
+            sent_message(Some(&guest), &text),
+            Some(("Builds: Isolate".to_owned(), MessageFrom::Guest))
+        );
+        let stamped = ctx(
+            Some(crate::clients::engine::session_stamp("agent")),
+            false,
+            None,
+        );
+        assert_eq!(sent_message(Some(&stamped), &text), None);
+        assert_eq!(sent_message(Some(&ctx(None, true, None)), &text), None);
         for other in [
             serde_json::json!({"message": "Builds: Isolate"}),
             serde_json::json!({"session_id": "s", "message": "/compact"}),
@@ -2890,7 +2958,7 @@ mod tests {
                 "custom_type": "note", "content": [{"type": "text", "text": "x"}],
                 "timestamp": 1}}),
         ] {
-            assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
+            assert_eq!(sent_message(None, &send(other.clone())), None, "{other}");
         }
     }
 
@@ -4347,6 +4415,7 @@ mod tests {
             turn_id: "t_original".into(),
             entry_id: "e_original".into(),
             ts: 1,
+            person: false,
         };
 
         let outcome = resolve_send_gate(Some(existing), Some("s_original"), true, true)

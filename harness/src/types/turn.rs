@@ -703,6 +703,11 @@ pub struct IdemRecord {
     pub turn_id: String,
     pub entry_id: String,
     pub ts: i64,
+    /// The message was a person's own (`harness::send`'s registered entry
+    /// classed it so): the boot heal takes such a message, whatever its
+    /// text, as the answer to the iii model's card it follows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 #[cfg(test)]

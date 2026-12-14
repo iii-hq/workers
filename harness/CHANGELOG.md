@@ -79,22 +79,34 @@
 - An iii agent's `harness::ask` card stayed `open` (and a `question` item of the Needs-you index
   for every app) after the person answered it the way its tool result says, with their next
   message: the apps send the card's `Header: answer` lines through `harness::send`, and only
-  `harness::ask::answer`, dismiss, withdraw, expiry and purge closed the entry. A person's message
-  to the session through `harness::send` now settles the session's open cards of the iii model
-  asked before it was sent: state `answered`, outcome `answered`, `by: {channel: "message"}` (a
-  new channel, set by the harness only: `ask::answer` and `ask::dismiss` refuse it), the message
-  text as `answer_text` (at most 4,096 bytes), and `harness::on-ask-settled` and the Needs-you
-  item as on every settle. Nothing is delivered or appended: the message is the answer. An
-  agent's send (its harness stamps the calling session), an observer's activation, `/compact`, a
-  message without text, a deduplicated retry and the harness's in-process sends settle nothing;
-  a worker's card (`deliver_to`, or a `permission`, `trust` or `terminal` object) is still
-  answered through `harness::ask::answer` only. A settle that fails is tried again (1 s doubling
-  to 60 s). The legacy `harness::ask::settle` closes the card's entry too, delivering nothing
-  (`answered` with `by.channel` `chat`, or `dismissed`). At boot, in the background, each open
-  card of the iii model is settled the same way when the transcript after the card's result
-  holds a message of the person's (a user entry with no origin, not a card's delivered answer)
-  sent after the card was asked, so cards stuck by an earlier harness leave the Needs-you index
-  without anyone writing again.
+  `harness::ask::answer`, dismiss, withdraw, expiry and purge closed the entry. A message to the
+  session through `harness::send` now settles the session's open cards of the iii model asked
+  before it was sent, in the background once the send has answered (its result and latency never
+  wait on the ask store): state `answered`, outcome `answered`, `by: {channel: "message"}` (a new
+  channel, set by the harness only: `ask::answer` and `ask::dismiss` refuse it), the message text
+  as `answer_text` (at most 4,096 bytes), and `harness::on-ask-settled` and the Needs-you item as
+  on every settle. Nothing is delivered or appended: the message is the answer. A person's own
+  message settles a card with any text; guest code's send through code-runner (the engine names
+  `code-runner` as the caller) only with the card's own formatted answer, one `Header: answer`
+  line per question in question order, as the apps send it. An agent's send (its harness stamps
+  the calling session), an observer's activation, `/compact`, a message without text, a
+  deduplicated retry and the harness's in-process sends (a side chat's summary prompt) settle
+  nothing; a worker's card (`deliver_to`, or a `permission`, `trust` or `terminal` object) is
+  still answered through `harness::ask::answer` only. A settle that fails is tried again (1 s
+  doubling to 60 s); closing one card gives up after 16 compare-and-set tries against writers
+  that keep changing it, and is tried again the same way. A person's send with an
+  `idempotency_key` stamps its idempotency record (written on the send path already) with
+  `person: true`; the transcript row itself stays origin-less, because any origin marks a user
+  row as no person's for memory, session search and handoff. The legacy `harness::ask::settle`
+  closes the card's entry too, delivering nothing (`answered` with `by.channel` `chat`, or
+  `dismissed`), tried again in the background when that fails. At boot, in the background, an
+  open card of the iii model closes when the console's `harness::ask::settle` record names it, or
+  when the transcript after the card's result holds a later user message (no origin, not a card's
+  delivered answer, sent after the card was asked) that is stamped a person's in that session or
+  is the card's own formatted answer; the first such message settles it. Each session's
+  transcript is read once for all its open cards; a session that cannot be read is logged and
+  tried again on its own (up to 10 tries) while the others settle. Cards stuck by an earlier
+  harness leave the Needs-you index without anyone writing again.
 - A worker's relay state set while its card's answer was in delivery left the card
   `answering`: the close now keeps it.
 - The 120 s watch of an `applying` relay could be lost: an older `harness::ask::relay` call

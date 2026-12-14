@@ -570,6 +570,7 @@ pub async fn send(
             turn_id: response.turn_id.clone(),
             entry_id,
             ts: AgentMessage::now_ms(),
+            person: false,
         };
         let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
     }
@@ -792,6 +793,7 @@ async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &
         turn_id: turn_id.to_string(),
         entry_id: entry_id.to_string(),
         ts: AgentMessage::now_ms(),
+        person: false,
     };
     let key = launched_key(session_id, entry_id);
     let timeout = deps.cfg().await.session_timeout_ms;

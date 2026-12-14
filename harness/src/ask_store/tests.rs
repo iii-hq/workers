@@ -48,6 +48,9 @@ struct Store {
     needs_you_events: Vec<Value>,
     /// This many reads of an ask entry answer an error.
     fail_ask_reads: usize,
+    /// This many reads of an ask entry (a `session/question` key, not a
+    /// legacy settlements row) answer an error.
+    fail_entry_reads: usize,
     /// This many listings of the ask store answer an error.
     fail_ask_lists: usize,
     /// This many reads of the Needs-you revision mark answer an error.
@@ -57,6 +60,15 @@ struct Store {
     transcripts: BTreeMap<String, Vec<Value>>,
     /// This many `session::messages` reads answer an error.
     fail_transcripts: usize,
+    /// `session::messages` answers an error for these sessions.
+    failing_transcripts: std::collections::BTreeSet<String>,
+    /// The session of every `session::messages` read.
+    transcript_reads: Vec<String>,
+    /// This many compare-and-sets of an ask entry lose to a write that
+    /// leaves it as it was.
+    ask_cas_conflicts: usize,
+    /// Compare-and-sets of an ask entry.
+    ask_cas_calls: usize,
 }
 
 async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
@@ -114,6 +126,14 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     db.fail_ask_reads -= 1;
                     rejected = true;
                 }
+                if scope == SCOPE
+                    && function.ends_with("::get")
+                    && key.contains('/')
+                    && db.fail_entry_reads > 0
+                {
+                    db.fail_entry_reads -= 1;
+                    rejected = true;
+                }
                 if scope == SCOPE && function.ends_with("::list") && db.fail_ask_lists > 0 {
                     db.fail_ask_lists -= 1;
                     rejected = true;
@@ -148,7 +168,13 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                             db.state.get(&(scope.clone(), key.clone())).cloned()
                         }
                         .unwrap_or(Value::Null);
-                        if scope == SCOPE
+                        if scope == SCOPE {
+                            db.ask_cas_calls += 1;
+                        }
+                        if scope == SCOPE && db.ask_cas_conflicts > 0 {
+                            db.ask_cas_conflicts -= 1;
+                            json!({"swapped": false, "current": current})
+                        } else if scope == SCOPE
                             && db.expire_on_reserve
                             && data["value"]["state"] == "answering"
                         {
@@ -217,6 +243,16 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     "session::append" => {
                         record_message(&mut db, data);
                         json!({"entry_id":data["entry_id"]})
+                    }
+                    "session::messages"
+                        if {
+                            let session = data["session_id"].as_str().unwrap_or_default();
+                            db.transcript_reads.push(session.into());
+                            db.failing_transcripts.contains(session)
+                        } =>
+                    {
+                        rejected = true;
+                        Value::Null
                     }
                     "session::messages" if db.fail_transcripts > 0 => {
                         db.fail_transcripts -= 1;
@@ -2756,6 +2792,45 @@ fn person_send(session: &str, text: &str) -> crate::functions::send::SendRequest
     serde_json::from_value(json!({"session_id": session, "message": text})).unwrap()
 }
 
+/// `harness::send` as registered, with the settle it starts awaited.
+async fn send_settled(
+    deps: &Deps,
+    req: crate::functions::send::SendRequest,
+) -> crate::functions::send::SendResponse {
+    let (response, settle) = Box::pin(crate::functions::send::send_and_settle(deps, req))
+        .await
+        .unwrap();
+    if let Some(settle) = settle {
+        settle.await.unwrap();
+    }
+    response
+}
+
+/// An invocation context: its call metadata, whether it is an observer's
+/// activation, and the calling worker's name as the engine stamps it.
+fn invocation(
+    metadata: Option<Value>,
+    activation: bool,
+    worker: Option<&str>,
+) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "inv-1".into(),
+        caller: worker.map(|name| iii_sdk::protocol::Caller {
+            worker_name: Some(name.into()),
+            ..Default::default()
+        }),
+        activation: activation.then(|| iii_sdk::protocol::Activation {
+            observer_id: "obs-1".into(),
+            activation_id: Some("act-1".into()),
+        }),
+        observe_depth: u32::from(activation),
+        metadata,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
 /// Card `question` of `session`, asked `ago_ms` before now.
 fn asked_ago(db: &Arc<Mutex<Store>>, session: &str, question: &str, ago_ms: i64) -> i64 {
     let at = AgentMessage::now_ms() - ago_ms;
@@ -2783,6 +2858,25 @@ fn state_of(db: &Arc<Mutex<Store>>, session: &str, question: &str) -> Value {
     db.lock().unwrap().rows[&format!("{session}/{question}")]["state"].clone()
 }
 
+/// The idempotency record a send with `key` left.
+fn idem_record(db: &Arc<Mutex<Store>>, key: &str) -> Value {
+    db.lock().unwrap().state[&(crate::state::IDEM_SCOPE.to_owned(), key.to_owned())].clone()
+}
+
+/// Wait up to 5 s for `question` of `session` to reach `state`.
+async fn settles_to(db: &Arc<Mutex<Store>>, session: &str, question: &str, state: &str) {
+    for _ in 0..100 {
+        if state_of(db, session, question) == state {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!(
+        "{session}/{question} stayed {}",
+        state_of(db, session, question)
+    );
+}
+
 // Prevents: the iii model's card staying open (and in the Needs-you index of
 // every app) after the person answered it the way its tool result says, with
 // their next message (the apps send the card's `Header: answer` lines).
@@ -2804,9 +2898,7 @@ async fn a_persons_message_settles_the_card_it_answers() {
     assert_eq!(kinds, [ItemKind::Question]);
     assert!(deps.ask_timers.is_armed("ask-expiry:s/q"));
 
-    let sent = crate::functions::send::handle_call(&deps, person_send("s", "  Builds: Isolate\n"))
-        .await
-        .unwrap();
+    let sent = send_settled(&deps, person_send("s", "  Builds: Isolate\n")).await;
     assert!(sent.accepted);
 
     let entry = get(&deps, "s", "q").await.unwrap();
@@ -2925,9 +3017,7 @@ async fn a_message_never_settles_a_workers_card() {
         asked_ago(&db, "s", question, 1_000);
     }
 
-    crate::functions::send::handle_call(&deps, person_send("s", "Allow once"))
-        .await
-        .unwrap();
+    send_settled(&deps, person_send("s", "Allow once")).await;
     for question in ["perm", "routed", "object"] {
         assert_eq!(state_of(&db, "s", question), "open", "{question}");
     }
@@ -2942,40 +3032,29 @@ async fn a_message_never_settles_a_workers_card() {
 // and a send to another session.
 #[tokio::test]
 async fn only_a_persons_message_to_the_session_settles_its_card() {
-    use crate::functions::send::{SendRequest, handle, handle_call};
+    use crate::functions::send::{SendRequest, handle};
     let (deps, db, server) = fixture().await;
     accept(&deps, "s", "t", "q", &request(json!({})))
         .await
         .unwrap();
     asked_ago(&db, "s", "q", 1_000);
-    let ctx = |metadata: Option<Value>, activation: bool| iii_sdk::InvocationCtx {
-        function_id: "harness::send".into(),
-        invocation_id: "inv-1".into(),
-        caller: None,
-        activation: activation.then(|| iii_sdk::protocol::Activation {
-            observer_id: "obs-1".into(),
-            activation_id: Some("act-1".into()),
-        }),
-        observe_depth: u32::from(activation),
-        metadata,
-        traceparent: None,
-        baggage: None,
-    };
 
-    let stamped = ctx(Some(crate::clients::engine::session_stamp("other")), false);
+    let stamped = invocation(
+        Some(crate::clients::engine::session_stamp("other")),
+        false,
+        Some("harness"),
+    );
     iii_sdk::scope(
         stamped,
-        Box::pin(handle_call(&deps, person_send("s", "Builds: Isolate"))),
+        Box::pin(send_settled(&deps, person_send("s", "Builds: Isolate"))),
     )
-    .await
-    .unwrap();
+    .await;
     end_turn(&deps, "s").await;
     iii_sdk::scope(
-        ctx(None, true),
-        Box::pin(handle_call(&deps, person_send("s", "Builds: Isolate"))),
+        invocation(None, true, None),
+        Box::pin(send_settled(&deps, person_send("s", "Builds: Isolate"))),
     )
-    .await
-    .unwrap();
+    .await;
     end_turn(&deps, "s").await;
     handle(&deps, person_send("s", "Builds: Isolate"))
         .await
@@ -2986,24 +3065,172 @@ async fn only_a_persons_message_to_the_session_settles_its_card() {
             {"type": "text", "text": "  "},
             {"type": "image", "data": "aGk=", "mime": "image/png"}]}}))
     .unwrap();
-    handle_call(&deps, attachment_only).await.unwrap();
+    send_settled(&deps, attachment_only).await;
     end_turn(&deps, "s").await;
-    handle_call(&deps, person_send("other", "Builds: Isolate"))
-        .await
-        .unwrap();
+    send_settled(&deps, person_send("other", "Builds: Isolate")).await;
     assert_eq!(state_of(&db, "s", "q"), "open");
     assert_eq!(needs_you(&deps).len(), 1);
 
     // Unstamped metadata is still a person's own call.
     end_turn(&deps, "s").await;
-    let plain = ctx(Some(json!({"trace": "x"})), false);
+    let plain = invocation(Some(json!({"trace": "x"})), false, Some("iii-app"));
     iii_sdk::scope(
         plain,
-        Box::pin(handle_call(&deps, person_send("s", "Builds: Isolate"))),
+        Box::pin(send_settled(&deps, person_send("s", "Builds: Isolate"))),
+    )
+    .await;
+    assert_eq!(state_of(&db, "s", "q"), "answered");
+    server.abort();
+}
+
+// Prevents: guest code sending through code-runner (no session stamp)
+// settling the card of the agent that ran it with any text: only the card's
+// own formatted answer settles it, and its send is not stamped a person's.
+#[tokio::test]
+async fn a_guests_send_settles_a_card_only_with_its_formatted_answer() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    asked_ago(&db, "s", "q", 1_000);
+    let guest = || invocation(None, false, Some("code-runner"));
+    let keyed = |text: &str, key: &str| -> crate::functions::send::SendRequest {
+        serde_json::from_value(json!({"session_id": "s", "message": text, "idempotency_key": key}))
+            .unwrap()
+    };
+
+    iii_sdk::scope(
+        guest(),
+        Box::pin(send_settled(&deps, keyed("Isolate, I guess", "guest-1"))),
+    )
+    .await;
+    assert_eq!(state_of(&db, "s", "q"), "open");
+    assert_eq!(idem_record(&db, "guest-1").get("person"), None);
+
+    end_turn(&deps, "s").await;
+    iii_sdk::scope(
+        guest(),
+        Box::pin(send_settled(&deps, keyed("Builds: Isolate", "guest-2"))),
+    )
+    .await;
+    let entry = get(&deps, "s", "q").await.unwrap();
+    assert_eq!(entry.state, AskState::Answered);
+    assert_eq!(entry.answer_text.as_deref(), Some("Builds: Isolate"));
+    server.abort();
+}
+
+// Prevents: a person's message landing unmarked, so a settle a restart cut
+// short could not be told from an agent's send at the next boot.
+#[tokio::test]
+async fn a_persons_send_stamps_its_idempotency_record() {
+    let (deps, db, server) = fixture().await;
+    let keyed = |key: &str| -> crate::functions::send::SendRequest {
+        serde_json::from_value(
+            json!({"session_id": "s", "message": "Go on", "idempotency_key": key}),
+        )
+        .unwrap()
+    };
+    send_settled(&deps, keyed("msg-1")).await;
+    let record = idem_record(&db, "msg-1");
+    assert_eq!(record["person"], true, "{record}");
+    assert_eq!(
+        record["entry_id"],
+        crate::ids::idem_user_entry_id("msg-1"),
+        "{record}"
+    );
+
+    end_turn(&deps, "s").await;
+    let stamped = invocation(
+        Some(crate::clients::engine::session_stamp("other")),
+        false,
+        Some("harness"),
+    );
+    iii_sdk::scope(stamped, Box::pin(send_settled(&deps, keyed("agent-1")))).await;
+    end_turn(&deps, "s").await;
+    crate::functions::send::handle(&deps, keyed("in-process-1"))
+        .await
+        .unwrap();
+    for key in ["agent-1", "in-process-1"] {
+        assert_eq!(idem_record(&db, key).get("person"), None, "{key}");
+    }
+    server.abort();
+}
+
+// Prevents: a send whose answer waits on the ask store: the settle runs
+// after the result is built, and one that fails is tried again.
+#[tokio::test]
+async fn the_send_answers_before_its_settle_and_a_failed_settle_is_retried() {
+    use crate::functions::send::send_and_settle;
+    let (deps, db, server) = fixture().await;
+    for question in ["first", "second"] {
+        accept(&deps, "s", "t", question, &request(json!({})))
+            .await
+            .unwrap();
+    }
+    asked_ago(&db, "s", "first", 1_000);
+    asked_ago(&db, "s", "second", -60_000);
+
+    let (sent, settle) = Box::pin(send_and_settle(&deps, person_send("s", "Builds: Isolate")))
+        .await
+        .unwrap();
+    assert!(sent.accepted);
+    // Nothing has yielded since the send answered: its settle has not run.
+    assert_eq!(state_of(&db, "s", "first"), "open");
+    settle.unwrap().await.unwrap();
+    assert_eq!(state_of(&db, "s", "first"), "answered");
+
+    end_turn(&deps, "s").await;
+    asked_ago(&db, "s", "second", 1_000);
+    db.lock().unwrap().fail_ask_lists = 1;
+    let (_, settle) = Box::pin(send_and_settle(
+        &deps,
+        person_send("s", "Builds: Allow-list"),
+    ))
+    .await
+    .unwrap();
+    settle.unwrap().await.unwrap();
+    assert_eq!(state_of(&db, "s", "second"), "open", "the listing failed");
+    settles_to(&db, "s", "second", "answered").await;
+    assert_eq!(
+        get(&deps, "s", "second")
+            .await
+            .unwrap()
+            .answer_text
+            .as_deref(),
+        Some("Builds: Allow-list")
+    );
+    server.abort();
+}
+
+// Prevents: a settle looping for good on a card other writers keep changing.
+#[tokio::test]
+async fn closing_a_card_gives_up_after_a_bounded_number_of_tries() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    asked_ago(&db, "s", "q", 1_000);
+    {
+        let mut db = db.lock().unwrap();
+        db.ask_cas_conflicts = 1_000;
+        db.ask_cas_calls = 0;
+    }
+    let settled = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        settle_by_message(
+            &deps,
+            "s",
+            AgentMessage::now_ms(),
+            "Builds: Isolate",
+            MessageFrom::Person,
+        ),
     )
     .await
     .unwrap();
-    assert_eq!(state_of(&db, "s", "q"), "answered");
+    let error = settled.unwrap_err();
+    assert!(error.to_string().contains("kept changing"), "{error}");
+    assert_eq!(db.lock().unwrap().ask_cas_calls, CLOSE_ATTEMPTS);
+    assert_eq!(state_of(&db, "s", "q"), "open");
     server.abort();
 }
 
@@ -3021,9 +3248,7 @@ async fn a_card_asked_after_the_message_stays_open() {
     asked_ago(&db, "s", "before", 1_000);
     asked_ago(&db, "s", "after", -60_000);
 
-    crate::functions::send::handle_call(&deps, person_send("s", "Builds: Isolate"))
-        .await
-        .unwrap();
+    send_settled(&deps, person_send("s", "Builds: Isolate")).await;
     assert_eq!(state_of(&db, "s", "before"), "answered");
     assert_eq!(state_of(&db, "s", "after"), "open");
     let open: Vec<String> = needs_you(&deps)
@@ -3034,7 +3259,7 @@ async fn a_card_asked_after_the_message_stays_open() {
 
     // The direct form: a message sent before the card was asked.
     let asked = asked_ago(&db, "s", "after", 1_000);
-    let settled = settle_by_message(&deps, "s", asked, "Builds: Isolate")
+    let settled = settle_by_message(&deps, "s", asked, "Builds: Isolate", MessageFrom::Person)
         .await
         .unwrap();
     assert!(settled.is_empty());
@@ -3110,6 +3335,34 @@ async fn the_legacy_settle_closes_the_entry_without_delivery() {
     server.abort();
 }
 
+// Prevents: a legacy settle whose entry could not be read leaving it open
+// for good: it is tried again in the background.
+#[tokio::test]
+async fn a_failed_legacy_settle_is_retried() {
+    use crate::ask_settlement::AskOutcome;
+    use crate::functions::ask_settle::{SettleRequest, settle};
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_entry_reads = 1;
+    settle(
+        &deps,
+        SettleRequest {
+            session_id: "s".into(),
+            question_id: "q".into(),
+            outcome: AskOutcome::Dismissed,
+            turn_id: Some("t".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(state_of(&db, "s", "q"), "open");
+    assert!(deps.ask_timers.is_armed("ask-legacy:s/q"));
+    settles_to(&db, "s", "q", "dismissed").await;
+    server.abort();
+}
+
 /// A transcript row: the card's own result entry of `turn`/`question`.
 fn card_result(turn: &str, question: &str) -> Value {
     json!({"entry_id": crate::ids::function_result_entry_id(turn, question),
@@ -3127,17 +3380,36 @@ fn user_row(entry_id: &str, text: &str, at: i64, origin: Option<Value>) -> Value
     row
 }
 
+/// The idempotency record of a send with `key` into `session`, stamped a
+/// person's or not.
+fn sent_with_key(db: &Arc<Mutex<Store>>, key: &str, session: &str, person: bool) -> String {
+    let entry_id = crate::ids::idem_user_entry_id(key);
+    let mut record = json!({"session_id": session, "turn_id": "t2",
+        "entry_id": entry_id, "ts": 1});
+    if person {
+        record["person"] = json!(true);
+    }
+    db.lock().unwrap().state.insert(
+        (crate::state::IDEM_SCOPE.to_owned(), key.to_owned()),
+        record,
+    );
+    entry_id
+}
+
 // Prevents: a card the person answered by a message before this harness
 // settled such cards staying in every app's Needs-you for good. The boot heal
-// reads the transcript after the card: only the person's own message, sent
-// after the card was asked, answers it.
+// reads the transcript after the card: only a message sent after the card
+// was asked, with no origin and not a card's delivered answer, may answer it.
 #[tokio::test]
 async fn the_boot_heal_settles_cards_a_later_message_answered() {
     let (deps, db, server) = fixture().await;
-    for question in ["stuck", "noticed", "queued", "delivered", "unanswered"] {
-        accept(&deps, "s", "t", question, &request(json!({})))
+    let sessions = ["stuck", "noticed", "queued", "delivered", "unanswered"];
+    let mut asked = BTreeMap::new();
+    for session in sessions {
+        accept(&deps, session, "t", "q", &request(json!({})))
             .await
             .unwrap();
+        asked.insert(session, asked_ago(&db, session, "q", 60_000));
     }
     accept_card(
         &deps,
@@ -3150,129 +3422,345 @@ async fn the_boot_heal_settles_cards_a_later_message_answered() {
     )
     .await
     .unwrap();
-    let asked: BTreeMap<&str, i64> = ["stuck", "noticed", "queued", "delivered", "unanswered"]
-        .into_iter()
-        .map(|question| (question, asked_ago(&db, "s", question, 60_000)))
-        .collect();
     let perm_asked = asked_ago(&db, "other", "perm", 60_000);
-    let later = |question: &str| asked[question] + 30_000;
+    // A person's own message, stamped: only the worker-card check keeps
+    // the permission card open.
+    let typed = sent_with_key(&db, "msg-typed", "other", true);
+    let later = |session: &str| asked[session] + 1_000;
     {
         let mut db = db.lock().unwrap();
-        // Each card gets its own transcript slice; the heal reads after it.
-        db.transcripts.insert(
-            "s".into(),
+        let mut transcript = |session: &str, rows: Vec<Value>| {
+            let mut all = vec![card_result("t", "q")];
+            all.extend(rows);
+            db.transcripts.insert(session.into(), all);
+        };
+        transcript(
+            "stuck",
+            vec![user_row(
+                "e_answer",
+                "Builds: Isolate",
+                later("stuck"),
+                None,
+            )],
+        );
+        transcript(
+            "noticed",
             vec![
-                card_result("t", "stuck"),
-                user_row("e_answer", "Builds: Isolate", later("stuck"), None),
-                card_result("t", "noticed"),
                 user_row(
                     "e_wake",
-                    "[notification] timer fired",
+                    "Builds: Isolate",
                     later("noticed"),
                     Some(json!({"notification": true})),
                 ),
                 user_row(
                     "e_child",
-                    "child report",
+                    "Builds: Isolate",
                     later("noticed"),
                     Some(json!({"turn_id": "t2"})),
                 ),
-                card_result("t", "queued"),
-                // Queued before the card was asked: it lands after it.
-                user_row("e_q_early", "Do it", asked["queued"] - 1, None),
-                card_result("t", "delivered"),
-                user_row(
-                    &crate::ids::idem_user_entry_id("ask:s/other-card"),
-                    "Builds: Allow-list",
-                    later("delivered"),
-                    None,
-                ),
-                card_result("t", "unanswered"),
             ],
         );
+        // Queued before the card was asked: it lands after it.
+        transcript(
+            "queued",
+            vec![user_row(
+                "e_q_early",
+                "Builds: Isolate",
+                asked["queued"] - 1,
+                None,
+            )],
+        );
+        transcript(
+            "delivered",
+            vec![user_row(
+                &crate::ids::idem_user_entry_id("ask:delivered/other-card"),
+                "Builds: Allow-list",
+                later("delivered"),
+                None,
+            )],
+        );
+        transcript("unanswered", vec![]);
         db.transcripts.insert(
             "other".into(),
             vec![
                 card_result("t", "perm"),
-                user_row("e_typed", "Allow once", perm_asked + 1_000, None),
+                user_row(&typed, "Allow once", perm_asked + 1_000, None),
             ],
         );
     }
     // Every card but the worker's needs the person until the heal.
     assert_eq!(needs_you(&deps).len(), 6);
 
-    assert_eq!(heal_answered(&deps).await.unwrap(), 1);
-    let healed = get(&deps, "s", "stuck").await.unwrap();
+    let pass = heal_answered(&deps, None).await.unwrap();
+    assert_eq!((pass.settled, pass.failed.len()), (1, 0));
+    let healed = get(&deps, "stuck", "q").await.unwrap();
     assert_eq!(
         (healed.state, healed.outcome),
         (AskState::Answered, Some(Outcome::Answered))
     );
     assert_eq!(healed.by.unwrap().channel, Channel::Message);
     assert_eq!(healed.answer_text.as_deref(), Some("Builds: Isolate"));
-    for question in ["noticed", "queued", "delivered", "unanswered"] {
-        assert_eq!(state_of(&db, "s", question), "open", "{question}");
+    for session in ["noticed", "queued", "delivered", "unanswered"] {
+        assert_eq!(state_of(&db, session, "q"), "open", "{session}");
     }
     assert_eq!(state_of(&db, "other", "perm"), "open");
-    assert!(
-        needs_you(&deps)
-            .iter()
-            .all(|item| item.reference.question_id.as_deref() != Some("stuck"))
-    );
     assert_eq!(needs_you(&deps).len(), 5);
     assert_eq!(db.lock().unwrap().events.len(), 1);
     assert!(db.lock().unwrap().sends.is_empty());
 
     // Idempotent: nothing more to settle.
-    assert_eq!(heal_answered(&deps).await.unwrap(), 0);
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 0);
     server.abort();
 }
 
-// Prevents: a heal that gives up on the first unreadable transcript, or a
-// card whose result left the active path (an earlier message edited) staying
-// open although a later message of the person's is on the path.
+// Prevents: the heal taking a message no person sent for a card's answer:
+// an agent's send into the session and a side chat's summary prompt carry no
+// origin either. It takes a message stamped a person's (in this session),
+// whatever its text, and the card's own formatted answer, stamped or not.
 #[tokio::test]
-async fn the_heal_tries_every_card_and_reads_the_whole_path_when_needed() {
+async fn the_heal_takes_only_a_persons_message_or_the_cards_own_answer() {
     let (deps, db, server) = fixture().await;
-    // Listed in key order: `a_forked` is read first.
-    for question in ["a_forked", "b_stuck"] {
+    let sessions = ["agent", "summary", "forged", "legacy", "stamped"];
+    let mut asked = BTreeMap::new();
+    for session in sessions {
+        accept(&deps, session, "t", "q", &request(json!({})))
+            .await
+            .unwrap();
+        asked.insert(session, asked_ago(&db, session, "q", 60_000));
+    }
+    let agent_keyed = sent_with_key(&db, "agent-key", "agent", false);
+    let forged = sent_with_key(&db, "msg-forged", "elsewhere", true);
+    let stamped = sent_with_key(&db, "msg-1", "stamped", true);
+    {
+        let mut db = db.lock().unwrap();
+        let mut transcript = |session: &str, rows: Vec<Value>| {
+            let mut all = vec![card_result("t", "q")];
+            all.extend(rows);
+            db.transcripts.insert(session.into(), all);
+        };
+        transcript(
+            "agent",
+            vec![
+                user_row("e_0a1b", "Use the allow-list", asked["agent"] + 1_000, None),
+                user_row(&agent_keyed, "Isolate it", asked["agent"] + 2_000, None),
+            ],
+        );
+        transcript(
+            "summary",
+            vec![user_row(
+                "e_9f8e",
+                "Summarize this side chat for the main conversation.",
+                asked["summary"] + 1_000,
+                None,
+            )],
+        );
+        transcript(
+            "forged",
+            vec![user_row(&forged, "Isolate", asked["forged"] + 1_000, None)],
+        );
+        transcript(
+            "legacy",
+            vec![user_row(
+                "e_old",
+                "Builds: Isolate",
+                asked["legacy"] + 1_000,
+                None,
+            )],
+        );
+        transcript(
+            "stamped",
+            vec![
+                user_row(
+                    &stamped,
+                    "isolate it please",
+                    asked["stamped"] + 1_000,
+                    None,
+                ),
+                user_row(
+                    "e_more",
+                    "Builds: Allow-list",
+                    asked["stamped"] + 2_000,
+                    None,
+                ),
+            ],
+        );
+    }
+
+    let pass = heal_answered(&deps, None).await.unwrap();
+    assert_eq!((pass.settled, pass.failed.len()), (2, 0));
+    for session in ["agent", "summary", "forged"] {
+        assert_eq!(state_of(&db, session, "q"), "open", "{session}");
+    }
+    let answer = |session: &str| {
+        db.lock().unwrap().rows[&format!("{session}/q")]["answer_text"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    assert_eq!(answer("legacy").as_deref(), Some("Builds: Isolate"));
+    // The first message that answers the card, stamped: the scan stops there.
+    assert_eq!(answer("stamped").as_deref(), Some("isolate it please"));
+    let reads = db.lock().unwrap().idem_reads.clone();
+    assert_eq!(
+        reads.iter().filter(|key| key.as_str() == "msg-1").count(),
+        1,
+        "{reads:?}"
+    );
+    server.abort();
+}
+
+// Prevents: a card the console's harness::ask::settle recorded as answered
+// or dismissed staying open because that call's entry close failed.
+#[tokio::test]
+async fn the_heal_closes_cards_the_console_recorded_as_settled() {
+    use crate::ask_settlement::{AskOutcome, AskSettlement};
+    let (deps, db, server) = fixture().await;
+    for question in ["answered", "dismissed", "unrecorded"] {
         accept(&deps, "s", "t", question, &request(json!({})))
             .await
             .unwrap();
     }
-    let forked = asked_ago(&db, "s", "a_forked", 60_000);
-    let stuck = asked_ago(&db, "s", "b_stuck", 60_000);
-    db.lock().unwrap().transcripts.insert(
-        "s".into(),
-        vec![
-            // The forked card's result is no longer on the path.
-            user_row("e_edit", "Start over: use Isolate", forked + 1_000, None),
-            card_result("t", "b_stuck"),
-            user_row("e_answer", "Builds: Allow-list", stuck + 2_000, None),
-        ],
-    );
-    db.lock().unwrap().fail_transcripts = 1;
-    assert!(heal_answered(&deps).await.is_err());
-    assert_eq!(state_of(&db, "s", "a_forked"), "open");
-    assert_eq!(
-        get(&deps, "s", "b_stuck")
-            .await
-            .unwrap()
-            .answer_text
-            .as_deref(),
-        Some("Builds: Allow-list"),
-        "the card after the unreadable one is still settled"
-    );
+    for (question, outcome) in [
+        ("answered", AskOutcome::Answered),
+        ("dismissed", AskOutcome::Dismissed),
+    ] {
+        crate::ask_settlement::settle(
+            &deps,
+            "s",
+            AskSettlement {
+                question_id: question.into(),
+                outcome,
+                settled_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+    }
 
-    assert_eq!(heal_answered(&deps).await.unwrap(), 1);
-    assert_eq!(
-        get(&deps, "s", "a_forked")
-            .await
-            .unwrap()
-            .answer_text
-            .as_deref(),
-        Some("Start over: use Isolate")
-    );
+    let pass = heal_answered(&deps, None).await.unwrap();
+    assert_eq!((pass.settled, pass.failed.len()), (2, 0));
+    let answered = get(&deps, "s", "answered").await.unwrap();
+    assert_eq!(answered.state, AskState::Answered);
+    assert_eq!(answered.by.unwrap().channel, Channel::Chat);
+    assert_eq!(answered.answer_text.as_deref(), Some(LEGACY_ANSWER_TEXT));
+    assert_eq!(state_of(&db, "s", "dismissed"), "dismissed");
+    assert_eq!(state_of(&db, "s", "unrecorded"), "open");
+    assert!(db.lock().unwrap().sends.is_empty());
     server.abort();
+}
+
+// Prevents: a heal that reads a session's transcript once per card, that
+// fails the whole pass on one unreadable session, or that leaves open a card
+// whose result left the active path (an earlier message edited) although a
+// later answer is on the path.
+#[tokio::test]
+async fn the_heal_reads_each_session_once_and_skips_one_it_cannot_read() {
+    let (deps, db, server) = fixture().await;
+    for question in ["a_forked", "b_stuck", "c_stuck", "d_open"] {
+        accept(&deps, "s", "t", question, &request(json!({})))
+            .await
+            .unwrap();
+    }
+    accept(&deps, "other", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let forked = asked_ago(&db, "s", "a_forked", 60_000);
+    let stuck = asked_ago(&db, "s", "b_stuck", 50_000);
+    asked_ago(&db, "s", "c_stuck", 40_000);
+    // Asked after every message: still open after the pass.
+    asked_ago(&db, "s", "d_open", -60_000);
+    let other = asked_ago(&db, "other", "q", 60_000);
+    {
+        let mut db = db.lock().unwrap();
+        db.transcripts.insert(
+            "s".into(),
+            vec![
+                // The forked card's result is no longer on the path.
+                user_row("e_edit", "Builds: Isolate", forked + 1_000, None),
+                card_result("t", "b_stuck"),
+                card_result("t", "c_stuck"),
+                user_row("e_answer", "Builds: Allow-list", stuck + 20_000, None),
+            ],
+        );
+        db.transcripts.insert(
+            "other".into(),
+            vec![
+                card_result("t", "q"),
+                user_row("e_answer", "Builds: Isolate", other + 1_000, None),
+            ],
+        );
+        db.failing_transcripts.insert("other".into());
+        db.transcript_reads.clear();
+    }
+
+    let pass = heal_answered(&deps, None).await.unwrap();
+    assert_eq!(pass.settled, 3);
+    assert_eq!(pass.failed.iter().collect::<Vec<_>>(), ["other"]);
+    assert_eq!(state_of(&db, "other", "q"), "open");
+    let answer = |question: &str| {
+        db.lock().unwrap().rows[&format!("s/{question}")]["answer_text"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    assert_eq!(answer("a_forked").as_deref(), Some("Builds: Isolate"));
+    assert_eq!(answer("b_stuck").as_deref(), Some("Builds: Allow-list"));
+    assert_eq!(answer("c_stuck").as_deref(), Some("Builds: Allow-list"));
+    {
+        let mut db = db.lock().unwrap();
+        // The first card's result is off the path: one read after it, then
+        // the whole path, for all four cards.
+        let reads: Vec<&str> = db
+            .transcript_reads
+            .iter()
+            .map(String::as_str)
+            .filter(|session| *session == "s")
+            .collect();
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        db.failing_transcripts.clear();
+        db.transcript_reads.clear();
+    }
+
+    // The next try reads only the session that failed (`s` still has an
+    // open card).
+    assert_eq!(state_of(&db, "s", "d_open"), "open");
+    let again = heal_answered(&deps, Some(&pass.failed)).await.unwrap();
+    assert_eq!((again.settled, again.failed.len()), (1, 0));
+    assert_eq!(db.lock().unwrap().transcript_reads, ["other"]);
+    assert_eq!(state_of(&db, "other", "q"), "answered");
+    server.abort();
+}
+
+#[test]
+fn a_formatted_answer_has_one_header_line_per_question_in_order() {
+    let card = |headers: &[&str]| -> Entry {
+        let questions: Vec<Value> = headers
+            .iter()
+            .map(|header| json!({"header": header, "question": "?", "options": []}))
+            .collect();
+        serde_json::from_value(json!({"session_id": "s", "question_id": "q",
+            "turn_id": "t", "questions": questions, "about": {}, "asked_at": 1,
+            "on_expiry": "block", "state": "open"}))
+        .unwrap()
+    };
+    let two = card(&["Builds", "Scope"]);
+    for text in [
+        "Builds: Isolate\nScope: Repo",
+        "  Builds: Isolate, Allow-list\nScope: a note\nover two lines \n",
+        "Builds: (skipped)\nScope: Repo",
+    ] {
+        assert!(is_formatted_answer(&two, text), "{text:?}");
+    }
+    for text in [
+        "Builds: Isolate",
+        "Scope: Repo\nBuilds: Isolate",
+        "Builds: \nScope: Repo",
+        "Builds:Isolate\nScope: Repo",
+        "builds: Isolate\nScope: Repo",
+        "Isolate",
+        "",
+    ] {
+        assert!(!is_formatted_answer(&two, text), "{text:?}");
+    }
+    assert!(!is_formatted_answer(&card(&[]), "Builds: Isolate"));
 }
 
 #[test]
@@ -3288,22 +3776,23 @@ fn a_long_message_is_kept_cut_on_a_character_boundary() {
 // after that send (the retry appends nothing, so it answers nothing).
 #[tokio::test]
 async fn a_deduplicated_retry_settles_nothing() {
-    use crate::functions::send::{SendRequest, handle_call};
+    use crate::functions::send::{SendRequest, send_and_settle};
     let (deps, db, server) = fixture().await;
     let keyed = || -> SendRequest {
         serde_json::from_value(json!({"session_id": "s", "message": "Go on",
             "idempotency_key": "client-key-1"}))
         .unwrap()
     };
-    handle_call(&deps, keyed()).await.unwrap();
+    send_settled(&deps, keyed()).await;
     end_turn(&deps, "s").await;
     accept(&deps, "s", "t", "q", &request(json!({})))
         .await
         .unwrap();
     asked_ago(&db, "s", "q", 1_000);
 
-    let retry = handle_call(&deps, keyed()).await.unwrap();
+    let (retry, settle) = Box::pin(send_and_settle(&deps, keyed())).await.unwrap();
     assert_eq!(retry.deduplicated, Some(true));
+    assert!(settle.is_none());
     assert_eq!(state_of(&db, "s", "q"), "open");
     server.abort();
 }
@@ -3326,9 +3815,7 @@ async fn a_message_steering_the_asking_turn_answers_its_card() {
         .unwrap();
     asked_ago(&db, "s", "q", 1_000);
 
-    let sent = crate::functions::send::handle_call(&deps, person_send("s", "Builds: Isolate"))
-        .await
-        .unwrap();
+    let sent = send_settled(&deps, person_send("s", "Builds: Isolate")).await;
     assert_eq!(sent.turn_id, record.turn_id, "merged into the asking turn");
     assert_eq!(sent.queued, Some(true));
     assert_eq!(state_of(&db, "s", "q"), "answered");
