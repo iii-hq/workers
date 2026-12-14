@@ -79,6 +79,27 @@ fn no_ack_for_absent_wrong_phase_or_other_boot_release() {
 }
 
 #[test]
+fn guest_refusal_is_never_a_receipt_and_only_attributed_to_the_matching_boot() {
+    use InstallRefusal::*;
+    for stage in [Mount, Workspace, Network, Command, Resources] {
+        for id in [ID, OTHER] {
+            let mut host = Duplex::new(reply(stage as u8, id));
+            let e = HostGate::install(&mut host, ID, &[]).err().unwrap();
+            assert_eq!(
+                e.get_ref().and_then(|e| e.downcast_ref::<InstallRefusal>()),
+                (id == ID).then_some(&stage)
+            );
+            let mut guest = Duplex::new(host.sent);
+            GuestGate::receive(&mut guest, ID)
+                .unwrap()
+                .refuse(stage)
+                .unwrap();
+            assert_eq!(guest.sent, reply(stage as u8, ID));
+        }
+    }
+}
+
+#[test]
 fn host_requires_both_confirmations_and_never_retries() {
     assert!(HostGate::install(Duplex::new(reply(b'A', ID)), ID, &[]).is_err());
     for ack in [vec![], reply(b'I', ID), reply(b'A', OTHER)] {

@@ -289,22 +289,17 @@ pub(super) async fn install(
         mut keep,
     } = GrantPlan::prepare(plan.filtered_guest_path.as_deref(), received)?;
     attempting(VmStage::GuestEnvironment);
-    let (exe, args) = work
-        .argv
-        .split_first()
-        .filter(|(s, _)| !s.is_empty())
-        .ok_or_else(|| io::Error::other("missing sealed workload argv"))?;
+    use iii_supervisor::sealed_gate::{ARGV_ENV, BOOT_ID_ENV, encode_argv};
     let mut pairs: Vec<_> = work.env.into_iter().collect();
-    if pairs
-        .iter()
-        .any(|(k, _)| k == "III_WORKER_CMD" || k == "III_SEALED_BOOT_ID")
-    {
+    if pairs.iter().any(|(k, _)| {
+        matches!(
+            k.as_str(),
+            ARGV_ENV | BOOT_ID_ENV | "III_WORKER_CMD" | env_channel::ENV_PORT_ENV
+        )
+    }) {
         return Err(io::Error::other("reserved sealed workload env"));
     }
-    pairs.push((
-        "III_WORKER_CMD".into(),
-        crate::cli::vm_boot::build_worker_cmd(exe, args),
-    ));
+    pairs.push((ARGV_ENV.into(), encode_argv(&work.argv)?));
     let env_frame = env_channel::encode_frame(&pairs)
         .map_err(|_| io::Error::other("invalid sealed workload environment"))?;
     // A system NSS resolver is blocking and not cancellable. Do not make
@@ -538,7 +533,23 @@ pub(super) async fn install(
     let install =
         tokio::task::spawn_blocking(move || HostGate::install(host_gate, &cfg.id, &specs));
     let (_, gate) = timeout(DEADLINE, async {
-        tokio::try_join!(env.write_all(&env_frame), async { install.await? })
+        tokio::try_join!(env.write_all(&env_frame), async {
+            use iii_supervisor::sealed_gate::InstallRefusal;
+            install.await?.inspect_err(|error| {
+                if let Some(reason) = error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<InstallRefusal>())
+                {
+                    attempting(match reason {
+                        InstallRefusal::Mount => VmStage::GuestMount,
+                        InstallRefusal::Workspace => VmStage::GuestWorkspace,
+                        InstallRefusal::Network => VmStage::GuestNetwork,
+                        InstallRefusal::Command => VmStage::GuestCommand,
+                        InstallRefusal::Resources => VmStage::GuestResources,
+                    });
+                }
+            })
+        })
     })
     .await??;
     if !matches!(

@@ -6,6 +6,61 @@ use std::sync::{Arc, Mutex};
 const ID: &str = "00000000000040008000000000000001";
 
 #[test]
+fn framed_argv_preserves_program_and_literals() {
+    use iii_supervisor::{env_channel, sealed_gate::encode_argv};
+    for words in [
+        vec!["/worker"],
+        vec!["/program with space", "", "a b", "$(id); * ' \"\n"],
+        vec!["/bin/sh", "-c", "echo hi"],
+    ] {
+        let argv: Vec<_> = words.iter().map(|s| s.to_string()).collect();
+        let pairs = vec![
+            (ARGV_ENV.into(), encode_argv(&argv).unwrap()),
+            ("III_WORKER_WORKDIR".into(), "/wrong".into()),
+            ("VISIBLE".into(), "ok".into()),
+        ];
+        let frame = env_channel::encode_frame(&pairs).unwrap();
+        let cmd = framed_command(
+            env_channel::read_frame(&mut frame.as_slice()).unwrap(),
+            "/workspace".as_ref(),
+        )
+        .unwrap();
+        assert_eq!(cmd.get_program(), words[0]);
+        assert!(
+            cmd.get_args()
+                .eq(words[1..].iter().map(std::ffi::OsStr::new))
+        );
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("/workspace")));
+        assert!(cmd.get_envs().all(|(k, _)| !reserved(k.to_str().unwrap())));
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "VISIBLE" && v == Some("ok".as_ref()))
+        );
+    }
+}
+
+#[test]
+fn framed_argv_rejects_missing_ambiguous_or_invalid_data() {
+    let build = |pairs| framed_command(pairs, "/".as_ref());
+    let field = || (ARGV_ENV.to_owned(), r#"["/worker"]"#.to_owned());
+    assert!(build(vec![]).is_err());
+    for key in [ARGV_ENV, BOOT_ID_ENV, ENV_PORT_ENV, "III_WORKER_CMD"] {
+        assert!(build(vec![field(), (key.into(), field().1)]).is_err());
+    }
+    for bad in [
+        "[",
+        "{}",
+        "[]",
+        r#"[""]"#,
+        r#"["relative"]"#,
+        r#"["/bin","a\u0000b"]"#,
+        &" ".repeat(65537),
+    ] {
+        assert!(build(vec![(ARGV_ENV.into(), bad.into())]).is_err());
+    }
+}
+
+#[test]
 fn only_absence_of_both_trusted_inputs_selects_ordinary_boot() {
     let p = PathBuf::from("/dev/mock");
     assert_eq!(route(None, None, |_, _| panic!(), || Ok(42)).unwrap(), 42);
@@ -72,8 +127,9 @@ fn exercise(fail_at: Option<&'static str>, release: bool) -> Vec<&'static str> {
             ID,
             |slot| enter(if slot.file { "file" } else { "directory" }),
             || {
-                enter("workspace").map_err(InitError::Sealed)?;
-                enter("resources").map_err(InitError::Sealed)
+                enter("workspace")
+                    .map_err(|e| (InstallRefusal::Workspace, InitError::Sealed(e)))?;
+                enter("resources").map_err(|e| (InstallRefusal::Resources, InitError::Sealed(e)))
             },
         )?;
         enter("dispatch").map_err(InitError::Sealed)
@@ -89,7 +145,18 @@ fn exercise(fail_at: Option<&'static str>, release: bool) -> Vec<&'static str> {
                 gate.release().unwrap();
             }
         }
-        Err(_) => assert!(fail_at.is_some()),
+        Err(e) => {
+            let expected = match fail_at {
+                Some("workspace") => InstallRefusal::Workspace,
+                Some("resources") => InstallRefusal::Resources,
+                Some("file" | "directory") => InstallRefusal::Mount,
+                other => panic!("unexpected {other:?}"),
+            };
+            assert_eq!(
+                e.get_ref().and_then(|e| e.downcast_ref::<InstallRefusal>()),
+                Some(&expected)
+            );
+        }
     }
     assert_eq!(worker.join().unwrap().is_ok(), fail_at.is_none() && release);
     Arc::try_unwrap(events).unwrap().into_inner().unwrap()
@@ -118,5 +185,50 @@ fn each_slot_and_resource_error_withholds_the_receipt() {
     assert_eq!(
         exercise(Some("resources"), true),
         ["directory", "file", "workspace", "resources"]
+    );
+}
+
+#[test]
+fn virtio_zero_is_transient_only_before_the_first_plan_byte() {
+    struct Script<'a>(std::collections::VecDeque<&'a [u8]>);
+    impl Read for Script<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(chunk) = self.0.front_mut() else {
+                return Ok(0);
+            };
+            let n = chunk.read(buf)?;
+            if chunk.is_empty() {
+                self.0.pop_front();
+            }
+            Ok(n)
+        }
+    }
+    impl Write for Script<'_> {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            panic!("read-only test")
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let plan = format!(r#"["iii.seal/1","{ID}",[]]"#);
+    let header = (plan.len() as u32).to_be_bytes();
+    let stream = |chunks, duration| Deadline {
+        file: Script(chunks),
+        until: Instant::now() + duration,
+        received: false,
+    };
+    let case = |chunks| stream(chunks, Duration::from_secs(2));
+    let good = case([&[][..], &header, plan.as_bytes()].into());
+    assert!(GuestGate::receive(good, ID).unwrap().mounts().is_empty());
+    let cut = case([&header[..1], &[], &header[1..], plan.as_bytes()].into());
+    assert_eq!(
+        GuestGate::receive(cut, ID).err().unwrap().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    let mut none = stream(Default::default(), Duration::from_millis(15));
+    assert_eq!(
+        none.read(&mut [0]).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
     );
 }

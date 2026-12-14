@@ -4,7 +4,7 @@
 mod mounts;
 mod resources;
 
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use crate::InitError;
 use iii_supervisor::{
     env_channel::{ENV_PORT_ENV, ENV_PORT_NAME},
-    sealed_gate::{BOOT_ID_ENV, GuestGate, MountSpec, PORT_NAME},
+    sealed_gate::{
+        ARGV_ENV, BOOT_ID_ENV, GuestGate, InstallRefusal, MountSpec, PORT_NAME, decode_argv,
+    },
 };
 
 pub(crate) use mounts::prepare_workspace;
@@ -89,13 +91,28 @@ fn command() -> Result<Command, InitError> {
     if !Path::new(&workdir).is_absolute() {
         return Err(refused("nonabsolute worker directory"));
     }
-    let mut script = std::env::var_os("III_WORKER_CMD");
-    let pairs = match std::env::var_os(ENV_PORT_ENV) {
-        None => vec![],
-        Some(s) if s == ENV_PORT_NAME => crate::worker_env::read_announced_env(ENV_PORT_NAME)?,
-        _ => return Err(refused("unexpected sealed worker environment port")),
-    };
-    let mut command = Command::new("/bin/sh");
+    if std::env::var_os(ENV_PORT_ENV).as_deref() != Some(ENV_PORT_NAME.as_ref())
+        || std::env::var_os(ARGV_ENV).is_some()
+        || std::env::var_os("III_WORKER_CMD").is_some()
+    {
+        return Err(refused("unexpected sealed command plumbing"));
+    }
+    let pairs = crate::worker_env::read_announced_env(ENV_PORT_NAME)?;
+    framed_command(pairs, &workdir)
+}
+
+fn framed_command(
+    mut pairs: Vec<(String, String)>,
+    workdir: &std::ffi::OsStr,
+) -> Result<Command, InitError> {
+    let index = pairs
+        .iter()
+        .position(|(k, _)| k == ARGV_ENV)
+        .ok_or_else(|| refused("missing sealed argv"))?;
+    let (_, payload) = pairs.remove(index);
+    let argv = decode_argv(&payload).map_err(InitError::Sealed)?;
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]);
     command.env_clear();
     // Some embeddings use only trusted kernel plumbing plus the worker env
     // port. Never export a control name to the child in either case.
@@ -105,23 +122,19 @@ fn command() -> Result<Command, InitError> {
         }
     }
     for (key, value) in pairs {
-        if key == "III_WORKER_CMD" {
-            if script.replace(value.into()).is_some() {
-                return Err(refused("duplicate worker command"));
-            }
+        if matches!(
+            key.as_str(),
+            ARGV_ENV | BOOT_ID_ENV | "III_WORKER_CMD" | ENV_PORT_ENV
+        ) {
+            return Err(refused("ambiguous sealed command plumbing"));
         } else if !reserved(&key) {
             command.env(key, value);
         }
     }
-    let script = script
-        .filter(|s| !s.is_empty())
-        .ok_or(InitError::MissingWorkerCmd)?;
     // The privileged supervisor retains its pinned root and port. The workload
     // cannot access its fds, edit cgroups, remount slots or create device nodes.
     // Command::uid also clears supplementary groups. no_new_privs is inherited.
     command
-        .arg("-c")
-        .arg(script)
         .current_dir(workdir)
         .uid(VM_WORKER_ID)
         .gid(VM_WORKER_ID);
@@ -149,15 +162,20 @@ fn run(id: &str, path: &Path) -> Result<(), InitError> {
     let stream = Deadline {
         file: &mut port,
         until: Instant::now() + TIMEOUT,
+        received: false,
     };
     let released = install_and_wait(stream, id, mounts::install, || {
         if std::env::var("III_BLOCK_ROOT_UPPER").as_deref() != Ok("tmpfs") {
-            return Err(refused("sealed workspace requires a private tmpfs upper"));
+            return Err((
+                InstallRefusal::Workspace,
+                refused("sealed workspace requires a private tmpfs upper"),
+            ));
         }
-        prepare_workspace(Path::new("/"), VM_WORKER_ID).map_err(InitError::Sealed)?;
-        resources::network()?;
-        let prepared = command()?;
-        resources::restrict().map_err(InitError::Sealed)?;
+        prepare_workspace(Path::new("/"), VM_WORKER_ID)
+            .map_err(|e| (InstallRefusal::Workspace, InitError::Sealed(e)))?;
+        resources::network().map_err(|e| (InstallRefusal::Network, e))?;
+        let prepared = command().map_err(|e| (InstallRefusal::Command, e))?;
+        resources::restrict().map_err(|e| (InstallRefusal::Resources, InitError::Sealed(e)))?;
         Ok(prepared)
     })?;
     // Keep the unlinked, CLOEXEC port exclusively occupied in PID 1: virtio
@@ -170,28 +188,36 @@ fn install_and_wait<S: Read + Write, T>(
     stream: S,
     id: &str,
     mut install: impl FnMut(&MountSpec) -> io::Result<()>,
-    prepare: impl FnOnce() -> Result<T, InitError>,
+    prepare: impl FnOnce() -> Result<T, (InstallRefusal, InitError)>,
 ) -> Result<T, InitError> {
     let gate = GuestGate::receive(stream, id).map_err(InitError::Sealed)?;
-    for slot in gate.mounts() {
-        install(slot).map_err(InitError::Sealed)?;
+    if let Err(error) = gate.mounts().iter().try_for_each(&mut install) {
+        let _ = gate.refuse(InstallRefusal::Mount);
+        return Err(InitError::Sealed(error));
     }
-    let prepared = prepare()?;
+    let prepared = match prepare() {
+        Ok(value) => value,
+        Err((stage, error)) => {
+            let _ = gate.refuse(stage);
+            return Err(error);
+        }
+    };
     gate.installed_and_wait().map_err(InitError::Sealed)?;
     Ok(prepared)
 }
 
-struct Deadline<'a> {
-    file: &'a mut File,
+struct Deadline<S> {
+    file: S,
     until: Instant,
+    received: bool,
 }
-impl Deadline<'_> {
-    fn attempt<T>(&mut self, mut op: impl FnMut(&mut File) -> io::Result<T>) -> io::Result<T> {
+impl<S> Deadline<S> {
+    fn attempt<T>(&mut self, mut op: impl FnMut(&mut S) -> io::Result<T>) -> io::Result<T> {
         loop {
             if Instant::now() >= self.until {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            match op(self.file) {
+            match op(&mut self.file) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10))
                 }
@@ -201,12 +227,23 @@ impl Deadline<'_> {
         }
     }
 }
-impl Read for Deadline<'_> {
+impl<S: Read> Read for Deadline<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.attempt(|f| f.read(buf))
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let connecting = !self.received;
+        // The named virtio port can appear before its host peer connects. Only
+        // that initial zero is transient; a cut plan or release stays an EOF.
+        let n = self.attempt(|f| match f.read(buf) {
+            Ok(0) if connecting => Err(io::ErrorKind::WouldBlock.into()),
+            other => other,
+        })?;
+        self.received |= n != 0;
+        Ok(n)
     }
 }
-impl Write for Deadline<'_> {
+impl<S: Write> Write for Deadline<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.attempt(|f| f.write(buf))
     }

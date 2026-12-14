@@ -6,6 +6,38 @@ use std::io::{self, Read, Write};
 
 pub const PORT_NAME: &str = "iii.seal";
 pub const BOOT_ID_ENV: &str = "III_SEALED_BOOT_ID";
+pub const ARGV_ENV: &str = "III_SEALED_ARGV";
+const MAX_ARGV_BYTES: usize = 64 * 1024;
+
+fn validate_argv(argv: &[String]) -> io::Result<()> {
+    if !argv.first().is_some_and(|s| s.starts_with('/'))
+        || argv.len() > 4096
+        || argv.iter().any(|s| s.contains('\0'))
+        || argv.iter().map(String::len).sum::<usize>() > MAX_ARGV_BYTES
+    {
+        return Err(invalid("invalid sealed argv"));
+    }
+    Ok(())
+}
+
+pub fn encode_argv(argv: &[String]) -> io::Result<String> {
+    validate_argv(argv)?;
+    let payload = serde_json::to_string(argv).map_err(|_| invalid("invalid sealed argv"))?;
+    if payload.len() > MAX_ARGV_BYTES {
+        return Err(invalid("oversized sealed argv"));
+    }
+    Ok(payload)
+}
+
+pub fn decode_argv(payload: &str) -> io::Result<Vec<String>> {
+    if payload.len() > MAX_ARGV_BYTES {
+        return Err(invalid("oversized sealed argv"));
+    }
+    let argv: Vec<String> =
+        serde_json::from_str(payload).map_err(|_| invalid("invalid sealed argv"))?;
+    validate_argv(&argv)?;
+    Ok(argv)
+}
 const VERSION: &str = "iii.seal/1";
 // 64 descriptor grants and an optional installer-owned workspace snapshot.
 const MAX_SLOTS: usize = 65;
@@ -99,9 +131,35 @@ fn signal(s: &mut impl Write, phase: u8, id: &str) -> io::Result<()> {
     s.flush()
 }
 
+/// A private, terminal negative reply. None of these bytes can install or release a workload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum InstallRefusal {
+    Mount = b'm',
+    Workspace = b'w',
+    Network = b'n',
+    Command = b'c',
+    Resources = b'l',
+}
+impl std::fmt::Display for InstallRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "guest refused {self:?}")
+    }
+}
+impl std::error::Error for InstallRefusal {}
+
 fn expect(s: &mut impl Read, phase: u8, id: &str) -> io::Result<()> {
     let mut message = [0; 1 + ID_BYTES];
     s.read_exact(&mut message)?;
+    if message[1..] == *id.as_bytes() && phase == b'I' {
+        use InstallRefusal::*;
+        if let Some(refusal) = [Mount, Workspace, Network, Command, Resources]
+            .into_iter()
+            .find(|r| *r as u8 == message[0])
+        {
+            return Err(io::Error::other(refusal));
+        }
+    }
     if message[0] != phase || message[1..] != *id.as_bytes() {
         return Err(invalid("wrong sealed boot phase or id"));
     }
@@ -188,6 +246,11 @@ impl<S: Read + Write> GuestGate<S> {
 
     pub fn mounts(&self) -> &[MountSpec] {
         &self.mounts
+    }
+
+    /// Report at most one refusal for a validated plan, consuming the endpoint.
+    pub fn refuse(mut self, reason: InstallRefusal) -> io::Result<()> {
+        signal(&mut self.stream, reason as u8, &self.id)
     }
 
     /// Call only after actual installation. Workload execution requires Ok.

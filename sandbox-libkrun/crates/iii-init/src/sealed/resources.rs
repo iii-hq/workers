@@ -81,30 +81,101 @@ pub(super) fn restrict() -> io::Result<()> {
     Ok(())
 }
 
+// The caller owns the private guest root; no workload is running and /etc is
+// reserved from mounts. Only the fixed network configuration names are trusted.
+fn prepare_network_files(root: &std::path::Path) -> io::Result<()> {
+    let etc = root.join("etc");
+    let metadata = match fs::symlink_metadata(&etc) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(&etc)?;
+            fs::symlink_metadata(&etc)?
+        }
+        result => result?,
+    };
+    if !metadata.is_dir() {
+        return Err(io::Error::other("invalid /etc"));
+    }
+    for name in ["hosts", "resolv.conf"] {
+        match fs::symlink_metadata(etc.join(name)) {
+            Ok(m) if m.is_file() && m.nlink() == 1 => (),
+            Ok(_) => return Err(io::Error::other("invalid network configuration target")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn network() -> Result<(), InitError> {
     if std::env::var_os("III_INIT_IP").is_none() {
         return Ok(());
     }
-    // Ordinary networking writes host/resolver configuration. Only allow those
-    // writes to regular, unaliased files under /etc (reserved from mounts),
-    // while no workload is running.
-    if !fs::symlink_metadata("/etc")
-        .map_err(InitError::Sealed)?
-        .is_dir()
-    {
-        return Err(InitError::Sealed(io::Error::other("invalid /etc")));
-    }
-    for p in ["/etc/hosts", "/etc/resolv.conf"] {
-        match fs::symlink_metadata(p) {
-            Ok(m) if m.is_file() && m.nlink() == 1 => (),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            _ => {
-                return Err(InitError::Sealed(io::Error::other(
-                    "invalid network configuration target",
-                )));
-            }
-        }
-    }
+    prepare_network_files(std::path::Path::new("/")).map_err(InitError::Sealed)?;
     crate::network::configure_sealed_network()?;
     crate::network::write_resolv_conf()
+}
+
+#[cfg(test)]
+mod network_files_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use tempfile::tempdir;
+
+    #[test]
+    fn fresh_root_and_existing_files() -> io::Result<()> {
+        let root = tempdir()?;
+        prepare_network_files(root.path())?;
+        let etc = root.path().join("etc");
+        assert_eq!(fs::read_dir(&etc)?.count(), 0);
+        for name in ["hosts", "resolv.conf"] {
+            fs::write(etc.join(name), name)?;
+        }
+        prepare_network_files(root.path())?;
+        for name in ["hosts", "resolv.conf"] {
+            assert_eq!(fs::read_to_string(etc.join(name))?, name);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_non_directory_and_symlink_etc() -> io::Result<()> {
+        let root = tempdir()?;
+        let target = tempdir()?;
+        let etc = root.path().join("etc");
+        fs::write(&etc, "original")?;
+        assert!(prepare_network_files(root.path()).is_err());
+        assert_eq!(fs::read_to_string(&etc)?, "original");
+        fs::remove_file(&etc)?;
+        symlink(target.path(), &etc)?;
+        assert!(prepare_network_files(root.path()).is_err());
+        assert_eq!(fs::read_link(&etc)?, target.path());
+        assert_eq!(fs::read_dir(target.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_wrong_type_and_aliased_leaves() -> io::Result<()> {
+        let root = tempdir()?;
+        let etc = root.path().join("etc");
+        fs::create_dir(&etc)?;
+        let alias = root.path().join("alias");
+        for name in ["hosts", "resolv.conf"] {
+            let leaf = etc.join(name);
+            fs::create_dir(&leaf)?;
+            assert!(prepare_network_files(root.path()).is_err());
+            fs::remove_dir(&leaf)?;
+            symlink(&alias, &leaf)?;
+            assert!(prepare_network_files(root.path()).is_err());
+            assert_eq!(fs::read_link(&leaf)?, alias);
+            fs::remove_file(&leaf)?;
+            fs::write(&alias, "original")?;
+            fs::hard_link(&alias, &leaf)?;
+            assert!(prepare_network_files(root.path()).is_err());
+            assert_eq!(fs::metadata(&leaf)?.nlink(), 2);
+            assert_eq!(fs::read_to_string(&alias)?, "original");
+            fs::remove_file(&leaf)?;
+            fs::remove_file(&alias)?;
+        }
+        Ok(())
+    }
 }

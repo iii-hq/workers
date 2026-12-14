@@ -78,6 +78,11 @@ pub(crate) enum VmStage {
     VmmConfiguration,
     VmmEntry,
     GuestInstallGate,
+    GuestMount,
+    GuestWorkspace,
+    GuestNetwork,
+    GuestCommand,
+    GuestResources,
 }
 
 /// Never serialize an underlying I/O or guest error.
