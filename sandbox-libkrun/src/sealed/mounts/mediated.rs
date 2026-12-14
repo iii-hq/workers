@@ -48,6 +48,10 @@ fn view(fd: &File) -> Result<u64> {
 }
 
 impl EligibleFiles {
+    pub(crate) fn pins(&self) -> &PinnedMountSet {
+        &self.pins
+    }
+
     /// `manager` is mandatory; `other` includes every other configured state root.
     /// The independently retained project directory is privileged host input only.
     pub(crate) fn admit(

@@ -270,11 +270,22 @@ fn unknown_topologies_and_records_remain_exclusions() {
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(a.join("one"), b"fixture").unwrap();
     std::fs::set_permissions(a.join("one"), std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::hard_link(a.join("one"), b.join("two")).unwrap();
+    // Admission rejects an already-linked leaf (covered by the mounts suite).
+    // Exercise the independent reservation check when the link count changes
+    // after admission, keeping the same open pin and label throughout.
+    let labels = [a.join("one")];
+    let pins = admit(&root, &labels);
+    std::fs::hard_link(&labels[0], b.join("two")).unwrap();
     assert!(reserve(&vms, &root, "a", &a).is_err());
-    assert!(reserve(&vms, &root, "file", &b.join("two")).is_err());
+    assert!(matches!(
+        vms.reserve_sealed_writes("project", "file", &pins, &labels),
+        Err(SandboxError::BuildDirRefused(_))
+    ));
     std::fs::remove_file(b.join("two")).unwrap();
-    drop(reserve(&vms, &root, "file", &a.join("one")).unwrap());
+    drop(
+        vms.reserve_sealed_writes("project", "file", &pins, &labels)
+            .unwrap(),
+    );
     let old = vms.base.join(".active-build-writer-unknown");
     std::fs::write(&old, b"").unwrap();
     assert!(reserve(&vms, &root, "k", &a).is_err());

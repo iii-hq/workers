@@ -1,8 +1,6 @@
 use super::{BootPlan, InstalledBackend, ReceivedGrants, SealJournal};
 use crate::{
-    cli::firmware::libkrunfw_bytes::LIBKRUNFW_BYTES,
-    sealed::boot_plan::Lower,
-    wire::{SealBoundary, SealMountKind},
+    cli::firmware::libkrunfw_bytes::LIBKRUNFW_BYTES, sealed::boot_plan::Lower, wire::SealBoundary,
 };
 use iii_network::{
     NetworkConfig, SmoltcpNetwork,
@@ -101,7 +99,8 @@ struct Config {
     hidden: Vec<(u64, u64)>,
     lower: RawFd,
     workspace: Option<RawFd>,
-    files: Vec<(RawFd, bool)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exact: Option<grants::ExactFds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     filtered: Option<FilteredFd>,
 }
@@ -111,7 +110,7 @@ impl Config {
         let mut v = vec![self.net, self.gate, self.env, self.lower];
         v.extend(self.workspace);
         v.extend(self.filtered.map(|slot| slot.fd));
-        v.extend(self.files.iter().map(|f| f.0));
+        v.extend(self.exact.iter().flat_map(|e| e.channels));
         v
     }
     fn validate(&self) -> io::Result<()> {
@@ -130,10 +129,14 @@ impl Config {
                 .cwd
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"/-_.".contains(&c))
-            || self.files.len() > MAX_FILES
+            || self.exact.as_ref().is_some_and(|e| {
+                e.slots.is_empty()
+                    || e.slots.len() > MAX_FILES
+                    || e.channels.iter().any(|fd| !(3..2048).contains(fd))
+            })
             || self
                 .filtered
-                .is_some_and(|slot| !self.files.is_empty() || !(3..2048).contains(&slot.fd))
+                .is_some_and(|slot| self.exact.is_some() || !(3..2048).contains(&slot.fd))
         {
             return Err(unsupported(
                 "unsupported sealed VM shape, run identity or kernel workdir",
@@ -284,10 +287,14 @@ pub(super) async fn install(
     attempting(VmStage::GrantPlan);
     let GrantPlan {
         mut specs,
-        files,
+        exact,
         filtered,
         mut keep,
-    } = GrantPlan::prepare(plan.filtered_guest_path.as_deref(), received)?;
+    } = GrantPlan::prepare(
+        plan.filtered_guest_path.as_deref(),
+        &plan.mediated_files,
+        received,
+    )?;
     attempting(VmStage::GuestEnvironment);
     use iii_supervisor::sealed_gate::{ARGV_ENV, BOOT_ID_ENV, encode_argv};
     let mut pairs: Vec<_> = work.env.into_iter().collect();
@@ -382,7 +389,7 @@ pub(super) async fn install(
         hidden: plan.hidden_dirs,
         lower: lower.as_raw_fd(),
         workspace: workspace.as_ref().map(AsRawFd::as_raw_fd),
-        files,
+        exact,
         filtered,
     };
     cfg.validate()?;
@@ -607,7 +614,7 @@ mod tests {
             env: 5,
             lower: 6,
             workspace: Some(7),
-            files: vec![(8, true)],
+            exact: None,
             filtered: None,
             hidden: vec![],
         }
@@ -616,7 +623,7 @@ mod tests {
     fn setup_frame_cannot_alias_ports_disks_or_stdio() {
         let mut cfg = fixture();
         cfg.validate().unwrap();
-        cfg.files.push((cfg.gate, false));
+        cfg.net = cfg.gate;
         assert!(cfg.validate().is_err());
         let mut cfg = fixture();
         cfg.lower = 1;

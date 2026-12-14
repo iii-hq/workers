@@ -25,6 +25,8 @@ pub(super) struct Start {
 enum Mode {
     #[serde(rename = "private-mounted-manager-v1")]
     Mounted,
+    #[serde(rename = "private-exact-manager-v1")]
+    Exact,
 }
 #[derive(Serialize)]
 struct Deployed<'a> {
@@ -74,26 +76,55 @@ fn lost() -> io::Error {
 }
 
 pub(super) fn run(start: Start, admin: UnixStream, delivery: UnixStream) -> io::Result<()> {
-    let Mode::Mounted = start.mode;
     if !std::env::var("III_SANDBOX_WORKER_TOKEN").is_ok_and(|v| !v.is_empty()) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let (manager, label) = WorkerVms::from_env().with_mounted_publisher()?;
-    frame::write(
-        &delivery,
-        &Deployed {
-            managed_folder: &label,
-        },
-        Instant::now() + HANDSHAKE,
-    )?;
+    let (manager, label) = match start.mode {
+        Mode::Mounted => {
+            let (manager, label) = WorkerVms::from_env().with_mounted_publisher()?;
+            frame::write(
+                &delivery,
+                &Deployed {
+                    managed_folder: &label,
+                },
+                Instant::now() + HANDSHAKE,
+            )?;
+            (manager, Some(label))
+        }
+        Mode::Exact => {
+            admin.set_read_timeout(Some(HANDSHAKE))?;
+            let mut tag = [0];
+            let (n, files) = crate::sealed::handoff::packet::receive(&admin, &mut tag)?;
+            let [project] = <[_; 1]>::try_from(files).map_err(|_| io::ErrorKind::InvalidData)?;
+            if n != 1 || tag != *b"P" || !project.metadata()?.is_dir() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let manager = WorkerVms::from_env().with_exact_project(project)?;
+            frame::write(
+                &delivery,
+                &serde_json::json!({"exact_project":true}),
+                Instant::now() + HANDSHAKE,
+            )?;
+            (manager, None)
+        }
+    };
     let req: WorkerStartSealedRequest = frame::read(&admin, Instant::now() + 6 * HANDSHAKE)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        manager
-            .private_folder_session(req, &label, socket(admin)?, socket(delivery)?)
-            .await
+        match label {
+            Some(label) => {
+                manager
+                    .private_folder_session(req, &label, socket(admin)?, socket(delivery)?)
+                    .await
+            }
+            None => {
+                manager
+                    .private_exact_session(req, socket(admin)?, socket(delivery)?)
+                    .await
+            }
+        }
     })
 }
 
@@ -103,8 +134,8 @@ impl WorkerVms {
         req: WorkerStartSealedRequest,
         mut parent: Socket,
         mut output: Socket,
-        select: impl FnOnce() -> Result<SealBoundary, SandboxError>,
-        command: impl FnOnce(BootEndpoints) -> io::Result<tokio::process::Command>,
+        select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
+        command: impl FnOnce(BootEndpoints) -> io::Result<tokio::process::Command> + Send + 'static,
     ) -> io::Result<()> {
         let (process, start) = self.tracked_start(req, select, command);
         let _owner = process.stop_on_session_loss();
@@ -145,11 +176,10 @@ impl WorkerVms {
             tokio::select! { biased; _ = more_input(&parent) => Err(lost()), r = receipt(&mut output, &stopped) => r }
         }.await;
         if result.is_err() {
-            // The start future (and thus its Preparing reservation or boot handshake)
-            // has been dropped. Keep driving the runtime until the sole post-spawn
-            // waiter finishes or reports unconfirmed cleanup; never look up a PID.
+            // Losing a response requests cancellation, never generation release.
+            // Keep this runtime alive until the independent owner reports its result.
             process.stop();
-            let _ = process.wait().await;
+            process.wait().await.map_err(io::Error::other)?;
         }
         result
     }

@@ -82,10 +82,22 @@ impl Health {
 #[must_use]
 pub(super) struct VerifiedFolder {
     grant: Option<(ConfirmedRead, FolderPins)>,
-    pub(super) health: Arc<Health>,
+    health: Option<Arc<Health>>,
     pub(super) guest_path: String,
 }
 impl VerifiedFolder {
+    pub(super) fn watch(&mut self, run: &SealRun, process: &Process) -> Result<(), SandboxError> {
+        let (lease, _) = self.grant.as_ref().ok_or_else(closed)?;
+        lease.endpoint_for(run).map_err(boot_error)?;
+        let signal = lease.loss_signal().map_err(boot_error)?;
+        // SAFETY: the owned epoll descriptor remains live until deregistration.
+        let health = Arc::new(Health(
+            unsafe { AsyncFd::register(signal) }.map_err(boot_error)?,
+        ));
+        process.watch_folder(&health)?;
+        self.health = Some(health);
+        Ok(())
+    }
     pub(super) fn send(
         &self,
         socket: std::os::unix::net::UnixDatagram,
@@ -101,7 +113,7 @@ impl VerifiedFolder {
             .0
             .invalidate()
     }
-    pub(super) async fn drain(mut self) -> io::Result<()> {
+    pub(super) async fn drain(&mut self) -> io::Result<()> {
         self.grant
             .as_mut()
             .ok_or(io::ErrorKind::NotConnected)?
@@ -119,15 +131,53 @@ impl Drop for VerifiedFolder {
             // Revocation on cancellation is synchronous. Waiting for an issuer that
             // failed its handshake/drain is not: never run its blocking Drop on Tokio.
             let _ = lease.invalidate();
-            tokio::task::spawn_blocking(move || {
+            let cleanup = move || {
                 drop(lease);
                 drop(pins);
-            });
+            };
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn_blocking(cleanup);
+            } else {
+                std::thread::spawn(cleanup);
+            }
         }
     }
 }
 
 impl WorkerVms {
+    pub(crate) fn with_exact_project(mut self, project: File) -> io::Result<Self> {
+        let [root] = self.roots.as_slice() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let expected = FolderPins::project(root, OFlag::O_PATH)?;
+        if FolderPins::id(&expected)? != FolderPins::id(&project)? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.project_placement = Some(project);
+        Ok(self)
+    }
+
+    pub(crate) async fn private_exact_session(
+        &self,
+        req: WorkerStartSealedRequest,
+        parent: tokio::net::UnixStream,
+        output: tokio::net::UnixStream,
+    ) -> io::Result<()> {
+        self.private_folder_exchange(
+            req,
+            parent,
+            output,
+            || match select()? {
+                SealBoundary::Vm => Ok(SealBoundary::Vm),
+                _ => Err(SandboxError::BoundaryUnavailable(
+                    "exact files require VM".into(),
+                )),
+            },
+            boot_command,
+        )
+        .await
+    }
+
     /// Explicit trusted deployment only, before accepting requests. `self` must be the
     /// sandbox adapter executable with its `__folder-host` mode. Never call from worker
     /// request parsing or autodetect a provider. Deploy in one private provisioned root.
@@ -150,6 +200,8 @@ impl WorkerVms {
         &self,
         run: SealRun,
         mount: &SealMount,
+        uncertain: &mut bool,
+        process: &Process,
     ) -> Result<VerifiedFolder, SandboxError> {
         let unavailable = || {
             SandboxError::BoundaryUnavailable(MountError::DirectoryAuthorityUnavailable.to_string())
@@ -165,38 +217,38 @@ impl WorkerVms {
         let cancel = match deployed.cancellation() {
             Ok(cancel) => cancel,
             Err(_) => {
-                tokio::task::spawn_blocking(move || drop(deployed));
+                let _ = tokio::task::spawn_blocking(move || drop(deployed)).await;
                 return Err(unavailable());
             }
         };
-        let task = tokio::task::spawn_blocking(move || {
+        let attempted = Arc::new(AtomicBool::new(false));
+        let sent = attempted.clone();
+        let mut task = tokio::task::spawn_blocking(move || {
             if !deployed.matches_name(Path::new(label.file_name().ok_or_else(pin_error)?)) {
                 return Err(pin_error());
             }
             let pins = FolderPins::open(&project, &label)?;
             let project = FolderPins::id(&pins.project).map_err(|_| pin_error())?;
             let folder = FolderPins::id(&pins.folder).map_err(|_| pin_error())?;
+            sent.store(true, Ordering::Release);
             let lease = deployed
                 .obtain(run.clone(), project, folder)
                 .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
-            lease.endpoint_for(&run).map_err(boot_error)?;
-            let signal = lease.loss_signal().map_err(boot_error)?;
-            // SAFETY: the epoll descriptor is exclusively owned; no one closes it
-            // or changes its identity before AsyncFd deregisters it.
-            let health = Arc::new(Health(
-                unsafe { AsyncFd::register(signal) }.map_err(boot_error)?,
-            ));
             Ok(VerifiedFolder {
                 grant: Some((lease, pins)),
-                health,
+                health: None,
                 guest_path,
             })
         });
-        let verified = tokio::time::timeout(START_LIMIT, task)
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())??;
-        cancel.disarm();
-        Ok(verified)
+        let result = tokio::select! {
+            result = &mut task => { if matches!(result, Ok(Ok(_))) { cancel.disarm(); } result }
+            _ = async { tokio::select! { _ = process.cancelled() => (), _ = tokio::time::sleep(START_LIMIT) => () } } => {
+                process.stop();
+                drop(cancel);
+                task.await
+            }
+        };
+        *uncertain = attempted.load(Ordering::Acquire);
+        result.map_err(|_| unavailable())?
     }
 }

@@ -17,7 +17,6 @@ const CHECKPOINTS: &[(u8, VmStage)] = &[
     (b'Q', VmStage::ProcFdBind),
     (b'I', VmStage::LowerBind),
     (b'W', VmStage::WorkspaceBind),
-    (b'D', VmStage::ExportBinds),
     (b'C', VmStage::ReadOnlyBootstrap),
     (b'L', VmStage::PrivilegeDrop),
     (b'S', VmStage::ConfinedExports),
@@ -53,7 +52,7 @@ mod tests {
     #[tokio::test]
     async fn incomplete_or_invalid_progress_returns_only_the_expected_stage() {
         // A fixed child transcript, not a real process or a filter installation.
-        let transcript = b"VNUMRTPKAQIWDCLSFHBX";
+        let transcript = b"VNUMRTPKAQIWCLSFHBX";
         checkpoints(transcript.as_slice()).await.unwrap();
         for (n, &(_, stage)) in CHECKPOINTS.iter().enumerate() {
             let prefix = &transcript[..n];

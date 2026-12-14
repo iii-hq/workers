@@ -217,7 +217,10 @@ impl Marker {
         Ok(())
     }
 
-    fn release(&self) -> Result<(), SandboxError> {
+    pub(in crate::worker_vm) fn retain(&self) {
+        self.unlink.store(false, Ordering::Release);
+    }
+    pub(in crate::worker_vm) fn release(&self) -> Result<(), SandboxError> {
         let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
         if self.path.parent() != Some(self.base.as_path()) && lock.is_none() {
             return Err(refused("cannot lock sealed generation for release"));

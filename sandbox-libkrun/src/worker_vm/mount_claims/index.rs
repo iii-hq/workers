@@ -179,6 +179,24 @@ impl Witness {
         )
     }
 
+    /// For a provisioner-locked direct regular leaf only. EligibleFiles has
+    /// excluded manager state (and all configured state roots) by live FD.
+    /// Recheck that the indexed leaf and state still occupy distinct devices
+    /// and neither chain contains the other; never generalize to directories.
+    #[cfg(target_os = "linux")]
+    pub(super) fn exclude_eligible_leaf(&self, leaf: &Self) -> Result<(), SandboxError> {
+        let a = self.chain.last().ok_or_else(unknown)?;
+        let b = leaf.chain.last().ok_or_else(unknown)?;
+        let same = |x: &Id, y: &Id| (x.dev, x.ino) == (y.dev, y.ino);
+        if a.dev == b.dev
+            || self.chain.iter().any(|x| same(x, b))
+            || leaf.chain.iter().any(|x| same(x, a))
+        {
+            return Err(unknown());
+        }
+        Ok(())
+    }
+
     /// A missing suffix can be made in an ancestor *of* a seal, but never below the seal.
     pub(super) fn exclude(
         &self,

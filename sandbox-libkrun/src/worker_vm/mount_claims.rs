@@ -20,6 +20,20 @@ use index::Witness;
 use ledger::Record;
 pub(super) use ledger::{Marker, launch_key, wait_build_child};
 
+pub(super) enum ReservationPins<'a> {
+    Direct(&'a PinnedMountSet),
+    #[cfg(target_os = "linux")]
+    Eligible(&'a crate::sealed::mounts::mediated::EligibleFiles),
+}
+impl ReservationPins<'_> {
+    fn mounts(&self) -> &[PinnedMount] {
+        match self {
+            Self::Direct(p) => p.mounts(),
+            #[cfg(target_os = "linux")]
+            Self::Eligible(e) => e.pins().mounts(),
+        }
+    }
+}
 pub(super) const STATE_ENTRY_LIMIT: usize = 4096;
 const SCOPE_LIMIT: usize = 64;
 fn refused(reason: &str) -> SandboxError {
@@ -118,19 +132,21 @@ impl SealedWriteReservation<'_> {
 
     /// Consume, rather than look up, the slot and its write-generation evidence.
     pub(super) fn spawn_sealed(
-        self,
+        &self,
         cmd: Command,
         process: Arc<sealed_start::Process>,
-    ) -> Result<(SpawnedVm, Marker), SandboxError> {
+    ) -> Result<SpawnedVm, SandboxError> {
         let Self { pending, marker } = self;
-        let child = pending.owner.spawn_instance(
+        pending.owner.spawn_instance(
             &pending.key,
             cmd,
             Some(pending.start),
-            Some(&marker),
+            Some(marker),
             Some(process),
-        )?;
-        Ok((child, marker))
+        )
+    }
+    pub(super) fn into_marker(self) -> Marker {
+        self.marker
     }
 
     /// Consume the *same* state's attempt; callers cannot substitute a key or generation.
@@ -257,6 +273,22 @@ impl WorkerVms {
         mounts: &PinnedMountSet,
         labels: &[PathBuf],
     ) -> Result<SealedWriteReservation<'_>, SandboxError> {
+        self.reserve_sealed_generation(
+            auth,
+            state_key,
+            ReservationPins::Direct(mounts),
+            labels,
+            None,
+        )
+    }
+    pub(super) fn reserve_sealed_generation(
+        &self,
+        auth: &str,
+        state_key: &str,
+        mounts: ReservationPins<'_>,
+        labels: &[PathBuf],
+        process: Option<Arc<sealed_start::Process>>,
+    ) -> Result<SealedWriteReservation<'_>, SandboxError> {
         self.authorize(auth, Some(state_key))?;
         let writes = mounts
             .mounts()
@@ -270,6 +302,9 @@ impl WorkerVms {
         }
         let vm = vm_id(state_key);
         let mut slots = self.slots();
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(refused("manager is shutting down"));
+        }
         refuse_busy(&vm, slots.get(&vm))?;
         let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
         let _lock = lock_build_dirs(&self.base)
@@ -301,7 +336,11 @@ impl WorkerVms {
             }
             let scope = Witness::pinned(path, pin)?;
             if let Some(control) = &control {
-                control.exclude(&scope, false)?;
+                match &mounts {
+                    #[cfg(target_os = "linux")]
+                    ReservationPins::Eligible(_) => control.exclude_eligible_leaf(&scope)?,
+                    ReservationPins::Direct(_) => control.exclude(&scope, false)?,
+                }
             }
             batch.compare(&scope, false)?;
             batch.audit(self, &scope)?;
@@ -353,6 +392,12 @@ impl WorkerVms {
             pins,
             false,
         )?;
+        if let Some(process) = process {
+            self.preparations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(vm.clone(), (instance.get(), process));
+        }
         slots.insert(vm.clone(), Slot::Preparing(instance.get(), start, false));
         Ok(SealedWriteReservation {
             pending: Pending {

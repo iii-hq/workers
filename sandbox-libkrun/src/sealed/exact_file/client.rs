@@ -5,9 +5,12 @@
 //! pinned VMM's positional-file callbacks cannot be treated as sequential I/O.
 use iii_filesystem::GrantMode;
 use std::{
+    fs::File,
     io::{self, Read, Write},
-    net::Shutdown,
-    os::{fd::AsRawFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     sync::{Arc, Mutex},
 };
 
@@ -18,17 +21,11 @@ fn invalid() -> io::Error {
     errno(libc::EPROTO)
 }
 struct Wire {
-    control: UnixStream,
-    data: UnixStream,
+    control: File,
+    data: File,
     seq: u64,
-    dead: bool,
 }
 impl Wire {
-    fn stop(&mut self) {
-        self.dead = true;
-        let _ = self.control.shutdown(Shutdown::Both);
-        let _ = self.data.shutdown(Shutdown::Both);
-    }
     fn reply(&mut self, generation: &[u8; 32]) -> io::Result<io::Result<u64>> {
         let mut frame = [0; 56];
         self.control.read_exact(&mut frame)?;
@@ -116,7 +113,7 @@ impl Read for ReadBody<'_> {
 
 pub(crate) struct Client {
     generation: [u8; 32],
-    wire: Mutex<Wire>,
+    wire: Mutex<Option<Wire>>,
     modes: Vec<GrantMode>,
 }
 impl Client {
@@ -131,12 +128,12 @@ impl Client {
         Ok(Arc::new(Self {
             generation,
             modes,
-            wire: Mutex::new(Wire {
-                control,
-                data,
+            // Ownership conversions only: File uses POSIX read/write on the validated lanes.
+            wire: Mutex::new(Some(Wire {
+                control: File::from(OwnedFd::from(control)),
+                data: File::from(OwnedFd::from(data)),
                 seq: 0,
-                dead: false,
-            }),
+            })),
         }))
     }
     pub(crate) fn slot(self: &Arc<Self>, index: usize) -> io::Result<Slot> {
@@ -164,14 +161,12 @@ impl Slot {
         flags: u64,
         finish: impl FnOnce(&mut Wire, u64) -> io::Result<T>,
     ) -> io::Result<T> {
-        let mut wire = self.client.wire.lock().map_err(|p| {
-            p.into_inner().stop();
+        let mut guard = self.client.wire.lock().map_err(|p| {
+            p.into_inner().take();
             errno(libc::EIO)
         })?;
-        if wire.dead {
-            return Err(errno(libc::EIO));
-        }
-        let result = (|| {
+        let wire = guard.as_mut().ok_or_else(|| errno(libc::EIO))?;
+        let result: io::Result<io::Result<T>> = (|| {
             wire.seq = wire
                 .seq
                 .checked_add(1)
@@ -187,11 +182,12 @@ impl Slot {
             wire.control.write_all(&frame)?;
             match wire.reply(&self.client.generation)? {
                 Err(e) => Ok(Err(e)),
-                Ok(n) => finish(&mut wire, n).map(Ok),
+                Ok(n) => finish(wire, n).map(Ok),
             }
         })();
         if result.is_err() {
-            wire.stop();
+            guard.take();
+            return Err(errno(libc::EIO));
         }
         result?
     }

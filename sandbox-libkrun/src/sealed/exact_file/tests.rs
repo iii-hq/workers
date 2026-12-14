@@ -134,7 +134,10 @@ fn stale_generation_cannot_open_a_file() -> io::Result<()> {
         }
         Err(e) => assert!(closed(e)),
     }
+    assert!(*owner.failure_signal().borrow());
     owner.revoke()?;
+    owner.drain()?;
+    assert!(*owner.failure_signal().borrow());
     owner.drain()
 }
 
@@ -176,5 +179,36 @@ fn revoke_settles_admitted_write_without_a_success_receipt_or_replay() -> io::Re
         Err(e) => assert!(closed(e)),
     }
     assert_eq!(witness(&file), b"sentinel");
+    Ok(())
+}
+
+#[tokio::test]
+async fn peer_eof_is_sticky_but_does_not_prevent_join() -> io::Result<()> {
+    let (owner, (ctrl, _data)) = Owner::new(G, vec![])?;
+    let mut failure = owner.failure_signal();
+    assert!(!*failure.borrow_and_update());
+    drop(ctrl);
+    tokio::time::timeout(Duration::from_secs(5), failure.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(*failure.borrow_and_update());
+    owner.drain()?;
+    owner.drain()?;
+    assert!(*owner.failure_signal().borrow());
+    Ok(())
+}
+
+#[test]
+fn direct_drain_wakes_partial_control_frame_without_failure() -> io::Result<()> {
+    let (owner, (mut ctrl, _data)) = Owner::new(G, vec![])?;
+    let failure = owner.failure_signal();
+    ctrl.write_all(&G)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(owner.drain().and_then(|()| owner.drain())).unwrap();
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap()?;
+    assert!(!*failure.borrow());
     Ok(())
 }

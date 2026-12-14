@@ -2,7 +2,7 @@
 //! which they were admitted. Discard all source fds before the VMM exists:
 //! in particular a directory fd across chroot would retain the old mount tree.
 use super::{Config, LIBKRUNFW_BYTES, filter, unsupported};
-use iii_filesystem::{ExactFileFs, GrantMode, PassthroughFs};
+use iii_filesystem::{GrantMode, PassthroughFs};
 use iii_supervisor::{env_channel, sealed_gate};
 use std::{
     ffi::{CStr, CString},
@@ -202,6 +202,7 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
     for fd in [cfg.net, cfg.env, cfg.gate]
         .into_iter()
         .chain(cfg.filtered.map(|slot| slot.fd))
+        .chain(cfg.exact.iter().flat_map(|e| e.channels))
     {
         // Duplicate with fcntl: even a bad input is rejected without taking ownership.
         let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
@@ -215,6 +216,11 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
         crate::folder_host::service::check_view_socket(&std::os::unix::net::UnixStream::from(
             OwnedFd::from(file),
         ))?;
+    }
+    if let Some(exact) = &cfg.exact {
+        for fd in exact.channels {
+            super::grants::require_idle(fd)?;
+        }
     }
     Ok(())
 }
@@ -270,16 +276,6 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
             .is_some_and(|st| !st.is_dir())
     {
         return Err(unsupported("invalid staged disk or snapshot descriptor"));
-    }
-    for (fd, ro) in &cfg.files {
-        let mode = unsafe { libc::fcntl(*fd, libc::F_GETFL) };
-        if mode < 0
-            || mode & libc::O_PATH != 0
-            || mode & libc::O_ACCMODE != if *ro { libc::O_RDONLY } else { libc::O_RDWR }
-            || !fs::metadata(fdpath(*fd))?.is_file()
-        {
-            return Err(unsupported("invalid sealed file grant descriptor"));
-        }
     }
     let original_kvm = kvm_pin()?;
     let last = fs::read_to_string("/proc/sys/kernel/cap_last_cap")?
@@ -354,10 +350,6 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
         bind_data(&fdpath(dir.as_raw_fd()), "exports/workspace", true, true)?;
     }
     progress(b'W')?;
-    for (i, (fd, ro)) in cfg.files.iter().enumerate() {
-        bind_data(&fdpath(*fd), &format!("exports/{i}"), false, *ro)?;
-    }
-    progress(b'D')?;
     fs::write("firmware.so", LIBKRUNFW_BYTES)?;
     fs::write("boot/init.sealed.krun", iii_filesystem::init::INIT_BYTES)?;
     fs::set_permissions("boot/init.sealed.krun", fs::Permissions::from_mode(0o555))?;
@@ -373,6 +365,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     // are anonymous private setup pipes, stderr is /dev/null.
     for fd in cfg.fds() {
         if ![cfg.net, cfg.env, cfg.gate].contains(&fd)
+            && cfg.exact.as_ref().is_none_or(|e| !e.channels.contains(&fd))
             && cfg.filtered.is_none_or(|slot| slot.fd != fd)
         {
             check(unsafe { libc::close(fd) })?;
@@ -396,23 +389,6 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
             crate::cli::vm_boot::sealed_snapshot(File::open("/exports/workspace")?, &cfg.hidden)?,
         ));
     }
-    for (i, (_, ro)) in cfg.files.iter().enumerate() {
-        let f = OpenOptions::new()
-            .read(true)
-            .write(!ro)
-            .open(format!("/exports/{i}"))?;
-        exports.push((
-            format!("grant{i}"),
-            Box::new(ExactFileFs::new(
-                f,
-                if *ro {
-                    GrantMode::ReadOnly
-                } else {
-                    GrantMode::ReadWrite
-                },
-            )?),
-        ));
-    }
     progress(b'S')?;
     filter::install(cfg.filtered.map(|slot| slot.fd))?;
     progress(b'F')?;
@@ -420,6 +396,27 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
         // SAFETY: this exec owns the unique, checked, retained view descriptor.
         let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(slot.fd) };
         exports.push(super::grants::filtered_export(socket)?);
+    }
+    if let Some(e) = cfg.exact {
+        // SAFETY: inventory and socket checks proved unique ownership before confinement.
+        let [control, bytes] = e
+            .channels
+            .map(|fd| unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) });
+        let modes = e
+            .slots
+            .iter()
+            .map(|s| {
+                if s.read_only {
+                    GrantMode::ReadOnly
+                } else {
+                    GrantMode::ReadWrite
+                }
+            })
+            .collect();
+        let client = crate::sealed::exact_file::Client::new(e.generation, (control, bytes), modes)?;
+        for i in 0..e.slots.len() {
+            exports.push((format!("grant{i}"), client.export(i)?));
+        }
     }
     progress(b'H')?;
     // Keep SDK stdio on /dev/null. The bootstrap status pipe is consumed

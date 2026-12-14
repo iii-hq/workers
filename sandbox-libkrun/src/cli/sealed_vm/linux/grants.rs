@@ -1,5 +1,14 @@
 //! The read-view lane has exactly one preconnected endpoint, not a host path.
-use super::{MAX_FILES, MountSpec, ReceivedGrants, SealMountKind, unsupported};
+use super::{MountSpec, ReceivedGrants, unsupported};
+use crate::sealed::boot_plan::ExactSlot;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExactFds {
+    pub(super) channels: [RawFd; 2],
+    pub(super) generation: [u8; 32],
+    pub(super) slots: Vec<ExactSlot>,
+}
 use iii_filesystem::{Context, DynFileSystem, LiveViewFs};
 use std::{
     io,
@@ -20,34 +29,38 @@ pub(super) struct FilteredFd {
 #[derive(Default)]
 pub(super) struct GrantPlan {
     pub(super) specs: Vec<MountSpec>,
-    pub(super) files: Vec<(RawFd, bool)>,
+    pub(super) exact: Option<ExactFds>,
     pub(super) filtered: Option<FilteredFd>,
     pub(super) keep: Vec<OwnedFd>,
 }
 impl GrantPlan {
-    pub(super) fn prepare(expected: Option<&str>, received: ReceivedGrants) -> io::Result<Self> {
+    pub(super) fn prepare(
+        expected: Option<&str>,
+        slots: &[ExactSlot],
+        received: ReceivedGrants,
+    ) -> io::Result<Self> {
         let mut plan = Self::default();
-        match (expected, received) {
-            (None, ReceivedGrants::Files(mounts)) => {
-                if mounts.len() > MAX_FILES
-                    || mounts.iter().any(|m| m.slot().kind != SealMountKind::File)
-                {
-                    return Err(unsupported("expected only pinned sealed file grants"));
-                }
-                for (i, mount) in mounts.into_iter().enumerate() {
-                    let slot = mount.slot();
-                    let fd = mount.file().try_clone()?;
+        match (expected, slots, received) {
+            (None, [], ReceivedGrants::Files(files)) if files.is_empty() => (),
+            (None, [_, ..], ReceivedGrants::Mediated(view)) if slots == view.slots => {
+                let (control, bytes) = view.channels;
+                for (i, slot) in slots.iter().enumerate() {
                     plan.specs.push(MountSpec {
                         tag: format!("grant{i}"),
                         guest_path: slot.guest_path.clone(),
                         file: true,
                         read_only: slot.read_only,
                     });
-                    plan.files.push((fd.as_raw_fd(), slot.read_only));
-                    plan.keep.push(fd.into());
                 }
+                plan.exact = Some(ExactFds {
+                    channels: [control.as_raw_fd(), bytes.as_raw_fd()],
+                    generation: view.generation,
+                    slots: view.slots,
+                });
+                plan.keep
+                    .extend([OwnedFd::from(control), OwnedFd::from(bytes)]);
             }
-            (Some(expected), ReceivedGrants::Filtered(view)) => {
+            (Some(expected), [], ReceivedGrants::Filtered(view)) => {
                 // ReadView is constructed only by the checked run/path handoff.
                 let (guest_path, socket) = view.into_parts();
                 if guest_path != expected {
@@ -80,11 +93,11 @@ pub(super) type Export = (String, Box<dyn DynFileSystem + Send + Sync>);
 
 /// Called after confinement. Probe the synthetic root via the bounded read protocol:
 /// a closed or revoked service cannot be installed merely because its fd is a stream.
-pub(super) fn filtered_export(socket: UnixStream) -> io::Result<Export> {
+pub(super) fn require_idle(fd: RawFd) -> io::Result<()> {
     // The protocol is request/reply. Before the first request neither bytes
     // nor EOF are valid; a queued stale reply must not satisfy the root probe.
     let mut ready = libc::pollfd {
-        fd: socket.as_raw_fd(),
+        fd,
         events: libc::POLLIN | libc::POLLRDHUP,
         revents: 0,
     };
@@ -93,11 +106,14 @@ pub(super) fn filtered_export(socket: UnixStream) -> io::Result<Export> {
         0 => (),
         -1 => return Err(io::Error::last_os_error()),
         _ => {
-            return Err(unsupported(
-                "filtered grant is not idle before installation",
-            ));
+            return Err(unsupported("grant channel is not idle before installation"));
         }
     }
+    Ok(())
+}
+
+pub(super) fn filtered_export(socket: UnixStream) -> io::Result<Export> {
+    require_idle(socket.as_raw_fd())?;
     let fs = LiveViewFs::from_endpoint(socket);
     fs.getattr(
         Context {

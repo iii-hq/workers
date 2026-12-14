@@ -111,6 +111,22 @@ const BUILD_COMMITTED: u8 = 2;
 
 /// The worker VMs of one project, behind its token and host roots.
 pub struct WorkerVms {
+    state: Arc<WorkerVmState>,
+    shutdown_on_drop: bool,
+}
+impl std::ops::Deref for WorkerVms {
+    type Target = WorkerVmState;
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+impl std::ops::DerefMut for WorkerVms {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::get_mut(&mut self.state).expect("deployment configuration is immutable during launch")
+    }
+}
+#[doc(hidden)]
+pub struct WorkerVmState {
     /// Per-VM state lives in `<base>/<vm_id>/`: the control files, and the VM's
     /// writable share `root/`, which a uid-0 guest controls.
     base: PathBuf,
@@ -118,7 +134,9 @@ pub struct WorkerVms {
     roots: Vec<PathBuf>,
     /// Keyed by `vm_id`. An exited VM stays, so `status` can report it.
     slots: Mutex<HashMap<String, Slot>>,
+    preparations: Mutex<HashMap<String, (u64, Arc<sealed_start::Process>)>>,
     /// Names each `start` call in its `Slot::Preparing` reservation.
+    shutting_down: AtomicBool,
     starts: AtomicU64,
     /// Notified as each `start` drops its reservation, for a `stop` that
     /// waits out the build it cancelled.
@@ -136,6 +154,8 @@ pub struct WorkerVms {
     /// Held while a scoped token claims a build directory, so two VMs never
     /// claim the same one.
     claims: Mutex<()>,
+    #[cfg(target_os = "linux")]
+    project_placement: Option<File>,
     #[cfg(target_os = "linux")]
     folder_provider: Option<crate::folder_host::client::Enrollment>,
     seal_notices: tokio::sync::broadcast::Sender<crate::wire::WorkerSealBreach>,
@@ -197,20 +217,27 @@ struct StateFile {
 impl WorkerVms {
     pub fn new(base: PathBuf, token: Option<String>, roots: Vec<PathBuf>) -> Self {
         Self {
-            base,
-            token,
-            roots,
-            slots: Mutex::default(),
-            starts: AtomicU64::new(0),
-            unreserved: tokio::sync::Notify::new(),
-            destroyed: Mutex::default(),
-            builds: Mutex::default(),
-            build_seq: AtomicU64::new(0),
-            claims: Mutex::default(),
-            #[cfg(target_os = "linux")]
-            folder_provider: None,
-            seal_notices: tokio::sync::broadcast::channel(64).0,
-            lease_grace: LEASE_GRACE,
+            shutdown_on_drop: true,
+            state: Arc::new(WorkerVmState {
+                base,
+                token,
+                roots,
+                slots: Mutex::default(),
+                preparations: Mutex::default(),
+                shutting_down: AtomicBool::new(false),
+                starts: AtomicU64::new(0),
+                unreserved: tokio::sync::Notify::new(),
+                destroyed: Mutex::default(),
+                builds: Mutex::default(),
+                build_seq: AtomicU64::new(0),
+                claims: Mutex::default(),
+                #[cfg(target_os = "linux")]
+                project_placement: None,
+                #[cfg(target_os = "linux")]
+                folder_provider: None,
+                seal_notices: tokio::sync::broadcast::channel(64).0,
+                lease_grace: LEASE_GRACE,
+            }),
         }
     }
 
@@ -879,6 +906,10 @@ impl WorkerVms {
                 console,
             )),
         ];
+        self.preparations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
         slots.insert(id, Slot::Booted(vm.clone()));
         Ok(SpawnedVm {
             vm,
@@ -902,13 +933,38 @@ impl WorkerVms {
         // A boot still preparing is cancelled: its `start` never launches, and
         // this returns once that build has ended, so neither the start retried
         // after it nor a `destroy` writes the VM's state alongside it.
-        let cancelled = match self.slots().get_mut(&req.vm_id) {
-            Some(Slot::Preparing(i, start, cancelled)) if *i == req.instance => {
-                *cancelled = true;
-                Some(*start)
-            }
-            _ => None,
+        let (cancelled, preparation) = {
+            let mut slots = self.slots();
+            let (start, consult) = match slots.get_mut(&req.vm_id) {
+                Some(Slot::Preparing(i, start, cancelled)) if *i == req.instance => {
+                    *cancelled = true;
+                    (Some(*start), true)
+                }
+                None => (None, true),
+                _ => (None, false),
+            };
+            let process = self
+                .preparations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&req.vm_id)
+                .filter(|(i, _)| consult && *i == req.instance)
+                .map(|(_, p)| p.clone());
+            (start, process)
         };
+        if let Some(process) = preparation {
+            process.stop();
+            process.wait().await?;
+            return Ok(WorkerStatus {
+                vm_id: req.vm_id,
+                instance: req.instance,
+                state: State::Stopped,
+                exit_code: None,
+                signal: None,
+                started_at_ms: 0,
+                ended_at_ms: Some(process.terminal_time()),
+            });
+        }
         if let Some(start) = cancelled {
             loop {
                 let unreserved = self.unreserved.notified();

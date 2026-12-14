@@ -3,7 +3,7 @@ use crate::sealed::{
     handoff,
     mounts::{MountAuthority, PinnedMountSet, ProjectMountRoot},
 };
-use crate::wire::{SealMount, SealRun};
+use crate::wire::{SealMount, SealMountKind, SealRun};
 use iii_filesystem::{Context, FlatRead, ZeroCopyWriter};
 use std::os::unix::{fs::FileExt, net::UnixDatagram};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,9 +68,9 @@ fn exact_filtered_slot_reads_new_note_without_backing_directory() {
     let published = Arc::new(AtomicBool::new(false));
     let notes = Notes(published.clone());
     let server = std::thread::spawn(move || iii_filesystem::serve_flat_read(host, notes));
-    let plan = GrantPlan::prepare(Some("/notas"), receive_view(&endpoint)).unwrap();
+    let plan = GrantPlan::prepare(Some("/notas"), &[], receive_view(&endpoint)).unwrap();
     drop(endpoint);
-    assert!(plan.files.is_empty());
+    assert!(plan.exact.is_none());
     let [socket] = <[_; 1]>::try_from(plan.keep).unwrap();
     assert_eq!(plan.filtered.unwrap().fd, socket.as_raw_fd());
     let [mount] = <[_; 1]>::try_from(plan.specs).unwrap();
@@ -109,9 +109,9 @@ fn exact_filtered_slot_reads_new_note_without_backing_directory() {
 #[test]
 fn missing_stale_or_unexpected_filtered_grant_fails_closed() {
     let (host, endpoint) = UnixStream::pair().unwrap();
-    assert!(GrantPlan::prepare(None, receive_view(&endpoint)).is_err());
-    assert!(GrantPlan::prepare(Some("/other"), receive_view(&endpoint)).is_err());
-    assert!(GrantPlan::prepare(Some("/notas"), ReceivedGrants::Files(vec![])).is_err());
+    assert!(GrantPlan::prepare(None, &[], receive_view(&endpoint)).is_err());
+    assert!(GrantPlan::prepare(Some("/other"), &[], receive_view(&endpoint)).is_err());
+    assert!(GrantPlan::prepare(Some("/notas"), &[], ReceivedGrants::Files(vec![])).is_err());
     std::io::Write::write_all(&mut &host, &[0; 9]).unwrap();
     assert!(grants::filtered_export(endpoint).is_err());
     let (host, endpoint) = UnixStream::pair().unwrap();
@@ -120,7 +120,7 @@ fn missing_stale_or_unexpected_filtered_grant_fails_closed() {
 }
 
 #[test]
-fn ordinary_file_handoff_keeps_tags_modes_and_legacy_config() {
+fn raw_nonempty_file_handoff_is_never_a_vm_grant() {
     let dir = tempfile::tempdir().unwrap();
     let root = ProjectMountRoot::open(dir.path()).unwrap();
     let slots = [true, false].map(|ro| {
@@ -137,37 +137,82 @@ fn ordinary_file_handoff_keeps_tags_modes_and_legacy_config() {
     let pins = PinnedMountSet::admit(&root, &slots, MountAuthority::Project, &[]).unwrap();
     let (tx, rx) = UnixDatagram::pair().unwrap();
     handoff::send_mounts(tx, &pins).unwrap();
-    let plan = GrantPlan::prepare(
-        None,
-        ReceivedGrants::Files(handoff::receive_mounts(rx).unwrap()),
+    assert!(
+        GrantPlan::prepare(
+            None,
+            &[],
+            ReceivedGrants::Files(handoff::receive_mounts(rx).unwrap())
+        )
+        .is_err()
+    );
+    let empty = GrantPlan::prepare(None, &[], ReceivedGrants::Files(vec![])).unwrap();
+    assert!(empty.specs.is_empty() && empty.keep.is_empty());
+}
+
+#[test]
+fn exact_handoff_requires_ordered_destinations_and_modes() {
+    use crate::sealed::boot_plan::ExactSlot;
+    let run: SealRun = serde_json::from_value(
+        serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"a".repeat(32)}),
     )
     .unwrap();
-    assert!(plan.filtered.is_none());
+    let slots = [true, false].map(|ro| ExactSlot {
+        guest_path: format!("/data/{ro}"),
+        read_only: ro,
+    });
+    let (c, _control) = UnixStream::pair().unwrap();
+    let (d, _bytes) = UnixStream::pair().unwrap();
+    let channels = (c, d);
+    let receive = || {
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        handoff::exact::send(tx, &run, &slots, &channels).unwrap();
+        ReceivedGrants::Mediated(handoff::exact::receive(rx, &run, slots.to_vec()).unwrap())
+    };
+    let mut changed = slots.clone();
+    changed[1].read_only = true;
+    assert!(GrantPlan::prepare(None, &changed, receive()).is_err());
+    changed = slots.clone();
+    changed.swap(0, 1);
+    assert!(GrantPlan::prepare(None, &changed, receive()).is_err());
+    assert!(GrantPlan::prepare(Some("/notes"), &slots, receive()).is_err());
+    let plan = GrantPlan::prepare(None, &slots, receive()).unwrap();
+    assert_eq!(plan.keep.len(), 2);
     assert_eq!(plan.specs.len(), 2);
-    for (i, slot) in slots.iter().enumerate() {
-        let spec = &plan.specs[i];
-        assert!(spec.file);
+    for (i, s) in plan.specs.iter().enumerate() {
+        assert!(s.file);
         assert_eq!(
-            (&spec.tag, &spec.guest_path, spec.read_only),
-            (&format!("grant{i}"), &slot.guest_path, slot.read_only)
+            (&s.tag, &s.guest_path, s.read_only),
+            (
+                &format!("grant{i}"),
+                &slots[i].guest_path,
+                slots[i].read_only
+            )
         );
-        assert_eq!(plan.files[i], (plan.keep[i].as_raw_fd(), slot.read_only));
     }
-    let cfg = super::tests::fixture();
-    let wire = serde_json::to_value(&cfg).unwrap();
-    assert!(wire.get("filtered").is_none());
-    serde_json::from_value::<Config>(wire)
-        .unwrap()
-        .validate()
-        .unwrap();
+    let mut cfg = super::tests::fixture();
+    cfg.exact = plan.exact;
+    let exact = cfg.exact.as_ref().unwrap();
+    assert_eq!(
+        exact.channels,
+        [plan.keep[0].as_raw_fd(), plan.keep[1].as_raw_fd()]
+    );
+    assert!(cfg.fds().ends_with(&exact.channels));
+    let ports = [(); 3].map(|_| UnixStream::pair().unwrap());
+    [cfg.net, cfg.env, cfg.gate] = ports.each_ref().map(|p| p.0.as_raw_fd());
+    confined::validate_ports(&cfg).unwrap();
+    let alias = plan.keep[0].try_clone().unwrap();
+    cfg.exact.as_mut().unwrap().channels[1] = alias.as_raw_fd();
+    assert!(confined::validate_ports(&cfg).is_err());
+    cfg.exact.as_mut().unwrap().channels[1] = plan.keep[1].as_raw_fd();
+    drop(_bytes);
+    assert!(confined::validate_ports(&cfg).is_err());
+    cfg.exact.as_mut().unwrap().channels[1] = cfg.gate;
+    assert!(cfg.validate().is_err());
 }
 
 #[test]
 fn filtered_config_rejects_mixed_overlapping_or_nonstream_descriptors() {
     let mut cfg = super::tests::fixture();
-    cfg.filtered = Some(FilteredFd { fd: 10 });
-    assert!(cfg.validate().is_err());
-    cfg.files.clear();
     for fd in [
         2,
         cfg.net,

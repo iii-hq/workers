@@ -28,16 +28,41 @@ struct Channels {
     ctrl: UnixStream,
     bytes: UnixStream,
     closed: AtomicBool,
+    admission: Mutex<()>,
+    failure: tokio::sync::watch::Sender<bool>,
 }
 impl Channels {
-    fn stop(&self) -> io::Result<()> {
-        self.closed.store(true, Ordering::SeqCst);
+    fn stop(&self, unexpected: bool) -> io::Result<()> {
+        {
+            let _gate = self.admission.lock().unwrap_or_else(|p| p.into_inner());
+            if !self.closed.swap(true, Ordering::SeqCst) && unexpected {
+                self.failure.send_replace(true);
+            }
+        }
         let stop = |s: &UnixStream| match s.shutdown(Shutdown::Both) {
             Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
             result => result,
         };
         stop(&self.ctrl).and(stop(&self.bytes))
     }
+}
+
+fn spawn_service(
+    channels: Arc<Channels>,
+    run: impl FnOnce(&Channels) + Send + 'static,
+) -> io::Result<JoinHandle<()>> {
+    thread::Builder::new()
+        .name("sealed-exact-file".into())
+        .spawn(move || {
+            struct Stop(Arc<Channels>);
+            impl Drop for Stop {
+                fn drop(&mut self) {
+                    let _ = self.0.stop(true);
+                }
+            }
+            let guard = Stop(channels);
+            run(&guard.0);
+        })
 }
 
 pub(crate) struct Owner {
@@ -78,24 +103,16 @@ impl Owner {
             ctrl: ctrl.try_clone()?,
             bytes: bytes.try_clone()?,
             closed: AtomicBool::new(false),
+            admission: Mutex::new(()),
+            failure: tokio::sync::watch::channel(false).0,
         });
         let session = channels.clone();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .build()?;
-        let worker = thread::Builder::new()
-            .name("sealed-exact-file".into())
-            .spawn(move || {
-                // Shutdown also on malformed frames, EOF and unwind, even while Owner lives.
-                struct Stop(Arc<Channels>);
-                impl Drop for Stop {
-                    fn drop(&mut self) {
-                        let _ = self.0.stop();
-                    }
-                }
-                let guard = Stop(session);
-                let _ = rt.block_on(serve(g, files, ctrl, bytes, &guard.0.closed));
-            })?;
+        let worker = spawn_service(session, move |channels| {
+            let _ = rt.block_on(serve(g, files, ctrl, bytes, channels));
+        })?;
         Ok((
             Self {
                 channels,
@@ -105,10 +122,16 @@ impl Owner {
             (peer, data),
         ))
     }
+    /// Per-generation operational loss, not a cleanup or operation receipt.
+    pub(crate) fn failure_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.channels.failure.subscribe()
+    }
     pub(crate) fn revoke(&self) -> io::Result<()> {
-        self.channels.stop()
+        self.channels.stop(false)
     }
     pub(crate) fn drain(&self) -> io::Result<()> {
+        // Once joined, cleanup does not depend on the peer's transport status.
+        let _ = self.revoke();
         let mut guard = self.worker.lock().map_err(|_| ERR(libc::EIO))?;
         if let Some(worker) = guard.take() {
             self.panicked
@@ -123,7 +146,6 @@ impl Owner {
 }
 impl Drop for Owner {
     fn drop(&mut self) {
-        let _ = self.revoke();
         let _ = self.drain();
     }
 }
@@ -166,7 +188,7 @@ async fn serve(
     files: Slots,
     mut ctrl: UnixStream,
     bytes: UnixStream,
-    closed: &AtomicBool,
+    channels: &Channels,
 ) -> io::Result<()> {
     let tx = tokio::net::UnixStream::from_std(bytes.try_clone()?)?;
     let output = OutputStream::to_writer(tx);
@@ -178,7 +200,7 @@ async fn serve(
         let [seq, op, slot, handle, offset, size, flags]: [u64; 7] = std::array::from_fn(|i| {
             u64::from_le_bytes(frame[32 + i * 8..40 + i * 8].try_into().unwrap())
         });
-        if frame[..32] != g || seq != expected || closed.load(Ordering::SeqCst) {
+        if frame[..32] != g || seq != expected || channels.closed.load(Ordering::SeqCst) {
             return Err(ERR(libc::EPROTO));
         }
         let Some((file, mode)) = usize::try_from(slot).ok().and_then(|i| files.get(i)) else {
@@ -239,7 +261,7 @@ async fn serve(
                 let mut sent = 0;
                 let mut failed = false;
                 while let Some(item) = input.next().await {
-                    if closed.load(Ordering::SeqCst) {
+                    if channels.closed.load(Ordering::SeqCst) {
                         return Err(ERR(libc::ECANCELED));
                     }
                     let Ok(piece) = item else {
@@ -272,11 +294,16 @@ async fn serve(
                         .await
                         .ok_or_else(|| ERR(libc::EPIPE))?
                         .map_err(io::Error::other)?;
-                    if piece.is_empty() || closed.load(Ordering::SeqCst) {
+                    if piece.is_empty() || channels.closed.load(Ordering::SeqCst) {
                         return Err(ERR(libc::ECANCELED));
                     }
                     received += piece.len() as u64;
                     if !stopped {
+                        // Never hold admission while waiting for peer bytes.
+                        let _gate = channels.admission.lock().unwrap_or_else(|p| p.into_inner());
+                        if channels.closed.load(Ordering::SeqCst) {
+                            return Err(ERR(libc::ECANCELED));
+                        }
                         match file.write_at(&piece, offset + written) {
                             Ok(n) => {
                                 written += n as u64;
@@ -302,5 +329,36 @@ async fn serve(
         };
         reply(&mut ctrl, &g, seq, result)?;
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn service_unwind_reports_loss_and_caches_join_error() -> io::Result<()> {
+    let (ctrl, _peer) = UnixStream::pair()?;
+    let (bytes, _data) = UnixStream::pair()?;
+    let (tx, mut loss) = tokio::sync::watch::channel(false);
+    let channels = Arc::new(Channels {
+        ctrl,
+        bytes,
+        closed: AtomicBool::new(false),
+        admission: Mutex::new(()),
+        failure: tx,
+    });
+    let worker = spawn_service(channels.clone(), |_| panic!("synthetic service unwind"))?;
+    let owner = Owner {
+        channels,
+        worker: Mutex::new(Some(worker)),
+        panicked: AtomicBool::new(false),
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), loss.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(*loss.borrow());
+    for _ in 0..2 {
+        assert_eq!(owner.drain().unwrap_err().raw_os_error(), Some(libc::EIO));
+    }
+    assert!(owner.worker.lock().unwrap().is_none());
     Ok(())
 }

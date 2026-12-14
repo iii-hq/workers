@@ -24,7 +24,10 @@ mod folder;
 #[cfg(all(
     test,
     target_os = "linux",
-    any(feature = "integration-vm", feature = "integration-jail")
+    any(
+        all(target_arch = "x86_64", feature = "integration-vm"),
+        all(target_arch = "aarch64", feature = "integration-jail")
+    )
 ))]
 mod platform_tests;
 mod process;
@@ -68,12 +71,68 @@ fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
 }
 
 /// Authority retained in the trusted waiter, never serialized into the plan.
+enum Pins {
+    #[cfg(target_os = "linux")]
+    Released,
+    Direct(PinnedMountSet),
+    #[cfg(target_os = "linux")]
+    Exact(crate::sealed::mounts::mediated::EligibleFiles),
+}
+impl std::ops::Deref for Pins {
+    type Target = PinnedMountSet;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Released => unreachable!("released pins"),
+            Self::Direct(p) => p,
+            #[cfg(target_os = "linux")]
+            Self::Exact(e) => e.pins(),
+        }
+    }
+}
 struct LaunchGrants {
-    pins: PinnedMountSet,
+    pins: Pins,
+    #[cfg(target_os = "linux")]
+    exact: Option<Arc<crate::sealed::exact_file::Owner>>,
     #[cfg(target_os = "linux")]
     folder: Option<folder::VerifiedFolder>,
 }
+#[cfg(target_os = "linux")]
+impl Drop for LaunchGrants {
+    fn drop(&mut self) {
+        // Runtime shutdown is not a receipt. Keep the placement pinned during the
+        // last-resort join, off the executor. The generation marker stays retained.
+        if let Some(owner) = self.exact.take() {
+            let pins = std::mem::replace(&mut self.pins, Pins::Released);
+            let cleanup = move || {
+                let _ = owner.revoke();
+                let _ = owner.drain();
+                drop(pins);
+            };
+            std::thread::spawn(cleanup);
+        }
+    }
+}
 impl LaunchGrants {
+    async fn drain(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(owner) = self.exact.clone() {
+                let drained =
+                    tokio::task::spawn_blocking(move || owner.revoke().and(owner.drain()))
+                        .await
+                        .is_ok_and(|r| r.is_ok());
+                if drained {
+                    self.exact.take();
+                }
+                return drained;
+            }
+            if let Some(folder) = self.folder.as_mut() {
+                return folder.drain().await.is_ok();
+            }
+        }
+        true
+    }
     fn guest_path(&self) -> Option<String> {
         #[cfg(target_os = "linux")]
         if let Some(folder) = &self.folder {
@@ -120,36 +179,83 @@ impl WorkerVms {
     async fn start_sealed_with(
         &self,
         req: WorkerStartSealedRequest,
-        select: impl FnOnce() -> Result<SealBoundary, SandboxError>,
-        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command>,
+        select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
+        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
         self.tracked_start(req, select, command).1.await
     }
 
-    pub(crate) fn tracked_start<'a>(
-        &'a self,
+    pub(crate) fn tracked_start<S, C>(
+        &self,
         req: WorkerStartSealedRequest,
-        select: impl FnOnce() -> Result<SealBoundary, SandboxError> + 'a,
-        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + 'a,
+        select: S,
+        command: C,
     ) -> (
         Arc<Process>,
-        impl Future<Output = Result<WorkerStartSealedResponse, SandboxError>> + 'a,
-    ) {
+        impl Future<Output = Result<WorkerStartSealedResponse, SandboxError>>
+        + Send
+        + 'static
+        + use<S, C>,
+    )
+    where
+        S: FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
+        C: FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
+    {
         let (process, waiter) = Process::new();
-        (
-            process.clone(),
-            self.launch_sealed(req, select, command, process, waiter),
-        )
+        let manager = WorkerVms {
+            state: self.state.clone(),
+            shutdown_on_drop: false,
+        };
+        let owner = process.clone();
+        let task = tokio::spawn(async move {
+            manager
+                .launch_sealed(req, select, command, owner, waiter)
+                .await
+        });
+        struct Cancel(Option<Arc<Process>>);
+        impl Drop for Cancel {
+            fn drop(&mut self) {
+                if let Some(p) = self.0.take() {
+                    p.stop();
+                }
+            }
+        }
+        let mut guard = Cancel(Some(process.clone()));
+        (process, async move {
+            let result = task.await.map_err(boot_error)?;
+            guard.0.take();
+            result
+        })
     }
 
     async fn launch_sealed(
         &self,
         req: WorkerStartSealedRequest,
-        select: impl FnOnce() -> Result<SealBoundary, SandboxError>,
-        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command>,
+        select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
+        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
         process: Arc<Process>,
         waiter: process::Waiter,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
+        let mut unallocated = Some(waiter.finished.clone());
+        let result = self
+            .launch_owned(req, select, command, process, waiter, &mut unallocated)
+            .await;
+        if let Some(done) = unallocated {
+            done.send_replace(Some(Ok(())));
+        }
+        result
+    }
+
+    async fn launch_owned(
+        &self,
+        req: WorkerStartSealedRequest,
+        select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
+        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
+        process: Arc<Process>,
+        mut waiter: process::Waiter,
+        unallocated: &mut Option<watch::Sender<process::Completion>>,
+    ) -> Result<WorkerStartSealedResponse, SandboxError> {
+        process.check_start()?;
         self.authorize(&req.auth, Some(&req.state_key))?;
         req.validate().map_err(SandboxError::InvalidRequest)?;
         let leased = !self.is_project_token(&req.auth);
@@ -186,99 +292,196 @@ impl WorkerVms {
         if req.build.is_some() && !crate::cli::overlay::overlay_active() {
             return Err(boot_error(LEGACY_NO_BUILD));
         }
-        let (source_fd, pins) = self.pin_grants(grants, &dir)?;
-        let reserve = || {
-            let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
-            let reservation =
-                self.reserve_sealed_writes(&req.auth, &req.state_key, &pins, &labels)?;
-            let run = SealRun {
-                vm_id: vm_id(&req.state_key),
-                instance: reservation.instance(),
-                seal_id: req.seal.seal_id.clone(),
-            };
-            Ok::<_, SandboxError>((pins, reservation, run))
+        let mut selector = Some(select);
+        let selected = if folder.is_none() {
+            Some(selector.take().unwrap()()?)
+        } else {
+            None
         };
-        let (grants, reservation, run, selected) = match folder {
+        let (source_fd, pins) = self.pin_grants(grants, &dir, selected, files, authority)?;
+        let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
+        let evidence = match &pins {
+            Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),
             #[cfg(target_os = "linux")]
-            Some(mount) => {
-                let (pins, reservation, run) = reserve()?;
-                let folder = self.verify_read_folder(run.clone(), mount).await?;
-                process.watch_folder(&folder.health)?;
-                (
-                    LaunchGrants {
-                        pins,
-                        folder: Some(folder),
-                    },
-                    reservation,
-                    run,
-                    select()?,
-                )
-            }
-            _ => {
-                let selected = select()?;
-                let (pins, reservation, run) = reserve()?;
-                (
-                    LaunchGrants {
-                        pins,
-                        #[cfg(target_os = "linux")]
-                        folder: None,
-                    },
-                    reservation,
-                    run,
-                    selected,
-                )
-            }
+            Pins::Exact(e) => mount_claims::ReservationPins::Eligible(e),
+            #[cfg(target_os = "linux")]
+            Pins::Released => unreachable!(),
         };
-        let image = req
-            .build
-            .as_ref()
-            .map(|build| {
-                self.admit_build_for(&req.auth, &req.state_key, build, Some(reservation.marker()))
-            })
-            .transpose()?;
-        let path = self
-            .base
-            .canonicalize()
-            .map_err(boot_error)?
-            .join(format!(".sealed-stage-{}", uuid::Uuid::new_v4()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(boot_error)?;
-        let scratch = RemoveOnDrop(path);
-        let workload = crate::sealed::staging::prepare(
-            &req,
-            source_fd,
-            image.as_deref(),
-            &scratch.0,
-            selected,
-        )
-        .await?;
-        #[cfg(target_os = "linux")]
-        let waiter =
+        let reservation = self.reserve_sealed_generation(
+            &req.auth,
+            &req.state_key,
+            evidence,
+            &labels,
+            Some(process.clone()),
+        )?;
+        let finished = unallocated.take().expect("single preparation owner");
+        reservation.marker().retain();
+        let run = SealRun {
+            vm_id: vm_id(&req.state_key),
+            instance: reservation.instance(),
+            seal_id: req.seal.seal_id.clone(),
+        };
+        let mut grants = LaunchGrants {
+            pins,
+            #[cfg(target_os = "linux")]
+            exact: None,
+            #[cfg(target_os = "linux")]
+            folder: None,
+        };
+        // An abandoned task is not evidence that staging stopped writing.
+        let mut scratch = PathBuf::new();
+        let mut admission_uncertain = false;
+        let prepared = async {
+            process.check_start()?;
+            #[cfg(target_os = "linux")]
+            if let Some(m) = folder {
+                grants.folder = Some(
+                    self.verify_read_folder(run.clone(), m, &mut admission_uncertain, &process)
+                        .await?,
+                );
+                admission_uncertain = false;
+                grants.folder.as_mut().unwrap().watch(&run, &process)?;
+            }
+            let selected = match selected {
+                Some(b) => b,
+                None => selector.take().unwrap()()?,
+            };
+            process.check_start()?;
+            let image = req
+                .build
+                .as_ref()
+                .map(|build| {
+                    self.admit_build_for(
+                        &req.auth,
+                        &req.state_key,
+                        build,
+                        Some(reservation.marker()),
+                    )
+                })
+                .transpose()?;
+            let path = self
+                .base
+                .canonicalize()
+                .map_err(boot_error)?
+                .join(format!(".sealed-stage-{}", uuid::Uuid::new_v4()));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .map_err(boot_error)?;
+            scratch = path;
+            #[cfg(test)]
+            {
+                let gate = process
+                    .staging_gate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some((entered, release)) = gate {
+                    let _ = entered.send(());
+                    release.await.map_err(boot_error)?;
+                }
+            }
+            process.check_start()?;
+            let workload = crate::sealed::staging::prepare(
+                &req,
+                source_fd,
+                image.as_deref(),
+                &scratch,
+                selected,
+            )
+            .await?;
+            process.check_start()?;
+            #[cfg(target_os = "linux")]
             waiter.arm_filtered_jail(selected, grants.folder.is_some(), &workload.scratch, &run)?;
-        let plan = BootPlan {
-            run: run.clone(),
-            selected,
-            network: req.seal.network,
-            workload,
-            hidden_dirs: grants.pins.hidden_directories().collect(),
-            filtered_guest_path: grants.guest_path(),
-            mediated_files: Vec::new(),
+            #[allow(unused_mut)]
+            let mut plan = BootPlan {
+                run: run.clone(),
+                selected,
+                network: req.seal.network.clone(),
+                workload,
+                hidden_dirs: grants.pins.hidden_directories().collect(),
+                filtered_guest_path: grants.guest_path(),
+                mediated_files: Vec::new(),
+            };
+            #[cfg(target_os = "linux")]
+            let exact_channels = if let Pins::Exact(eligible) = &grants.pins {
+                plan.mediated_files = eligible
+                    .pins()
+                    .mounts()
+                    .iter()
+                    .map(|p| crate::sealed::boot_plan::ExactSlot {
+                        guest_path: p.guest_path.clone(),
+                        read_only: p.mode == iii_filesystem::GrantMode::ReadOnly,
+                    })
+                    .collect();
+                let generation =
+                    handoff::exact::generation(&run, &plan.mediated_files).map_err(boot_error)?;
+                let files = eligible
+                    .slots()
+                    .map(|(_, mode, fd)| Ok((fd.try_clone()?, mode)))
+                    .collect::<io::Result<Vec<_>>>()
+                    .map_err(boot_error)?;
+                let (owner, channels) =
+                    crate::sealed::exact_file::Owner::new(generation, files).map_err(boot_error)?;
+                grants.exact = Some(Arc::new(owner));
+                process.watch_exact(grants.exact.as_ref().unwrap())?;
+                Some(channels)
+            } else {
+                None
+            };
+            let input = plan.encode_frame().map_err(boot_error)?;
+            let (parent, ends) = handoff::private_pair().map_err(boot_error)?;
+            let mut cmd = command(ends).map_err(boot_error)?;
+            cmd.kill_on_drop(true);
+            // One bounded packet on a fresh empty socket. Queue it before spawn, never
+            // let a child pick a label/fd, and keep the admission evidence until reap.
+            parent.mounts.set_nonblocking(true).map_err(boot_error)?;
+            #[cfg(target_os = "linux")]
+            match exact_channels {
+                Some(ch) => handoff::exact::send(parent.mounts, &run, &plan.mediated_files, &ch),
+                None => grants.send(parent.mounts, &run),
+            }
+            .map_err(boot_error)?;
+            #[cfg(not(target_os = "linux"))]
+            grants.send(parent.mounts, &run).map_err(boot_error)?;
+            parent.control.set_nonblocking(true).map_err(boot_error)?;
+            let io = tokio::net::UnixStream::from_std(parent.control).map_err(boot_error)?;
+            process.check_start()?;
+            let spawned = reservation.spawn_sealed(cmd, process.clone())?;
+            Ok::<_, SandboxError>((spawned, selected, io, input))
+        }
+        .await;
+        let (spawned, selected, io, input) = match prepared {
+            Ok(v) => v,
+            Err(e) => {
+                let provider_lost = !process.provider_live();
+                let drained = grants.drain().await;
+                let scratch_clean = remove_entry(&scratch).is_ok();
+                if drained {
+                    drop(grants);
+                } else {
+                    process.retain(grants);
+                }
+                let clean = !admission_uncertain
+                    && drained
+                    && scratch_clean
+                    && reservation.marker().release().is_ok();
+                drop(reservation);
+                finished.send_replace(Some(if !clean {
+                    Err("sealed-stop/preparation-unconfirmed")
+                } else if provider_lost {
+                    Err("sealed-stop/provider-lost")
+                } else {
+                    Ok(())
+                }));
+                return Err(e);
+            }
         };
-        let input = plan.encode_frame().map_err(boot_error)?;
-        let (parent, ends) = handoff::private_pair().map_err(boot_error)?;
-        let mut cmd = command(ends).map_err(boot_error)?;
-        cmd.kill_on_drop(true);
-        // One bounded packet on a fresh empty socket. Queue it before spawn, never
-        // let a child pick a label/fd, and keep the admission evidence until reap.
-        parent.mounts.set_nonblocking(true).map_err(boot_error)?;
-        grants.send(parent.mounts, &run).map_err(boot_error)?;
-        parent.control.set_nonblocking(true).map_err(boot_error)?;
-        let io = tokio::net::UnixStream::from_std(parent.control).map_err(boot_error)?;
-        let (spawned, marker) = reservation.spawn_sealed(cmd, process.clone())?;
+        drop(finished);
+        let marker = reservation.into_marker();
         let vm = spawned.vm.clone();
-        let (stdin, teardown) = process::supervise_child(spawned, marker, waiter, grants, scratch);
+        let (stdin, teardown) =
+            process::supervise_child(spawned, marker, waiter, grants, RemoveOnDrop(scratch));
         let deadline = Instant::now() + START_LIMIT;
         let ready = Supervisor::start(
             io,
@@ -323,7 +526,10 @@ impl WorkerVms {
         &self,
         grants: BootFileGrants<'_>,
         source: &Path,
-    ) -> Result<(File, PinnedMountSet), SandboxError> {
+        selected: Option<SealBoundary>,
+        files: &[crate::wire::SealMount],
+        authority: MountAuthority,
+    ) -> Result<(File, Pins), SandboxError> {
         let [root] = self.roots.as_slice() else {
             return Err(SandboxError::BoundaryUnavailable(
                 "sealed admission requires one unambiguous project root".into(),
@@ -335,7 +541,40 @@ impl WorkerVms {
         let base = self.base.canonicalize().map_err(boot_error)?;
         let state = File::open(base).map_err(boot_error)?;
         let source = root.pin_source(source, &state).map_err(denied)?;
-        Ok((source, grants.pin(&root, &[state]).map_err(denied)?))
+        #[cfg(target_os = "linux")]
+        if selected == Some(SealBoundary::Vm) && !files.is_empty() {
+            let placement = self
+                .project_placement
+                .as_ref()
+                .ok_or_else(|| denied(MountError::IneligiblePlacement))?;
+            let home = dirs::home_dir().ok_or_else(|| denied(MountError::StateUnavailable))?;
+            let mut other = vec![File::open(&home).map_err(boot_error)?];
+            for path in [home.join(".iii"), home.join(".iii/cache")] {
+                match File::open(path) {
+                    Ok(fd) => other.push(fd),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(boot_error(e)),
+                }
+            }
+            let token = self.token.as_deref().ok_or(SandboxError::Unauthorized)?;
+            for (_, dir) in recorded_build_dirs(&self.base, token, true)? {
+                other.push(File::open(dir).map_err(boot_error)?);
+            }
+            let eligible = crate::sealed::mounts::mediated::EligibleFiles::admit(
+                &root,
+                Some(placement),
+                files,
+                authority,
+                &state,
+                &other,
+            )
+            .map_err(denied)?;
+            return Ok((source, Pins::Exact(eligible)));
+        }
+        Ok((
+            source,
+            Pins::Direct(grants.pin(&root, &[state]).map_err(denied)?),
+        ))
     }
 
     #[allow(dead_code)] // Direct adapter route; no recovery of seals from disk.
@@ -367,12 +606,20 @@ impl WorkerVms {
 
 impl Drop for WorkerVms {
     fn drop(&mut self) {
-        for slot in self
-            .slots
-            .get_mut()
+        if !self.shutdown_on_drop {
+            return;
+        }
+        self.shutting_down.store(true, Ordering::Release);
+        let slots = self.slots();
+        for (_, process) in self
+            .preparations
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
         {
+            process.stop();
+        }
+        for slot in slots.values() {
             if let Slot::Booted(vm) = slot
                 && let Some(process) = &vm.sealed
             {

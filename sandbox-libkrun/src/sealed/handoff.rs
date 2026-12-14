@@ -23,9 +23,9 @@ use super::mounts::PinnedMountSet;
 use crate::wire::SealMountKind;
 use nix::fcntl::{FcntlArg, fcntl};
 
-mod exec;
 #[cfg(target_os = "linux")]
 pub(crate) mod exact;
+mod exec;
 #[cfg(target_os = "linux")]
 pub(crate) mod filtered;
 #[cfg(target_os = "linux")]

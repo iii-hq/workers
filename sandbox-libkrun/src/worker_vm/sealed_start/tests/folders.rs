@@ -19,6 +19,9 @@ struct FixtureGrant {
 }
 
 fn enrolled(f: &Fixture, expected_instance: NonZeroU64) -> FixtureGrant {
+    enrolled_at(f, expected_instance, false)
+}
+fn enrolled_at(f: &Fixture, expected_instance: NonZeroU64, pre_spawn: bool) -> FixtureGrant {
     let path = f.root.join("publisher");
     std::fs::create_dir(&path).unwrap();
     let mut req = f.req("notes", Some(("publisher", true)), true);
@@ -67,9 +70,11 @@ fn enrolled(f: &Fixture, expected_instance: NonZeroU64) -> FixtureGrant {
         ctrl.read_exact(&mut byte)?;
         assert_eq!(&byte, b"A");
         ctrl.write_all(b"K")?;
-        host.read_exact(&mut byte)?;
-        assert_eq!(&byte, b"?");
-        host.write_all(b"note")?;
+        if !pre_spawn {
+            host.read_exact(&mut byte)?;
+            assert_eq!(&byte, b"?");
+            host.write_all(b"note")?;
+        }
         assert_eq!(ctrl.read(&mut byte)?, 0);
         assert_eq!(host.read(&mut byte)?, 0);
         let _ = drain.send(());
@@ -113,6 +118,215 @@ async fn response<T: serde::de::DeserializeOwned>(s: &mut UnixStream) -> io::Res
     let mut body = vec![0; n];
     s.read_exact(&mut body).await?;
     Ok(serde_json::from_slice(&body)?)
+}
+
+#[tokio::test]
+async fn manager_control_selection_failure_holds_generation_until_issuer_drain() {
+    for confirm in [true, false] {
+        let f = Fixture::new();
+        let g = enrolled_at(&f, NonZeroU64::MIN, true);
+        let stop = WorkerStopRequest {
+            auth: g.req.auth.clone(),
+            vm_id: vm_id(&g.req.state_key),
+            instance: 1,
+            grace_ms: 0,
+        };
+        let (p, start) = g.manager.tracked_start(
+            g.req,
+            || Err(boot_error("fixture selection")),
+            |_| panic!("must not spawn"),
+        );
+        tokio::time::timeout(LIMIT, g.draining)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(start);
+        let mut waiting = Box::pin(g.manager.stop(stop.clone()));
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert!(mount_claims::launch_key(&g.manager.base, &stop.vm_id, None).is_err());
+        g.drained.send(confirm).unwrap();
+        let first = waiting.await;
+        let late = g.manager.stop(stop.clone()).await;
+        assert_eq!(first.is_ok(), confirm);
+        assert_eq!(p.wait().await.is_ok(), confirm);
+        assert_eq!(
+            mount_claims::launch_key(&g.manager.base, &stop.vm_id, None).is_ok(),
+            confirm
+        );
+        match (first, late) {
+            (Ok(a), Ok(b)) => assert_eq!(
+                serde_json::to_value(a).unwrap(),
+                serde_json::to_value(b).unwrap()
+            ),
+            (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
+            _ => panic!("stop completion changed"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn manager_control_never_polled_response_cancels_without_reserving() {
+    let f = Fixture::new();
+    let manager = f.manager();
+    let (process, start) = manager.tracked_start(
+        f.req("notes", None, false),
+        || panic!("selected after cancellation"),
+        |_| panic!("unexpected spawn"),
+    );
+    drop(start);
+    process.wait().await.unwrap();
+    process.wait().await.unwrap();
+    assert!(!manager.base.exists());
+}
+
+#[test]
+fn manager_control_wrong_project_fd_is_rejected() {
+    let f = Fixture::new();
+    let manager = WorkerVms::new(f.root.join("manager"), None, vec![f.root.clone()]);
+    assert!(
+        manager
+            .with_exact_project(File::open(f.root.join("src")).unwrap())
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let state = tempfile::tempdir_in("/tmp").unwrap();
+    let req = f.req("notes", Some(("a", false)), false);
+    std::fs::set_permissions(f.root.join("a"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let manager = WorkerVms::new(
+        state.path().join("manager"),
+        Some(TOKEN.into()),
+        vec![f.root.clone()],
+    );
+    let admit = |m: &WorkerVms| {
+        let mounts = &req.seal.mounts;
+        m.pin_grants(
+            BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
+            &f.root.join("src"),
+            Some(SealBoundary::Vm),
+            mounts,
+            MountAuthority::Project,
+        )
+    };
+    assert!(admit(&manager).is_err());
+    let manager = manager
+        .with_exact_project(File::open(&f.root).unwrap())
+        .unwrap();
+    let (_, Pins::Exact(set)) = admit(&manager).unwrap() else {
+        panic!("expected eligible files")
+    };
+    assert!(admit(&manager).is_err());
+    let labels = [f.root.join("a")];
+    let reservation = manager
+        .reserve_sealed_generation(
+            &req.auth,
+            &req.state_key,
+            mount_claims::ReservationPins::Eligible(&set),
+            &labels,
+            None,
+        )
+        .unwrap();
+    let (_, mode, fd) = set.slots().next().unwrap();
+    assert_eq!(mode, iii_filesystem::GrantMode::ReadWrite);
+    let (owner, _channels) =
+        crate::sealed::exact_file::Owner::new([1; 32], vec![(fd.try_clone().unwrap(), mode)])
+            .unwrap();
+    let mut grants = LaunchGrants {
+        pins: Pins::Exact(set),
+        exact: Some(Arc::new(owner)),
+        folder: None,
+    };
+    assert!(grants.drain().await);
+    assert!(admit(&manager).is_err());
+    drop(grants);
+    drop(reservation);
+    assert!(admit(&manager).is_ok());
+}
+
+#[tokio::test]
+async fn manager_control_cancellation_during_staging_waits_for_owner() {
+    let f = Fixture::new();
+    let manager = f.manager();
+    let req = f.req("notes", None, false);
+    let key = vm_id(&req.state_key);
+    let (entered, staging) = oneshot::channel();
+    let (finish, resume) = oneshot::channel();
+    let (process, response) = manager.tracked_start(
+        req,
+        || Ok(SealBoundary::Jail),
+        |_| panic!("spawned after stage cancellation"),
+    );
+    *process.staging_gate.lock().unwrap() = Some((entered, resume));
+    staging.await.unwrap();
+    drop(response);
+    let mut wait = Box::pin(process.wait());
+    assert!(futures::poll!(&mut wait).is_pending());
+    assert!(mount_claims::launch_key(&manager.base, &key, None).is_err());
+    finish.send(()).unwrap();
+    wait.await.unwrap();
+    assert!(mount_claims::launch_key(&manager.base, &key, None).is_ok());
+    assert!(!manager.base.read_dir().unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b".sealed-stage-")
+    }));
+}
+
+#[tokio::test]
+async fn manager_control_unconfirmed_admission_never_releases_marker() {
+    let f = Fixture::new();
+    let folder = f.root.join("publisher");
+    std::fs::create_dir(&folder).unwrap();
+    let mut req = f.req("notes", Some(("publisher", true)), false);
+    req.seal.mounts[0].kind = SealMountKind::Directory;
+    let key = vm_id(&req.state_key);
+    let pin = |p: &Path| PinId::from_pin(&File::open(p).unwrap()).unwrap();
+    let binding = ReadAttempt::fresh(
+        SealRun {
+            vm_id: key.clone(),
+            instance: NonZeroU64::MIN,
+            seal_id: req.seal.seal_id.clone(),
+        },
+        pin(&f.root),
+        pin(&folder),
+    );
+    let (entered, admission) = oneshot::channel();
+    let provider = Enrollment::fixture(binding, NonZeroU64::MIN, move |mut ctrl| {
+        ctrl.set_read_timeout(Some(LIMIT))?;
+        ctrl.read_exact(&mut [0; 1])?;
+        let _ = entered.send(());
+        std::io::copy(&mut ctrl, &mut std::io::sink())?;
+        Ok(())
+    })
+    .unwrap();
+    let manager = WorkerVms::new(
+        f.root.join("manager"),
+        Some(TOKEN.into()),
+        vec![f.root.clone()],
+    )
+    .with_folder_provider(provider);
+    let (process, response) = manager.tracked_start(
+        req,
+        || panic!("selected without admission"),
+        |_| panic!("unexpected spawn"),
+    );
+    admission.await.unwrap();
+    drop(response);
+    let first = tokio::time::timeout(LIMIT, process.wait())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(first.to_string().contains("preparation-unconfirmed"));
+    assert_eq!(
+        first.to_string(),
+        process.wait().await.unwrap_err().to_string()
+    );
+    assert!(mount_claims::launch_key(&manager.base, &key, None).is_err());
 }
 
 #[tokio::test]
@@ -213,7 +427,7 @@ async fn private_fhr1_receipts_require_the_exact_live_run_and_two_confirmed_exit
             let (mut delivery, output) = UnixStream::pair().unwrap();
             let manager = g.manager.clone();
             let req = g.req.clone();
-            let mut service = tokio::spawn(async move { manager.private_folder_exchange(req, parent, output, || Ok(SealBoundary::Jail), |ends| {
+            let mut service = tokio::spawn(async move { manager.private_folder_exchange(req, parent, output, || Ok(SealBoundary::Jail), move |ends| {
                 let mut cmd = inert_command(ends, &name)?;
                 if case == Case::MissingUnmount { cmd.env("PRIVATE_TEST_WITHHOLD_DRAIN", "1"); }
                 Ok(cmd)

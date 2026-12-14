@@ -304,7 +304,7 @@ fn launch(
         vms.start_sealed_with(
             req,
             || Ok(SealBoundary::Jail),
-            |ends| inert_command(ends, &peer),
+            move |ends| inert_command(ends, &peer),
         )
         .await
     })
