@@ -1994,6 +1994,40 @@ keeps growing across restarts, and fires `harness::on-needs-you`; a write that
 changes nothing fires nothing. Events may arrive out of revision order:
 consumers re-read `harness::needs-you::list`.
 
+#### Push notifications
+
+When the engine has the [`push-client`](../push-client/README.md) worker
+(`push-client::send` in the registry), every change of the index brings its
+conversation tree's notification on the owner's devices up to date
+(permission-requests §9.1, D31; tech-specs/2026-12-chat-harnesses H31):
+
+- An item is pushed once it has been in the index for **2 s**; one answered
+  sooner (on the device in use) notifies nobody. Items that arrive while
+  others are held go out together, at most 4 s after the tree's first change.
+- **One notification per tree**: `collapse` is the root session id. The
+  payload names the tree's oldest item and how many there are:
+  `{item: {id, kind, session_id, root_session_id, title?, summary, risk,
+  count, subagent?}, quick?}`, with `quick` only for a lone normal-risk item
+  whose two calls are `harness::ask::answer` or `approval::resolve`. A
+  high-risk item never carries `quick`, whatever set it (push-client also
+  refuses any other call or shape).
+- `alert` (TTL 1 h) when an item not shown yet joins, a silent `update`
+  (1 h) when the notification changes otherwise (one answered, others left),
+  `clear` (10 min, `{item: {root_session_id, count: 0}}`) when the tree's
+  last item goes.
+- Never in the way: the index only records the change, a task per tree sends.
+  An engine without push-client gets no call; when `push-client::send`
+  appears in the registry (checked every 2 s), every tree is pushed. A failed
+  send is retried with backoff (1 s, doubling, at most 5 min) until the
+  push's TTL; a change meanwhile tries at once.
+- Restarts: what each tree's notification shows (its item ids and a SHA-256
+  of the payload, no text) is kept in state, scope `harness_needs_you_push`,
+  key the root session id. A restarted harness doesn't alert again for an
+  item the phone shows, alerts for one it never showed, and sends the clear
+  of a tree answered while it was down once the index has settled (15 s).
+  When that record can't be read, items from before the harness started
+  come back as an `update`: the phone may show them already.
+
 ### Hook points
 
 Six synchronous hook points, each a private function. At each point the

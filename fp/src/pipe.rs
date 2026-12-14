@@ -346,6 +346,25 @@ fn forbidden_unprefixed_step(
              with worker authority, which would bypass the agent-level deny on them",
         );
     }
+    // push-client: the state accessors over every device's sender secret and
+    // key, device registration and removal (an agent must not point the
+    // owner's notifications elsewhere), the private device event and the
+    // delivery queue's target. The policy denies them to the agent; send,
+    // test, devices::list and stats stay open.
+    if function_id.starts_with("push-client::state::")
+        || matches!(
+            function_id,
+            "push-client::devices::register"
+                | "push-client::devices::remove"
+                | "push-client::on-device-changed"
+                | "push-client::deliver"
+        )
+    {
+        return Some(
+            "operator-only push-client functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
+        );
+    }
     // What only the person does on iii cloud's page: deploy, write values and
     // secrets, make a project or an environment, stop a hand-off. The policy
     // denies them to the agent; the rest of iii-cloud::* stays open.
@@ -1279,6 +1298,10 @@ mod tests {
             ("claude-code::sessions::list", "operator-only"),
             ("claude-code::on-session-deleted", "operator-only"),
             ("laptop::claude-code::sessions::list", "operator-only"),
+            ("push-client::state::get", "operator-only"),
+            ("push-client::devices::register", "operator-only"),
+            ("push-client::deliver", "operator-only"),
+            ("laptop::push-client::devices::remove", "operator-only"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");

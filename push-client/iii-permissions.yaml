@@ -1,0 +1,39 @@
+# Agent permissions for the push-client worker.
+# Spec: docs/sops/new-worker.md § 7. First-match-wins.
+#
+# This file guards agents. Other workers on an engine are trusted: they can
+# call any function, including the state accessors below.
+#
+# push-client::devices::list shows the registered devices (no secret in it)
+# and push-client::stats the delivery counters: both allowed.
+# push-client::state::{get,list,compare-and-set} are the accessors the state
+# worker registers for this worker's namespace claim: ordinary functions over
+# the scopes holding every device's sender secret and key (the state worker
+# offers no scope only the claimant's connection can read). Denied.
+# push-client::devices::register and ::remove are the app's: it calls them
+# over its own connection. An agent must not point the owner's notifications
+# at another sender or key, or remove a device. Denied.
+# push-client::send and ::test reach the owner's devices and stay at the
+# needs_approval default.
+# push-client::on-device-changed is private (only this worker calls it; a
+# forged call would make its observers re-read the list for nothing).
+# push-client::deliver is the delivery queue's target (an agent calling it
+# would post a queued ciphertext again) and push-client::on-config-change the
+# internal reload hook: both denied.
+#
+# NOTE: the policy the checked-in harness actually loads is the repo-root
+# iii-permissions.yaml, which carries these same rules. This per-worker copy
+# documents the worker's intended posture for other deployments.
+version: 1
+
+rules:
+  - push-client::devices::list
+  - push-client::stats
+  - '!push-client::state::get'
+  - '!push-client::state::list'
+  - '!push-client::state::compare-and-set'
+  - '!push-client::devices::register'
+  - '!push-client::devices::remove'
+  - '!push-client::on-device-changed'
+  - '!push-client::deliver'
+  - '!push-client::on-config-change'

@@ -1,0 +1,25 @@
+iii: v1
+name: push-client
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: push-client
+tags: [push, notifications, relay, mobile, e2ee]
+description: Push notifications to the owner's devices through a push relay, end-to-end encrypted per device (AES-256-GCM), queued and retried until each message's TTL; registrations in claimed state scopes (push-client::*).
+config:
+  allowed_relay_hosts:
+    - push.iii.dev
+  request_timeout_ms: 10000
+
+runtime:
+  kind: rust
+
+scripts:
+  install: cargo build --release
+  start: ./target/release/push-client
+dependencies:
+  configuration: "latest"
+  state: "latest"
+  queue: "latest"

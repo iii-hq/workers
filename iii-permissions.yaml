@@ -478,6 +478,26 @@ rules:
   - '!image-resize::on-config-change'
   - '!image-resize::ui-content'
 
+  # push-client: devices::list (no secret in it) and stats are allowed.
+  # Denied: the state accessors its namespace claim registers (ordinary
+  # functions over the scopes holding every device's sender secret and key;
+  # the state worker has no scope only the claimant can read), register and
+  # remove (the app calls them over its own connection; an agent must not
+  # point the owner's notifications elsewhere), the private device-changed
+  # event, the delivery queue's target and the internal reload hook. Send and
+  # test reach the owner's devices and keep needs_approval. Other workers on
+  # the engine are trusted; this file guards agents.
+  - push-client::devices::list
+  - push-client::stats
+  - '!push-client::state::get'
+  - '!push-client::state::list'
+  - '!push-client::state::compare-and-set'
+  - '!push-client::devices::register'
+  - '!push-client::devices::remove'
+  - '!push-client::on-device-changed'
+  - '!push-client::deliver'
+  - '!push-client::on-config-change'
+
   # document: internal target. The hot-reload hook follows the same pattern as
   # the other on-config-change denies.
   - '!document::on-config-change'

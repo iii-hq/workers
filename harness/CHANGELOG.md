@@ -28,6 +28,21 @@
   `ny_q_<n>_<session>.<question>` and `ny_a_<n>_<session>.<call>`; the revision's high-water
   mark is kept in state (`harness_needs_you`), so a restart counts on past it. Agents can call
   none of the new functions.
+- Push notifications for the Needs-you index (`needs_you::push`; tech-specs/2026-12-chat-harnesses
+  H31, permission-requests §9.1). With the `push-client` worker on the engine, every index change
+  brings its conversation tree's notification up to date through `push-client::send` (collapse =
+  root session id): an item is pushed after a 2 s hold (one cleared sooner notifies nobody), a
+  burst in one tree is one push with `count` (at most 4 s after the first change), `alert` for a
+  new item, a silent `update` when it changes otherwise, `clear` when the tree's last item goes;
+  `quick` only for a lone normal-risk item with `harness::ask::answer` / `approval::resolve`
+  calls (a high-risk item never carries it, whatever set it). A task per tree sends, so no index
+  write waits on push-client; an engine without it gets no call, and when push-client appears in
+  the registry every tree is pushed. A failed send is retried with backoff (1 s doubling to
+  5 min) until the push's TTL, never waiting for the next change. What each tree's notification
+  shows (item ids and a payload digest) is kept in state (`harness_needs_you_push`), so a
+  restarted harness doesn't alert again for what the phone shows, alerts for what it never
+  showed, and clears a tree answered while it was down once the index has settled (15 s); when
+  that record can't be read, items from before the harness started come back as `update`.
 - `harness::on-ask`, `harness::on-ask-settled` and `harness::on-ask-relay` carry
   `root_session_id`, the root of the asking session's tree, so an app can observe one
   conversation with `input.root_session_id $eq …`; it is left out when the tree does not
