@@ -57,12 +57,30 @@
     rule) or less asks. "Allow all edits" re-arms only inside the folders
     it was approved in, symbolic links resolved.
   - A removed conversation rule stays "removing" until Claude Code is known
-    not to hold it: a daemon that does not answer `claude agents` is asked
-    again at the next idle point instead of the rule being dropped. Until
-    the session restarts, a new PreToolUse gate (`hook --gate`, matcher
-    `*`, 5 s timeout, never held through a worker restart) answers
-    `permissionDecision: "ask"` for every call the removed rule would still
-    allow, so Claude Code asks again; every other call gets no answer.
+    not to hold it: a daemon that does not answer `claude agents`, or lists
+    the session in a row the worker cannot read, is asked again at the next
+    idle point instead of the rule being dropped. It is "removing" from the
+    moment the remove is asked, so a turn that starts while the daemon is
+    asked never arms it again. Until the session restarts, a new PreToolUse
+    gate (`hook --gate`, matcher `*`, 5 s timeout, never held through a
+    worker restart) answers `permissionDecision: "ask"` for every call the
+    removed rule would still allow (a removed "accept edits": every edit and
+    every shell command, the mode also approving common file commands), so
+    Claude Code asks again; every other call gets no answer. While the
+    worker is away, the hook command answers the same from the removed rules
+    the worker keeps beside its socket (`hook.removing.json`). The rule's
+    `removeRules` and `removeDirectories` go with every allow until then (a
+    mode's reversal once). The idle restart never stops a session the
+    daemon lists working or blocked, or one whose turn started meanwhile,
+    and a finished background shell no longer keeps it from coming; it runs
+    on a loop of its own, so a slow daemon does not hold up turns' liveness.
+  - The ledger is one file per conversation named by the id's SHA-256 (two
+    ids no longer share one), read and written under one lock (a card's
+    rule and a removal made at once both stay); a settings file someone
+    else changed while the worker wrote it is read again; temporary files
+    are the owner's only from their creation; a folder that cannot be synced
+    fails a write before the file is replaced. Removing a deny or an ask
+    keeps the who and when of an allow with the same text.
   - An Always chosen in the Chat that Claude Code took only in its terminal
     (the worker's "Yes" allows once) is kept: a project rule is written into
     `.claude/settings.local.json` by the worker, a conversation rule stays

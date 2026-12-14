@@ -323,7 +323,16 @@ fn the_gate_matches_calls_a_rule_covers() {
     assert!(!covers(&one, "mcp__tracker__close_ticket", &json!({}), ""));
     let edits = json!({ "type": "setMode", "mode": "acceptEdits" });
     assert!(covers(&edits, "Write", &json!({ "file_path": "/x" }), ""));
-    assert!(!covers(&edits, "Bash", &cmd("ls"), ""));
+    // The mode also approves "common file commands" (Claude Code 2.1.346's
+    // dialog): until the restart, a removed one asks for every command
+    // (PR #2225 review: `mkdir` ran on the removed mode).
+    assert!(covers(&edits, "Bash", &cmd("mkdir -p src/new"), ""));
+    assert!(!covers(
+        &edits,
+        "WebFetch",
+        &json!({ "url": "https://x" }),
+        ""
+    ));
     let root = tempfile::tempdir().unwrap();
     let dir = std::fs::canonicalize(root.path()).unwrap();
     std::os::unix::fs::symlink(
@@ -591,7 +600,37 @@ async fn removing_a_conversation_rule_undoes_it_with_the_next_allow() {
             json!({ "type": "removeRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }], "behavior": "allow", "destination": "session" })
         ]
     );
-    assert!(w.undo_entries("c1").is_empty(), "sent once");
+    // Again with the next allow: Claude Code may have taken the last one
+    // from its terminal, not the hook (PR #2225 review).
+    assert_eq!(w.undo_entries("c1"), undo);
+}
+
+// Prevents: a mode's reversal sent with every allow (it would reset a mode
+// chosen since), and a removal still undoing a rule the person allowed
+// again in the meantime.
+#[test]
+fn a_modes_undo_goes_once_and_a_rule_allowed_again_is_kept() {
+    let mode = json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" });
+    let dirs =
+        json!({ "type": "addDirectories", "directories": ["/srv/x"], "destination": "session" });
+    let mut r = rule(1, "Write");
+    r.update = mode.clone();
+    r.updates = vec![mode, dirs];
+    r.state = REMOVING.into();
+    let mut ledger = Ledger { rules: vec![r] };
+    let first = take_undo(&mut ledger);
+    assert_eq!(first.len(), 2, "{first:?}");
+    let again = take_undo(&mut ledger);
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0]["type"], "removeDirectories");
+    let mut back = ledger.rules[0].clone();
+    back.id = "r_new".into();
+    back.state = ACTIVE.into();
+    back.undo_sent = false;
+    record(&mut ledger, back);
+    assert_eq!(ledger.rules.len(), 1);
+    assert_eq!(ledger.rules[0].state, ACTIVE);
+    assert!(take_undo(&mut ledger).is_empty());
 }
 
 // Prevents: removing a rule of a conversation whose Claude Code is not
@@ -800,7 +839,10 @@ fn removals_go_through_links_and_only_into_permission_lists() {
     let link = root.path().join(".claude/settings.local.json");
     std::os::unix::fs::symlink("../real.json", &link).unwrap();
     let id = settings_id("l", "allow", 1, "Bash(make *)");
-    assert_eq!(remove_settings_rule(&link, &id).unwrap(), "Bash(make *)");
+    assert_eq!(
+        remove_settings_rule(&link, &id).unwrap().text,
+        "Bash(make *)"
+    );
     assert!(
         std::fs::symlink_metadata(&link)
             .unwrap()
@@ -894,4 +936,319 @@ async fn an_unknown_conversation_is_named_as_such() {
         error.contains("No conversation nope on this engine."),
         "{error}"
     );
+}
+
+// Prevents: two conversations whose ids differ only where the old file name
+// replaced characters (`work.one`, `work_one`) sharing a ledger, one's rule
+// listed and armed again in the other (PR #2225 review).
+#[test]
+fn every_conversation_has_a_ledger_of_its_own() {
+    let state = Path::new("/state");
+    assert_ne!(
+        session_file(state, "work.one"),
+        session_file(state, "work_one")
+    );
+    assert_ne!(session_file(state, "a/b"), session_file(state, "a_b"));
+    assert_eq!(session_file(state, "c1"), session_file(state, "c1"));
+    assert!(session_file(state, "../x").starts_with("/state/rules"));
+}
+
+// Prevents: the temporary copy of a private settings file readable by
+// others while it is written (created under the umask, its mode set only
+// after the bytes were in), and a new ledger readable by others.
+#[test]
+fn temporary_files_are_the_owners_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (tmp, _file) = create_temp(root.path(), "settings.local.json").unwrap();
+    let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{mode:o}");
+    // An existing file keeps its mode; a new one is the owner's only.
+    let shared = root.path().join("shared.json");
+    std::fs::write(&shared, "{}").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640)).unwrap();
+    write_atomic(&shared, b"{\"x\":1}\n").unwrap();
+    let mode = std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640, "{mode:o}");
+    let new = root.path().join("new.json");
+    write_atomic(&new, b"{}\n").unwrap();
+    let mode = std::fs::metadata(&new).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{mode:o}");
+}
+
+// Prevents: a write that put the new file in place and then failed on its
+// folder (no read permission on it) reported failed, so a removal retried
+// with the same id answered `rule_changed` (PR #2225 review): the folder is
+// opened before anything changes, and the file stays as it was.
+#[test]
+fn a_folder_that_cannot_be_synced_fails_the_write_before_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("locked");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.local.json");
+    std::fs::write(&path, "old\n").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let written = write_atomic(&path, b"new\n");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if std::fs::File::open(&dir).is_ok() && unsafe { libc::geteuid() } == 0 {
+        return; // root reads any folder
+    }
+    assert!(written.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "no temporary file left"
+    );
+}
+
+// Prevents: a settings file someone else changed while the worker wrote it
+// (Claude Code saving a rule chosen in its terminal) losing that change.
+#[test]
+fn a_file_changed_during_a_write_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.local.json");
+    std::fs::write(&path, "A").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let replaced = replace_file(&path, b"B", || {
+        std::fs::write(&path, "C").unwrap();
+        holds(&path, Some(&before))
+    })
+    .unwrap();
+    assert!(!replaced);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "C");
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    assert!(holds(&root.path().join("none"), None));
+}
+
+// Prevents: two rule changes made at once (a card's Always and another,
+// a removal) each writing the ledger it read, one of them lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rules_recorded_at_once_all_stay() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let threads: Vec<_> = (0..8)
+        .map(|t| {
+            let w = w.clone();
+            std::thread::spawn(move || {
+                for n in 0..10 {
+                    let content = format!("make t{t}n{n} *");
+                    w.record_rule(
+                        "c1",
+                        &always(
+                            "session",
+                            vec![bash_rule(&content, "session")],
+                            &format!("Bash({content})"),
+                        ),
+                        None,
+                        "cc_p_1",
+                        "Bash",
+                    );
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(
+        load(&session_file(&w.config.state_dir, "c1")).rules.len(),
+        80
+    );
+}
+
+// Prevents: a remove deciding with a liveness answer read before a turn
+// started and armed the rule again in a new session: the rule is
+// `removing` (never armed again, the gate asking) from the start of the
+// remove, not only once the daemon answered (PR #2225 review).
+#[tokio::test]
+async fn a_rule_is_not_armed_again_while_its_remove_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let make = bash_rule("make *", "session");
+    w.record_rule(
+        "c1",
+        &always("session", vec![make.clone()], "Bash(make *)"),
+        None,
+        "cc_p_1",
+        "Bash",
+    );
+    let path = session_file(&w.config.state_dir, "c1");
+    let id = load(&path).rules[0].id.clone();
+    w.with("c1", |s| s.bg = Some("ab12cd34".into()));
+    let w = with_claude(&w, root.path(), "sleep 1; echo '[]'");
+    let suggestions = vec![bash_rule("make *", "localSettings")];
+    assert!(w.rearm_rule("c1", &suggestions, "Bash", None).is_some());
+    let remove = {
+        let (w, id) = (w.clone(), id.clone());
+        tokio::spawn(async move { w.permissions_remove("c1", &id).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+    assert!(w.rearm_rule("c1", &suggestions, "Bash", None).is_none());
+    let event = json!({ "tool_name": "Bash", "tool_input": { "command": "make all" }, "cwd": "/" });
+    assert!(w.gate("c1", &event).is_some());
+    assert_eq!(remove.await.unwrap().unwrap()["state"], "removed");
+    assert!(load(&path).rules.is_empty());
+}
+
+/// A `claude` that logs its first argument to `<root>/log` and lists
+/// `ab12cd34` with `row`'s fields (none: no session).
+fn listing(root: &Path, row: &str) -> String {
+    let log = root.join("log");
+    let list = if row.is_empty() {
+        "[]".to_string()
+    } else {
+        format!("[{{\"id\":\"ab12cd34\",\"kind\":\"background\",{row}}}]")
+    };
+    format!(
+        "echo \"$1\" >> '{}'\ncase \"$1\" in agents) echo '{list}' ;; esac",
+        log.display()
+    )
+}
+
+fn logged(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join("log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// `c1` with the removing rule `Bash(make *)` and background session `ab12cd34`.
+fn removing(root: &Path) -> (Arc<Worker>, std::path::PathBuf) {
+    let w = worker(root);
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![bash_rule("make *", "session")],
+            "Bash(make *)",
+        ),
+        None,
+        "cc_p_1",
+        "Bash",
+    );
+    let path = session_file(&w.config.state_dir, "c1");
+    let mut ledger = load(&path);
+    ledger.rules[0].state = REMOVING.into();
+    save(&path, &ledger).unwrap();
+    w.with("c1", |s| s.bg = Some("ab12cd34".into()));
+    (w, path)
+}
+
+// Prevents: the idle restart stopping a session the daemon lists as working
+// (a prompt typed in its terminal) or blocked (a dialog), or one whose turn
+// started while the daemon was asked (a terminal turn takes no launch
+// lock), and a listing row it cannot read taken for the session gone.
+#[tokio::test]
+async fn the_idle_restart_never_stops_a_busy_session() {
+    for row in [
+        "\"pid\":7,\"status\":\"working\"",
+        "\"pid\":7,\"status\":\"idle\",\"state\":\"blocked\"",
+        "\"pid\":\"7\",\"status\":\"idle\"",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (w, path) = removing(root.path());
+        let w = with_claude(&w, root.path(), &listing(root.path(), row));
+        w.rules_tick().await;
+        assert!(!logged(root.path()).iter().any(|c| c == "stop"), "{row}");
+        assert_eq!(load(&path).rules[0].state, REMOVING, "{row}");
+    }
+    // Idle for the daemon, but a turn started while it was asked.
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    let body = format!(
+        "sleep 1\n{}",
+        listing(root.path(), "\"pid\":7,\"status\":\"idle\"")
+    );
+    let w = with_claude(&w, root.path(), &body);
+    let tick = {
+        let w = w.clone();
+        tokio::spawn(async move { w.rules_tick().await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    w.with("c1", |s| {
+        s.turn = Some(crate::cli::sess::Turn::new("t9", now_ms()))
+    });
+    tick.await.unwrap();
+    assert!(!logged(root.path()).iter().any(|c| c == "stop"));
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+    // Idle everywhere: stopped, and the rule goes.
+    w.with("c1", |s| s.turn = None);
+    let w = with_claude(
+        &w,
+        root.path(),
+        &listing(root.path(), "\"pid\":7,\"status\":\"idle\""),
+    );
+    w.rules_tick().await;
+    assert!(logged(root.path()).iter().any(|c| c == "stop"));
+    // The fake still lists it after the stop: kept until gone.
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+}
+
+// Prevents: removing a deny (or an ask) of the same text as an allow the
+// Chat approved dropping the allow's who and when, the allow then listed
+// as added outside the app (PR #2225 review).
+#[tokio::test]
+async fn removing_a_deny_keeps_the_allows_attribution() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    std::fs::write(
+        local_settings(root.path()),
+        r#"{"permissions":{"allow":["Bash(make *)"],"deny":["Bash(make *)"]}}"#,
+    )
+    .unwrap();
+    w.record_rule(
+        "c1",
+        &always(
+            "project",
+            vec![bash_rule("make *", "localSettings")],
+            "Bash(make *)",
+        ),
+        Some("Pixel · 3f2a"),
+        "cc_p_9",
+        "Bash",
+    );
+    let list = w.permissions_list("c1").unwrap();
+    let deny = list["groups"][1]["rules"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(deny.starts_with("l_deny:"), "{deny}");
+    w.permissions_remove("c1", &deny).await.unwrap();
+    let list = w.permissions_list("c1").unwrap();
+    let rules = list["groups"][1]["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["by"], "Pixel · 3f2a");
+    assert!(rules[0].get("outside_app").is_none(), "{rules:?}");
+    // The allow itself: its record goes with it.
+    let allow = rules[0]["id"].as_str().unwrap().to_string();
+    w.permissions_remove("c1", &allow).await.unwrap();
+    let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+    assert!(
+        load(&project_file(&w.config.state_dir, &cwd))
+            .rules
+            .is_empty()
+    );
+}
+
+// Prevents: the gate's file for a worker restart missing a removed rule
+// (the gate then has no answer and Claude Code's copy of the rule allows),
+// or keeping one the restart already dropped.
+#[tokio::test]
+async fn the_gate_file_follows_the_removing_rules() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    let file = gate_file(&w.config.hook_socket());
+    w.with("c1", |s| s.claude_session_id = Some("u1".into()));
+    w.write_gate_file();
+    let removing: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(removing["u1"][0]["text"], "Bash(make *)");
+    let event = json!({ "session_id": "u1", "tool_name": "Bash", "tool_input": { "command": "make all" }, "cwd": "/" });
+    assert!(gate_offline(&removing, &event).is_some());
+    std::fs::remove_file(&path).unwrap();
+    w.write_gate_file();
+    assert!(!file.exists());
 }

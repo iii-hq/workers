@@ -292,8 +292,10 @@ pub async fn run_hook_command(socket: &Path, gate: bool) {
         return;
     }
     let waits = held(&input, gate);
+    let event = input.clone();
     let input = with_request_id(&input, gate);
     let socket = socket.to_path_buf();
+    let gate_file = crate::cli::rules::gate_file(&socket);
     let answer = tokio::task::spawn_blocking(move || {
         let mut result = post(&socket, &input);
         // Only a worker that took the event and then went away is waited
@@ -307,6 +309,8 @@ pub async fn run_hook_command(socket: &Path, gate: bool) {
         }
         match result {
             Try::Answer(answer) => answer,
+            // The worker away: a call a removed rule would still allow asks.
+            _ if gate => gate_offline(&gate_file, &event),
             _ => String::new(),
         }
     })
@@ -319,9 +323,58 @@ pub async fn run_hook_command(socket: &Path, gate: bool) {
     }
 }
 
+/// The gate's answer while the worker does not answer: from the removed
+/// rules the worker left in `file` ([`crate::cli::rules::gate_file`]), an
+/// ask for a call one of them covers; nothing for any other call.
+fn gate_offline(file: &Path, event: &str) -> String {
+    let (Ok(bytes), Ok(event)) = (
+        std::fs::read(file),
+        serde_json::from_str::<serde_json::Value>(event),
+    ) else {
+        return String::new();
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|removing| crate::cli::rules::gate_offline(&removing, &event))
+        .map(|answer| answer.to_string())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a removed conversation rule allowing calls without a
+    // question while the worker is away (Claude Code holds it until it
+    // restarts; the gate had no answer then), or the gate asking for every
+    // call of every session during an outage (PR #2225 review).
+    #[tokio::test]
+    async fn the_gate_asks_for_removed_rules_while_the_worker_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hook.sock");
+        let event = |session: &str, command: &str| {
+            serde_json::json!({
+                "hook_event_name": "PreToolUse", "session_id": session, "cwd": "/w",
+                "tool_name": "Bash", "tool_input": { "command": command },
+            })
+            .to_string()
+        };
+        let file = crate::cli::rules::gate_file(&socket);
+        assert_eq!(gate_offline(&file, &event("u1", "make all")), "");
+        std::fs::write(
+            &file,
+            serde_json::json!({ "u1": [{ "text": "Bash(make *)", "entries": [
+                { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "make *" }], "behavior": "allow" },
+            ] }] })
+            .to_string(),
+        )
+        .unwrap();
+        let asked: serde_json::Value =
+            serde_json::from_str(&gate_offline(&file, &event("u1", "make all"))).unwrap();
+        assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert_eq!(gate_offline(&file, &event("u1", "npm test")), "");
+        assert_eq!(gate_offline(&file, &event("u2", "make all")), "");
+    }
 
     #[test]
     fn shell_words_survive_quotes() {

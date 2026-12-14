@@ -458,6 +458,17 @@ impl Worker {
             loop {
                 tick.tick().await;
                 me.liveness().await;
+            }
+        });
+        // Removed permission rules (D13), on a loop of their own: a pass may
+        // wait on the daemon for a minute, and turns' liveness does not. One
+        // pass at a time: the next starts once the last one ended.
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(3));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
                 me.rules_tick().await;
             }
         });

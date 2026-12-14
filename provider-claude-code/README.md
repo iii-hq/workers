@@ -319,7 +319,7 @@ answer given in Claude Code's terminal instead withdraws the card
 on that same dialog). Notices about a card carry `data.question_id`.
 
 Conversation rules live in Claude Code's session only, so the worker keeps a
-ledger per conversation (`<state_dir>/rules/<session_id>.json`, each rule with
+ledger per conversation (`<state_dir>/rules/<sha256(session_id)>.json`, each rule with
 the tool it was allowed for): after a restart, a resume or a copy, a request
 from the same tool whose suggestions are exactly a ledger rule's entries is
 allowed again at once, with no card ("Allow all edits": an edit inside the
@@ -328,12 +328,17 @@ conversation's rules in four groups (this conversation, this project's
 `settings.local.json`, the team's `.claude/settings.json`, the global
 `settings.json`); `::remove` edits `settings.local.json` atomically (through a
 link to its target, synced; serde_json writes its keys sorted), or marks a
-conversation rule `removing`, undoes it with the next allow and restarts the
-session at its next idle point, keeping it until Claude Code is known not to
-hold it. Until then the PreToolUse gate every tool call passes (`hook
---gate`) answers `permissionDecision: "ask"` for a call the removed rule
-would still allow, so Claude Code asks again; any other call gets an empty
-answer (about 1.5 ms with the release build). A folder Claude Code does not
+conversation rule `removing` (from the moment the remove is asked: it is
+never armed again), undoes it with every allow (a mode once) and restarts the
+session at its next idle point (never while the daemon lists it working or
+blocked), keeping it until Claude Code is known not to hold it. Until then
+the PreToolUse gate every tool call passes (`hook --gate`) answers
+`permissionDecision: "ask"` for a call the removed rule would still allow
+(for a removed "accept edits", every edit and every shell command: the mode
+also approves common file commands), so Claude Code asks again; any other
+call gets an empty answer (about 1.5 ms with the release build). While the
+worker does not answer (a restart), the hook command asks the same from the
+removed rules the worker keeps beside its socket (`hook.removing.json`). A folder Claude Code does not
 trust yet opens a trust card (v2: what the folder sets up, a fresh clone,
 outside your projects).
 
