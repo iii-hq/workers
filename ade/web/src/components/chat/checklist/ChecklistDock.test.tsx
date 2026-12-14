@@ -4,7 +4,6 @@ import { ChecklistDock } from './ChecklistDock'
 import type { Checklist } from './checklist'
 
 const list: Checklist = {
-  updatedAt: 1,
   items: [
     { label: 'Redraw the grids', status: 'completed', group: 'Rework' },
     {
@@ -54,7 +53,6 @@ describe('ChecklistDock', () => {
 
   it('says when every step is done', () => {
     const done: Checklist = {
-      updatedAt: 1,
       items: list.items.map((i) => ({ ...i, status: 'completed' as const })),
     }
     const html = renderToStaticMarkup(
@@ -75,7 +73,7 @@ describe('ChecklistDock', () => {
     const label = 'x'.repeat(500)
     const html = renderToStaticMarkup(
       <ChecklistDock
-        list={{ updatedAt: 1, items: [{ label, status: 'in_progress' }] }}
+        list={{ items: [{ label, status: 'in_progress' }] }}
         running
       />,
     )

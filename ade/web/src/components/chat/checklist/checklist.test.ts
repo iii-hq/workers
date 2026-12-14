@@ -66,7 +66,6 @@ describe('checklistRefreshKey', () => {
 describe('checklistProgress', () => {
   it('counts, finds the current step and groups in first-appearance order', () => {
     const list: Checklist = {
-      updatedAt: 1,
       items: [
         { label: 'loose', status: 'completed' },
         { label: 'b1', status: 'completed', group: 'Build' },
@@ -96,7 +95,6 @@ describe('checklistProgress', () => {
   it('falls back to the first pending step, then to none', () => {
     expect(
       checklistProgress({
-        updatedAt: 1,
         items: [
           { label: 'x', status: 'completed' },
           { label: 'y', status: 'pending' },
@@ -105,7 +103,6 @@ describe('checklistProgress', () => {
     ).toBe('y')
     expect(
       checklistProgress({
-        updatedAt: 1,
         items: [{ label: 'x', status: 'completed' }],
       }).current,
     ).toBeNull()
@@ -113,24 +110,32 @@ describe('checklistProgress', () => {
 })
 
 describe('checklistShown', () => {
-  const done: Checklist = {
-    updatedAt: 100,
-    items: [{ label: 'x', status: 'completed' }],
-  }
-  it('hides no list and shows an open one', () => {
-    expect(checklistShown(null, [], false)).toBe(false)
+  const done: Checklist = { items: [{ label: 'x', status: 'completed' }] }
+  const failed = { output: { error: { message: 'bad' } } }
+  it('hides no list and shows an open one past a later message', () => {
+    expect(checklistShown(null, [])).toBe(false)
     expect(
-      checklistShown(
-        { updatedAt: 100, items: [step] },
-        [user('later', 200)],
-        false,
-      ),
+      checklistShown({ items: [step] }, [todo('t', [step]), user('u')]),
     ).toBe(true)
   })
-  it('keeps a finished list until the person sends again', () => {
-    expect(checklistShown(done, [user('later', 200)], true)).toBe(true)
-    expect(checklistShown(done, [user('before', 50)], false)).toBe(true)
-    expect(checklistShown(done, [user('later', 200)], false)).toBe(false)
+  it('keeps a finished list until the person writes again', () => {
+    expect(checklistShown(done, [user('u'), todo('t', [])])).toBe(true)
+    expect(checklistShown(done, [todo('t', []), user('u')])).toBe(false)
+    expect(checklistShown(done, [])).toBe(false)
+  })
+  it('does not count machine-written user rows as the person', () => {
+    const wake: Message = { ...user('w'), notification: true } as Message
+    const compact: Message = { ...user('c'), command: true } as Message
+    expect(checklistShown(done, [todo('t', []), wake])).toBe(true)
+    expect(checklistShown(done, [todo('t', []), compact])).toBe(true)
+  })
+  it('falls back past a failed todo call to the one before it', () => {
+    expect(checklistShown(done, [todo('t1', []), todo('t2', [], failed)])).toBe(
+      true,
+    )
+    expect(checklistShown(done, [user('u'), todo('t2', [], failed)])).toBe(
+      false,
+    )
   })
 })
 
@@ -170,6 +175,17 @@ describe('withChecklistMarkers', () => {
     })
     expect(out[4]).toMatchObject({ content: 'Checklist updated · 1 step' })
     expect(out[6]).toMatchObject({ content: 'Checklist cleared' })
+  })
+
+  it('marks a todo call that is still running', () => {
+    const out = withChecklistMarkers([
+      user('u'),
+      todo('t1', [step, step], { running: true }),
+    ])
+    expect(out[1]).toMatchObject({
+      id: 't1:checklist',
+      content: 'Checklist started · 2 steps',
+    })
   })
 
   it('counts steps from the last loaded call', () => {

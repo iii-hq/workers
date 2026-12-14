@@ -37,6 +37,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     max: 6,
     reason: 'phone chrome: phone header hides the status dot; touch sizes',
   },
+  'components/chat/checklist/ChecklistDock.tsx': { max: 1, reason: TOUCH },
   'components/chat/Composer.tsx': {
     max: 4,
     reason: 'phone chrome: the toolbar folds into the one-line phone composer',

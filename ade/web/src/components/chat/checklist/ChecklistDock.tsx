@@ -15,6 +15,10 @@ import {
   checklistProgress,
 } from './checklist'
 
+// viewport: phone chrome — the one sm utility here is the 48px phone touch
+// target of the header row, not pane layout; see
+// viewport-breakpoint-conformance.test.ts.
+
 const SPIN = 'animate-spin motion-reduce:animate-none'
 
 const STATUS_TEXT: Record<ChecklistItem['status'], string> = {
@@ -74,7 +78,7 @@ export function ChecklistDock({
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setOpen((o) => !o)}
-        className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-body hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-body hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset max-sm:min-h-12"
       >
         {allDone ? (
           <CircleCheck aria-hidden="true" className="size-4 shrink-0 text-ok" />
@@ -91,6 +95,7 @@ export function ChecklistDock({
         )}
         <span className="shrink-0 font-mono text-xs tabular-nums text-ink-faint">
           {completed} of {total}
+          <span className="sr-only"> completed</span>
         </span>
         <span className="min-w-0 flex-1 truncate text-ink">
           {current?.label ?? 'All steps completed'}
@@ -114,19 +119,27 @@ export function ChecklistDock({
               <div key={group.name ?? ''} className="mt-1 first:mt-0">
                 {group.name ? (
                   <div className="flex items-center justify-between gap-2 px-2 pt-1.5 pb-1">
-                    <Eyebrow>{group.name}</Eyebrow>
+                    <Eyebrow className="min-w-0 break-words">
+                      {group.name}
+                    </Eyebrow>
                     <span className="shrink-0 font-mono text-meta tabular-nums text-ink-faint">
                       {group.completed}/{group.total}
                     </span>
                   </div>
                 ) : null}
-                <ul aria-label={group.name} className="flex flex-col gap-0.5">
+                <ul
+                  // biome-ignore lint/a11y/noRedundantRoles: VoiceOver drops list semantics under list-style none
+                  role="list"
+                  aria-label={group.name}
+                  className="flex flex-col gap-0.5"
+                >
                   {group.items.map((item, i) => {
                     const now = item.status === 'in_progress'
                     return (
                       <li
                         // biome-ignore lint/suspicious/noArrayIndexKey: labels may repeat and the list is replaced whole
                         key={i}
+                        aria-current={now ? 'step' : undefined}
                         className={cn(
                           'flex gap-2 rounded-lg px-2 py-1.5 text-body',
                           now && 'bg-surface-selected',

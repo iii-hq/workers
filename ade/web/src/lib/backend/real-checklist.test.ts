@@ -26,7 +26,6 @@ describe('reading the checklist', () => {
       },
     })
     await expect(read()).resolves.toEqual({
-      updatedAt: 42,
       items: [
         { label: 'A', status: 'in_progress', group: 'G', detail: 'd' },
         { label: 'B', status: 'pending' },
@@ -38,12 +37,20 @@ describe('reading the checklist', () => {
     })
   })
 
-  it('is null without a list, with no surviving step, or on an error', async () => {
-    call.mockResolvedValueOnce({ session_id: 's' })
-    await expect(read()).resolves.toBeNull()
-    call.mockResolvedValueOnce({ todo: { items: [{ label: 'x' }] } })
-    await expect(read()).resolves.toBeNull()
+  it('is null without a list or with no surviving step', async () => {
+    for (const reply of [
+      { session_id: 's' },
+      { todo: null },
+      { todo: { items: 'x' } },
+      { todo: { items: [{ label: 'x' }] } },
+    ]) {
+      call.mockResolvedValueOnce(reply)
+      await expect(read()).resolves.toBeNull()
+    }
+  })
+
+  it('rejects when the read fails, so the view keeps its list', async () => {
     call.mockRejectedValueOnce(new Error('down'))
-    await expect(read()).resolves.toBeNull()
+    await expect(read()).rejects.toThrow('down')
   })
 })

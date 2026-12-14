@@ -391,7 +391,7 @@ export interface ChatBackend {
   /**
    * The agent's execution list for the session (`harness::status` → `todo`,
    * written by `harness::todo`). `null` when the session has none, or its
-   * harness keeps no list.
+   * harness keeps no list; rejects when the read itself fails.
    */
   checklist?(sessionId: string): Promise<Checklist | null>
   /**

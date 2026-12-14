@@ -275,11 +275,8 @@ import {
 } from './ConversationDetailsDialog'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { ChecklistDock } from './checklist/ChecklistDock'
-import {
-  type Checklist,
-  checklistRefreshKey,
-  checklistShown,
-} from './checklist/checklist'
+import { checklistRefreshKey, checklistShown } from './checklist/checklist'
+import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -1756,36 +1753,13 @@ export function ChatView({
     conversation.harness,
     streamingIndicator,
   ])
-  /* The agent's execution list (`harness::todo`), read again whenever a todo
-   * call lands or settles and when a turn starts or ends. Keyed by the
-   * conversation, so another chat's list never shows here. */
-  const [checklist, setChecklist] = useState<{
-    id: string
-    list: Checklist | null
-  } | null>(null)
-  const checklistKey = checklistRefreshKey(conversation.messages)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: checklistKey and streamingIndicator only say when to read again
-  useEffect(() => {
-    const read = backend.checklist
-    if (!read || conversation.draft) return
-    let alive = true
-    void read(conversation.id)
-      .then((list) => {
-        if (alive) setChecklist({ id: conversation.id, list })
-      })
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [
-    backend.checklist,
-    conversation.id,
-    conversation.draft,
-    checklistKey,
-    streamingIndicator,
-  ])
-  const currentChecklist =
-    checklist?.id === conversation.id ? checklist.list : null
+  const currentChecklist = useChecklist({
+    read: backend.checklist,
+    conversationId: conversation.id,
+    draft: Boolean(conversation.draft),
+    refreshKey: checklistRefreshKey(conversation.messages),
+    streaming: streamingIndicator,
+  })
   const reportedContext =
     contextReport?.id === conversation.id &&
     contextReport.harness === conversation.harness
@@ -4659,11 +4633,7 @@ export function ChatView({
                 onShowInTranscript={showBackgroundCall}
               />
               {currentChecklist &&
-              checklistShown(
-                currentChecklist,
-                conversation.messages,
-                streamingIndicator,
-              ) ? (
+              checklistShown(currentChecklist, conversation.messages) ? (
                 <ChecklistDock
                   list={currentChecklist}
                   running={streamingIndicator}

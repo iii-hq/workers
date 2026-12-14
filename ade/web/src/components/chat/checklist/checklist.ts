@@ -11,7 +11,6 @@ export interface ChecklistItem {
 
 export interface Checklist {
   items: ChecklistItem[]
-  updatedAt: number
 }
 
 export interface ChecklistGroup {
@@ -71,19 +70,34 @@ export function checklistProgress(list: Checklist): {
   }
 }
 
-/** A finished list stays pinned through its turn and until the person
- *  sends again, never on the chat forever. */
+/** A row the person wrote: not a wake, an observer's or spawn task, a
+ *  validation nudge or a console command (the variants `Message.tsx` draws
+ *  apart from a typed message). */
+function isPersonMessage(m: Message): boolean {
+  return (
+    m.role === 'user' &&
+    !m.notification &&
+    !m.reaction &&
+    !m.spawn &&
+    !m.validation &&
+    !m.command
+  )
+}
+
+/** A finished list stays pinned until the person writes again. Judged by
+ *  transcript order: browser and harness clocks can disagree. */
 export function checklistShown(
   list: Checklist | null,
   messages: Message[],
-  turnRunning: boolean,
 ): boolean {
   if (!list) return false
   if (list.items.some((i) => i.status !== 'completed')) return true
-  if (turnRunning) return true
-  return !messages.some(
-    (m) => m.role === 'user' && m.createdAt > list.updatedAt,
-  )
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as Message
+    if (isPersonMessage(m)) return false
+    if (isTodoCall(m) && !isErrorOutput(m.output)) return true
+  }
+  return false
 }
 
 function noticeText(calls: FunctionCallMessage[], started: boolean): string {

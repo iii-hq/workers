@@ -611,11 +611,11 @@ const nonEmpty = (v: unknown): v is string =>
 /**
  * `harness::status` → `todo`: the agent's execution list. Read defensively,
  * keeping only well-formed steps; `null` when there is no list or no step
- * survives.
+ * survives. A failed read rejects, so the view keeps the list it has.
  */
 async function realChecklist(sessionId: string): Promise<Checklist | null> {
   const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const status = await getTurnStatus(client, sessionId)
   const todo = status?.todo
   if (!todo || !Array.isArray(todo.items)) return null
   const items: ChecklistItem[] = []
@@ -630,11 +630,7 @@ async function realChecklist(sessionId: string): Promise<Checklist | null> {
       ...(nonEmpty(detail) ? { detail } : {}),
     })
   }
-  if (items.length === 0) return null
-  return {
-    items,
-    updatedAt: typeof todo.updated_at_ms === 'number' ? todo.updated_at_ms : 0,
-  }
+  return items.length > 0 ? { items } : null
 }
 
 /** `harness::unqueue` — pull a still-parked message back out of the queue.
