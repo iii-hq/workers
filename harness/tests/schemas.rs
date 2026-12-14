@@ -45,7 +45,7 @@ fn deletion_event_schema_matches_golden() {
 
 #[test]
 fn ask_event_schemas_match_goldens() {
-    let entry = harness::surface::schema_value::<harness::ask_store::Entry>();
+    let entry = harness::surface::schema_value::<harness::events::AskEvent>();
     for function_id in [
         harness::events::ON_ASK_FN,
         harness::events::ON_ASK_SETTLED_FN,

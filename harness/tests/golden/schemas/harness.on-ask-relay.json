@@ -77,6 +77,13 @@
       "relay": {
         "$ref": "#/definitions/Relay"
       },
+      "root_session_id": {
+        "description": "As on [`AskEvent`]: absent when the tree could not be resolved.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }
@@ -165,6 +172,13 @@
       },
       "relay": {
         "$ref": "#/definitions/Relay"
+      },
+      "root_session_id": {
+        "description": "As on [`AskEvent`]: absent when the tree could not be resolved.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"

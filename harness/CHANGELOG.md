@@ -43,6 +43,10 @@
   restarted harness doesn't alert again for what the phone shows, alerts for what it never
   showed, and clears a tree answered while it was down once the index has settled (15 s); when
   that record can't be read, items from before the harness started come back as `update`.
+- `harness::on-ask`, `harness::on-ask-settled` and `harness::on-ask-relay` carry
+  `root_session_id`, the root of the asking session's tree, so an app can observe one
+  conversation with `input.root_session_id $eq …`; it is left out when the tree does not
+  resolve.
 
 ### Fixed
 

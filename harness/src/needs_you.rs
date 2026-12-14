@@ -513,21 +513,17 @@ async fn session_facts(
     )))
 }
 
-/// Where `session_id` sits in its tree, best effort: a session lookup that
-/// fails leaves it its own root.
+/// Where `session_id` sits in its tree, best effort. The tree is `known`
+/// only when the walk reached a session that exists and has no parent; a
+/// lookup that fails, a missing session or ancestor, a cycle or a tree
+/// deeper than [`MAX_TREE_DEPTH`] leaves the deepest root it got to.
 pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
     let mut tree = Tree {
         root_session_id: session_id.to_owned(),
         ..Tree::default()
     };
-    let (title, harness, parent) = match session_facts(deps, session_id).await {
-        Ok(Some(facts)) => facts,
-        // No such session: nothing more to learn.
-        Ok(None) => {
-            tree.known = true;
-            return tree;
-        }
-        Err(_) => return tree,
+    let Ok(Some((title, harness, parent))) = session_facts(deps, session_id).await else {
+        return tree;
     };
     tree.name = title.clone();
     tree.harness = harness;
@@ -535,8 +531,10 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
     let mut root_title = title;
     let mut next = parent;
     let mut seen = vec![session_id.to_owned()];
+    let mut complete = true;
     while let Some(id) = next.take() {
         if seen.len() > MAX_TREE_DEPTH || seen.contains(&id) {
+            complete = false;
             break;
         }
         seen.push(id.clone());
@@ -547,12 +545,14 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
                 root_title = title;
                 next = parent;
             }
-            Ok(None) => break,
-            Err(_) => return tree,
+            Ok(None) | Err(_) => {
+                complete = false;
+                break;
+            }
         }
     }
     tree.title = root_title;
-    tree.known = true;
+    tree.known = complete;
     tree
 }
 
@@ -824,18 +824,32 @@ fn apply_locked(index: &mut Index, id: &str, item: Option<Item>) -> Option<Needs
     }
 }
 
-/// `draft` in its tree: the tree a lookup that answered gave for the item
-/// before, or one looked up now (kept only if every lookup answered).
-pub(crate) async fn place(deps: &Deps, draft: Draft) -> Item {
-    let tree = match deps.needs_you.known_tree(&draft.id) {
+/// The tree of item `id` (of `session_id`): the one a resolved lookup gave
+/// before, or one looked up now, kept only if it resolved. An item's tree
+/// is dropped with the item.
+async fn tree_for(deps: &Deps, id: &str, session_id: &str) -> Tree {
+    match deps.needs_you.known_tree(id) {
         Some(tree) => tree,
         None => {
-            let tree = tree(deps, &draft.session_id).await;
-            deps.needs_you.remember_tree(&draft.id, &tree);
+            let tree = tree(deps, session_id).await;
+            deps.needs_you.remember_tree(id, &tree);
             tree
         }
-    };
+    }
+}
+
+/// `draft` in its tree ([`tree_for`]).
+pub(crate) async fn place(deps: &Deps, draft: Draft) -> Item {
+    let tree = tree_for(deps, &draft.id, &draft.session_id).await;
     finish(draft, &tree)
+}
+
+/// The root of an ask's session tree, for its ask events: `None` when the
+/// tree does not resolve (never a guess). Shares the card's item tree; the
+/// note that follows every ask write keeps or drops it with the item.
+pub(crate) async fn ask_root(deps: &Deps, session_id: &str, question_id: &str) -> Option<String> {
+    let tree = tree_for(deps, &ask_item_id(session_id, question_id), session_id).await;
+    tree.known.then_some(tree.root_session_id)
 }
 
 /// Call `harness::on-needs-you` for a change, then keep the revision's

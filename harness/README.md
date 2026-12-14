@@ -1098,9 +1098,14 @@ as `harness::ask::open` took it), `relay` once its answer is on the way, and
 `harness::on-ask` fires when an entry is
 accepted and `harness::on-ask-settled` fires with the whole entry after an
 answer, dismissal, withdrawal, or default expiry answer.
-`harness::on-ask-relay { session_id, question_id, relay }` fires when the
-worker an answer went to reports how it reached its agent (below); it is never
-a second settle. `harness::status`
+`harness::on-ask-relay { session_id, question_id, relay, root_session_id? }`
+fires when the worker an answer went to reports how it reached its agent
+(below); it is never a second settle. All three ask events also carry
+`root_session_id`, the root of the asking session's tree (the Needs-you
+index's), so an app observes one conversation with
+`input.root_session_id $eq …`; it is left out when the tree does not resolve
+(a session lookup failed, or a session or ancestor is missing).
+`harness::status`
 and `harness::on-turn-completed` expose `open_asks`, counting entries in
 `open` or `expired`.
 
@@ -1931,9 +1936,9 @@ observes only `harness::on-timer` and its own post-turn validator.
 | Function | Args | Filter on | Event |
 |---|---|---|---|
 | `harness::on-ready` | none | — | `{ status: 'ready', timestamp }`. An observer added after boot receives the current ready event once it is active, as a call of the function for that observer alone (metadata `{ for_observer: <observer id> }`), in the same shape as the boot event. |
-| `harness::on-ask` | none | `input.session_id`, `input.question_id` | The whole durable ask entry when a question is accepted. |
-| `harness::on-ask-settled` | none | `input.session_id`, `input.question_id` | The whole durable ask entry after it closes. |
-| `harness::on-ask-relay` | none | `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? } }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
+| `harness::on-ask` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | The whole durable ask entry when a question is accepted, with `root_session_id` when the session tree resolves. |
+| `harness::on-ask-settled` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | The whole durable ask entry after it closes, with `root_session_id` when the session tree resolves. |
+| `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session still owns an armed wake (a turn that spawned children owns a child report per child until it ends, unless it armed its own wake in that turn; a claimed one counts until its delivery has seeded the woken turn, and never for the turn that took it, drained from that turn's queue or merged into it), or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `expects_wake: true`. A turn that ended with a wake armed and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last wake is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
