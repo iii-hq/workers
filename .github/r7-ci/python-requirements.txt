@@ -1,0 +1,5 @@
+# Immutable upstream release inputs. Install as the dedicated dependency user,
+# never as root or in the candidate's build environment. Build tools and the
+# transitives are supplied by Ubuntu's authenticated package archive.
+pyfuse3 @ https://files.pythonhosted.org/packages/67/1e/0f8f285a65e2e64f2f0c4accce4ee67d9ac66ee9684492a4327e48d68d87/pyfuse3-3.4.0.tar.gz --hash=sha256:793493f4d5e2b3bc10e13b3421d426a6e2e3365264c24376a50b8cbc69762d39
+trio @ https://files.pythonhosted.org/packages/3c/83/ec3196c360afffbc5b342ead48d1eb7393dd74fa70bca75d33905a86f211/trio-0.27.0-py3-none-any.whl --hash=sha256:68eabbcf8f457d925df62da780eff15ff5dc68fd6b367e2dde59f7aaf2a0b884

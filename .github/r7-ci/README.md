@@ -1,0 +1,37 @@
+# R7 platform qualification
+
+## What can be checked offline
+
+From the repository root, run `python3 -I -B -m unittest discover -s .github/scripts/tests -p 'test_r7_*.py'` with system PyYAML available. These checks cover plan selection, workflow structure and guard, control frames, exact receipts, original-file comparisons, transcript rejection and simulated cleanup. They do not boot a guest, mount a filesystem or establish runner isolation. No real acceptance case was executed as part of this preparation.
+
+The reviewed base supplies the provisioner. The event head supplies candidate sources, not provisioning policy. Both checkouts disable credential persistence. Treat candidate builds and test binaries as untrusted; privileged setup is not a role for candidate scripts. Neither PR output nor worker requests choose host paths or the qualification case.
+
+## Trusted evidence and consumer interface
+
+The base builds `peer.c` with the distribution's static musl compiler as `r7deps` **before** the candidate build. The same isolated account prepares the two pinned Python release inputs for the live publisher, without dependency resolution or PEP 517 build isolation. It has no candidate checkout. Python modules are mounted read-only only in the acceptance namespace. The root controller does not run pip or import them. The separately confined `r7build` lists the one expected test; its whole unit must exit and its cgroup disappear before the acceptance runtime/project is created. `r7accept` runs the actual test once. The only candidate artifacts imported by the controller are the adapter, harness and jail launcher, never a candidate verifier or peer.
+
+The base-owned, unprivileged verifier drives an ephemeral allow-listener and checks that the deny-listener received nothing. It sends a fresh challenge after a ready receipt with the expected boundary, seal, state-key-derived VM ID and nonzero instance. On live lanes it opens the actual new FUSE placement, publishes January, waits for the trusted peer to read it, then publishes February on the same connection. It rechecks the note contents and closes its publisher FDs before stop. On the exact lane it retains the original A/B descriptors: after initial reads it replaces B by name and requires a positional write and read-back of more than 2 MiB to affect only the original B. The replacement, RO file and known sibling must stay unchanged. It checks an active, unique kernel cgroup at ready and before stop, retains its identity and pidfds, and requires that leaf and the captured processes to be gone after the exact-instance stop receipt. The peer connection must close. Libtest output and a zero exit are additional checks, never the source of the verdict. This is functional evidence against the reviewed implementation, not cryptographic attestation of arbitrary host code.
+
+`R7_EVIDENCE_FD` is a host-test-only, preconnected Unix socket, never a worker credential. Records are a big-endian u32 length followed by a JSON object (at most 4096 bytes of **test metadata**). The verifier sends `prepare` (`v=1`, `scenario`, `state_key`, `seal_id`, `allow_port`, `deny_port`, disposable canary `label`). The harness uses the real admission/manager, replies `placement` (live only: `name` is the direct publisher basename), waits for `start`, then forwards the actual `started` receipt (`boundary`, `run`). Use the trusted peer as `sealed-peer`, with `ALLOW_PORT`, `DENY_PORT` and either `LIVE_NOTES=<label>` or `EXACT_FILES=1`. The exact profile maps physical `a` RO and `b` RW to `/data/a` and `/data/b`; `sibling` is not granted. The harness waits for `stop` (`vm_id`, `instance`), stops that instance through the manager, drains its session and forwards `stopped` (`vm_id`, `instance`, `state`, `exit_code`, `signal`). The verifier sends `verified` only after its own observations pass. The harness must neither generate the verdict nor receive the file challenges on this control lane. No ready/stop receipt is synthesized from test output, absence of a test, a PID or a timeout.
+
+On the exact lane, `R7_EXACT_PROJECT_ROOT` and `R7_EXACT_PROJECT_FD` originate in the base supervisor before starting candidate code; its independent held directory descriptor must be adopted by the real host-side manager as a provisioning input, never reopened from a worker-supplied label or sent to the VMM. A consumer missing this contract must fail. Neither introducing this prerequisite nor unit-testing the verifier certifies #2229.
+
+## Required consumer change after merge
+
+In **one update** to #2229, replace the old qualification workflow with a same-repository `pull_request` caller whose job uses `uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@<full reviewed squash SHA>`. Replace the placeholder with the actual reviewed 40-hex squash commit on `feat/effects`; do not keep the old jobs alongside it. The base must contain the reviewed provisioner. No inputs, forwarded secrets or permission increase; use `contents: read`. Do not use a local `./` reference, a moving branch, a fork, `pull_request_target`, or a `workflow_dispatch` dependent on `main`.
+
+## Acceptance evidence for #2229
+
+1. Using authenticated GitHub Actions metadata in `iii-hq/workers`, record the PR number, event, run ID and **attempt**. Inspect `GET /repos/iii-hq/workers/actions/runs/{run_id}/attempts/{attempt_number}`. Match the run's PR association and event-time base/head repositories, refs and SHAs to the intended revision (`feat/effects` and `feat/fx-seal-lifecycle`). Do not substitute today's branch tips or the synthetic merge commit for either checkout.
+2. In that attempt's `referenced_workflows`, verify the repository **and** path `iii-hq/workers/.github/workflows/_r7-platform-qualification.yml` and the resolved `sha` against the reviewed squash SHA. Check that the caller at the tested revision pins that literal SHA. A green check or a similarly named local workflow does not identify its implementation.
+3. Inspect **all pages** of `GET /repos/iii-hq/workers/actions/runs/{run_id}/attempts/{attempt_number}/jobs` and the corresponding logs. Tie each job to the pinned reusable call, its checkout revisions and its completed qualification step. Check actual execution and success of the selected test, not the job label alone:
+
+   | Job | Platform | Required Rust test (under `worker_vm::sealed_start::platform_tests::`) |
+   | --- | --- | --- |
+   | Live notas/* (KVM) | x86_64 | `selected_managed_live_folder` |
+   | Live notas/* (jail) | aarch64 | `selected_managed_live_folder` |
+   | Exact files (KVM) | x86_64 | `selected_managed_exact_files` |
+
+   Missing binary/test, zero tests, skipped/cancelled jobs, mismatched SHAs or ambiguous provenance are not acceptance. The exact-files harness must land in #2229; another scenario cannot stand in for it. Record run/attempt, job IDs, revisions, selected tests and results together; do not combine green jobs from different attempts.
+
+This workflow's controls apply **only inside its trusted jobs**. They do not confer trust on other workflows, candidate-produced output or unrelated checks on the PR.

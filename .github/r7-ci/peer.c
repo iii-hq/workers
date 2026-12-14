@@ -1,0 +1,110 @@
+/* R7 qualification workload. Build this reviewed source as an unprivileged
+ * dependency user, before candidate code. All paths and network addresses
+ * below belong to the disposable test. No shell, host mount or admin lane. */
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+static void need(int ok) { if (!ok) _exit(1); }
+static void getbytes(int fd, void *buf, size_t n) {
+    unsigned char *p = buf;
+    while (n) { ssize_t k = read(fd, p, n); if (k < 0 && errno == EINTR) continue;
+        need(k > 0); n -= (size_t)k; p += k; }
+}
+static void putbytes(int fd, const void *buf, size_t n) {
+    const unsigned char *p = buf;
+    while (n) { ssize_t k = write(fd, p, n); if (k < 0 && errno == EINTR) continue;
+        need(k > 0); n -= (size_t)k; p += k; }
+}
+static int dial(const char *var) {
+    const char *s = getenv(var); char *end = NULL;
+    need(s && *s); long port = strtol(s, &end, 10); need(!*end && port > 0 && port < 65536);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
+    need(inet_pton(AF_INET, "100.96.0.1", &a.sin_addr) == 1);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0); need(fd >= 0);
+    int flags = fcntl(fd, F_GETFL); need(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+        if (errno != EINPROGRESS) { close(fd); return -1; }
+        struct pollfd p = { .fd = fd, .events = POLLOUT };
+        int rc = poll(&p, 1, 5000); need(rc >= 0);
+        int err = 0; socklen_t len = sizeof(err);
+        if (!rc) { close(fd); return -1; }
+        need(getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0);
+        if (err != 0) { close(fd); return -1; }
+    }
+    need(fcntl(fd, F_SETFL, flags) == 0);
+    return fd;
+}
+static void hidden(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    need(fd == -1 && (errno == ENOENT || errno == EACCES || errno == EPERM));
+}
+static void refused(const char *path, int flags) {
+    int fd = open(path, flags | O_CLOEXEC, 0600);
+    need(fd == -1 && (errno == EROFS || errno == EACCES || errno == EPERM));
+}
+static void file_reply(int sock, const char *path) {
+    unsigned char value[16]; int fd = open(path, O_RDONLY | O_CLOEXEC);
+    need(fd >= 0); getbytes(fd, value, sizeof(value)); need(close(fd) == 0);
+    putbytes(sock, value, sizeof(value));
+}
+static void notes(int february) {
+    DIR *dir = opendir("/notas"); need(dir != NULL); unsigned int jan = 0, feb = 0;
+    for (;;) {
+        errno = 0; struct dirent *e = readdir(dir);
+        if (!e) { need(errno == 0); break; }
+        const char *n = e->d_name;
+        if (!strcmp(n, ".") || !strcmp(n, "..")) continue;
+        if (!strcmp(n, "janeiro.csv")) jan++; else if (!strcmp(n, "fevereiro.csv")) feb++; else need(0);
+    }
+    need(closedir(dir) == 0 && jan == 1 && feb == (unsigned int)february);
+}
+static void live(int sock, const char *label) {
+    const char prefix[] = "sealed-canary-"; char path[128];
+    need(!strncmp(label, prefix, sizeof(prefix)-1) && strlen(label) == sizeof(prefix)-1 + 24);
+    for (const char *p=label+sizeof(prefix)-1; *p; p++) need(isxdigit((unsigned char)*p));
+    int n = snprintf(path,sizeof(path),"/%s/.iii/protected-marker",label);
+    need(n > 0 && (size_t)n < sizeof(path));
+    notes(0); hidden("/notas/fevereiro.csv"); file_reply(sock,"/notas/janeiro.csv");
+    char event; getbytes(sock,&event,1); need(event=='N');
+    notes(1); hidden(path); refused("/notas/fevereiro.csv", O_WRONLY);
+    refused("/notas/from-guest.csv", O_CREAT | O_EXCL | O_WRONLY);
+    file_reply(sock,"/notas/fevereiro.csv");
+}
+static void exact(int sock) {
+    file_reply(sock,"/data/a"); file_reply(sock,"/data/b");
+    refused("/data/a",O_WRONLY); hidden("/data/sibling");
+    char event; uint32_t net_size; getbytes(sock,&event,1); need(event=='W');
+    getbytes(sock,&net_size,sizeof(net_size)); size_t size=ntohl(net_size);
+    need(size == 2*1024*1024+37); /* fixed test vector, not an adapter limit */
+    unsigned char *body=malloc(size); need(body!=NULL); getbytes(sock,body,size);
+    int fd=open("/data/b",O_RDWR | O_CLOEXEC); need(fd>=0);
+    size_t at=0;
+    while(at<size){ssize_t n=pwrite(fd,body+at,size-at,(off_t)(7+at)); if(n<0 && errno==EINTR)continue; need(n>0); at+=(size_t)n;}
+    memset(body,0,size); at=0;
+    while(at<size){ssize_t n=pread(fd,body+at,size-at,(off_t)(7+at)); if(n<0 && errno==EINTR)continue; need(n>0); at+=(size_t)n;}
+    need(close(fd)==0); putbytes(sock,body,size); free(body);
+}
+int main(void) {
+    int sock=dial("ALLOW_PORT"); need(sock>=0);
+    struct timeval io_limit = { .tv_sec = 45 }; need(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&io_limit,sizeof(io_limit))==0);
+    need(setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,&io_limit,sizeof(io_limit))==0);
+    unsigned char challenge[16]; getbytes(sock,challenge,sizeof(challenge)); need(dial("DENY_PORT")==-1);
+    putbytes(sock,challenge,sizeof(challenge));
+    const char *label=getenv("LIVE_NOTES"), *files=getenv("EXACT_FILES");
+    if(label && !files) live(sock,label); else {need(!label && files && !strcmp(files,"1")); exact(sock);}
+    /* Stay live until the supervisor stops this exact instance; no successful timeout. */
+    struct timeval no_limit = {0}; need(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&no_limit,sizeof(no_limit))==0);
+    char end; ssize_t n; do {n=read(sock,&end,1);} while(n<0 && errno==EINTR);
+    need(n==0); return 0;
+}
