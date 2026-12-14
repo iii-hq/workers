@@ -36,6 +36,12 @@ pub struct ProbeTimings {
     /// The whole of an `acp-<agent>::harness::sessions` call, from the
     /// agent's start to its last page.
     pub list: Duration,
+    /// The whole of the process adopt starts for a session's earlier
+    /// messages: start, `initialize` and `session/load`.
+    pub history: Duration,
+    /// The whole of adopt's writes of those messages, from its check that
+    /// the chat is empty to its last notice.
+    pub history_write: Duration,
 }
 
 impl Default for ProbeTimings {
@@ -48,6 +54,8 @@ impl Default for ProbeTimings {
             stop_grace: process::STOP_GRACE,
             auth_status: Duration::from_secs(10),
             list: crate::sessions::LIST_BUDGET,
+            history: crate::history::LOAD_BUDGET,
+            history_write: crate::history::WRITE_BUDGET,
         }
     }
 }

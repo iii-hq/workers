@@ -107,6 +107,13 @@ describe('turnDurationMs', () => {
     expect(turnDurationMs(messages, 'a2')).toBeNull()
     expect(turnDurationMs(messages.slice(1), 'a1')).toBeNull()
   })
+  it('shows no duration for a reply stamped with its message’s own time', () => {
+    const copied: Message[] = [
+      { id: 'u1', role: 'user', content: 'hi', createdAt: 5000 },
+      { id: 'a1', role: 'assistant', content: 'hello', createdAt: 5000 },
+    ]
+    expect(turnDurationMs(copied, 'a1')).toBeNull()
+  })
   it('skips a /compact sent while the turn ran', () => {
     // The harness's command row carries no time of its own: a re-read gives
     // it the time it was read, after the reply.

@@ -109,7 +109,7 @@ export function ContainerView({
   declared,
   project,
   status,
-  latest,
+  newer,
   onSelect,
   onRemoved,
   settings,
@@ -123,7 +123,8 @@ export function ContainerView({
   declared: DeclaredContainer | null
   project: Project | null
   status: Status
-  latest: string | null
+  /** The newer release when what runs is behind its selector. */
+  newer: string | null
   onSelect: (name: string) => void
   onRemoved: () => void
   settings: ContainerSettingsState | undefined
@@ -157,12 +158,6 @@ export function ContainerView({
   const state = new Map(
     (status.containers ?? []).map((c) => [c.container, c.state]),
   )
-  const outdated =
-    declared?.source === 'package' &&
-    latest &&
-    declared.version &&
-    /^\d/.test(declared.version) &&
-    latest !== declared.version
 
   const lifecycle = async (verb: 'up' | 'down' | 'restart') => {
     if (verb === 'down') {
@@ -226,6 +221,9 @@ export function ContainerView({
       {declared?.source === 'package' ? (
         <span>
           package {declared.ref} · {declared.version ?? 'unpinned'}
+          {declared.resolved && declared.resolved !== declared.version
+            ? ` · ${declared.resolved}`
+            : null}
         </span>
       ) : null}
       {running && container.pid ? <span>pid {container.pid}</span> : null}
@@ -274,12 +272,12 @@ export function ContainerView({
             >
               {container.state}
             </Badge>
-            {outdated ? (
+            {newer ? (
               <Badge
                 variant="outline"
                 className="wk-machine border-border bg-muted text-emerald-700 dark:text-emerald-400"
               >
-                {latest} available
+                {newer} available
               </Badge>
             ) : null}
           </div>

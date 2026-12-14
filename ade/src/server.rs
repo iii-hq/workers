@@ -477,19 +477,60 @@ mod tests {
             "./"
         );
 
+        // Icon names never change across releases, so they must revalidate.
         let icon = get_response(router(state), "/icons/iii-192.png", &[]).await;
         assert_eq!(icon.status(), StatusCode::OK);
         assert_eq!(
             icon.headers().get(header::CONTENT_TYPE).unwrap(),
             "image/png"
         );
+        assert_eq!(
+            icon.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, must-revalidate"
+        );
+    }
+
+    async fn body_text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn service_worker_cache_name_follows_the_served_shell() {
+        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
+        let shell = body_text(get_response(router(state.clone()), "/", &[]).await).await;
+        let version = crate::ui_assets::content_hash(&shell);
+
+        let worker = get_response(router(state), "/sw.js", &[]).await;
+        assert_eq!(worker.status(), StatusCode::OK);
+        let length: usize = worker.headers()[header::CONTENT_LENGTH]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let body = body_text(worker).await;
+        assert_eq!(length, body.len());
+        assert!(!body.contains("__SHELL_VERSION__"));
         assert!(
-            icon.headers()
-                .get(header::CACHE_CONTROL)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .contains("immutable")
+            body.contains(&format!("{{cachePrefix}}{version}`")),
+            "sw.js cache name is not keyed by {version}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hashed_assets_stay_immutable() {
+        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
+        let shell = body_text(get_response(router(state.clone()), "/", &[]).await).await;
+        let start = shell.find("assets/").expect("shell references no asset");
+        let end = start + shell[start..].find('"').unwrap();
+
+        let asset = get_response(router(state), &format!("/{}", &shell[start..end]), &[]).await;
+        assert_eq!(asset.status(), StatusCode::OK);
+        assert_eq!(
+            asset.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
         );
     }
 

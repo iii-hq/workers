@@ -36,9 +36,11 @@ pub struct WireError {
 
 /// The one allowed C211 recovery-hint suffix. Both `not_found_or_denied`
 /// and the `From<io::Error>` NotFound arm build from this const, so the
-/// missing and glob-denied wordings can never drift apart.
-const C211_SUFFIX: &str =
-    "not found or not accessible. Verify the path with coder::list-folder or coder::tree.";
+/// missing and glob-denied wordings can never drift apart. The last sentence
+/// is conditional because the same text also answers a plain missing path and
+/// `fs.denylist_paths`: it lets an agent tell the person why without asking.
+const C211_SUFFIX: &str = "not found or not accessible. Verify the path with coder::list-folder or coder::tree. \
+     Protected-path globs are in coder::info non_accessible_globs; if this path matches one, tell the person why.";
 
 #[derive(Debug, Error, Serialize)]
 #[serde(tag = "code", content = "message")]

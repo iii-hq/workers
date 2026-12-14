@@ -302,7 +302,7 @@ describe('BackgroundCallAttachment', () => {
   })
   /** A store holding these items, no engine behind it; stop and open spied. */
   function storeOf(items: BackgroundItem[], events: MonitorEvent[] = []) {
-    const store = new BackgroundStore('s_1')
+    const store = new BackgroundStore('s_1', 'claude-code')
     store.seed({
       items,
       events: Object.fromEntries(items.map((i) => [i.id, events])),

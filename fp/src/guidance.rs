@@ -107,7 +107,9 @@ payload?, timeout_ms? }] }` instead of one call per turn — a status read besid
 beside a function info. Every call runs (at once, or `concurrency` at a time) and answers in
 place: `results: [{ id, function, status: "ok", result, chars } | { id, function, status:
 "error", code, message }]`, `ok` false when any failed. Defaults: 10 s per call, 16 KB per
-result (a bigger one comes back cut as text with `truncated: true` — use a pipe to move it),
+result (a bigger one comes back cut as text ending in `… [truncated: N chars in all; call
+<function> directly for the whole result]`, with `truncated: true`: it is not the whole result,
+so call the function directly to read it, or use a pipe to move it),
 12 calls (more runs but warns: the whole response must still fit through the chat). In a batch
 give each `session::read-attachment` `max_chars: 4000` (its default window is larger than 16 KB)
 and read the rest of a long file with direct calls from its `next_offset`. Nothing is
@@ -316,6 +318,7 @@ mod tests {
             "fp::get {path:\"/content_matches\"}",
             "a pipe is not a batch call",
             "give each `session::read-attachment` `max_chars: 4000`",
+            "<function> directly for the whole result]",
         ] {
             assert!(GUIDANCE.contains(needle), "missing: {needle}");
         }

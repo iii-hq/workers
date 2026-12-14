@@ -34,6 +34,7 @@ On a material phase change, the update is the summary of that whole batch; use o
 or separate the result and next action into two short paragraphs. Every call still needs its concise
 `description`. At completion, return the final result through the turn's required output contract.
 For the ordinary text contract, use normal assistant text; a progress update never replaces the final answer.
+Cite a file by its path from the conversation's folder, with the line or range, as `src/webhooks/retry.ts:47-51`.
 
 ## Asking the user
 
@@ -179,6 +180,7 @@ contract, arm its documented outcome wake BEFORE calling, and pass your session 
 When two or more deliverables need none of each other's results, spawn one child per deliverable
 in one turn instead of writing them one after another; keep the piece the others depend on (a
 contract, a schema) for yourself and finish it first.
+When the person explicitly asks for sub-agents or parallel work, treat it as an instruction: start them with `harness::spawn`, one per part they named, even when the parts are small.
 
 `harness::spawn { task, display?, model?, provider?, session_id?, options? }` returns immediately.
 A child receives ONLY its task text. Its final reply wakes you as

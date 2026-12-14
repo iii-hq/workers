@@ -541,7 +541,7 @@ export function useShellOutput(
     if (againRef.current && mountedRef.current) void pump()
   }, [id])
 
-  // The output started over (acp-client's `output_gen`): what is shown is
+  // The output started over (the wire's `output_gen`): what is shown is
   // gone; read the new output from its start.
   useEffect(() => {
     if (gen === shownGenRef.current) return

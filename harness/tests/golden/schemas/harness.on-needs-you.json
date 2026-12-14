@@ -1,0 +1,81 @@
+{
+  "function_id": "harness::on-needs-you",
+  "request_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "NeedsYouOp": {
+        "description": "Whether a Needs-you item appeared or changed (`set`), or went (`clear`).",
+        "enum": [
+          "set",
+          "clear"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`harness::on-needs-you`: ids and the index revision only; consumers read `harness::needs-you::list`.",
+    "properties": {
+      "item_id": {
+        "type": "string"
+      },
+      "op": {
+        "$ref": "#/definitions/NeedsYouOp"
+      },
+      "revision": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "root_session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_id",
+      "op",
+      "revision",
+      "root_session_id"
+    ],
+    "title": "NeedsYouEvent",
+    "type": "object"
+  },
+  "response_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "NeedsYouOp": {
+        "description": "Whether a Needs-you item appeared or changed (`set`), or went (`clear`).",
+        "enum": [
+          "set",
+          "clear"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`harness::on-needs-you`: ids and the index revision only; consumers read `harness::needs-you::list`.",
+    "properties": {
+      "item_id": {
+        "type": "string"
+      },
+      "op": {
+        "$ref": "#/definitions/NeedsYouOp"
+      },
+      "revision": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "root_session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_id",
+      "op",
+      "revision",
+      "root_session_id"
+    ],
+    "title": "NeedsYouEvent",
+    "type": "object"
+  }
+}

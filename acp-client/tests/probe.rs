@@ -24,6 +24,8 @@ fn timings() -> ProbeTimings {
         stop_grace: Duration::from_millis(500),
         auth_status: Duration::from_secs(1),
         list: Duration::from_secs(3),
+        history: Duration::from_secs(3),
+        history_write: Duration::from_secs(3),
     }
 }
 

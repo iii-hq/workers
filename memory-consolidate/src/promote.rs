@@ -235,9 +235,16 @@ pub fn prompt(batch: &[MemoryRow]) -> String {
         .collect()
 }
 
-/// A line the tier judges (the caller fetched live rows only).
+/// A line the tier judges (the caller fetched live rows only): one that
+/// extraction wrote, or a note an agent saved from a turn. A line a person
+/// saved by hand (`stated`, no turn) is never judged, and neither is an
+/// origin this build does not know.
 pub fn candidate(row: &MemoryRow) -> bool {
-    !row.pinned && !ticket_keys(&row.text).is_empty()
+    let extraction_wrote = matches!(
+        row.snapshot.get("confidence").and_then(Value::as_str),
+        Some("extracted" | "inferred")
+    );
+    !row.pinned && (extraction_wrote || row.is_agent_note()) && !ticket_keys(&row.text).is_empty()
 }
 
 pub struct PromoteOptions {

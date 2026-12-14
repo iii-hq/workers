@@ -30,10 +30,10 @@ import { Notice } from './components/kit'
 import type { ComposeApi, Snapshot } from './compose-api'
 import type { Actions, Latest } from './index'
 import {
-  inPlaceVersion,
   shortPath,
   startWaves,
   toneFor,
+  updatePlan,
   waveLabel,
   withAlsoStarts,
 } from './model'
@@ -135,6 +135,7 @@ export function ProjectView({
   )
   const outdated = packages.filter((c) => latest.outdated(c.name))
   const known = packages.filter((c) => latest.of(c.name)).length
+  const current = packages.filter((c) => latest.current(c.name)).length
   const { busy, confirm } = actions
 
   const lifecycle = async (verb: 'up' | 'down' | 'restart') => {
@@ -175,11 +176,8 @@ export function ProjectView({
   }
 
   const update = async (names: string[]) => {
-    const targets = names.map((name) => `${name}@${latest.of(name)}`)
-    const chosen = packages.filter((c) => names.includes(c.name))
-    // In place when every one carries its package's name: only they restart.
-    const inPlace =
-      chosen.length === names.length && chosen.every(inPlaceVersion)
+    const { targets, changes } = updatePlan(names, packages, latest.of)
+    const inPlace = changes !== null
     const one = names.length === 1
     const ok = await confirm({
       title: one
@@ -202,14 +200,8 @@ export function ProjectView({
         ? `Updating ${names[0]} to ${latest.of(names[0])}`
         : `Updating ${names.length} packages`,
       (operationId) =>
-        inPlace
-          ? api.setVersions(
-              chosen.map((c) => ({
-                ref: c.ref,
-                version: latest.of(c.name) ?? 'latest',
-              })),
-              operationId,
-            )
+        changes
+          ? api.setVersions(changes, operationId)
           : api.update(targets, operationId),
     )
   }
@@ -360,7 +352,9 @@ export function ProjectView({
                   ? `${outdated.length} of ${packages.length} ${outdated.length === 1 ? 'has' : 'have'} a newer release.`
                   : known === 0
                     ? 'Looking up the registry…'
-                    : `All ${packages.length} up to date.`}
+                    : current === packages.length
+                      ? `All ${packages.length} up to date.`
+                      : `${current} of ${packages.length} known up to date.`}
             </CardDescription>
             {outdated.length ? (
               <CardAction>
@@ -424,13 +418,16 @@ export function ProjectView({
                         </TableCell>
                         <TableCell className="wk-machine text-muted-foreground">
                           {c.version ?? 'unpinned'}
+                          {c.resolved && c.resolved !== c.version
+                            ? ` · ${c.resolved}`
+                            : null}
                         </TableCell>
                         <TableCell>
                           {newer ? (
                             <Badge className="wk-machine">{newer}</Badge>
                           ) : (
                             <span className="font-inter text-xs text-muted-foreground">
-                              {latest.of(c.name) ? 'up to date' : '–'}
+                              {latest.current(c.name) ? 'up to date' : '–'}
                             </span>
                           )}
                         </TableCell>

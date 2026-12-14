@@ -9,6 +9,8 @@ use acp_client::host::{FunctionDef, Handler, Host, Registration};
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
 
+pub mod replays;
+
 /// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
 /// `mcp-client/tests/support/mod.rs`.
 pub async fn eventually<F, Fut>(what: &str, check: F)
@@ -39,6 +41,8 @@ struct State {
     answers: HashMap<String, Value>,
     answer_fns: HashMap<String, AnswerFn>,
     calls: Vec<(String, Value)>,
+    /// Each call's `timeout_ms`, beside `calls`.
+    timeouts: Vec<(String, u64)>,
     /// `state::*` calls made to fail or wait, in order of matching.
     faults: Vec<StateFault>,
 }
@@ -189,6 +193,10 @@ impl FakeHost {
         self.state().calls.clone()
     }
 
+    pub fn timeouts(&self) -> Vec<(String, u64)> {
+        self.state().timeouts.clone()
+    }
+
     pub fn state_value(&self, scope: &str, key: &str) -> Option<Value> {
         self.state().store.get(&(scope.into(), key.into())).cloned()
     }
@@ -255,6 +263,7 @@ impl Host for FakeHost {
         let f = {
             let mut s = self.state();
             s.calls.push((function_id.into(), payload.clone()));
+            s.timeouts.push((function_id.into(), timeout_ms));
             s.answer_fns.get(function_id).cloned()
         };
         if let Some(f) = f {
@@ -457,6 +466,9 @@ pub fn options(run: RunTimings, engine_url: Option<&str>) -> acp_client::manager
         stop_grace: Duration::from_millis(300),
         auth_status: Duration::from_secs(1),
         list: Duration::from_secs(2),
+        history: Duration::from_secs(2),
+        // As in production, so a write's own timeout shows; a test of the budget shortens it.
+        history_write: Duration::from_secs(60),
     };
     ManagerOptions {
         probe,

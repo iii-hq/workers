@@ -59,7 +59,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
           description="The harness a new chat starts on. You can pick another before the first message."
           control={
             <span className="flex items-center gap-2 text-sm text-ink">
-              <HarnessMark harnessId={fallback.id} name={fallback.name} />
+              <HarnessMark harness={fallback} />
               {fallback.name}
             </span>
           }
@@ -70,7 +70,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
             data-harness-setting={entry.id}
             label={
               <span className="flex min-w-0 items-center gap-2">
-                <HarnessMark harnessId={entry.id} name={entry.name} />
+                <HarnessMark harness={entry} />
                 <span className="truncate">{entry.name}</span>
                 <span className="truncate font-mono text-meta font-normal text-ink-faint">
                   {entry.worker}

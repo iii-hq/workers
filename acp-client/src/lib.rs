@@ -1,5 +1,4 @@
 pub mod agent_path;
-pub mod background;
 mod between;
 pub mod builtin;
 pub mod cache;
@@ -9,6 +8,7 @@ pub mod describe;
 pub mod elicitation;
 pub mod functions;
 pub mod handoff;
+pub mod history;
 pub mod host;
 pub mod manager;
 pub mod media;

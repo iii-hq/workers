@@ -487,6 +487,10 @@ def matrix(args: argparse.Namespace) -> int:
                 raise SystemExit(f"no runner configured for target {target}")
         else:
             runner = "workers-release-linux-8core"
+        if runner == "workers-release-linux-8core":
+            # vars.RELEASE_LINUX_BUILD_RUNNER moves the Linux builds to another pool (the Hetzner runners);
+            # unset, they stay on the GitHub-hosted 8-core pool.
+            runner = os.environ.get("RELEASE_LINUX_BUILD_RUNNER") or runner
         include.append({"unit": str(unit["id"]), "kind": kind, "target": target, "runner": runner})
     print(json.dumps({"include": include}, separators=(",", ":")))
     return 0

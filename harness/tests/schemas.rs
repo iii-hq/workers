@@ -45,7 +45,7 @@ fn deletion_event_schema_matches_golden() {
 
 #[test]
 fn ask_event_schemas_match_goldens() {
-    let entry = harness::surface::schema_value::<harness::ask_store::Entry>();
+    let entry = harness::surface::schema_value::<harness::events::AskEvent>();
     for function_id in [
         harness::events::ON_ASK_FN,
         harness::events::ON_ASK_SETTLED_FN,
@@ -54,6 +54,31 @@ fn ask_event_schemas_match_goldens() {
             "function_id": function_id,
             "request_format": entry.clone(),
             "response_format": entry.clone(),
+        });
+        support::check_golden(
+            &golden_file_name(function_id),
+            &(serde_json::to_string_pretty(&actual).unwrap() + "\n"),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn ask_relay_and_needs_you_event_schemas_match_goldens() {
+    for (function_id, format) in [
+        (
+            harness::events::ON_ASK_RELAY_FN,
+            harness::surface::schema_value::<harness::events::AskRelayEvent>(),
+        ),
+        (
+            harness::events::ON_NEEDS_YOU_FN,
+            harness::surface::schema_value::<harness::events::NeedsYouEvent>(),
+        ),
+    ] {
+        let actual = serde_json::json!({
+            "function_id": function_id,
+            "request_format": format.clone(),
+            "response_format": format,
         });
         support::check_golden(
             &golden_file_name(function_id),
@@ -77,6 +102,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::dismiss",
             "harness::ask::withdraw",
             "harness::ask::list",
+            "harness::ask::relay",
+            "harness::needs-you::list",
             "harness::link-card",
             "harness::observe",
             "harness::unobserve",

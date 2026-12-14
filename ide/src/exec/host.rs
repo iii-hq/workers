@@ -82,6 +82,12 @@ pub fn build_command(
     for k in crate::exec::policy::IDENTITY_ENV_KEYS {
         cmd.env_remove(k);
     }
+    // Nor COMPOSE_ENV_KEYS, unless env.allow names the key (case ignored, as Windows env lookups do).
+    for k in crate::exec::policy::COMPOSE_ENV_KEYS {
+        if !cfg.env.allow.iter().any(|a| a.eq_ignore_ascii_case(k)) {
+            cmd.env_remove(k);
+        }
+    }
     // Per-call env overrides are applied LAST so a permitted key's per-call
     // value wins over the config-forwarded value. Keys were already gated
     // against DANGEROUS_ENV_KEYS in the handler (deny-only — env.allow plays
@@ -800,6 +806,60 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.stdout.trim(), "explicit", "explicit override lands");
+    }
+
+    /// The engine address and Compose project keys the worker got from
+    /// Compose do not reach a command, so a dev `iii compose --up` there does
+    /// not attach to this worker's engine. A call's own `env` still lands and
+    /// an `env.allow` entry keeps the worker's value, whatever `inherit` says.
+    #[tokio::test]
+    async fn compose_env_stripped_unless_allowed_or_passed() {
+        const KEYS: &[&str] = &["III_URL", "III_COMPOSE_FILE"];
+        let _guard = EnvVarGuard::new(KEYS);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("III_URL", "ws://127.0.0.1:49134") };
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("III_COMPOSE_FILE", "/live/iii.compose.yaml") };
+        let printenv = |key: &str| vec!["printenv".to_string(), key.to_string()];
+        let none = crate::exec::policy::ExecOverrides::default();
+        let mut cfg = test_cfg();
+        assert!(cfg.env.inherit, "the test targets the inheriting default");
+
+        for key in KEYS {
+            let out = run_to_completion(&printenv(key), &cfg, 5000, &none)
+                .await
+                .unwrap();
+            assert_eq!(out.stdout.trim(), "", "{key} stripped");
+        }
+
+        let overrides = crate::exec::policy::ExecOverrides {
+            env: Some(std::collections::BTreeMap::from([(
+                "III_URL".to_string(),
+                "ws://127.0.0.1:1".to_string(),
+            )])),
+            ..Default::default()
+        };
+        let out = run_to_completion(&printenv("III_URL"), &cfg, 5000, &overrides)
+            .await
+            .unwrap();
+        assert_eq!(out.stdout.trim(), "ws://127.0.0.1:1", "call env lands");
+
+        cfg.env.allow = vec!["PATH".into(), "III_URL".into()];
+        for inherit in [true, false] {
+            cfg.env.inherit = inherit;
+            let out = run_to_completion(&printenv("III_URL"), &cfg, 5000, &none)
+                .await
+                .unwrap();
+            assert_eq!(
+                out.stdout.trim(),
+                "ws://127.0.0.1:49134",
+                "allow-listed III_URL kept (inherit: {inherit})"
+            );
+            let out = run_to_completion(&printenv("III_COMPOSE_FILE"), &cfg, 5000, &none)
+                .await
+                .unwrap();
+            assert_eq!(out.stdout.trim(), "", "unlisted key still stripped");
+        }
     }
 
     /// A per-call `env` key is visible to the child process, EVEN THOUGH
