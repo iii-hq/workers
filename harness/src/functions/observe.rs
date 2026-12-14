@@ -3231,7 +3231,7 @@ pub(crate) mod tests {
         crate::functions::TEARDOWN_ID,
         // Another harness's turn controls, and the calls its worker makes
         // back: an agent must not drive an agent that runs with its own
-        // permissions. The probe starts processes.
+        // permissions. The probe and the session preview start processes.
         "acp-x::harness::turn",
         "claude::harness::cancel",
         "a::harness::answer",
@@ -3247,6 +3247,7 @@ pub(crate) mod tests {
         crate::needs_you::LIST_ID,
         crate::needs_you::approvals::ON_APPROVAL_ID,
         "acp-client::agents::probe",
+        "acp-client::sessions::preview",
         "claude-code::sessions::list",
         "claude-code::on-session-deleted",
         // A foreign harness's release, adopt and session list, moving a chat,
@@ -3481,6 +3482,7 @@ pub(crate) mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "acp-client::agents::probe",
+            "acp-client::sessions::preview",
             "claude-code::sessions::list",
             "claude-code::on-session-deleted",
             "claude::harness::release",

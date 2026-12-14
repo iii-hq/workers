@@ -1119,7 +1119,8 @@ min; default applied)` appended.
 blocked question to its parent, which consolidates and asks. When work is on
 a card, set `about` and explain `about.why`, and mark the option you recommend.
 Link the work on a card with `harness::link-card { ticket }`; a call from a
-sub-agent links its root session while preserving the root's other metadata.
+sub-agent links its root session while preserving the root's other metadata,
+and a later call with another ticket replaces the link.
 Keep working when the answer does not block the next step. Withdraw a question
 that no longer needs an answer. When a run-health issue prevents progress
 (repeated check timeouts or an unavailable service), ask a `run_health` question

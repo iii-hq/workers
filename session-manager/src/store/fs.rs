@@ -461,9 +461,126 @@ impl Cache {
     }
 }
 
+// Individual lookups and listings need only metadata. Keep it independently of transcript eviction,
+// with a separate budget so large drafts cannot pin unlimited session data.
+const META_INDEX_BUDGET: u64 = 16 * 1024 * 1024;
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let stat = std::fs::metadata(path).ok()?;
+        Some(Self {
+            len: stat.len(),
+            modified: stat.modified().ok()?,
+            #[cfg(unix)]
+            identity: {
+                use std::os::unix::fs::MetadataExt;
+                (stat.dev(), stat.ino(), stat.ctime(), stat.ctime_nsec())
+            },
+        })
+    }
+}
+
+struct ListedMeta {
+    stamp: FileStamp,
+    meta: Option<SessionMeta>,
+    bytes: u64,
+}
+
+#[derive(Default)]
+struct IndexedFiles {
+    bytes: u64,
+    files: HashMap<PathBuf, ListedMeta>,
+}
+
+#[derive(Default)]
+struct MetaIndex(Mutex<IndexedFiles>);
+
+impl MetaIndex {
+    fn lock(&self) -> std::sync::MutexGuard<'_, IndexedFiles> {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn cached(&self, path: &Path, stamp: Option<&FileStamp>) -> Option<Option<SessionMeta>> {
+        let index = self.lock();
+        let item = index.files.get(path)?;
+        (Some(&item.stamp) == stamp).then(|| item.meta.clone())
+    }
+
+    fn get(
+        &self,
+        path: &Path,
+        read: impl FnOnce(&Path) -> Result<Option<SessionMeta>, StoreError>,
+    ) -> Result<Option<SessionMeta>, StoreError> {
+        let before = FileStamp::read(path);
+        if let Some(meta) = self.cached(path, before.as_ref()) {
+            return Ok(meta);
+        }
+        {
+            let mut index = self.lock();
+            if let Some(old) = index.files.remove(path) {
+                index.bytes -= old.bytes;
+            }
+        }
+        let meta = read(path)?;
+        // A concurrent append or replacement may have overtaken the scan.
+        if let Some(stamp) = before.filter(|stamp| Some(stamp) == FileStamp::read(path).as_ref()) {
+            let bytes = json_len(&meta)
+                + path.as_os_str().len() as u64
+                + std::mem::size_of::<ListedMeta>() as u64;
+            let mut index = self.lock();
+            if bytes <= META_INDEX_BUDGET - index.bytes {
+                index.bytes += bytes;
+                index.files.insert(
+                    path.to_owned(),
+                    ListedMeta {
+                        stamp,
+                        meta: meta.clone(),
+                        bytes,
+                    },
+                );
+            }
+        }
+        Ok(meta)
+    }
+
+    fn list(
+        &self,
+        paths: Vec<PathBuf>,
+        read: impl Fn(&Path) -> Result<Option<SessionMeta>, StoreError>,
+    ) -> Result<Vec<SessionMeta>, StoreError> {
+        let live: std::collections::HashSet<_> = paths.iter().collect();
+        {
+            let IndexedFiles { files, bytes } = &mut *self.lock();
+            files.retain(|path, item| {
+                if live.contains(path) {
+                    true
+                } else {
+                    *bytes -= item.bytes;
+                    false
+                }
+            });
+        }
+        let mut metas = Vec::new();
+        for path in paths {
+            metas.extend(self.get(&path, &read)?);
+        }
+        Ok(metas)
+    }
+}
+
 pub struct FsStore {
     dir: PathBuf,
     cache: Mutex<Cache>,
+    meta_index: std::sync::Arc<MetaIndex>,
+    meta_scan: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// attachment id -> the sessions holding it (a fork copies attachments
     /// under the same id), sorted. `None` until the first lookup walks the
     /// attachment folders; afterwards put/delete keep it current.
@@ -487,6 +604,8 @@ impl FsStore {
         Ok(Self {
             dir,
             cache: Mutex::new(Cache::new(CACHE_BUDGET_BYTES)),
+            meta_index: Default::default(),
+            meta_scan: Default::default(),
             attachment_index: Mutex::new(None),
             #[cfg(test)]
             after_replay: None,
@@ -512,6 +631,21 @@ impl FsStore {
         self.cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    async fn scan_cold_metas(
+        &self,
+        paths: Vec<PathBuf>,
+        read: impl Fn(&Path) -> Result<Option<SessionMeta>, StoreError> + Send + 'static,
+    ) -> Result<Vec<SessionMeta>, StoreError> {
+        let scan = self.meta_scan.clone().lock_owned().await;
+        let index = self.meta_index.clone();
+        tokio::task::spawn_blocking(move || {
+            let _scan = scan;
+            index.list(paths, read)
+        })
+        .await
+        .map_err(|e| StoreError(format!("list metas: {e}")))?
     }
 
     /// Replay a session file into a [`LoadedSession`]. Missing file ->
@@ -975,7 +1109,36 @@ impl FsStore {
 #[async_trait]
 impl SessionStore for FsStore {
     async fn get_meta(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
-        self.with_loaded(session_id, |s| s.meta.clone()).await
+        if let Some(session) = self.lock().touch(session_id) {
+            return Ok(session.meta.clone());
+        }
+        let path = self.file_path(session_id);
+        let index = self.meta_index.clone();
+        let (hit, path) = tokio::task::spawn_blocking(move || {
+            let hit = index.cached(&path, FileStamp::read(&path).as_ref());
+            (hit, path)
+        })
+        .await
+        .map_err(|e| StoreError(format!("read meta: {e}")))?;
+        let meta = match hit {
+            Some(meta) => meta,
+            None => {
+                let scan = self.meta_scan.clone().lock_owned().await;
+                let index = self.meta_index.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _scan = scan;
+                    // Another scan may have filled this entry while we waited.
+                    index.get(&path, Self::last_meta)
+                })
+                .await
+                .map_err(|e| StoreError(format!("read meta: {e}")))??
+            }
+        };
+        // Prefer a concurrent writer that loaded and updated the session.
+        Ok(self
+            .lock()
+            .touch(session_id)
+            .map_or(meta, |s| s.meta.clone()))
     }
 
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError> {
@@ -1004,17 +1167,9 @@ impl SessionStore for FsStore {
                 }
             }
         }
-        // A session written after the cache check is read from its file,
-        // which every write reaches before the cache does.
-        let scanned = tokio::task::spawn_blocking(move || {
-            uncached
-                .iter()
-                .map(|path| Self::last_meta(path))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .await
-        .map_err(|e| StoreError(format!("list metas: {e}")))??;
-        metas.extend(scanned.into_iter().flatten());
+        // Serialize cold scans without holding the transcript lock or occupying
+        // blocking-pool threads while concurrent listings wait.
+        metas.extend(self.scan_cold_metas(uncached, Self::last_meta).await?);
         Ok(metas)
     }
 
@@ -1760,6 +1915,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn metadata_lookup_tracks_delete_and_recreate_without_loading_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = FsStore::new(dir.path()).unwrap();
+        let writer = FsStore::new(dir.path()).unwrap();
+        assert!(reader.get_meta("s_1").await.unwrap().is_none());
+        for title in ["first", "again"] {
+            writer.put_meta(&meta("s_1", title)).await.unwrap();
+            assert_eq!(reader.get_meta("s_1").await.unwrap().unwrap().title, title);
+            assert!(reader.lock().slots.is_empty());
+            writer.delete_meta("s_1").await.unwrap();
+            assert!(reader.get_meta("s_1").await.unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn indexed_lookup_completes_while_a_cold_list_scan_is_paused() {
+        use std::sync::{Arc, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let writer = FsStore::new(dir.path()).unwrap();
+        writer.put_meta(&meta("warm", "indexed")).await.unwrap();
+        writer.put_meta(&meta("cold", "on disk")).await.unwrap();
+        let reader = Arc::new(FsStore::new(dir.path()).unwrap());
+        reader.get_meta("warm").await.unwrap().unwrap();
+
+        let scanning = Arc::new(tokio::sync::Notify::new());
+        let (resume, paused) = mpsc::channel();
+        let listing = tokio::spawn({
+            let reader = reader.clone();
+            let scanning = scanning.clone();
+            async move {
+                let paths = vec![reader.file_path("warm"), reader.file_path("cold")];
+                reader
+                    .scan_cold_metas(paths, move |path| {
+                        assert_eq!(path.file_stem().unwrap(), "cold");
+                        scanning.notify_one();
+                        paused.recv().unwrap();
+                        FsStore::last_meta(path)
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), scanning.notified())
+            .await
+            .unwrap();
+        let lookup = tokio::time::timeout(Duration::from_secs(2), reader.get_meta("warm")).await;
+        resume.send(()).unwrap();
+        assert_eq!(listing.await.unwrap().unwrap().len(), 2);
+        assert_eq!(
+            lookup
+                .expect("indexed lookup waited for the cold scan")
+                .unwrap()
+                .unwrap()
+                .title,
+            "indexed"
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_list_reuses_unchanged_files_and_rescans_replacements() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        store.put_meta(&meta("s_1", "old")).await.unwrap();
+        let path = store.file_path("s_1");
+        let index = MetaIndex::default();
+        let scans = std::cell::Cell::new(0);
+        let read = |p: &Path| {
+            scans.set(scans.get() + 1);
+            FsStore::last_meta(p)
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                index.list(vec![path.clone()], read).unwrap()[0].title,
+                "old"
+            );
+        }
+        assert_eq!(scans.get(), 1);
+
+        store.put_meta(&meta("s_1", "appended")).await.unwrap();
+        assert_eq!(
+            index.list(vec![path.clone()], read).unwrap()[0].title,
+            "appended"
+        );
+        assert_eq!(scans.get(), 2);
+        let replacement = tempfile::tempdir().unwrap();
+        let writer = FsStore::new(replacement.path()).unwrap();
+        writer.put_meta(&meta("s_1", "new")).await.unwrap();
+        std::fs::rename(writer.file_path("s_1"), &path).unwrap();
+        assert_eq!(index.list(vec![path], read).unwrap()[0].title, "new");
+        assert_eq!(scans.get(), 3);
+        assert!(index.list(Vec::new(), read).unwrap().is_empty());
+        assert!(index.lock().files.is_empty());
+    }
+
+    #[tokio::test]
     async fn list_metas_reads_the_replayed_meta_without_caching_the_session() {
         let dir = tempfile::tempdir().unwrap();
         // Bigger than one backward-read chunk, so lines span chunk edges.
@@ -1823,6 +2073,15 @@ mod tests {
             .map(|(id, title)| (id.to_string(), title.to_string()))
         );
         assert!(store.lock().slots.is_empty(), "listing replayed a session");
+
+        assert_eq!(
+            store.get_meta("far").await.unwrap().unwrap().title,
+            "far meta"
+        );
+        assert!(
+            store.lock().slots.is_empty(),
+            "metadata lookup replayed a transcript"
+        );
 
         // Each matches what a full replay ends with.
         for id in ["far", "renamed", "gone", "single"] {
@@ -2097,7 +2356,7 @@ mod tests {
         // The reader replays the live file, then parks before publishing.
         let reader = tokio::spawn({
             let store = Arc::clone(&store);
-            async move { store.get_meta("s_1").await.unwrap() }
+            async move { store.with_loaded("s_1", |s| s.meta.clone()).await.unwrap() }
         });
         tokio::task::spawn_blocking(move || parked_rx.recv_timeout(Duration::from_secs(5)))
             .await
@@ -2300,8 +2559,8 @@ mod tests {
         // Reloaded sessions count their meta too.
         let store = FsStore::new(dir.path()).unwrap();
         store.lock().budget = 15_000;
-        store.get_meta("s_old").await.unwrap();
-        store.get_meta("s_new").await.unwrap();
+        store.list_entries("s_old").await.unwrap();
+        store.list_entries("s_new").await.unwrap();
         let cache = store.lock();
         assert!(cache.slots.contains_key("s_new"));
         assert!(!cache.slots.contains_key("s_old"));
@@ -2426,7 +2685,7 @@ mod tests {
             .await
             .unwrap();
         store.lock().budget = 0;
-        store.get_meta("s_2").await.unwrap();
+        store.list_entries("s_2").await.unwrap();
         assert!(!store.lock().slots.contains_key("s_1"), "s_1 was evicted");
         store.lock().budget = CACHE_BUDGET_BYTES;
 

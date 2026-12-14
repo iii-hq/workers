@@ -237,7 +237,16 @@ What the Chat gets:
   options chooses it.
 - **Sub-agents.** Each one is a read-only child conversation, `working` while
   the sub-agent writes (written again if something else changed it) and `done`
-  when it ends; Claude Code then goes on by itself, as a turn of its own.
+  when it ends; Claude Code then goes on by itself, as a turn of its own. A
+  finished sub-agent the main agent sends a message to (SendMessage) runs
+  again: its conversation reads `working` again and shows that message. A
+  conversation moved to another account's folder takes its sub-agents along:
+  they are read where Claude Code writes them from then on. A sub-agent that
+  stops without finishing (its Claude Code process ended under it) reads
+  `done` with the reason `stopped`: when Claude Code says so in the main
+  transcript, when the worker starts Claude Code again for the conversation,
+  or when the worker restarts and finds that conversation's Claude Code gone
+  or started after the sub-agent last wrote.
 - **Model and effort.** The models are this provider's (`claude-code/…`). A
   switch restarts the session as a copy that carries the whole conversation
   (Claude Code keeps the options a background session started with).
