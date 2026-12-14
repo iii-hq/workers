@@ -589,6 +589,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
         || function_id == crate::functions::FUNCTION_CALL_ID
+        // Releases a held call: an agent would approve a call the person
+        // has to (a sub-agent in another harness, H32), whatever the mode.
+        || function_id == crate::functions::FUNCTION_RESOLVE_ID
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID
@@ -656,8 +659,10 @@ fn is_foreign_harness_control(function_id: &str) -> bool {
 }
 
 /// An agent's send to a conversation another harness runs, refused: that
-/// harness's agent works with its own permissions. `requested` is the send's
-/// `harness`, `stored` the target session's stored one.
+/// harness's agent works with its own permissions (H18). The refusal points at
+/// the one way in, a sub-agent there (`harness::spawn { harness }`, H32).
+/// `requested` is the send's `harness`, `stored` the target session's stored
+/// one.
 pub(crate) fn agent_send_refusal_for(
     requested: Option<&str>,
     stored: Option<&str>,
@@ -667,7 +672,11 @@ pub(crate) fn agent_send_refusal_for(
         .filter(foreign)
         .or(stored.filter(foreign))
         .map(|h| {
-            format!("An agent cannot send to a conversation that runs in another harness ({h}).")
+            format!(
+                "An agent cannot send to a conversation that runs in another harness ({h}). \
+                 To give an agent there a task, call harness::spawn with \"harness\":\"{h}\" \
+                 (and the session_id of a child you started there to give it another)."
+            )
         })
 }
 
@@ -3219,6 +3228,7 @@ pub(crate) mod tests {
         // Re-entering the pipeline for the caller's own session would wait on
         // the session lock the running step holds across tool execution.
         crate::functions::FUNCTION_CALL_ID,
+        crate::functions::FUNCTION_RESOLVE_ID,
         "provider-openai-codex::state::future-operation",
         // Its payload names a binding: a direct call would deliver into it.
         crate::functions::observer_deliver::DELIVER_ID,

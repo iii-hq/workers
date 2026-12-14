@@ -1320,6 +1320,13 @@
               "null"
             ]
           },
+          "parent_session_id": {
+            "description": "The iii session an agent started this conversation from (`harness::spawn { harness }`, chat-harnesses H32): the turn's end reports to it, and the worker runs the turn as a delegated one, never with more permission than the person's own conversations. Set only by the harness; a send never carries it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "provider": {
             "type": [
               "string",

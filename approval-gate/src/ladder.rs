@@ -7,7 +7,13 @@
 //!   2. `never` match → deny, in every mode; no grant lifts it. While
 //!      `never` or `always_ask` lists anything, a configuration write
 //!      ([`CONFIGURATION_WRITES`]) → deny too, in every mode: the floor
-//!      protects itself from an agent that would rewrite the gate's entry
+//!      protects itself from an agent that would rewrite the gate's entry.
+//!      Then a sub-agent in another harness ([`decision::is_foreign_spawn`])
+//!      → hold, in every mode, unless the first inline rule to match the
+//!      call is a `deny`, or no inline rule matches and the policy denies it
+//!      or cannot answer (it stays denied). No grant, no `always_allow`, no
+//!      allow rule and no policy allow lifts it: its agent runs with the
+//!      person's own permissions in that harness (chat-harnesses H32)
 //!   3. `always_ask` match → hold, in every mode, unless the first inline
 //!      rule to match the call is a `deny`, or no inline rule matches and the
 //!      policy denies it or cannot answer (it stays denied: the floor only
@@ -114,6 +120,8 @@ pub enum HoldCause {
     PolicyAllowedProbe,
     /// A person allowed this very call; the policy was not asked again.
     PersonAllowed,
+    /// A sub-agent in another harness: the person approves each one.
+    ForeignSpawn,
 }
 
 pub async fn decide(
@@ -251,6 +259,49 @@ pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
     None
 }
 
+/// Step 2, after `never`: a sub-agent in another harness, which the person
+/// approves each time. Only a deny makes it stricter, as for `always_ask`: the first
+/// inline rule to match it (a list not valid as a whole runs its deny lines
+/// only), or, when none matched, the policy's deny or its failure. Nothing
+/// lifts the hold: a person's approval of this very call is the hold path's
+/// to let through.
+async fn foreign_spawn(
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    policy_client: &dyn PolicyClient,
+    asker: Asker,
+) -> Outcome {
+    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    let first = match cfg.rules_if_valid() {
+        Some(rules) => rules.check_call(ns, implicit, id, call.arguments, settings.mode),
+        None => cfg
+            .permissions()
+            .check_call(ns, implicit, id, call.arguments, settings.mode),
+    };
+    match first {
+        Decision::Deny {
+            rule_id,
+            matched_constraint,
+        } => {
+            return Outcome::Deny(Denial::Rule {
+                rule_id,
+                matched_constraint,
+            });
+        }
+        Decision::NeedsApproval => {
+            if let Some(policy_cfg) = &cfg.policy
+                && let Outcome::Deny(denial) =
+                    ask_policy(policy_cfg, call, policy_client, asker).await
+            {
+                return Outcome::Deny(denial);
+            }
+        }
+        Decision::Allow { .. } => {}
+    }
+    Outcome::Hold(HoldCause::ForeignSpawn)
+}
+
 /// Steps 2-3: what the deployment's floor decides, if anything.
 async fn floor(
     cfg: &WorkerConfig,
@@ -261,6 +312,9 @@ async fn floor(
 ) -> Option<Outcome> {
     if let Some(denial) = floor_denial(cfg, call) {
         return Some(Outcome::Deny(denial));
+    }
+    if decision::is_foreign_spawn(call.function_id, call.arguments) {
+        return Some(foreign_spawn(cfg, settings, call, policy_client, asker).await);
     }
     let always_ask = match cfg.always_ask_patterns() {
         Ok(always_ask) => always_ask,
@@ -1202,5 +1256,108 @@ pub(crate) mod tests {
             Outcome::Deny(Denial::HumanOnly)
         );
         assert!(p.asked().is_empty());
+    }
+
+    /// `harness::spawn` with `args`, decided for `asker`.
+    async fn spawn_with(
+        cfg: &WorkerConfig,
+        s: &ApprovalSettings,
+        args: Value,
+        p: &FakePolicy,
+        asker: Asker,
+    ) -> Outcome {
+        let call = CallView {
+            session_id: "s_1",
+            function_id: decision::SPAWN_ID,
+            namespace: None,
+            implicit_namespace: None,
+            arguments: &args,
+        };
+        decide(cfg, s, &call, p, asker).await
+    }
+
+    fn foreign() -> Value {
+        json!({ "task": "fix the test", "harness": "claude-code" })
+    }
+
+    /// Every grant a session can hold for `harness::spawn`, in `mode`.
+    fn trusting(mode: PermissionMode) -> ApprovalSettings {
+        let entry = AlwaysAllowEntry {
+            namespace: None,
+            function_id: decision::SPAWN_ID.into(),
+            granted_at: 0,
+            granted_by: GrantedBy::UserClick,
+        };
+        ApprovalSettings {
+            mode,
+            always_allow: vec![entry.clone()],
+            approved_always: vec![entry],
+            ..Default::default()
+        }
+    }
+
+    // Prevents: a sub-agent in another harness, whose agent runs with the
+    // person's own permissions there, started unasked because a mode, a
+    // trust entry, an "approve always" grant, an allow rule, an always_ask
+    // grant or the policy's allow said so (chat-harnesses H32).
+    #[tokio::test]
+    async fn nothing_lifts_the_hold_on_a_sub_agent_in_another_harness() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        let open = WorkerConfig {
+            always_ask: vec![decision::SPAWN_ID.to_string()],
+            ..config(vec![json!("harness::spawn"), json!("*")], Some("p::check"))
+        };
+        for mode in MODES {
+            for asker in [Asker::Gate, Asker::Probe, Asker::Approved] {
+                assert_eq!(
+                    spawn_with(&open, &trusting(mode), foreign(), &p, asker).await,
+                    Outcome::Hold(HoldCause::ForeignSpawn),
+                    "{mode:?} {asker:?}"
+                );
+            }
+            // An iii sub-agent goes by the ladder as before.
+            let iii = json!({ "task": "fix the test", "harness": "iii" });
+            let plain = config(vec![json!("*")], None);
+            assert_eq!(
+                spawn_with(&plain, &settings(mode, &[]), iii, &p, Asker::Gate).await,
+                Outcome::Allow,
+                "{mode:?}"
+            );
+        }
+    }
+
+    // Prevents: the person asked about a sub-agent the deployment refuses: a
+    // `never` pattern, a deny rule, the policy's deny or its failure.
+    #[tokio::test]
+    async fn a_deny_still_denies_a_sub_agent_in_another_harness() {
+        let full = trusting(PermissionMode::Full);
+        let allows = FakePolicy::replying(json!({ "decision": "allow" }));
+        let never = floored(&["harness::spawn"], &[]);
+        assert_eq!(
+            spawn_with(&never, &full, foreign(), &allows, Asker::Gate).await,
+            never_hit("harness::spawn")
+        );
+        let ruled = config(vec![json!("!harness::spawn"), json!("*")], None);
+        assert!(matches!(
+            spawn_with(&ruled, &full, foreign(), &allows, Asker::Gate).await,
+            Outcome::Deny(Denial::Rule { .. })
+        ));
+        let unmatched = config(vec![], Some("p::check"));
+        let denies = FakePolicy::replying(json!({ "decision": "deny" }));
+        assert!(matches!(
+            spawn_with(&unmatched, &full, foreign(), &denies, Asker::Gate).await,
+            Outcome::Deny(Denial::Policy { .. })
+        ));
+        let down = FakePolicy::failing("timeout");
+        assert!(matches!(
+            spawn_with(&unmatched, &full, foreign(), &down, Asker::Gate).await,
+            Outcome::Deny(Denial::PolicyUnavailable { .. })
+        ));
+        // An allow rule matched first: the policy is not asked, and it holds.
+        let allowed = config(vec![json!("harness::spawn")], Some("p::check"));
+        assert_eq!(
+            spawn_with(&allowed, &full, foreign(), &denies, Asker::Gate).await,
+            Outcome::Hold(HoldCause::ForeignSpawn)
+        );
     }
 }

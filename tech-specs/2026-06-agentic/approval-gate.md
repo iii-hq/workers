@@ -191,6 +191,13 @@ A call `always_ask` covers whose first matching `rules` entry is a `deny` is den
 `policy` denies or cannot answer for, before any grant. While `never` or
 `always_ask` is non-empty, a configuration write is denied in every mode.
 
+A sub-agent in another harness (`harness::spawn` naming a `harness` other than `iii`,
+chat-harnesses H32) is part of the floor too, after `never` and before `always_ask`: held in every
+mode, and no grant (`approved_always`, `always_allow`, an `always_ask` grant), allow rule or policy
+`allow` lifts it, since its agent runs with the person's own permissions in that harness. Only a
+deny makes it stricter: `never`, the first matching `rules` entry being a `deny`, or, when no entry
+matches, the `policy`'s deny or failure. The harness starts one only on the release of this hold.
+
 Fail-closed reaffirmation (see [README § Security model](README.md#security-model)): manual mode
 never auto-allows anything except `allow` rules, the policy function's `allow` answers and explicit
 `approved_always` grants. A policy outage degrades to **deny**, never to allow or to an unattended

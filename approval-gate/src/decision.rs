@@ -7,8 +7,8 @@
 //!   1. human-only target → deny (before the snapshot, even under full)
 //!
 //! then the deployment's floor (an addition to the prior art), which no mode
-//! lifts (`never` → deny, `always_ask` → hold unless an approved_always grant
-//! covers the call), then
+//! lifts (`never` → deny, a sub-agent in another harness → hold,
+//! `always_ask` → hold unless an approved_always grant covers the call), then
 //!
 //!   2. mode full → allow
 //!   3. approved_always hit → allow (every mode; exact id, never a glob)
@@ -16,9 +16,36 @@
 //!   5. fall through to configuration `rules` (permissions module), then,
 //!      for a call no rule matched, the optional policy function
 //!
-//! [`crate::ladder`] walks these steps for the gate and the probe.
+//! [`crate::ladder`] walks these steps for the gate and the probe. A
+//! sub-agent in another harness ([`is_foreign_spawn`]) is part of the
+//! ladder's floor: held for the person in every mode, whatever the grants,
+//! the allow rules or the policy's allow say.
+
+use serde_json::Value;
 
 use crate::types::{AlwaysAllowEntry, ApprovalSettings, PermissionMode};
+
+/// The harness's spawn: an agent starting a sub-agent.
+pub const SPAWN_ID: &str = "harness::spawn";
+
+/// `harness::spawn` naming a harness other than `iii` (chat-harnesses
+/// H32): a sub-agent whose agent runs with the person's own permissions in
+/// that harness (Claude Code's, say). Whatever the mode, the session's
+/// trust lists, an allow rule or the policy say, the person approves each
+/// one; a deny (a `never` pattern, a deny rule, the policy's deny or its
+/// failure) still denies it. Any `harness` but an absent, empty or `iii`
+/// one counts, so one the harness would refuse is held too.
+pub fn is_foreign_spawn(function_id: &str, arguments: &Value) -> bool {
+    function_id == SPAWN_ID
+        && match arguments.get("harness") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(harness)) => {
+                let harness = harness.trim();
+                !harness.is_empty() && harness != "iii"
+            }
+            Some(_) => true,
+        }
+}
 
 /// `approval::*` is the operator surface — an agent that could call it
 /// would approve its own calls (spec § Human-only defense). Prefix match
@@ -134,6 +161,29 @@ pub fn pre_policy_allow(
 mod tests {
     use super::*;
     use crate::types::GrantedBy;
+
+    #[test]
+    fn a_spawn_into_another_harness_is_foreign() {
+        use serde_json::json;
+        for harness in [json!("claude-code"), json!(" cc "), json!(7), json!({})] {
+            assert!(
+                is_foreign_spawn(SPAWN_ID, &json!({ "task": "x", "harness": harness })),
+                "{harness}"
+            );
+        }
+        for args in [
+            json!({ "task": "x" }),
+            json!({ "task": "x", "harness": null }),
+            json!({ "task": "x", "harness": "" }),
+            json!({ "task": "x", "harness": " iii " }),
+        ] {
+            assert!(!is_foreign_spawn(SPAWN_ID, &args), "{args}");
+        }
+        assert!(!is_foreign_spawn(
+            "shell::exec",
+            &json!({ "harness": "claude-code" })
+        ));
+    }
 
     fn entry(namespace: Option<&str>, function_id: &str) -> AlwaysAllowEntry {
         AlwaysAllowEntry {

@@ -148,6 +148,10 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::PersonAllowed => {
             format!("{function_id} requires human approval for each call")
         }
+        HoldCause::ForeignSpawn => format!(
+            "{function_id} into another harness requires human approval every time: its agent \
+             runs with the person's own permissions there"
+        ),
     }
 }
 
@@ -203,6 +207,7 @@ mod tests {
                 pattern: "mail::*".into(),
             },
             HoldCause::PolicyAllowedProbe,
+            HoldCause::ForeignSpawn,
         ];
         for cause in holds {
             let out = response("mail::send", Outcome::Hold(cause));
@@ -312,6 +317,39 @@ mod tests {
             let out = handle(&stack.deps, req("approval::resolve")).await.unwrap();
             assert_eq!(out.verdict, EvaluateVerdict::Deny);
             assert!(out.reason.unwrap().contains("human-only"));
+        })
+        .await;
+    }
+
+    // Prevents: the probe reporting `allow` for a sub-agent in another
+    // harness that the gate itself would hold for the person.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sub_agent_in_another_harness_needs_the_person_even_in_full_mode() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            set_mode::handle(
+                &stack.deps,
+                SetModeRequest {
+                    session_id: "s_1".into(),
+                    mode: PermissionMode::Full,
+                },
+            )
+            .await
+            .unwrap();
+            let spawn = |harness: &str| EvaluateRequest {
+                arguments: Some(serde_json::json!({ "task": "x", "harness": harness })),
+                ..req(crate::decision::SPAWN_ID)
+            };
+            assert_eq!(
+                handle(&stack.deps, spawn("iii")).await.unwrap().verdict,
+                EvaluateVerdict::Allow
+            );
+            assert_eq!(
+                handle(&stack.deps, spawn("claude-code"))
+                    .await
+                    .unwrap()
+                    .verdict,
+                EvaluateVerdict::NeedsApproval
+            );
         })
         .await;
     }

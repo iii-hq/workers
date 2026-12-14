@@ -183,6 +183,7 @@ impl Worker {
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
+            s.delegated = saved.delegated;
             s.steers = saved.steers;
             s.background = saved.background;
             s.background.restore(now_ms());
@@ -332,6 +333,7 @@ impl Worker {
                 config_dir: s.config_dir.clone(),
                 children,
                 deleted_children: s.deleted_children.clone(),
+                delegated: s.delegated,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
             });
@@ -397,6 +399,10 @@ impl Worker {
                 background: true,
                 // Permission cards v2, relay states, `claude-code::permissions::*`.
                 permissions: true,
+                // A sub-agent's turn (`parent_session_id`) runs clamped:
+                // never bypass, its own settings, cards only the person
+                // answers (`delegated.rs`, H32).
+                delegation: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -669,6 +675,13 @@ impl Worker {
                     &exe,
                     socket.as_deref(),
                     proxy_env.as_ref(),
+                )
+            })
+            // An agent's sub-agents start on their own copy (`delegated.rs`).
+            .and_then(|()| {
+                crate::cli::delegated::write_settings(
+                    &config.settings_file(),
+                    &config.delegated_settings_file(),
                 )
             });
         // Without its settings file a new session would start on stale ones
@@ -1317,6 +1330,18 @@ mod tests {
         assert!(accounts(&w).await);
         w.stream_on.store(true, Ordering::SeqCst);
         assert!(accounts(&w).await);
+    }
+
+    // Prevents: an agent's sub-agent refused here although this worker runs
+    // it clamped, or started on a worker that would not clamp it (H32: the
+    // harness delegates only to a harness that declares both).
+    #[tokio::test]
+    async fn describe_declares_delegation_with_permission_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let capabilities = w.describe().await["capabilities"].clone();
+        assert_eq!(capabilities["delegation"], true, "{capabilities}");
+        assert_eq!(capabilities["permissions"], true, "{capabilities}");
     }
 
     #[tokio::test]

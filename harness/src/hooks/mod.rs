@@ -532,6 +532,15 @@ impl HookRegistry {
         )
     }
 
+    /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
+    /// hook now: the engine runs the approval gate. Read from the observers
+    /// the engine last announced, with no round trip.
+    pub fn approval_gate_bound(&self) -> bool {
+        self.bindings(HookPoint::PreCall)
+            .iter()
+            .any(|b| b.target == APPROVAL_GATE_ID)
+    }
+
     /// The `on-pre-generate` observers with a static `inject_prompt` that
     /// apply to `input`, in chain order. They are selected as the chain
     /// selects observers: `sessions` globs on `input.session_id`, and the

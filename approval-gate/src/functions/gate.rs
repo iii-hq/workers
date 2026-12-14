@@ -585,6 +585,167 @@ mod tests {
         .await;
     }
 
+    /// `harness::spawn` from turn `t_1`, naming `harness` (none: an iii
+    /// sub-agent), as call `call`.
+    fn spawn_input(call: &str, harness: Option<&str>) -> HookInput {
+        let mut v = test_hook_input("s_1", call, crate::decision::SPAWN_ID);
+        v["call"]["arguments"] = json!({ "task": "fix the test" });
+        if let Some(harness) = harness {
+            v["call"]["arguments"]["harness"] = json!(harness);
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// An iii sub-agent passes as the policy allows; one in another harness
+    /// is held for the person, with its record in the inbox.
+    async fn only_the_foreign_spawn_is_held(stack: &crate::testkit::TestStack) {
+        for (call, harness) in [("c_iii", None), ("c_iii2", Some("iii"))] {
+            assert_eq!(
+                handle(&stack.deps, spawn_input(call, harness))
+                    .await
+                    .unwrap(),
+                HookOutput::Continue,
+                "{harness:?}"
+            );
+        }
+        assert_eq!(
+            handle(&stack.deps, spawn_input("c_cc", Some("claude-code")))
+                .await
+                .unwrap(),
+            HookOutput::Hold
+        );
+        let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
+        assert_eq!(record["function_id"], json!("harness::spawn"));
+        assert!(
+            state_get(&stack.iii, PENDING_SCOPE, "s_1/c_iii")
+                .await
+                .is_null()
+        );
+    }
+
+    // Prevents: a policy that allows harness::spawn (an allow rule, full
+    // mode, an auto-mode trust entry, an approve-always grant) starting a
+    // sub-agent in another harness without the person's approval: its agent
+    // runs with their own permissions there (chat-harnesses H32).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sub_agent_in_another_harness_always_asks_the_person() {
+        with_stack(
+            BootOpts::allow_function(crate::decision::SPAWN_ID),
+            |stack| async move { only_the_foreign_spawn_is_held(&stack).await },
+        )
+        .await;
+        let granted = AlwaysAllowEntry {
+            namespace: None,
+            function_id: crate::decision::SPAWN_ID.into(),
+            granted_at: 0,
+            granted_by: GrantedBy::UserClick,
+        };
+        for mode in [PermissionMode::Full, PermissionMode::Auto] {
+            let granted = granted.clone();
+            with_stack(BootOpts::needs_approval(), move |stack| async move {
+                seed_settings(
+                    &stack.iii,
+                    "s_1",
+                    &ApprovalSettings {
+                        mode,
+                        always_allow: vec![granted.clone()],
+                        approved_always: vec![granted],
+                        ..Default::default()
+                    },
+                )
+                .await;
+                only_the_foreign_spawn_is_held(&stack).await;
+            })
+            .await;
+        }
+    }
+
+    // Prevents: the person's own approval of a sub-agent in another harness
+    // held again when its release reaches the gate.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_approved_sub_agent_in_another_harness_passes() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            let input = spawn_input("c_cc", Some("claude-code"));
+            assert_eq!(
+                handle(&stack.deps, input.clone()).await.unwrap(),
+                HookOutput::Hold
+            );
+            let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
+            record["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_cc", record).await;
+            assert_eq!(
+                handle(&stack.deps, input).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    // Prevents: a deployment's policy function allowing a sub-agent in
+    // another harness that the person never approved, or asked again (and
+    // refusing) once the person did.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_policy_allow_does_not_lift_the_hold_on_a_sub_agent_in_another_harness() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            // The policy reads the called function's contract.
+            stack.iii.register_function(
+                crate::decision::SPAWN_ID,
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({}))
+                }),
+            );
+            stack.iii.register_function(
+                "test-policy::yes",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "allow" }))
+                }),
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::yes".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            assert_eq!(
+                handle(&stack.deps, spawn_input("c_iii", None))
+                    .await
+                    .unwrap(),
+                HookOutput::Continue
+            );
+            let input = spawn_input("c_cc", Some("claude-code"));
+            assert_eq!(
+                handle(&stack.deps, input.clone()).await.unwrap(),
+                HookOutput::Hold
+            );
+            let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
+            record["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_cc", record).await;
+            assert_eq!(
+                handle(&stack.deps, input).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deny_rule_still_denies_a_sub_agent_in_another_harness() {
+        with_stack(
+            BootOpts::deny_function(crate::decision::SPAWN_ID),
+            |stack| async move {
+                assert!(matches!(
+                    handle(&stack.deps, spawn_input("c_cc", Some("claude-code")))
+                        .await
+                        .unwrap(),
+                    HookOutput::Deny { .. }
+                ));
+            },
+        )
+        .await;
+    }
+
     fn input_in(namespace: &str) -> HookInput {
         let mut v = test_hook_input("s_1", "c_1", "shell::run");
         v["call"]["namespace"] = json!(namespace);

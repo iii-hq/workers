@@ -136,13 +136,7 @@ pub async fn resolve(
             let implicit = crate::clients::engine::resolve_namespace(&function_id, None);
             // A bound approval gate too old to show a namespace could release a
             // call in another one unseen: refuse it before any hook or dispatch.
-            let gate = if namespace != implicit
-                && deps
-                    .hooks
-                    .bindings(crate::hooks::HookPoint::PreCall)
-                    .iter()
-                    .any(|b| b.target == crate::hooks::APPROVAL_GATE_ID)
-            {
+            let gate = if namespace != implicit && deps.hooks.approval_gate_bound() {
                 Some(deps.engine().await.approval_gate_calls_namespaces().await)
             } else {
                 None
@@ -306,11 +300,15 @@ pub async fn resolve(
                 }
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
 
+                // Released by the approval gate's hold: the person approved
+                // it. A hold of another hook is no approval of theirs.
+                let released_by_gate = held_by == crate::hooks::APPROVAL_GATE_ID;
                 let (mut data, child) = match crate::subagent::spawn_from_turn(
                     deps,
                     &record,
                     &req.function_call_id,
                     &arguments,
+                    released_by_gate,
                 )
                 .await
                 {

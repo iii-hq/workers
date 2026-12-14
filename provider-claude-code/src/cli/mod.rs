@@ -15,6 +15,7 @@ pub mod cards;
 pub mod catalog;
 pub mod chat;
 pub mod config;
+pub mod delegated;
 pub mod folder;
 pub mod hooks;
 mod js;

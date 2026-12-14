@@ -1229,6 +1229,9 @@ impl Worker {
                     .find_map(|f| f["permissions"]["defaultMode"].as_str().map(str::to_string))
             })
             .unwrap_or_else(|| "auto".into());
+        // An agent's sub-agent never runs in bypassPermissions (`delegated.rs`).
+        let delegated = self.with(&owner, |s| s.delegated) == Some(true);
+        let mode = crate::cli::delegated::shown_mode(delegated, mode);
         let mut directories = self.added_dirs(&owner);
         for file in files.iter().flatten() {
             for dir in file["permissions"]["additionalDirectories"]

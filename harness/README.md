@@ -1815,7 +1815,7 @@ A send is refused before anything is written, `harness/rejected` with a
   not name `compact`.
 
 An iii agent cannot send to a session another harness runs
-(`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
+(`agent_send_unsupported`; the refusal points at a [sub-agent there](#a-sub-agent-in-another-harness)), nor call `<namespace>::harness::turn`, `::cancel`,
 `::answer`, `::steer`, `::release`, `::adopt` or `::sessions` (the list of every session
 that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `::on-changed` (another agent's background processes, H26),
@@ -1889,6 +1889,107 @@ These internal functions serve the owning worker:
 An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this
 worker's turns. After a switch, a chat holds replies of both harnesses.
+
+### A sub-agent in another harness
+
+An agent's way to hand work to another harness's agent is a sub-agent there
+(chat-harnesses H32): `harness::spawn` with `harness`, an id of
+`harness::harnesses::list`, from its own turn:
+
+```json
+{ "task": "Fix the flaky test in tests/api.rs", "harness": "claude-code",
+  "model": "claude-haiku-5-5", "display": { "name": "Fixer" } }
+```
+
+The child is a session of that harness (`harness: "claude-code"`) with the
+same linkage as an iii child (`parent_session_id`, `parent_turn_id`,
+`function_call_id`, `depth`, `spawned_by: "agent"`), taken from the turn that
+calls it, never from the arguments. Depth and fan-out count it like an iii
+child. Its turn runs through the foreign-turn contract above: the harness
+calls `<namespace>::harness::turn` with `parent_session_id`, so the worker
+knows the turn is an agent's sub-agent, the `model` and `provider` it named,
+`thinking_level` (only when the harness declares `effort`) and `cwd`, the
+caller's folder or `options.filesystem_root` when that folder lies inside
+it, with its links resolved (the path checked is the path used; the worker
+refuses to start where a link has moved it since). The answer is
+`{ child_session_id, child_turn_id, reused, report }`, and the child's end
+wakes the parent like an iii child's: `[notification] child <name> finished:
+…`, then the last reply the child's agent wrote, quoted between
+`<sub_agent_reply>` lines and framed as the sub-agent's own output, not the
+person's words, or `child ended: … status=failed error=…`; a cancelled child
+is silent. That reply enters the parent's context as the child's output, a
+prompt-injection channel like any function's result: whatever the child read
+(a file, a web page) can speak through it, and the parent weighs it as data.
+A failure the harness holds for the person's retry (the worker never handed
+the task over) is no ending: the parent is woken once, when the retried turn
+ends. The parent's Stop reaches the child (`<namespace>::harness::cancel`),
+and so does deleting the parent's session tree; a parent whose turn is
+stopping starts no sub-agent.
+
+The child's agent runs with the person's own permissions in that harness
+(their Claude Code rules, say). With approval-gate, each delegation needs
+the person's approval, whatever the caller's function policy says: the gate
+holds every `harness::spawn` that names another harness for the person, in
+every mode and past an allow rule, a trust entry, an "approve always" grant
+or its policy function's allow (a `never` pattern, a deny rule or the
+policy's deny still denies it), and where the gate observes the
+pre-call hook the harness starts one only when the gate's hold released it.
+Without approval-gate, delegation follows the engine's trust like every
+other agent call: the spawn starts with no approval. Either way, every other
+guard here stands, and the child's permission questions come to the person
+as Chat cards. The task is typed into the agent's terminal as a message: it
+cannot start with a character the terminal reads as a command (`!`, Claude
+Code's shell mode, which runs with no permission question; `/`, `&`, `#`),
+nor hold a control character, which the terminal reads as a key.
+
+Only a harness that declares both `permissions` (its agent's permission
+questions come to the person as Chat cards) and `delegation` (its worker runs
+a sub-agent's turns with no more permission than the person's own
+conversations: provider-claude-code drops bypass, starts it on its own
+settings and refuses a sub-agent turn on a chat the person started) runs a
+sub-agent: the child's agent works with that harness's own permissions, so
+the person must keep deciding what it may do. `delegation` is the worker's
+own opt-in, so an older worker (provider-claude-code 0.7.0 declares
+`permissions` but does not know `parent_session_id`) is never handed one,
+whichever of the two is deployed first. The agent never answers those cards
+(`harness::ask::answer` stays forbidden), never sends into the child's
+session (`agent_send_unsupported` stands), and never calls the child's turn
+controls. Its one follow-up is a spawn naming the child's `session_id` again,
+which runs a new turn there (queued behind a running one, never steered)
+only when the child is its own: the session's `parent_session_id` names the
+caller and the child has been a sub-agent since its first turn. Its folder
+stays the one it started in. A spawn of this kind is refused,
+`harness/rejected`, before anything is written, with a `code`:
+
+- `unsupported_by_harness` `{ harness, what: "delegation" }`: the harness
+  does not declare both `delegation` and `permissions` (an ACP agent, an
+  older worker); `what: "thinking_level"`: it has no effort control.
+- `delegation_needs_approval` `{ harness }`: approval-gate runs on this
+  engine and did not hold it for the person (a gate older than this harness,
+  or a hook binding that does not cover the call).
+- `task_command_prefix` `{ harness, prefix }`: the task starts with `!`, `/`,
+  `&` or `#`; `task_control_character` `{ harness, character }`: it holds a
+  control character other than a newline or a tab.
+- `invalid_session_id` `{ session_id }`: the named `session_id` is not
+  letters, digits, `_` and `-` (at most 128).
+- `parent_stopping` `{ turn_id }`: the caller's turn is stopping.
+- `iii_only_options` `{ harness, options }`: options that configure an iii
+  agent (`agent`, `options.system_prompt`, `system_prompt_strategy`,
+  `max_turns`, `max_output_tokens`, `output`, `max_validation_retries`,
+  `functions`, `skills`, `orchestrator`, `max_children`), named; and
+  `options.filesystem_root` on a re-task.
+- `outside_caller_root` `{ filesystem_root, root }`: `options.filesystem_root`
+  is not inside the caller's folder.
+- `unknown_model` `{ harness, model, models }`: the model is not one of
+  `harness::harnesses::models { harness }`. Omit `model` for the harness's
+  default.
+- `not_a_delegated_child` `{ session_id, harness }`: the named session was
+  not started by this caller as a sub-agent; `child_waits_on_person`
+  `{ session_id, harness, open_asks }`: its agent waits on the person's answer
+  to a card.
+- `delegation_outside_turn` `{ harness }`: a direct call of `harness::spawn`
+  (a guest's code, a client) names `harness`; only an agent's turn vouches for
+  the parent.
 
 ### Switching a chat's harness
 

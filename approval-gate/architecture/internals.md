@@ -79,7 +79,16 @@ adapt to).
    the grants; while `never` or `always_ask` is non-empty, a call to one of
    `ladder::CONFIGURATION_WRITES` (`configuration::set` / `ensure` /
    `register` / `migrate`, any namespace) → deny `floor_protects_itself`, so
-   no agent rewrites the entry that holds the floor; an `always_ask` match → **hold** in every mode, unless the
+   no agent rewrites the entry that holds the floor; a sub-agent in another
+   harness (`decision::is_foreign_spawn`: `harness::spawn` whose
+   `arguments.harness` is anything but absent, empty or `iii`) → **hold**
+   in every mode, unless the first inline rule to match it is a `deny`, or no
+   inline rule matches and the policy denies it or cannot answer (deny); no
+   grant, `always_allow` entry, allow rule or policy allow lifts it, since
+   its agent runs with the person's own permissions there (`ladder`'s step
+   2, after `never` and before `always_ask`, so an `approved_always` grant
+   never covers it);
+   an `always_ask` match → **hold** in every mode, unless the
    first inline rule to match the call is a `deny`, or no inline rule matches
    and the policy denies it or cannot answer (deny: the floor only makes the
    gate stricter), or an `approved_always` grant covers that exact call

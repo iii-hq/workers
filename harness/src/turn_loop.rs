@@ -2597,13 +2597,7 @@ async fn finish_step(
 
             // A bound approval gate too old to show a namespace could approve a
             // call in another one unseen: refuse it before any hook runs.
-            let gate = if namespace != implicit
-                && deps
-                    .hooks
-                    .bindings(crate::hooks::HookPoint::PreCall)
-                    .iter()
-                    .any(|b| b.target == crate::hooks::APPROVAL_GATE_ID)
-            {
+            let gate = if namespace != implicit && deps.hooks.approval_gate_bound() {
                 Some(engine.approval_gate_calls_namespaces().await)
             } else {
                 None
@@ -2751,8 +2745,11 @@ async fn finish_step(
             // Guard failures skip post_call.
             if call.function_id == crate::functions::SPAWN_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                // Not held: no person approved it (a sub-agent in another
+                // harness needs that where approval-gate runs,
+                // `delegation::admit`).
                 let (mut data, child) = match Box::pin(crate::subagent::spawn_from_turn(
-                    deps, &record, &call.id, &eff_args,
+                    deps, &record, &call.id, &eff_args, false,
                 ))
                 .await
                 {

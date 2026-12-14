@@ -48,7 +48,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions } }] }. iii (this worker's own loop) comes first, \
+     switch_to, accounts, retry, steer, background, permissions, delegation } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -59,7 +59,8 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      `background` lists the conversation's background shells and monitors in \
      `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes \
      the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
-     card's relay in `<id>::permissions::retry-relay` (H27–H29). `mark` names the \
+     card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
+     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32). `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
@@ -255,6 +256,16 @@ pub struct HarnessCapabilities {
     /// the flag and passes it on; iii's own loop has none.
     #[serde(default)]
     pub permissions: bool,
+    /// Its worker runs an iii agent's sub-agent safely (chat-harnesses H32):
+    /// a turn that carries `parent_session_id` never runs with more
+    /// permission than the person's own conversations (no bypass mode, its
+    /// own settings), its permission questions are cards only the person
+    /// answers, and a sub-agent turn for a conversation the person started
+    /// is refused. `harness::spawn { harness }` starts a child only in a
+    /// harness that declares it and `permissions`. iii's own loop runs its
+    /// sub-agents itself and declares none.
+    #[serde(default)]
+    pub delegation: bool,
 }
 
 /// One harness in the catalogue.
@@ -346,6 +357,7 @@ pub fn iii_entry() -> HarnessEntry {
             steer: true,
             background: false,
             permissions: false,
+            delegation: false,
         },
     }
 }
@@ -1012,6 +1024,16 @@ pub struct ForeignTarget {
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
+    /// The harness declares `effort`: a turn's `thinking_level` reaches its
+    /// effort control.
+    pub effort: bool,
+    /// The harness declares `permissions`: its agent's permission questions
+    /// reach the person as Chat cards and the Needs-you index.
+    pub permissions: bool,
+    /// The harness declares `delegation`: its worker runs an agent's
+    /// sub-agent safely. With `permissions`, it may run one
+    /// (`harness::spawn { harness }`, chat-harnesses H32).
+    pub delegation: bool,
 }
 
 /// Where a send runs.
@@ -1061,6 +1083,9 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
                 steer: entry.capabilities.steer,
+                effort: entry.capabilities.effort,
+                permissions: entry.capabilities.permissions,
+                delegation: entry.capabilities.delegation,
             },
         );
     }
@@ -1294,7 +1319,8 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
-            "stop, switch_from, switch_to, accounts, retry, steer, background, permissions }"
+            "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
+             delegation }"
         ));
     }
 
@@ -1397,6 +1423,26 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["permissions"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["permissions"], true);
         assert!(LIST_DESC.contains("`<id>::permissions::list|remove`"));
+    }
+
+    // Prevents: the delegation gate reading a flag the catalogue drops, or
+    // iii's own loop offered as a harness to delegate to (H32).
+    #[test]
+    fn delegation_is_passed_on_from_the_description() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "permissions": true, "delegation": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        assert!(!list.harnesses[0].capabilities.delegation);
+        assert!(list.harnesses[1].capabilities.delegation);
+        assert!(!list.harnesses[2].capabilities.delegation);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["delegation"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["delegation"], true);
+        assert!(LIST_DESC.contains("one with `delegation` and"));
     }
 
     #[test]
@@ -1876,6 +1922,9 @@ mod tests {
                 retry: false,
                 compact: false,
                 steer: false,
+                effort: false,
+                permissions: false,
+                delegation: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());

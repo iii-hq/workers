@@ -268,6 +268,20 @@ A call both `always_ask` and a `rules` `deny` cover is denied in every mode,
 and so is an `always_ask` call no `rules` entry matches that the `policy`
 denies or cannot answer for, granted or not.
 
+One call is part of the floor too: `harness::spawn` that names a `harness`
+other than `iii` (a sub-agent in another harness, the harness's
+chat-harnesses H32) is **held** for the person in every mode, past an allow
+rule, a trust entry, an "approve always" grant and the `policy`'s allow. A
+`never` match, a `rules` `deny` (the first rule to match it), or, when no
+rule matches, the `policy`'s deny or its failure still deny it. Its agent
+runs with the person's own permissions in that harness (their Claude Code
+rules), so the person approves each one; the harness starts it only on the
+release of this hold. `approval::evaluate` answers `needs_approval` for it
+(or `deny`).
+Without approval-gate on the engine, delegation follows the engine's trust
+like every other agent call: the harness starts it with no approval, and
+its permission questions still come to the person as cards.
+
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
 worker seeds/backfills the stored entry so `rules` are editable in the console.

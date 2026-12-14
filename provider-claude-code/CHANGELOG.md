@@ -4,6 +4,26 @@
 
 ### Added
 
+- **A sub-agent's conversation** (chat-harnesses H32): a turn whose payload
+  carries `parent_session_id` (an iii agent's `harness::spawn` with
+  `harness: "claude-code"`) marks the conversation delegated, saved in
+  `sessions.json`. It never runs with more permission than the person's own
+  conversations: the skip-permissions flags and a `bypassPermissions` mode
+  (in `claude_args` or the settings' `defaultMode`) become
+  `--permission-mode default`; it starts on its own settings file
+  (`claude-settings-delegated.json`, the hooks plus
+  `permissions.disableBypassPermissionsMode`); the rules screen never shows
+  bypass for it. A turn for it is refused while a permission card waits (only
+  the person answers cards), and a delegated turn for a conversation the
+  person already started is refused, before anything of the conversation
+  changes. The person's `--settings` and `--setting-sources` in `claude_args`
+  never reach it. Nothing typed into it starts with a character Claude Code
+  reads as a command (`!` shell mode, `/`, `&`, `#`) or holds a control
+  character: the turn is refused, or fails at the terminal, instead. It
+  starts only in a folder that still resolves to itself (the harness passes
+  it with its links resolved). The description declares
+  `capabilities.delegation: true`: the harness starts a sub-agent only in a
+  harness that declares it.
 - **Permission cards v2** (permission-requests, chat-harnesses H27–H29): a
   `PermissionRequest` opens a card whose request carries a `permission` object
   (kind, plain line, details, risk marks and level, choices) built from the

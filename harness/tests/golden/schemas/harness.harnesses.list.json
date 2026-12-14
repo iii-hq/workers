@@ -31,6 +31,11 @@
             "description": "The `/compact` command. iii compacts its own transcript; another harness that names it gets `/compact` as its turn's message and its agent compacts. Without it, `harness::send` refuses `/compact`.",
             "type": "boolean"
           },
+          "delegation": {
+            "default": false,
+            "description": "Its worker runs an iii agent's sub-agent safely (chat-harnesses H32): a turn that carries `parent_session_id` never runs with more permission than the person's own conversations (no bypass mode, its own settings), its permission questions are cards only the person answers, and a sub-agent turn for a conversation the person started is refused. `harness::spawn { harness }` starts a child only in a harness that declares it and `permissions`. iii's own loop runs its sub-agents itself and declares none.",
+            "type": "boolean"
+          },
           "effort": {
             "default": false,
             "description": "The effort (thinking) control.",

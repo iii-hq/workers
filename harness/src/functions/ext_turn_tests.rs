@@ -53,6 +53,19 @@ pub(crate) struct Data {
     /// What `*::harness::steer` answers: unset, `{"accepted":true}`;
     /// `"error"`, an error; `"hang"`, no answer at all.
     pub(crate) steer: Value,
+    /// What a described harness's `*::harness::models` answers; unset, an
+    /// error.
+    pub(crate) models: Value,
+    /// The metadata `session::ensure` answers; unset, `{}`.
+    pub(crate) ensured_metadata: Value,
+    /// Sessions kept apart: `session::create` stores the session it creates
+    /// here (not in `harness`/`metadata`), and `session::get` and
+    /// `session::ensure` answer one listed here with its own row.
+    pub(crate) own_sessions: bool,
+    pub(crate) sessions: BTreeMap<String, Value>,
+    /// A stop that comes during a call: answering the function named here
+    /// fires the cancel of the turn named here first.
+    pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -66,6 +79,11 @@ impl Data {
     }
     fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), p.clone()));
+        if let Some((during, cancels, turn)) = &self.stop_during
+            && during == function
+        {
+            cancels.fire(turn);
+        }
         if action["type"] == "enqueue" {
             return Ok(json!({"message_receipt_id":"inert"}));
         }
@@ -141,6 +159,9 @@ impl Data {
             }
             "session::get" if self.fail_session_get => Err("store unavailable".into()),
             "session::get" if self.gone => Ok(Value::Null),
+            "session::get" if self.sessions.contains_key(session) => {
+                Ok(json!({"meta": self.sessions[session]}))
+            }
             "session::get" => {
                 let status = if self.working { "working" } else { "idle" };
                 let metadata = if self.metadata.is_null() {
@@ -156,15 +177,30 @@ impl Data {
                 json!({"sessions":[{"session_id":"s1","status":"working","harness":self.harness}]}),
             ),
             "session::list" => Ok(json!({"sessions":[]})),
+            "session::ensure" if self.sessions.contains_key(session) => {
+                Ok(json!({"created":false,"meta": self.sessions[session]}))
+            }
             "session::ensure" => {
                 let harness = if self.ensured_harness.is_null() {
                     &self.harness
                 } else {
                     &self.ensured_harness
                 };
+                let metadata = if self.ensured_metadata.is_null() {
+                    json!({})
+                } else {
+                    self.ensured_metadata.clone()
+                };
                 Ok(
-                    json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":harness}}),
+                    json!({"created":false,"meta":{"session_id":session,"metadata":metadata,"harness":harness}}),
                 )
+            }
+            "session::create" if self.own_sessions => {
+                self.sessions.insert(
+                    "s-new".into(),
+                    json!({"session_id":"s-new","metadata":p["metadata"],"harness":p["harness"]}),
+                );
+                Ok(json!({"session_id":"s-new"}))
             }
             "session::create" => {
                 // What it stores is what a later `session::get` answers.
@@ -218,6 +254,15 @@ impl Data {
             } else {
                 self.steer.clone()
             }),
+            f if f.ends_with("::harness::models") && !self.models.is_null() => {
+                Ok(self.models.clone())
+            }
+            f if f
+                .strip_suffix("::harness::cancel")
+                .is_some_and(|ns| self.describe.contains_key(ns)) =>
+            {
+                Ok(json!({"cancelling":true}))
+            }
             // A harness a test describes runs its turns.
             f if f
                 .strip_suffix("::harness::turn")
@@ -257,6 +302,22 @@ pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
+        Self::observed(false).await
+    }
+    /// A stack whose engine runs approval-gate: `approval::gate` observes
+    /// the pre-call hook (nothing invokes it here).
+    pub(crate) async fn with_approval_gate() -> Self {
+        let stack = Self::observed(true).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !stack.deps.hooks.approval_gate_bound() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the approval gate observes the pre-call hook");
+        stack
+    }
+    async fn observed(approval_gate: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -278,8 +339,12 @@ impl Stack {
                     // An observed, engine-dispatched settle event, so its
                     // calls reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN;
+                    let gate = approval_gate
+                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
+                    } else if gate {
+                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
                     } else {
                         json!([])
                     };
@@ -335,7 +400,7 @@ impl Stack {
         Self { deps, data, server }
     }
     /// `acp-fake`'s functions in the registry snapshot routing reads.
-    async fn with_fake_worker(self) -> Self {
+    pub(crate) async fn with_fake_worker(self) -> Self {
         crate::discovery::apply_with_internal(
             &self.deps.functions,
             vec![],
@@ -720,6 +785,9 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         retry: false,
         compact: false,
         steer: false,
+        effort: false,
+        permissions: false,
+        delegation: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -784,6 +852,9 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         account: None,
         failure: None,
         undelivered_entry_id: None,
+        parent_session_id: None,
+        user_entry_id: None,
+        ended_at: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -913,6 +984,9 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         account: None,
         failure: None,
         undelivered_entry_id: None,
+        parent_session_id: None,
+        user_entry_id: None,
+        ended_at: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -1688,6 +1762,9 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         account: None,
         failure: None,
         undelivered_entry_id: None,
+        parent_session_id: None,
+        user_entry_id: None,
+        ended_at: None,
     }
 }
 

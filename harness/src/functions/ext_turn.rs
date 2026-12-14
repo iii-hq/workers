@@ -80,6 +80,13 @@ pub struct TurnOpts {
     /// The session's working folder (`options.metadata.fs_scope.root`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The iii session an agent started this conversation from
+    /// (`harness::spawn { harness }`, chat-harnesses H32): the turn's end
+    /// reports to it, and the worker runs the turn as a delegated one, never
+    /// with more permission than the person's own conversations. Set only by
+    /// the harness; a send never carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 /// The context window as the owning worker last reported it, in tokens.
@@ -147,6 +154,21 @@ pub struct ExtTurnRecord {
     /// keeps it only when the worker never got it ([`TurnEnd::undelivered`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undelivered_entry_id: Option<String>,
+    /// The iii session this conversation's turns report to: an agent started
+    /// it as its sub-agent (`harness::spawn { harness }`, chat-harnesses
+    /// H32). Every later turn of the session keeps it, as an iii child's
+    /// turns keep their parent link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    /// The transcript entry of the message the turn started with (a retry
+    /// keeps the failed turn's): a sub-agent's final reply is the last
+    /// assistant text after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_entry_id: Option<String>,
+    /// When the turn ended (epoch ms): the `ended_at` of a sub-agent's
+    /// report event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
 }
 
 impl ExtTurnRecord {
@@ -156,6 +178,7 @@ impl ExtTurnRecord {
             provider: self.provider.clone(),
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
+            parent_session_id: self.parent_session_id.clone(),
         }
     }
 
@@ -172,6 +195,11 @@ impl ExtTurnRecord {
             // `/compact` was settled when it was accepted.
             compact: false,
             steer: self.steer,
+            // Read only when a turn is first sent: a delegated session's
+            // later turns keep its parent through the record.
+            effort: false,
+            permissions: false,
+            delegation: false,
         }
     }
 }
@@ -394,6 +422,7 @@ pub async fn send(
         provider: req.provider,
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
+        parent_session_id: None,
     };
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
@@ -639,6 +668,84 @@ pub(crate) async fn inject(
     Ok(outcome(turn_id, false, false))
 }
 
+/// Start the task of a sub-agent an iii agent runs in `target`
+/// (`harness::spawn { harness }`, chat-harnesses H32): `opts.parent_session_id`
+/// names the parent its end reports to. The spawn created the session, or
+/// re-tasks it: a re-tasked one must have reported to that parent since its
+/// first turn (a chat a person started is never taken over), and must not
+/// wait on a card, which a message would answer (only the person answers a
+/// card, H18). Behind a running turn the task is queued, never steered into
+/// it. The task's entry is a spawn's (`e_spawn_…`, origin `{spawn: true}`).
+/// The turn id answered is the one the task starts, or the running one it
+/// waits behind.
+pub(crate) async fn delegate(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    task: AgentMessage,
+    opts: TurnOpts,
+    reused: bool,
+) -> Result<String, HarnessError> {
+    let entry_id = ids::spawn_entry_id();
+    let origin = json!({ "spawn": true });
+    let _guard = deps.locks.guard(session_id).await;
+    let mut last = get_record(deps, session_id).await?;
+    if reused || last.is_some() {
+        let parent = opts.parent_session_id.as_deref();
+        if last.as_ref().and_then(|r| r.parent_session_id.as_deref()) != parent {
+            return Err(HarnessError::rejected(
+                "not_a_delegated_child",
+                format!(
+                    "Session {session_id} is not a sub-agent this session started in {}: a spawn \
+                     re-tasks only its own sub-agent. Omit session_id to start a new one.",
+                    target.name
+                ),
+                json!({ "session_id": session_id, "harness": target.harness }),
+            ));
+        }
+        let open = crate::ask_store::open_count(deps, session_id).await?;
+        if open > 0 {
+            return Err(HarnessError::rejected(
+                "child_waits_on_person",
+                format!(
+                    "{} in session {session_id} waits on the person's answer to {open} question(s); \
+                     only the person answers them. Its end wakes you: spawn into it again after that.",
+                    target.name
+                ),
+                json!({ "session_id": session_id, "harness": target.harness, "open_asks": open }),
+            ));
+        }
+    }
+    if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last).await? {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let row = QueuedMessage {
+            id: ids::new_queued_id(),
+            session_id: session_id.to_string(),
+            message: task,
+            entry_id,
+            origin: Some(origin),
+            channel: Some(DeliveryChannel::InvokedAgent),
+            turn_opts: Some(opts),
+            queued_at: AgentMessage::now_ms(),
+        };
+        crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
+        deps.events
+            .emit_queued(session_id, &row.entry_id, row.queued_at)
+            .await;
+        return Ok(live_turn_id);
+    }
+    start_turn_locked(
+        deps,
+        target,
+        session_id,
+        task,
+        entry_id,
+        opts,
+        Some(&origin),
+    )
+    .await
+}
+
 /// Park a notification in the session's queue, behind the turn it waits for.
 async fn queue_notification(
     deps: &Deps,
@@ -816,6 +923,15 @@ async fn launch(
     let turn_id = ids::new_turn_id();
     let (account, refused) = turn_account(deps, target, session_id).await;
     let previous = get_record(deps, session_id).await?;
+    let mut opts = opts;
+    // A delegated conversation stays one: a person's send, a notification
+    // or a retry in it still reports to the parent and still runs delegated.
+    if opts.parent_session_id.is_none() {
+        opts.parent_session_id = previous.as_ref().and_then(|p| p.parent_session_id.clone());
+    }
+    let user_entry_id = message
+        .map(|(_, entry_id)| entry_id.to_string())
+        .or_else(|| previous.as_ref().and_then(|p| p.user_entry_id.clone()));
     let record = ExtTurnRecord {
         session_id: session_id.to_string(),
         turn_id: turn_id.clone(),
@@ -842,6 +958,9 @@ async fn launch(
         failure: None,
         // Until the worker takes the turn; its end decides whether it stays.
         undelivered_entry_id: message.map(|(_, entry_id)| entry_id.to_string()),
+        parent_session_id: opts.parent_session_id.clone(),
+        user_entry_id,
+        ended_at: None,
     };
     if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
         return Err(HarnessError::State(format!(
@@ -1284,6 +1403,7 @@ async fn settle(
     };
     let mut done = live.clone();
     done.status = end.status;
+    done.ended_at = Some(AgentMessage::now_ms());
     done.reason = end.reason.clone();
     done.result_error = end.result_error.clone();
     done.failure = end
@@ -1355,6 +1475,9 @@ async fn settle(
         TurnStatus::Cancelled => "cancelled",
         _ => "failed",
     };
+    // Nothing continues it: no queued message starts now, and its own
+    // message is not held for a retry ([`holds_queue`]).
+    let terminal = !holds_queue(&done) && queued.is_empty();
     deps.events
         .emit_completed(
             session_id,
@@ -1365,12 +1488,15 @@ async fn settle(
             end.reason.as_deref(),
             None,
             None,
-            queued.is_empty(),
+            terminal,
             foreign_snapshot(&done).as_ref(),
             open_asks,
             None,
         )
         .await;
+    // A sub-agent's end for good wakes its parent (chat-harnesses H32); a
+    // failure held for its retry wakes it when the retry ends.
+    crate::child_report::on_foreign_completed(deps, &done, terminal);
     Ok(Some((done, queued)))
 }
 
@@ -1386,7 +1512,7 @@ async fn settle(
 /// only on the cards it draws for a failure's code. `settle` keeps
 /// `undelivered_entry_id` and `failure` only on a failed undelivered end,
 /// so the record alone answers it.
-fn holds_queue(record: &ExtTurnRecord) -> bool {
+pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
     record.status == TurnStatus::Failed
         && record.failure.is_some()
         && record.retry

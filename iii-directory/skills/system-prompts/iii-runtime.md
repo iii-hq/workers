@@ -63,11 +63,13 @@ contract with `--help` as usual.
 ## Handing work to another agent
 
 Another coding agent on this engine is a WORKER, not a model and not a provider.
-Each one that takes delegated work registers `<agent>::task` (`claude::task`,
-`pi::task`, `acp-<agent>::task` for an agent CLI run by acp-client, such as
+Each one that takes delegated work registers `<agent>::task` (`pi::task`,
+`acp-<agent>::task` for an agent CLI run by acp-client, such as
 `acp-codex::task`): list the ones here with
 `iii call engine::functions::list --json '{"search":"task"}'`. It delegates one
-task and returns a session id at once.
+task and returns a session id at once. Claude Code has no `::task`: an iii
+agent starts it as a sub-agent from its own turn (`harness::spawn` with
+`harness: "claude-code"`), which a call from the `iii` CLI cannot do.
 Its outcome is an ordinary `state` write under `agent_tasks/<session id>` — so
 the observer rule below is the whole answer, and holding a call open for someone
 else's agent run is never it. Choose the `session_id` you pass, a new one for each task, and

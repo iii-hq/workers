@@ -245,6 +245,11 @@ pub struct Capabilities {
     /// Permission cards v2, their relay states and the rules screen
     /// (`claude-code::permissions::*`, permission-requests §7.3).
     pub permissions: bool,
+    /// An iii agent's sub-agent runs here safely (chat-harnesses H32): a turn
+    /// with `parent_session_id` never runs with more permission than the
+    /// person's own conversations (`cli/delegated.rs`). The harness starts a
+    /// sub-agent only in a harness that declares it.
+    pub delegation: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -277,6 +282,13 @@ pub struct TurnRequest {
     /// The Claude Code account the harness resolved for the turn.
     #[serde(default)]
     pub account: Option<SessAccount>,
+    /// The iii session whose agent started this conversation as its
+    /// sub-agent (`harness::spawn { harness: "claude-code" }`); on every
+    /// turn of it. Such a conversation never starts in `bypassPermissions`,
+    /// and a turn is never typed as the answer to its open card: only the
+    /// person answers its cards (`delegated.rs`).
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 /// Whether the worker took the turn.

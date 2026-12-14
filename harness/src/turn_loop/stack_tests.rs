@@ -1281,6 +1281,79 @@ async fn a_control_the_model_named_in_another_namespace_is_refused() {
     }
 }
 
+/// The pre-call hook observed by approval-gate, which lets the call go on
+/// (an older gate, or one whose policy allows it outright).
+fn gate_lets_it_through() -> Value {
+    json!({"harness::hook::on-pre-call": {"decision": "continue",
+        "target": crate::hooks::APPROVAL_GATE_ID}})
+}
+
+/// A spawn into another harness (H32) that no person approved: where
+/// approval-gate runs and did not hold it, nothing starts and the agent
+/// reads why; where no approval gate runs, it goes on (by the engine's
+/// trust) to the delegation guards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_in_another_harness_the_gate_did_not_hold_starts_nothing() {
+    let another_hook = json!({"harness::hook::on-pre-call": {"decision": "continue"}});
+    for (hooks, refused) in [(gate_lets_it_through(), true), (another_hook, false)] {
+        let mut reply = hold_reply()["message"].clone();
+        reply["content"][0]["arguments"] = json!({"function": crate::functions::SPAWN_ID,
+            "payload": {"task": "fix the test", "harness": "claude-code"}});
+        let (_, calls, turn) = generate_observed(reply, hooks).await;
+        let needs_approval = calls.iter().any(|(f, data)| {
+            f == "session::append" && data.to_string().contains("delegation_needs_approval")
+        });
+        assert_eq!(needs_approval, refused, "{calls:?}");
+        if !refused {
+            // No such harness on this fake engine: the next guard answers.
+            assert!(
+                calls.iter().any(|(f, data)| f == "session::append"
+                    && data.to_string().contains("unsupported_harness")),
+                "{calls:?}"
+            );
+        }
+        assert!(
+            !calls.iter().any(|(f, _)| f.starts_with("claude-code::")),
+            "{calls:?}"
+        );
+        assert!(
+            turn["calls"]["call_hold"]["child_session_id"].is_null(),
+            "{turn}"
+        );
+    }
+}
+
+/// Where approval-gate runs, the release of a spawn into another harness is
+/// the person's approval only when that gate held it: another hook's hold is
+/// not. Where none runs, another hook's release goes by the engine's trust.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_approval_gates_release_starts_a_sub_agent_in_another_harness() {
+    for (holder, hooks, refused) in [
+        ("test::gate", gate_lets_it_through(), true),
+        (
+            crate::hooks::APPROVAL_GATE_ID,
+            gate_lets_it_through(),
+            false,
+        ),
+        // Another hook observes the pre-call point; approval-gate does not.
+        (
+            "test::gate",
+            json!({"harness::hook::on-pre-call": {"decision": "continue"}}),
+            false,
+        ),
+    ] {
+        let mut held = held_call();
+        held["function_id"] = json!(crate::functions::SPAWN_ID);
+        held["held_by"] = json!(holder);
+        held["held_arguments"] = json!({"task": "fix the test", "harness": "claude-code"});
+        let (_, calls, _) = release(json!({"call_hold": held}), hooks).await;
+        let refusal = calls.iter().any(|(f, data)| {
+            f == "session::append" && data.to_string().contains("delegation_needs_approval")
+        });
+        assert_eq!(refusal, refused, "{holder}: {calls:?}");
+    }
+}
+
 /// A spawn approved for another namespace is refused: the generic release
 /// path would dispatch it to that namespace's harness, which seeds a child
 /// with none of this turn's guards.

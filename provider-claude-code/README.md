@@ -378,6 +378,42 @@ Background sessions start in Claude Code's auto mode, whose classifier does
 not run on an API key: actions are refused there with no PermissionRequest.
 Set `claude_args: ["--permission-mode", "manual"]` to get cards.
 
+### A sub-agent's conversation
+
+An iii agent can start a `claude-code` conversation as its sub-agent
+(`harness::spawn` with `harness: "claude-code"`, chat-harnesses H32): its
+turns come with `parent_session_id`, and the conversation stays delegated from
+its first turn on (`delegated` in `sessions.json`). It never runs with more
+permission than the person's own conversations:
+
+- `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`
+  and a `bypassPermissions` mode, in `claude_args` or as the settings'
+  `permissions.defaultMode` (the folder's `.claude/settings.local.json`,
+  `.claude/settings.json`, then the account's), become
+  `--permission-mode default`; any other mode stays.
+- It starts on its own settings file (`claude-settings-delegated.json` in
+  `state_dir`), the hooks' file plus `permissions.disableBypassPermissionsMode:
+  "disable"`, and the rules screen never shows it in bypass. `--settings` and
+  `--setting-sources` in `claude_args` are dropped for it.
+- Its permission questions are the same Chat cards, answered by the person
+  only: a turn for it is refused while a card waits (the agent's message
+  would answer the card), and so is a delegated turn for a conversation the
+  person already started, before anything of the conversation changes.
+- What is typed into it is a message: a turn whose text starts with a
+  character Claude Code reads as a command (`!` runs a shell command with no
+  permission question, `/` a command or skill, `&` a background task, `#` a
+  memory entry before 2.0.70), or that holds a control character (the
+  terminal reads it as a key), is refused, and a message that reaches the
+  terminal anyway (a retry's) fails the turn instead of being typed. A
+  person who needs one of those types it in the terminal.
+- It starts only in the folder the harness checked: the harness passes it
+  with its links resolved, and a folder that no longer resolves to itself (a
+  link put on the way since) fails the start.
+
+The description declares `capabilities.delegation: true` for this: the
+harness starts a sub-agent only in a harness that declares it (and
+`permissions`), so an older worker is never handed one.
+
 ### Background shells and monitors
 
 The harness declares `capabilities.background` and registers, internal,

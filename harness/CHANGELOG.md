@@ -4,6 +4,42 @@
 
 ### Added
 
+- An agent's sub-agent in another harness (tech-specs/2026-12-chat-harnesses H32).
+  `harness::spawn` takes `harness`, an id of `harness::harnesses::list`: from an agent's turn,
+  `"harness": "claude-code"` starts the child as a Claude Code conversation, with an iii child's
+  linkage (taken from the turn, never from the arguments), depth and fan-out guards, answer and
+  report: its end wakes the parent with `[notification] child <name> finished: …` and the last
+  reply its agent wrote (`failures` mode and a silent cancel as for iii children). Its turns go
+  through `<ns>::harness::turn` with `parent_session_id` (kept on the turn record), the named
+  `model`/`provider` (checked against `harness::harnesses::models`), `thinking_level` only for a
+  harness that declares `effort`, and the caller's folder as `cwd` (or `options.filesystem_root`
+  inside it). Only a harness that declares both `permissions` and the new catalogue capability
+  `delegation` (its worker clamps a sub-agent's permissions; iii declares `false`) runs one, so an
+  older worker is never handed one whatever the deploy order; options that configure an iii
+  agent are refused by name, and a direct `harness::spawn` call that names `harness` is refused.
+  The agent re-tasks only its own sub-agent (a spawn with its `session_id`, queued behind a
+  running turn, never steered), and never while a card waits on the person. New
+  `harness/rejected` codes: `iii_only_options`, `outside_caller_root`, `unknown_model`,
+  `not_a_delegated_child`, `child_waits_on_person`, `delegation_outside_turn`,
+  `delegation_needs_approval`, `parent_stopping`, `invalid_session_id`, `task_command_prefix`,
+  `task_control_character`, and `unsupported_by_harness` with `what` `delegation` or
+  `thinking_level`. The parent's Stop and a
+  session-tree delete cancel a foreign child's turn. H18 stands: an agent's `harness::send` to a
+  foreign session is still `agent_send_unsupported`, and its message now points at
+  `harness::spawn` with `harness`. The default prompt says how to hand a task to Claude Code.
+  The child's agent runs with the person's own permissions there. With approval-gate, each
+  delegation needs the person's approval: one starts only on the release of the gate's hold
+  (which holds every spawn into another harness, whatever the policy;
+  `delegation_needs_approval` otherwise). Without approval-gate, delegation follows the engine's
+  trust like every other agent call. An agent can no longer call `harness::function::resolve`. Before anything is read for it: a
+  stopping parent starts none (`parent_stopping`), a named `session_id` is letters, digits, `_`
+  and `-` (`invalid_session_id`), and the task cannot start with `!`, `/`, `&` or `#`
+  (`task_command_prefix`: Claude Code's terminal reads them as commands, `!` running a shell
+  command unasked) nor hold a control character (`task_control_character`). The child's folder
+  is passed with its links resolved, and a re-task cannot name another one. The child's reply
+  reaches the parent quoted between `<sub_agent_reply>` lines, framed as the sub-agent's output;
+  a failure held for the person's retry is no ending (`terminal: false`), so the parent is woken
+  once, when the retry ends.
 - Permission cards v2, relay states and the Needs-you index (tech-specs/2026-12-chat-harnesses
   H27–H30; the ide project permission-requests). `harness::ask::open`'s request may carry one
   `permission`, `trust` or `terminal` object (at most 16 KiB as JSON), kept as given in the
