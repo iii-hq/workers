@@ -37,6 +37,7 @@ use crate::wire::{SealMount, SealMountKind, WorkerMount, is_at_or_under, validat
 pub(crate) enum MountError {
     #[error("invalid, reserved or overlapping sealed mount paths")]
     Invalid,
+    #[cfg(target_os = "linux")]
     #[error(
         "exact-file mediation requires an exclusively managed private tmpfs placement independent of all reserved state"
     )]

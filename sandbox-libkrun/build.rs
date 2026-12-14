@@ -3,6 +3,16 @@ use std::path::PathBuf;
 include!("build/firmware_check.rs");
 
 fn main() {
+    // This is a compile-time ABI predicate, not evidence that KVM is usable.
+    println!("cargo::rustc-check-cfg=cfg(sealed_vmm_abi)");
+    let target_is = |key, value| std::env::var(key).as_deref() == Ok(value);
+    if target_is("CARGO_CFG_TARGET_OS", "linux")
+        && target_is("CARGO_CFG_TARGET_ARCH", "x86_64")
+        && target_is("CARGO_CFG_TARGET_ENV", "gnu")
+        && target_is("CARGO_CFG_TARGET_POINTER_WIDTH", "64")
+    {
+        println!("cargo::rustc-cfg=sealed_vmm_abi");
+    }
     println!("cargo::rustc-check-cfg=cfg(has_libkrunfw)");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build/firmware_check.rs");

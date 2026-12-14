@@ -13,12 +13,7 @@ use crate::sealed::control::{StartupFailure, VmStage};
 #[cfg(target_os = "linux")]
 tokio::task_local! { static STAGE: std::cell::Cell<Option<VmStage>>; }
 
-#[cfg(all(
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu",
-    target_pointer_width = "64"
-))]
+#[cfg(sealed_vmm_abi)]
 fn attempting(stage: VmStage) {
     let _ = STAGE.try_with(|slot| slot.set(Some(stage)));
 }
@@ -36,12 +31,7 @@ pub(super) async fn observe_install<T>(
         .await
 }
 
-#[cfg(all(
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu",
-    target_pointer_width = "64"
-))]
+#[cfg(sealed_vmm_abi)]
 mod linux;
 
 fn unsupported(s: impl Into<String>) -> io::Error {
@@ -49,21 +39,11 @@ fn unsupported(s: impl Into<String>) -> io::Error {
 }
 
 fn prerequisites() -> io::Result<()> {
-    #[cfg(all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu",
-        target_pointer_width = "64"
-    ))]
+    #[cfg(sealed_vmm_abi)]
     {
         linux::prerequisites()
     }
-    #[cfg(any(
-        not(target_os = "linux"),
-        not(target_arch = "x86_64"),
-        not(target_env = "gnu"),
-        not(target_pointer_width = "64")
-    ))]
+    #[cfg(not(sealed_vmm_abi))]
     Err(unsupported(if cfg!(target_os = "linux") {
         "no sealed VMM syscall profile for this Linux ABI"
     } else {
@@ -87,21 +67,11 @@ pub(crate) async fn install(
         ));
     }
     prerequisites()?;
-    #[cfg(all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu",
-        target_pointer_width = "64"
-    ))]
+    #[cfg(sealed_vmm_abi)]
     {
         linux::install(plan, grants, journal).await
     }
-    #[cfg(any(
-        not(target_os = "linux"),
-        not(target_arch = "x86_64"),
-        not(target_env = "gnu"),
-        not(target_pointer_width = "64")
-    ))]
+    #[cfg(not(sealed_vmm_abi))]
     {
         let _ = (grants, journal);
         Err(unsupported("sealed VMM unavailable on this platform"))
@@ -113,17 +83,9 @@ pub(crate) fn try_vmm_early() -> Option<i32> {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("__sealed-vmm")) {
         return None;
     }
-    #[cfg(all(
-        target_arch = "x86_64",
-        target_env = "gnu",
-        target_pointer_width = "64"
-    ))]
+    #[cfg(sealed_vmm_abi)]
     let result = linux::vmm();
-    #[cfg(not(all(
-        target_arch = "x86_64",
-        target_env = "gnu",
-        target_pointer_width = "64"
-    )))]
+    #[cfg(not(sealed_vmm_abi))]
     let result: io::Result<()> = Err(unsupported(
         "no sealed VMM syscall profile for this Linux ABI",
     ));

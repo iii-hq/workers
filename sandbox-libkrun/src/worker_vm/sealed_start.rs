@@ -254,9 +254,11 @@ impl WorkerVms {
         select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
         command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
         process: Arc<Process>,
-        mut waiter: process::Waiter,
+        waiter: process::Waiter,
         unallocated: &mut Option<watch::Sender<process::Completion>>,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
+        #[cfg(target_os = "linux")]
+        let mut waiter = waiter;
         process.check_start()?;
         self.authorize(&req.auth, Some(&req.state_key))?;
         req.validate().map_err(SandboxError::InvalidRequest)?;
@@ -333,7 +335,10 @@ impl WorkerVms {
         };
         // An abandoned task is not evidence that staging stopped writing.
         let mut scratch = PathBuf::new();
+        #[cfg(target_os = "linux")]
         let mut admission_uncertain = false;
+        #[cfg(not(target_os = "linux"))]
+        let admission_uncertain = false;
         let prepared = async {
             process.check_start()?;
             #[cfg(target_os = "linux")]
@@ -542,6 +547,8 @@ impl WorkerVms {
         let state = File::open(base).map_err(boot_error)?;
         let source = roots.pin_source(source, &state).map_err(denied)?;
         let root = roots.selected();
+        #[cfg(not(target_os = "linux"))]
+        let _ = (selected, files, authority); // No mediated exact-file lane here.
         #[cfg(target_os = "linux")]
         if selected == Some(SealBoundary::Vm) && !files.is_empty() {
             let placement = self

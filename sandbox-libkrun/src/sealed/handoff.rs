@@ -158,6 +158,7 @@ fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
 pub(crate) enum ReceivedGrants {
     Files(Vec<ReceivedMount>),
     Filtered(filtered::ReadView),
+    #[cfg(sealed_vmm_abi)]
     Mediated(exact::View),
 }
 

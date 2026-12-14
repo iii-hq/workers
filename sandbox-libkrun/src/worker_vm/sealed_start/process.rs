@@ -349,7 +349,7 @@ pub(super) fn supervise_child(
             }
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = escalated;
+        let _ = (escalated, issuer_failed); // No Linux issuer or resource witness on this target.
         drop(grants);
         if remove_entry(&staging).is_err() {
             finished.send_replace(Some(Err("sealed-stop/staging-retire")));
