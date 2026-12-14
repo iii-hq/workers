@@ -144,6 +144,10 @@ def test_glibc_targets_build_in_the_container_the_matrix_names():
     assert prepare["if"] == "inputs.container != ''"
     for tool in ("sudo", "git", "python3", "jq", "build-essential", "lsb-release"):
         assert tool in prepare["run"]
+    # Root in the container over the runner user's workspace: without a trust
+    # that outlives the checkout's temporary HOME, `git config --local` and
+    # `git rev-parse HEAD` refuse the checkout (operation b95baf87, 2026-12-14).
+    assert 'git config --system --add safe.directory "$GITHUB_WORKSPACE"' in prepare["run"]
     assert checkout["uses"].startswith("actions/checkout@")
     # Rust caches restored from a runner image with a newer glibc hold build
     # scripts the container cannot run.
