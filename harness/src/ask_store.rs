@@ -461,7 +461,7 @@ pub async fn accept_card(
     };
     if cas(deps, None, &entry).await? {
         arm(deps, &entry);
-        deps.events.emit_ask(crate::events::ON_ASK_FN, &entry).await;
+        announce(deps, crate::events::ON_ASK_FN, &entry).await;
         crate::needs_you::note_ask(deps, session_id, question_id).await;
     } else {
         arm(deps, &get(deps, session_id, question_id).await?);
@@ -660,9 +660,7 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         }
         if cas(deps, Some(&before), &closed).await? {
             if !block {
-                deps.events
-                    .emit_ask(crate::events::ON_ASK_SETTLED_FN, &closed)
-                    .await;
+                announce(deps, crate::events::ON_ASK_SETTLED_FN, &closed).await;
             }
             crate::needs_you::note_ask(deps, &closed.session_id, &closed.question_id).await;
             return Ok(closed);
@@ -780,9 +778,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
     }
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
-    deps.events
-        .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
-        .await;
+    announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     Ok(next)
 }
@@ -977,10 +973,25 @@ pub async fn relay(
         };
         if cas(deps, Some(&before), &next).await? {
             watch_relay(deps, &next);
-            deps.events.emit_ask_relay(&next).await;
+            announce(deps, crate::events::ON_ASK_RELAY_FN, &next).await;
             crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
             return Ok(next);
         }
+    }
+}
+
+/// Call an ask event (`harness::on-ask`, `on-ask-settled`, `on-ask-relay`)
+/// for `entry`, with the root of its session tree when the tree resolves.
+/// Nothing is looked up while nobody observes the event.
+async fn announce(deps: &Deps, function_id: &str, entry: &Entry) {
+    if !deps.events.observed(function_id) {
+        return;
+    }
+    let root = crate::needs_you::ask_root(deps, &entry.session_id, &entry.question_id).await;
+    if function_id == crate::events::ON_ASK_RELAY_FN {
+        deps.events.emit_ask_relay(entry, root).await;
+    } else {
+        deps.events.emit_ask(function_id, entry, root).await;
     }
 }
 
@@ -1046,7 +1057,7 @@ pub(crate) async fn relay_went_quiet(
             ..before.clone()
         };
         if cas(deps, Some(&before), &next).await? {
-            deps.events.emit_ask_relay(&next).await;
+            announce(deps, crate::events::ON_ASK_RELAY_FN, &next).await;
             crate::needs_you::note_ask(deps, session_id, question_id).await;
             return Ok(Some(next));
         }
@@ -1083,9 +1094,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     }
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
-    deps.events
-        .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
-        .await;
+    announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
@@ -1230,9 +1239,7 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
                     settled.by = None;
                 }
                 if cas(deps, Some(&current), &settled).await? {
-                    deps.events
-                        .emit_ask(crate::events::ON_ASK_SETTLED_FN, &settled)
-                        .await;
+                    announce(deps, crate::events::ON_ASK_SETTLED_FN, &settled).await;
                     crate::needs_you::note_ask(deps, &settled.session_id, &settled.question_id)
                         .await;
                 }

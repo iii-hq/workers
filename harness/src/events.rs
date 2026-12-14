@@ -37,6 +37,19 @@ pub const ON_ASK_SETTLED_FN: &str = "harness::on-ask-settled";
 pub const ON_ASK_RELAY_FN: &str = "harness::on-ask-relay";
 pub const ON_NEEDS_YOU_FN: &str = "harness::on-needs-you";
 
+/// `harness::on-ask` and `harness::on-ask-settled`: the whole entry, and
+/// the root of its conversation tree.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AskEvent {
+    #[serde(flatten)]
+    pub entry: crate::ask_store::Entry,
+    /// The root session of the asking session's tree (itself for a root
+    /// session), for an observer's `input.root_session_id` filter. Absent
+    /// when the harness could not resolve the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
+}
+
 /// `harness::on-ask-relay`: the worker an answered card's answer went to
 /// reported how it is reaching its agent (`harness::ask::relay`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -44,6 +57,9 @@ pub struct AskRelayEvent {
     pub session_id: String,
     pub question_id: String,
     pub relay: crate::ask_store::Relay,
+    /// As on [`AskEvent`]: absent when the tree could not be resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
 }
 
 /// Whether a Needs-you item appeared or changed (`set`), or went (`clear`).
@@ -342,8 +358,8 @@ impl TurnEvents {
             register_event(
                 iii,
                 id,
-                "A durable ask was accepted or changed state. Carries the whole entry. For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
-                schema_value::<crate::ask_store::Entry>(),
+                "A durable ask was accepted or changed state. Carries the whole entry, and root_session_id when the session tree resolved. For UIs and infrastructure only (filter on input.root_session_id or input.session_id): agents cannot observe it.",
+                schema_value::<AskEvent>(),
             );
         }
         iii.on_observer_added_for(ON_ASK_RELAY_FN, refuse_spawn_target);
@@ -353,7 +369,8 @@ impl TurnEvents {
             "The worker an answered card's answer went to reported how it is reaching its agent: \
              relay.state applying, applied or failed (with attach, the command that opens the \
              agent's terminal). Not a second settle: harness::on-ask-settled stays once per card. \
-             For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
+             For UIs and infrastructure only (filter on input.root_session_id or input.session_id): \
+             agents cannot observe it.",
             schema_value::<AskRelayEvent>(),
         );
         iii.on_observer_added_for(ON_NEEDS_YOU_FN, refuse_spawn_target);
@@ -573,16 +590,35 @@ impl TurnEvents {
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }
 
-    pub async fn emit_ask(&self, function_id: &str, entry: &crate::ask_store::Entry) {
+    /// Whether something observes `function_id`: an event's payload is
+    /// worth building.
+    pub fn observed(&self, function_id: &str) -> bool {
+        self.iii.is_observed(function_id)
+    }
+
+    pub async fn emit_ask(
+        &self,
+        function_id: &str,
+        entry: &crate::ask_store::Entry,
+        root_session_id: Option<String>,
+    ) {
+        let event = AskEvent {
+            entry: entry.clone(),
+            root_session_id,
+        };
         self.emit(
             function_id,
-            serde_json::to_value(entry).expect("ask entry serializes"),
+            serde_json::to_value(event).expect("ask entry serializes"),
         )
         .await;
     }
 
     /// `harness::on-ask-relay` for an entry that just took a relay state.
-    pub async fn emit_ask_relay(&self, entry: &crate::ask_store::Entry) {
+    pub async fn emit_ask_relay(
+        &self,
+        entry: &crate::ask_store::Entry,
+        root_session_id: Option<String>,
+    ) {
         let Some(relay) = entry.relay.clone() else {
             return;
         };
@@ -590,6 +626,7 @@ impl TurnEvents {
             session_id: entry.session_id.clone(),
             question_id: entry.question_id.clone(),
             relay,
+            root_session_id,
         };
         self.emit(
             ON_ASK_RELAY_FN,
