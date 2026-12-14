@@ -51,6 +51,63 @@
   restart is withdrawn when its dialog gets a terminal card (the worker
   attaches to a session whose cards are still open), and Claude Code's
   overwrite prompt counts as a permission dialog.
+- Permission review round:
+  - A conversation rule re-arms only for the tool it was allowed for and
+    exactly its entries: a request that needs more (a folder besides the
+    rule) or less asks. "Allow all edits" re-arms only inside the folders
+    it was approved in, symbolic links resolved.
+  - A removed conversation rule stays "removing" until Claude Code is known
+    not to hold it: a daemon that does not answer `claude agents` is asked
+    again at the next idle point instead of the rule being dropped. Until
+    the session restarts, a new PreToolUse gate (`hook --gate`, matcher
+    `*`, 5 s timeout, never held through a worker restart) answers
+    `permissionDecision: "ask"` for every call the removed rule would still
+    allow, so Claude Code asks again; every other call gets no answer.
+  - An Always chosen in the Chat that Claude Code took only in its terminal
+    (the worker's "Yes" allows once) is kept: a project rule is written into
+    `.claude/settings.local.json` by the worker, a conversation rule stays
+    in the ledger and re-arms.
+  - Claude Code's "Overwrite file" dialog is a Write's own, so an answer
+    given there, or one Claude Code did not take from its hook, is seen.
+  - The terminal relay and the terminal card's Stop compare the whole
+    dialog (the selection marker aside): an answer or an Escape never goes
+    to a dialog drawn meanwhile. A dialog that closes with no outcome on the
+    screen is `closed_in_terminal`, never `allowed`; a failed relay whose
+    dialog went with a Stop is withdrawn `turn_stopped` (`applied` with that
+    detail on a harness that cannot withdraw an answered card).
+  - Risk marks: more MCP write verbs (confirm, save, share, submit, approve,
+    deploy, run, execute, upsert, put, start, restart, transfer, release…),
+    camelCase tool names and server names matched; `rm` however it is
+    written (`/bin/rm`, `\rm`, `sudo`, `$( )`, backticks), `find -delete`,
+    `git push -f`, `git reset --hard`, `git clean -f` are destructive;
+    curl, wget, ssh, scp, rsync to a host, nc and git clone get `network`
+    ("Reaches ‹host› on the internet."), code piped from the internet to a
+    shell gets `network` "Runs code downloaded from the internet.".
+  - Only Claude Code's "accept edits" mode is forwarded by an Always choice
+    (never `plan` or `bypassPermissions`); a choice that also allows the
+    call's rule or a folder reads "Always allow this and all edits in this
+    conversation".
+  - One sanitizer for every card text built from tool input or the
+    terminal, and for notices: no control, bidi or zero-width character.
+  - Inside or outside the project is decided on resolved paths (symbolic
+    links, `..`); a path that cannot be resolved is outside. A file rule
+    Claude Code suggests outside the project (`Read(//<folder>/**)`, which
+    it suggests for `cd <folder> && …`) marks the command outside too.
+  - The 12 KiB cap covers the whole `permission` object (plain line, marks,
+    rule texts, folder, details), never cutting what a choice sends.
+  - Words typed as the answer choose an option only when they are its label
+    (any case): "yes" or "allow" deny with the words as the note.
+  - Settings files are written through a symbolic link to its target, synced
+    with their folder; a removal id reaches only `permissions.allow`, `deny`
+    and `ask`.
+  - A rule recorded while a remove waited for the daemon is kept; the
+    attach command quotes the session id; a hook card is never withdrawn
+    for a hook that arrived while the worker listed the cards, and a
+    resumed worker withdraws (`hook_gone`) the hook cards no hook came back
+    for; a prompt the Chat sent is expected for 30 s after its card ended
+    the turn, not until the next prompt.
+  - A message answers a card only when the harness lists no other open card
+    in the conversation or its sub-agents.
 
 - **Background shells and monitors** (chat-harnesses H26): the harness declares
   `capabilities.background` and registers `claude-code::background::list`, `::read`,
