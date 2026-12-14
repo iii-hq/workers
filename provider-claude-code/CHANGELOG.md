@@ -226,8 +226,6 @@
   typing it, a Stop it dropped) is said in the Chat, and holds no later turn's end. An
   older harness never calls it: messages wait in its queue, as before.
 
-### Fixed
-
 - **A sub-agent the main agent resumes shows as running again.** A message the main
   agent sends to a finished sub-agent (SendMessage to its id) resumes it in the same
   transcript, but its child conversation stayed `done`: a finished child was never looked
