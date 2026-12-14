@@ -79,7 +79,7 @@ const STUB_401: &str = "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/j
 /// The `GET /models` payload, in DeepSeek's documented shape. Carries one id
 /// the local table knows and one it does not, so discovery is exercised on
 /// both paths.
-const STUB_MODELS: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-v4-pro\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-flash\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-v4-flash\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-vNext\",\"object\":\"model\",\"owned_by\":\"deepseek\"}]}";
+const STUB_MODELS: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-flash\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-v4-flash\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-vNext\",\"object\":\"model\",\"owned_by\":\"deepseek\"}]}";
 
 async fn stub_upstream(completions_response: &'static str) -> StubUpstream {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -262,7 +262,7 @@ async fn chat_streams_end_to_end_with_cost_fill() {
     let (router_iii, provider_iii) = boot_stack(&engine.url).await;
     configure_stub_key(&router_iii, &stub.url).await;
     // catalog-ownership routing needs the discovered slice in place
-    refresh_and_wait(&router_iii, &provider_iii, "deepseek-v4-pro").await;
+    refresh_and_wait(&router_iii, &provider_iii, "deepseek-flash").await;
 
     let consumer = register_worker(&engine.url, test_init_options());
     let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
@@ -271,7 +271,7 @@ async fn chat_streams_end_to_end_with_cost_fill() {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
-                "model": "deepseek-v4-pro",
+                "model": "deepseek-flash",
                 "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
             }),
             action: None,
@@ -321,7 +321,7 @@ async fn upstream_401_surfaces_as_auth_expired_error_frame() {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
-                "model": "deepseek-v4-pro",
+                "model": "deepseek-flash",
                 "provider": "deepseek",
                 "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
             }),
@@ -349,7 +349,7 @@ async fn refresh_models_discovers_the_live_catalog() {
     let stub = stub_upstream(STUB_SSE).await;
     let (router_iii, provider_iii) = boot_stack(&engine.url).await;
     configure_stub_key(&router_iii, &stub.url).await;
-    refresh_and_wait(&router_iii, &provider_iii, "deepseek-v4-pro").await;
+    refresh_and_wait(&router_iii, &provider_iii, "deepseek-flash").await;
 
     let list = call(
         &router_iii,
@@ -365,39 +365,22 @@ async fn refresh_models_discovers_the_live_catalog() {
     // table does not know
     assert_eq!(
         ids,
-        [
-            "deepseek-v4-pro",
-            "deepseek-flash",
-            "deepseek-v4-flash",
-            "deepseek-vNext"
-        ],
+        ["deepseek-flash", "deepseek-v4-flash", "deepseek-vNext"],
         "got {ids:?}"
     );
 
-    // known rows carry the hand-maintained metadata
-    let pro = models
-        .iter()
-        .find(|m| m["id"] == "deepseek-v4-pro")
-        .unwrap();
-    assert_eq!(pro["display_name"], "DeepSeek V4 Pro");
-    assert_eq!(pro["context_window"], 1_000_000);
-    assert_eq!(pro["max_output_tokens"], 384_000);
-    assert_eq!(pro["supports_structured_output"], false);
-    assert_eq!(pro["supports_thinking"], true);
-    assert_eq!(pro["supports_xhigh"], true);
-    assert_eq!(
-        pro["pricing"]["input"], 1.32,
-        "peak list price, 2026-09 snapshot"
-    );
-
-    // the live flash id carries the Flash row — a row keyed on the retired
-    // `deepseek-v4-flash` left it on the 65K/8K unknown-model defaults — and
-    // the retired alias keeps its own id while borrowing that row's metadata
+    // the known row carries the hand-maintained metadata — a row keyed on
+    // the retired `deepseek-v4-flash` left the live flash id on the 65K/8K
+    // unknown-model defaults — and the retired alias keeps its own id while
+    // borrowing that row's metadata
     let flash = models.iter().find(|m| m["id"] == "deepseek-flash").unwrap();
     assert_eq!(flash["display_name"], "DeepSeek V4.1 Flash");
     assert_eq!(flash["context_window"], 1_000_000);
     assert_eq!(flash["max_output_tokens"], 384_000);
-    assert_eq!(flash["pricing"]["input"], 0.30);
+    assert_eq!(flash["supports_structured_output"], false);
+    assert_eq!(flash["supports_thinking"], true);
+    assert_eq!(flash["supports_xhigh"], true);
+    assert_eq!(flash["pricing"]["input"], 0.30, "peak list price");
     let alias = models
         .iter()
         .find(|m| m["id"] == "deepseek-v4-flash")
