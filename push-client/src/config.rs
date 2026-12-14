@@ -20,10 +20,11 @@ const MAX_HOSTS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PushClientConfig {
-    /// The relays this engine may post to: `host` (any port) or `host:port`
-    /// (that port only), lowercase. A device whose `relay_url` names another
-    /// host is refused at registration, and its queued deliveries are
-    /// dropped once its host leaves this list.
+    /// The relays this engine may post to, lowercase: `host` (port 443 only)
+    /// or `host:port` (that port only). A loopback host (`127.0.0.1`,
+    /// `[::1]`, `localhost`) must name its port. A device whose `relay_url`
+    /// names another host is refused at registration, and its queued
+    /// deliveries are dropped once its host leaves this list.
     #[serde(default = "default_hosts")]
     #[schemars(length(max = 32))]
     pub allowed_relay_hosts: Vec<String>,
@@ -99,11 +100,11 @@ impl PushClientConfig {
     }
 }
 
-/// One `allowed_relay_hosts` entry.
+/// One `allowed_relay_hosts` entry: a host and the one port it allows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HostRule {
     host: String,
-    port: Option<u16>,
+    port: u16,
 }
 
 impl HostRule {
@@ -138,9 +139,15 @@ impl HostRule {
             (host.to_string(), port)
         };
         let port = match port {
-            None => None,
+            // A bare loopback host would allow every local service.
+            None if is_loopback(&host) => {
+                return Err(format!(
+                    "allowed_relay_hosts: the loopback entry `{entry}` must name its port"
+                ));
+            }
+            None => 443,
             Some(port) => match port.parse::<u16>() {
-                Ok(port) if port > 0 => Some(port),
+                Ok(port) if port > 0 => port,
                 _ => return Err(bad()),
             },
         };
@@ -148,7 +155,7 @@ impl HostRule {
     }
 
     fn matches(&self, host: &str, port: Option<u16>) -> bool {
-        self.host == host && self.port.is_none_or(|p| Some(p) == port)
+        self.host == host && Some(self.port) == port
     }
 }
 
@@ -231,8 +238,12 @@ mod tests {
             "port 443 is not 8443"
         );
         assert!(
-            relay_base(&c, "https://push.iii.dev:444").is_ok(),
-            "a bare host allows any port"
+            relay_base(&c, "https://push.iii.dev:443").is_ok(),
+            "a bare host is port 443"
+        );
+        assert!(
+            relay_base(&c, "https://push.iii.dev:444").is_err(),
+            "a bare host allows no other port"
         );
         for bad in [
             "http://push.iii.dev",
@@ -266,12 +277,17 @@ mod tests {
             "push.iii.dev",
             "127.0.0.1:49666",
             "[::1]:8080",
-            "localhost",
+            "localhost:8080",
             "a-b.example:443",
         ] {
             assert!(config(&[good]).validate().is_ok(), "{good}");
         }
+        // Prevents: a bare loopback entry allowing every local service
+        // (review item 15).
         for bad in [
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
             "",
             " push.iii.dev",
             "https://push.iii.dev",

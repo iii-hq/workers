@@ -9,8 +9,12 @@ pub enum ClientError {
     /// The relay URL's host is not in `allowed_relay_hosts`, or the URL is
     /// not https.
     RelayNotAllowed(String),
-    /// This engine already holds the most registrations it takes.
+    /// This engine already holds the most active registrations it takes.
     TooManyDevices,
+    /// Replacing an active registration without the sender secret it holds.
+    NotAuthorized,
+    /// The device's stored registration can't be read: register it again.
+    DeviceCorrupt,
     /// No device has this id.
     DeviceUnknown,
     /// The device is dead: the app registers it again.
@@ -19,7 +23,8 @@ pub enum ClientError {
     TooLarge(String),
     /// The `state` worker did not answer.
     StateUnavailable(String),
-    /// The `queue` worker did not take the delivery.
+    /// The `queue` worker did not take a delivery; the text names the
+    /// devices whose delivery was not queued.
     QueueUnavailable(String),
     /// The registration kept changing under a write.
     Conflict,
@@ -34,6 +39,8 @@ impl ClientError {
             Self::Invalid(_) => "INVALID",
             Self::RelayNotAllowed(_) => "RELAY_NOT_ALLOWED",
             Self::TooManyDevices => "TOO_MANY_DEVICES",
+            Self::NotAuthorized => "NOT_AUTHORIZED",
+            Self::DeviceCorrupt => "DEVICE_CORRUPT",
             Self::DeviceUnknown => "DEVICE_UNKNOWN",
             Self::DeviceDead => "DEVICE_DEAD",
             Self::TooLarge(_) => "TOO_LARGE",
@@ -49,9 +56,15 @@ impl ClientError {
             Self::Invalid(detail) => format!("invalid request: {detail}"),
             Self::RelayNotAllowed(detail) => detail.clone(),
             Self::TooManyDevices => format!(
-                "this engine already has {} devices registered",
+                "this engine already has {} active devices registered",
                 crate::service::MAX_DEVICES
             ),
+            Self::NotAuthorized => "replacing this device's registration needs \
+                current_sender_secret: the sender secret it was registered with"
+                .into(),
+            Self::DeviceCorrupt => {
+                "the device's registration can't be read; register it again".into()
+            }
             Self::DeviceUnknown => "no device has this id".into(),
             Self::DeviceDead => "the device is dead; register it again".into(),
             Self::TooLarge(detail) => detail.clone(),

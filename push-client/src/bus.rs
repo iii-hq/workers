@@ -20,19 +20,22 @@ pub const DEVICE_CHANGED_ID: &str = "push-client::on-device-changed";
 const DEFINE_TIMEOUT_MS: u64 = 5_000;
 const ENQUEUE_TIMEOUT_MS: u64 = 10_000;
 
-/// The delivery queue: standard (no order between devices), 4 retries with
-/// exponential backoff from 2 s, then the dead-letter queue. A job may wait
-/// on a relay's `Retry-After` for up to 30 s, so its timeout leaves room for
-/// that and two requests.
+/// The delivery queue: standard (no order between devices). A job fails
+/// only when this worker's own state can't be read or written (a relay's
+/// answer never fails it: a rate limit or an outage goes to the delayed
+/// set), so its retries ride out a state outage: 16 with exponential
+/// backoff from 2 s add up to more than a day, the longest TTL, so no
+/// message reaches the dead-letter queue before its TTL passes. A job waits
+/// inline at most 1 s, so its timeout covers a few requests.
 pub fn queue_definition() -> Value {
     json!({
         "queue": QUEUE,
         "config": {
             "type": "standard",
             "concurrency": 8,
-            "max_retries": 4,
+            "max_retries": 16,
             "backoff_ms": 2_000,
-            "timeout_ms": 180_000,
+            "timeout_ms": 60_000,
         }
     })
 }
@@ -160,7 +163,11 @@ mod tests {
     fn the_queue_retries_four_times_from_two_seconds() {
         let definition = queue_definition();
         assert_eq!(definition["queue"], "push-client-deliveries");
-        assert_eq!(definition["config"]["max_retries"], 4);
+        assert_eq!(definition["config"]["max_retries"], 16);
+        // Prevents: a message dead-lettered before its TTL (review item 6):
+        // the retries' backoffs together outlast a day.
+        let total_ms: u64 = (0..16).map(|n| 2_000u64 << n).sum();
+        assert!(total_ms > 86_400_000, "{total_ms}");
         assert_eq!(definition["config"]["backoff_ms"], 2_000);
         assert_eq!(definition["config"]["type"], "standard");
     }

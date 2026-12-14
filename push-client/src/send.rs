@@ -1,14 +1,21 @@
 //! `push-client::send` and `push-client::test`: encrypt one message per
 //! active device (contract §10.2) and queue one `push-client::deliver` per
 //! device on `push-client-deliveries`. The plaintext never reaches the
-//! queue: each message holds only its device's ciphertext.
+//! queue: each message holds only its device's ciphertext. Both functions
+//! are `observable: false` (the payload is the plaintext).
+//!
+//! Each device's message gets a `message_id` (stable across retries, the
+//! relay's `idempotency_key`) and the send's `seq`, which orders messages
+//! for one notification.
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde_json::{Map, Value, json};
 
 use crate::crypto::{self, CryptoError, DeviceKey};
 use crate::devices::valid_device_id;
 use crate::error::ClientError;
 use crate::service::{MAX_DEVICES, NOW_OR_NEVER_MS, PushClient};
+use crate::store::Device;
 use crate::types::{DeliverRequest, DeviceState, Kind, SendRequest, SendResponse};
 
 pub const MAX_TTL_S: u32 = 86_400;
@@ -19,6 +26,26 @@ const TEST_TTL_S: u32 = 600;
 
 /// What `push-client::test` sends: a notification whose body is
 /// "Notifications work".
+/// `m1_` + 26 lowercase base32 (128 random bits).
+pub fn message_id() -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut bytes = [0u8; 17];
+    SystemRandom::new()
+        .fill(&mut bytes[..16])
+        .expect("the system random source works");
+    let mut id = String::from("m1_");
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for byte in bytes {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 && id.len() < 3 + 26 {
+            bits -= 5;
+            id.push(ALPHABET[((buffer >> bits) & 31) as usize] as char);
+        }
+    }
+    id
+}
+
 pub fn test_payload() -> Map<String, Value> {
     json!({
         "test": true,
@@ -50,6 +77,7 @@ impl PushClient {
                 "devices must be at most {MAX_DEVICES} device ids"
             )));
         }
+        crate::quick::check(&req.payload).map_err(ClientError::Invalid)?;
         let now = self.now_ms();
         let plaintext = crypto::plaintext(req.kind, now, &req.payload).map_err(|e| match e {
             CryptoError::TooLarge(_) => ClientError::TooLarge(e.to_string()),
@@ -73,7 +101,10 @@ impl PushClient {
                     .is_none_or(|ids| ids.contains(&r.device_id))
             })
             .collect();
+        let seq = self.next_seq();
+        let total = targets.len();
         let mut queued = 0u32;
+        let mut failed: Vec<String> = Vec::new();
         let mut failure = None;
         for record in targets {
             let key = match DeviceKey::new(&record.kid, &record.key) {
@@ -88,6 +119,9 @@ impl PushClient {
                 .seal(req.kind, &collapse_id, plaintext.as_bytes())
                 .map_err(|e| ClientError::Invalid(e.to_string()))?;
             let delivery = DeliverRequest {
+                message_id: message_id(),
+                seq,
+                attempt: 0,
                 device_id: record.device_id.clone(),
                 revision: record.revision,
                 kind: req.kind,
@@ -101,14 +135,18 @@ impl PushClient {
                 Ok(()) => queued += 1,
                 Err(error) => {
                     tracing::warn!(device_id = %record.device_id, %error, "could not queue a delivery");
+                    failed.push(record.device_id.clone());
                     failure = Some(error);
                 }
             }
         }
-        if queued == 0
-            && let Some(error) = failure
-        {
-            return Err(ClientError::QueueUnavailable(error));
+        // Never a silent partial send: the caller learns which devices got
+        // nothing (the others are queued and stay queued).
+        if let Some(error) = failure {
+            return Err(ClientError::QueueUnavailable(format!(
+                "queued {queued} of {total}; not queued for {}: {error}",
+                failed.join(", ")
+            )));
         }
         tracing::debug!(kind = req.kind.as_str(), queued, "send queued");
         Ok(SendResponse { queued })
@@ -119,13 +157,13 @@ impl PushClient {
         if !valid_device_id(device_id) {
             return Err(ClientError::Invalid("device_id".into()));
         }
-        let stored = self
-            .store
-            .get(device_id)
-            .await?
-            .ok_or(ClientError::DeviceUnknown)?;
-        if stored.record.state == DeviceState::Dead {
-            return Err(ClientError::DeviceDead);
+        match self.store.entry(device_id).await? {
+            None => return Err(ClientError::DeviceUnknown),
+            Some(Device::Corrupt { .. }) => return Err(ClientError::DeviceCorrupt),
+            Some(Device::Valid(stored)) if stored.record.state != DeviceState::Active => {
+                return Err(ClientError::DeviceDead);
+            }
+            Some(Device::Valid(_)) => {}
         }
         self.send(SendRequest {
             collapse: TEST_COLLAPSE.into(),
@@ -148,7 +186,6 @@ mod tests {
     use super::*;
     use crate::crypto::{DeviceKey, collapse_id};
     use crate::devices::tests::{KEY, parts, request};
-    use crate::store::Store;
 
     fn send(payload: Value, kind: Kind) -> SendRequest {
         SendRequest {
@@ -201,6 +238,57 @@ mod tests {
         for leak in ["ss1_", "h1_", KEY, "Run npm test"] {
             assert!(!message.contains(leak), "{leak} in {message}");
         }
+        // One send, one sequence; each device's copy its own message id.
+        assert_eq!(queued[0].seq, queued[1].seq);
+        assert_ne!(queued[0].message_id, queued[1].message_id);
+        assert!(queued[0].message_id.starts_with("m1_") && queued[0].message_id.len() == 29);
+        p.client
+            .send(send(json!({"item": {}}), Kind::Clear))
+            .await
+            .unwrap();
+        assert!(
+            p.queue.take()[0].seq > first.seq,
+            "a later send sorts after"
+        );
+    }
+
+    // Prevents: a lock-screen action that runs any call a worker put in the
+    // payload (review item 7).
+    #[tokio::test]
+    async fn a_quick_call_outside_the_allowlist_is_refused() {
+        let p = parts();
+        p.client.register(request("dev-1")).await.unwrap();
+        let bad = json!({"item": {}, "quick": {
+            "allow": {"function_id": "shell::exec", "payload": {"cmd": "rm -rf /"}},
+            "deny": {"function_id": "shell::exec", "payload": {}}}});
+        assert!(matches!(
+            p.client.send(send(bad, Kind::Alert)).await,
+            Err(ClientError::Invalid(_))
+        ));
+        assert!(p.queue.take().is_empty());
+    }
+
+    // Prevents: a send that queued for some devices and not others answering
+    // a plain success (review item 9).
+    #[tokio::test]
+    async fn a_partial_queue_failure_names_the_devices_left_out() {
+        let p = parts();
+        p.client.register(request("dev-1")).await.unwrap();
+        p.client.register(request("dev-2")).await.unwrap();
+        p.queue.fail_for.lock().unwrap().push("dev-2".into());
+        let error = p
+            .client
+            .send(send(json!({"item": {}}), Kind::Alert))
+            .await
+            .unwrap_err();
+        let ClientError::QueueUnavailable(detail) = error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            detail.contains("queued 1 of 2") && detail.contains("dev-2"),
+            "{detail}"
+        );
+        assert_eq!(p.queue.take().len(), 1);
     }
 
     #[tokio::test]
@@ -208,14 +296,7 @@ mod tests {
         let p = parts();
         p.client.register(request("dev-1")).await.unwrap();
         p.client.register(request("dev-2")).await.unwrap();
-        let mut raw = p.store.raw("dev-2").unwrap();
-        let current = raw.clone();
-        raw["state"] = json!("dead");
-        let record = serde_json::from_value(raw).unwrap();
-        p.store
-            .compare_and_set("dev-2", Some(&current), Some(&record))
-            .await
-            .unwrap();
+        p.edit("dev-2", |raw| raw["state"] = json!("dead")).await;
         let answer = p
             .client
             .send(send(json!({"item": {}}), Kind::Update))

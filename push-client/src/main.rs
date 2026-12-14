@@ -1,9 +1,11 @@
 //! `push-client` binary: connect, register the configuration and read it,
-//! claim the private state scope, define the delivery queue, register the
-//! functions, follow configuration changes, then run until SIGINT or
+//! claim the private state scopes, define the delivery queue, register the
+//! functions, follow configuration changes, sweep the delayed deliveries
+//! every 5 s and the old records every 10 minutes, then run until SIGINT or
 //! SIGTERM.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
@@ -14,7 +16,7 @@ use push_client::bus::{BusEvents, BusQueue};
 use push_client::config::PushClientConfig;
 use push_client::relay::HttpRelay;
 use push_client::service::{PushClient, system_clock};
-use push_client::store::BusStore;
+use push_client::store::{BusKv, Store};
 use push_client::{WORKER_NAME, configuration, functions, manifest};
 
 #[derive(Parser, Debug)]
@@ -62,6 +64,35 @@ async fn shutdown_signal() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+
+/// The delayed deliveries every 5 s; the dead devices and old posted
+/// sequences at boot and every 10 minutes.
+fn spawn_sweeps(client: Arc<PushClient>) {
+    let delayed = client.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if let Err(error) = delayed.sweep_delayed().await {
+                tracing::warn!(%error, "sweeping the delayed deliveries failed; next sweep in 5 s");
+            }
+        }
+    });
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(600));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if let Err(error) = client.sweep_dead().await {
+                tracing::warn!(%error, "sweeping the dead devices failed");
+            }
+            if let Err(error) = client.sweep_posted().await {
+                tracing::warn!(%error, "sweeping the posted sequences failed");
+            }
+        }
+    });
 }
 
 #[tokio::main]
@@ -117,11 +148,11 @@ async fn main() -> Result<()> {
             PushClientConfig::default()
         });
 
-    let store = Arc::new(BusStore::new(iii.clone()));
+    let kv = Arc::new(BusKv::new(iii.clone()));
     // Before the first registration is read; a state worker that comes up
     // later is claimed at the first miss.
-    if let Err(error) = store.claim().await {
-        tracing::warn!(%error, "could not claim the private state scope yet; the first call claims it");
+    if let Err(error) = kv.claim().await {
+        tracing::warn!(%error, "could not claim the private state scopes yet; the first call claims them");
     }
     let queue = Arc::new(BusQueue::new(iii.clone()));
     {
@@ -131,7 +162,7 @@ async fn main() -> Result<()> {
     let event = functions::register_event(&iii);
     let client = Arc::new(PushClient::new(
         config,
-        store,
+        Store::new(kv),
         Arc::new(HttpRelay::new().map_err(anyhow::Error::msg)?),
         queue,
         Arc::new(BusEvents {
@@ -143,6 +174,7 @@ async fn main() -> Result<()> {
     tracing::info!(hosts = ?client.config().allowed_relay_hosts, "loaded the push-client configuration");
 
     functions::register(&iii, client.clone());
+    spawn_sweeps(client.clone());
     configuration::register_config_observer(&iii, client)
         .run()
         .await;

@@ -1,5 +1,5 @@
 //! The worker on the bus, against a fake engine: its registrations and
-//! their flags, registrations kept in the private state scope (claimed at
+//! their flags, registrations kept in the private state scopes (claimed at
 //! the first miss), and a send that defines the delivery queue and enqueues
 //! one delivery per device, with no credential in the message.
 
@@ -14,7 +14,7 @@ use push_client::config::PushClientConfig;
 use push_client::functions;
 use push_client::relay::HttpRelay;
 use push_client::service::{PushClient, system_clock};
-use push_client::store::BusStore;
+use push_client::store::{BusKv, Store};
 use serde_json::{Value, json};
 use support::fake_engine::{FakeEngine, error_of, result_of};
 
@@ -23,8 +23,10 @@ const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 #[derive(Default)]
 struct FakeState {
     claimed: bool,
-    values: HashMap<String, Value>,
+    values: HashMap<(String, String), Value>,
 }
+
+const SCOPES: [&str; 3] = ["push-client", "push-client-posted", "push-client-delayed"];
 
 /// The engine's side: the state worker's claim and private accessors, and
 /// the queue worker.
@@ -39,19 +41,30 @@ fn answer(state: &Arc<Mutex<FakeState>>, frame: &Value) -> Vec<Value> {
     if private && !state.claimed {
         return vec![error_of(frame, "function_not_found", "function not found")];
     }
+    let scope = data["scope"].as_str().unwrap_or_default().to_string();
     if private {
-        assert_eq!(data["scope"], "push-client", "only the claimed scope");
+        assert!(SCOPES.contains(&scope.as_str()), "only the claimed scopes");
     }
-    let key = data["key"].as_str().unwrap_or_default().to_string();
+    let key = (
+        scope.clone(),
+        data["key"].as_str().unwrap_or_default().to_string(),
+    );
     let result = match function {
         "state::claim-namespace" => {
             assert_eq!(data["functions_prefix"], "push-client");
-            assert_eq!(data["scopes"], json!(["push-client"]));
+            assert_eq!(data["scopes"], json!(SCOPES));
             state.claimed = true;
-            json!({"claimed": true, "scopes": ["push-client"], "functions": []})
+            json!({"claimed": true, "scopes": SCOPES, "functions": []})
         }
         "push-client::state::get" => state.values.get(&key).cloned().unwrap_or(Value::Null),
-        "push-client::state::list" => json!(state.values.values().cloned().collect::<Vec<_>>()),
+        "push-client::state::list" => json!(
+            state
+                .values
+                .iter()
+                .filter(|((s, _), _)| *s == scope)
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+        ),
         "push-client::state::compare-and-set" => {
             let current = state.values.get(&key).cloned().filter(|v| !v.is_null());
             if data.get("expected").cloned() == current {
@@ -81,7 +94,7 @@ async fn start() -> (FakeEngine, Arc<Mutex<FakeState>>) {
     let event = functions::register_event(&iii);
     let client = Arc::new(PushClient::new(
         PushClientConfig::default(),
-        Arc::new(BusStore::new(iii.clone())),
+        Store::new(Arc::new(BusKv::new(iii.clone()))),
         Arc::new(HttpRelay::new().unwrap()),
         Arc::new(BusQueue::new(iii.clone())),
         Arc::new(BusEvents {
@@ -119,8 +132,11 @@ async fn functions_register_with_their_flags() {
         ("push-client::devices::register", false, false),
         ("push-client::devices::list", true, false),
         ("push-client::devices::remove", true, false),
-        ("push-client::send", true, false),
-        ("push-client::test", true, false),
+        // Prevents: the plaintext of every notification shown to observers
+        // (review item 8).
+        ("push-client::send", false, false),
+        ("push-client::test", false, false),
+        ("push-client::stats", true, false),
         ("push-client::deliver", true, false),
         ("push-client::on-device-changed", true, true),
     ] {
@@ -157,7 +173,7 @@ async fn registrations_live_in_the_claimed_scope_and_sends_enqueue_ciphertext() 
     {
         let state = state.lock().unwrap();
         assert!(state.claimed, "claimed at the first miss");
-        let stored = &state.values["device:dev-1"];
+        let stored = &state.values[&("push-client".to_string(), "device:dev-1".to_string())];
         assert_eq!(stored["sender_secret"], format!("ss1_{}", "c".repeat(52)));
     }
     assert!(
@@ -227,4 +243,6 @@ async fn bad_input_answers_a_code() {
         .invoke("push-client::test", json!({"device_id": "nobody"}))
         .await;
     assert_eq!(reply["error"]["code"], "DEVICE_UNKNOWN", "{reply}");
+    let reply = engine.invoke("push-client::stats", json!({})).await;
+    assert_eq!(reply["result"]["sent"], 0, "{reply}");
 }

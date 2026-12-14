@@ -141,12 +141,15 @@ async fn mock_sent(relay: &IIIClient, token_sha256: &str) -> Vec<Value> {
 ///
 /// An alert or update carries push-client's per-device collapse id (APNs
 /// `apns-collapse-id` and `thread-id`). A clear is a background push with
-/// none (contract §10.6): the app opens it with the collapse id of a
-/// notification it shows (its `threadIdentifier`), as here.
+/// no collapse id header (contract §10.6). Every payload names the collapse
+/// id and kind beside the envelope (`cid`, `k`), which is what the app opens
+/// it with.
 fn open(key: &DeviceKey, record: &Value, kind: Kind) -> Value {
     let envelope: Envelope = serde_json::from_value(record["apns"]["payload"]["e"].clone())
         .unwrap_or_else(|e| panic!("no envelope in {record}: {e}"));
     let collapse_id = key.collapse_id(ROOT);
+    assert_eq!(record["apns"]["payload"]["cid"], collapse_id, "{record}");
+    assert_eq!(record["apns"]["payload"]["k"], kind.as_str(), "{record}");
     if kind == Kind::Clear {
         assert_eq!(record["apns"]["push_type"], "background", "{record}");
         assert!(record["apns"]["collapse_id"].is_null(), "{record}");

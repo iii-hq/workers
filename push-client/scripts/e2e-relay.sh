@@ -115,4 +115,9 @@ while IFS= read -r secret; do
   if grep -rqF -- "$secret" "$DIR/logs"; then die "a token, secret or key is in the logs"; fi
 done <"$SECRETS"
 note "logs: no token, secret or key in $(ls "$DIR/logs" | wc -l) logs"
+if grep -rqF "does not take idempotency_key" "$DIR/logs"; then
+  note "relay: refused idempotency_key (400 invalid); push-client posted without it"
+else
+  note "relay: took idempotency_key"
+fi
 note "e2e ok"

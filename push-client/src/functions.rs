@@ -3,11 +3,17 @@
 //! | Id | Flags |
 //! |---|---|
 //! | `push-client::devices::register` | `observable: false` (sender secret, key) |
-//! | `push-client::devices::list`, `push-client::devices::remove` | — |
-//! | `push-client::send`, `push-client::test` | — |
+//! | `push-client::devices::list`, `push-client::devices::remove`, `push-client::stats` | — |
+//! | `push-client::send`, `push-client::test` | `observable: false` (the plaintext) |
 //! | `push-client::deliver` | the queue's target; `metadata.internal` |
 //! | `push-client::on-device-changed` | `private: true` (only this worker calls it; anyone observes it) |
 //! | `push-client::on-config-change` | internal observer target |
+//!
+//! The permission file denies `register` and `remove` to agents: the app
+//! calls them over its own connection. Other workers on the engine are
+//! trusted; a worker can always add its own device, which is no escalation
+//! (it can read the harness already), but it can't replace an active one
+//! without that device's sender secret.
 
 use std::sync::Arc;
 
@@ -26,13 +32,15 @@ pub const LIST_ID: &str = "push-client::devices::list";
 pub const REMOVE_ID: &str = "push-client::devices::remove";
 pub const SEND_ID: &str = "push-client::send";
 pub const TEST_ID: &str = "push-client::test";
+pub const STATS_ID: &str = "push-client::stats";
 
-const REGISTER_DESC: &str = "Register one of the owner's devices for push notifications, as the iii app hands it to this engine: {device_id, label, platform: ios|ipados|macos|android, relay_url, handle, sender_id, sender_secret, kid, key (base64 of 32 bytes)}. relay_url's host must be in the configuration's allowed_relay_hosts. A new registration for a device_id replaces the old one; the same one again changes nothing. Answers {device_id, revision}. Not observable: the input carries the sender secret and the key.";
-const LIST_DESC: &str = "The devices this engine notifies: {devices: [{device_id, label, platform, state: active|dead, dead_reason?: sender_revoked|handle_unknown|token_dead, last_ok_ms?, revision}]}. No secret in it. A dead device needs the app to register it again.";
-const REMOVE_DESC: &str = "Stop notifying a device: {device_id} → {removed}. Idempotent.";
-const SEND_DESC: &str = "Send a notification to the owner's devices: {collapse (what it replaces: messages with the same collapse share one notification), kind: alert|update|clear, ttl_s (0-86400), payload (an object the app decrypts; this worker adds v, kind and at_ms), devices?: [device_id]}. Encrypts per active device (AES-256-GCM with the device's key; the relay sees only ciphertext) and queues one delivery each; answers {queued}. A payload over 2,560 bytes has item.summary cut, then quick dropped.";
-const TEST_DESC: &str = "Send \"Notifications work\" to one active device: {device_id} → {queued}. DEVICE_UNKNOWN or DEVICE_DEAD otherwise.";
-const DELIVER_DESC: &str = "Internal: the delivery queue's target. Posts one encrypted message to the device's relay and records the answer (a device the relay no longer knows is marked dead). Called by the queue worker; an error retries.";
+const REGISTER_DESC: &str = "Register one of the owner's devices for push notifications, as the iii app hands it to this engine: {device_id, label, platform: ios|ipados|macos|android, relay_url, handle, sender_id, sender_secret, kid, key (base64 of 32 bytes)}. relay_url's host must be in the configuration's allowed_relay_hosts. Replacing an active registration of a device_id needs current_sender_secret (the sender secret it holds; unneeded when sender_secret is unchanged), else NOT_AUTHORIZED; a dead or corrupt one may be replaced; the same registration again changes nothing. At most 64 active devices. Answers {device_id, revision}. Not observable: the input carries the sender secret and the key.";
+const LIST_DESC: &str = "The devices this engine notifies: {devices: [{device_id, label, platform, state: active|dead|corrupt, dead_reason?: sender_revoked|handle_unknown|token_dead, last_ok_ms?, revision}]}. No secret in it. A dead device needs the app to register it again; a corrupt one (a registration this version can't read, no platform) can be removed or registered again. Devices dead for 30 days are removed.";
+const REMOVE_DESC: &str = "Stop notifying a device: {device_id} → {removed}. Idempotent; removes a corrupt registration too.";
+const SEND_DESC: &str = "Send a notification to the owner's devices: {collapse (what it replaces: messages with the same collapse share one notification), kind: alert|update|clear, ttl_s (0-86400), payload (an object the app decrypts; this worker adds v, kind and at_ms), devices?: [device_id]}. payload.quick, when present, may only be {allow, deny} calls of harness::ask::answer or approval::resolve in their exact shapes (INVALID otherwise). Encrypts per active device (AES-256-GCM with the device's key; the relay sees only ciphertext) and queues one delivery each; answers {queued}, or QUEUE_UNAVAILABLE naming the devices not queued. item.title is cut to 120 characters and item.subagent.name to 60; a payload over 2,560 bytes then has item.summary cut, then quick dropped. Not observable: the input is the plaintext.";
+const TEST_DESC: &str = "Send \"Notifications work\" to one active device: {device_id} → {queued}. DEVICE_UNKNOWN, DEVICE_DEAD or DEVICE_CORRUPT otherwise.";
+const STATS_DESC: &str = "What deliveries came to since this worker started: {sent, requeued, expired, dropped, dead, superseded}. A rate-limited or failed delivery is requeued until its TTL, then counted as expired.";
+const DELIVER_DESC: &str = "Internal: the delivery queue's target. Posts one encrypted message to the device's relay and records the answer (a device the relay answers handle_unknown, token_dead or 401 for is marked dead; a rate limit or an outage keeps the message for later, until its TTL). Called by the queue worker; an error retries.";
 const DEVICE_CHANGED_DESC: &str = "Event, called by this worker after a device is registered, replaced, marked dead or removed: {device_id, revision}. Read push-client::devices::list for the rest. Private: only push-client calls it.";
 
 /// Register `push-client::on-device-changed` (before the client exists, so
@@ -86,7 +94,8 @@ pub fn register(iii: &Arc<IIIClient>, client: Arc<PushClient>) {
             let client = c.clone();
             async move { client.send(request).await.map_err(Error::from) }
         })
-        .description(SEND_DESC),
+        .description(SEND_DESC)
+        .observable(false),
     );
 
     let c = client.clone();
@@ -96,7 +105,15 @@ pub fn register(iii: &Arc<IIIClient>, client: Arc<PushClient>) {
             let client = c.clone();
             async move { client.test(&request.device_id).await.map_err(Error::from) }
         })
-        .description(TEST_DESC),
+        .description(TEST_DESC)
+        .observable(false),
+    );
+
+    let c = client.clone();
+    iii.register_function(
+        STATS_ID,
+        RegisterFunction::new(move |_: EmptyRequest| Ok::<_, Error>(c.stats()))
+            .description(STATS_DESC),
     );
 
     let c = client;

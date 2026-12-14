@@ -7,8 +7,8 @@
 use crate::config::relay_base;
 use crate::crypto::DeviceKey;
 use crate::error::ClientError;
-use crate::service::{MAX_DEVICES, PushClient};
-use crate::store::Registration;
+use crate::service::{DEAD_KEPT_MS, MAX_DEVICES, PushClient};
+use crate::store::{Device, Registration};
 use crate::types::{
     DeviceChangedEvent, DeviceState, ListResponse, RegisterRequest, RegisterResponse,
     RemoveResponse,
@@ -74,15 +74,52 @@ fn check(client: &PushClient, req: &RegisterRequest) -> Result<String, ClientErr
     Ok(base.as_str().trim_end_matches('/').to_string())
 }
 
+/// Equal in constant time (secrets).
+fn same_secret(a: &str, b: &str) -> bool {
+    aws_lc_rs::constant_time::verify_slices_are_equal(a.as_bytes(), b.as_bytes()).is_ok()
+}
+
 impl PushClient {
     /// `push-client::devices::register`: add the device, or replace its
     /// registration. The same registration again changes nothing.
+    ///
+    /// Replacing an active registration needs the sender secret it holds
+    /// (`current_sender_secret`, or `sender_secret` itself when the sender is
+    /// unchanged): a worker that can call this cannot re-point someone
+    /// else's device. A new device id needs nothing (a worker on the engine
+    /// can add its own device; it can read the harness anyway). A dead or
+    /// unreadable registration may be replaced. At most [`MAX_DEVICES`]
+    /// active devices.
     pub async fn register(&self, req: RegisterRequest) -> Result<RegisterResponse, ClientError> {
         let relay_url = check(self, &req)?;
         for _ in 0..CAS_ATTEMPTS {
-            let current = self.store.get(&req.device_id).await?;
-            if current.is_none() && self.store.list().await?.len() >= MAX_DEVICES {
-                return Err(ClientError::TooManyDevices);
+            let current = self.store.entry(&req.device_id).await?;
+            let old = match &current {
+                Some(Device::Valid(stored)) => Some(&stored.record),
+                _ => None,
+            };
+            if let Some(old) = old.filter(|old| old.state == DeviceState::Active) {
+                let proof = req
+                    .current_sender_secret
+                    .as_deref()
+                    .unwrap_or(&req.sender_secret);
+                if !same_secret(proof, &old.sender_secret) {
+                    tracing::warn!(device_id = %req.device_id, "refused to replace an active registration without its sender secret");
+                    return Err(ClientError::NotAuthorized);
+                }
+            }
+            let becomes_active = !current.as_ref().is_some_and(Device::is_active);
+            if becomes_active {
+                let active = self
+                    .store
+                    .entries()
+                    .await?
+                    .iter()
+                    .filter(|d| d.is_active())
+                    .count();
+                if active >= MAX_DEVICES {
+                    return Err(ClientError::TooManyDevices);
+                }
             }
             let now = self.now_ms();
             let mut record = Registration {
@@ -101,10 +138,9 @@ impl PushClient {
                 last_ok_ms: None,
                 created_ms: now,
                 updated_ms: now,
-                revision: self.next_revision(current.as_ref().map(|c| c.record.revision)),
+                revision: self.next_revision(old.map(|o| o.revision)),
             };
-            if let Some(current) = &current {
-                let old = &current.record;
+            if let Some(old) = old {
                 if old.same_target(&record) {
                     if old.state == DeviceState::Active
                         && old.label == record.label
@@ -123,7 +159,7 @@ impl PushClient {
                 .store
                 .compare_and_set(
                     &req.device_id,
-                    current.as_ref().map(|c| &c.raw),
+                    current.as_ref().map(Device::raw),
                     Some(&record),
                 )
                 .await?
@@ -148,42 +184,74 @@ impl PushClient {
         Err(ClientError::Conflict)
     }
 
-    /// `push-client::devices::list`: every device, by id, with no secret.
+    /// `push-client::devices::list`: every device, by id, with no secret;
+    /// an unreadable registration as `state: corrupt`.
     pub async fn list(&self) -> Result<ListResponse, ClientError> {
         let mut devices: Vec<_> = self
             .store
-            .list()
+            .entries()
             .await?
-            .into_iter()
-            .map(|stored| stored.record.info())
+            .iter()
+            .map(Device::info)
             .collect();
         devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
         Ok(ListResponse { devices })
     }
 
-    /// `push-client::devices::remove`. Idempotent.
+    /// `push-client::devices::remove`. Idempotent; deletes an unreadable
+    /// registration too.
     pub async fn remove(&self, device_id: &str) -> Result<RemoveResponse, ClientError> {
         if !valid_device_id(device_id) {
             return Err(ClientError::Invalid("device_id".into()));
         }
         for _ in 0..CAS_ATTEMPTS {
-            let Some(current) = self.store.get(device_id).await? else {
+            let Some(current) = self.store.entry(device_id).await? else {
                 return Ok(RemoveResponse { removed: false });
             };
             if self
                 .store
-                .compare_and_set(device_id, Some(&current.raw), None)
+                .compare_and_set(device_id, Some(current.raw()), None)
                 .await?
             {
                 tracing::info!(device_id, "device removed");
+                let previous = match &current {
+                    Device::Valid(stored) => Some(stored.record.revision),
+                    Device::Corrupt { .. } => None,
+                };
                 self.events.device_changed(DeviceChangedEvent {
                     device_id: device_id.to_string(),
-                    revision: self.next_revision(Some(current.record.revision)),
+                    revision: self.next_revision(previous),
                 });
                 return Ok(RemoveResponse { removed: true });
             }
         }
         Err(ClientError::Conflict)
+    }
+
+    /// Remove devices dead for longer than [`DEAD_KEPT_MS`]. Returns how
+    /// many went.
+    pub async fn sweep_dead(&self) -> Result<usize, ClientError> {
+        let cutoff = self.now_ms() - DEAD_KEPT_MS;
+        let mut removed = 0;
+        for stored in self.store.list().await? {
+            let record = &stored.record;
+            if record.state != DeviceState::Dead || record.dead_ms.unwrap_or(i64::MAX) > cutoff {
+                continue;
+            }
+            if self
+                .store
+                .compare_and_set(&record.device_id, Some(&stored.raw), None)
+                .await?
+            {
+                tracing::info!(device_id = %record.device_id, "removed a device dead for 30 days");
+                self.events.device_changed(DeviceChangedEvent {
+                    device_id: record.device_id.clone(),
+                    revision: self.next_revision(Some(record.revision)),
+                });
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 }
 
@@ -199,7 +267,7 @@ pub(crate) mod tests {
     use crate::config::PushClientConfig;
     use crate::relay::{Relay, RelayAnswer, TransportError};
     use crate::service::{RecordingEvents, RecordingQueue};
-    use crate::store::{MemoryStore, Store};
+    use crate::store::{MemoryKv, Store};
     use crate::types::Platform;
 
     pub const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
@@ -221,14 +289,14 @@ pub(crate) mod tests {
 
     pub struct Parts {
         pub client: PushClient,
-        pub store: MemoryStore,
+        pub store: MemoryKv,
         pub queue: Arc<RecordingQueue>,
         pub events: Arc<RecordingEvents>,
         pub now: Arc<AtomicI64>,
     }
 
     pub fn parts_with(relay: Arc<dyn Relay>, hosts: &[&str]) -> Parts {
-        let store = MemoryStore::default();
+        let store = MemoryKv::default();
         let queue = Arc::new(RecordingQueue::default());
         let events = Arc::new(RecordingEvents::default());
         let now = Arc::new(AtomicI64::new(1_765_630_000_000));
@@ -238,7 +306,7 @@ pub(crate) mod tests {
                 allowed_relay_hosts: hosts.iter().map(|h| h.to_string()).collect(),
                 ..PushClientConfig::default()
             },
-            Arc::new(store.clone()),
+            Store::new(Arc::new(store.clone())),
             relay,
             queue.clone(),
             events.clone(),
@@ -250,6 +318,23 @@ pub(crate) mod tests {
             queue,
             events,
             now,
+        }
+    }
+
+    impl Parts {
+        /// Overwrite a device's stored record with `edit` applied.
+        pub async fn edit(&self, device_id: &str, edit: impl FnOnce(&mut Value)) {
+            let current = self.store.raw(device_id).unwrap();
+            let mut raw = current.clone();
+            edit(&mut raw);
+            let record: Registration = serde_json::from_value(raw).unwrap();
+            assert!(
+                self.client
+                    .store
+                    .compare_and_set(device_id, Some(&current), Some(&record))
+                    .await
+                    .unwrap()
+            );
         }
     }
 
@@ -287,7 +372,7 @@ pub(crate) mod tests {
                 "{secret} leaked into list: {shown}"
             );
         }
-        assert_eq!(list.devices[0].platform, Platform::Android);
+        assert_eq!(list.devices[0].platform, Some(Platform::Android));
         assert_eq!(list.devices[0].state, DeviceState::Active);
 
         assert!(p.client.remove("dev-1").await.unwrap().removed);
@@ -311,6 +396,8 @@ pub(crate) mod tests {
 
         let mut replaced = request("dev-1");
         replaced.sender_id = format!("s1_{}", "d".repeat(16));
+        replaced.sender_secret = format!("ss1_{}", "d".repeat(52));
+        replaced.current_sender_secret = Some(format!("ss1_{}", "c".repeat(52)));
         p.now.fetch_add(5, Ordering::SeqCst);
         let second = p.client.register(replaced).await.unwrap();
         assert!(second.revision > first.revision);
@@ -324,18 +411,16 @@ pub(crate) mod tests {
     async fn a_dead_device_comes_back_when_registered_again() {
         let p = parts();
         p.client.register(request("dev-1")).await.unwrap();
-        let mut raw = p.store.raw("dev-1").unwrap();
-        raw["state"] = "dead".into();
-        raw["dead_reason"] = "handle_unknown".into();
-        let record: Registration = serde_json::from_value(raw.clone()).unwrap();
-        let current = p.store.raw("dev-1").unwrap();
-        assert!(
-            p.store
-                .compare_and_set("dev-1", Some(&current), Some(&record))
-                .await
-                .unwrap()
-        );
-        let back = p.client.register(request("dev-1")).await.unwrap();
+        p.edit("dev-1", |raw| {
+            raw["state"] = "dead".into();
+            raw["dead_reason"] = "handle_unknown".into();
+        })
+        .await;
+        // A dead device needs no secret: the app heals it with a new sender.
+        let mut healed = request("dev-1");
+        healed.sender_id = format!("s1_{}", "e".repeat(16));
+        healed.sender_secret = format!("ss1_{}", "e".repeat(52));
+        let back = p.client.register(healed).await.unwrap();
         let list = p.client.list().await.unwrap();
         assert_eq!(list.devices[0].state, DeviceState::Active);
         assert_eq!(list.devices[0].dead_reason, None);
@@ -397,5 +482,107 @@ pub(crate) mod tests {
         let mut again = request("dev-0");
         again.label = "Renamed".into();
         assert!(p.client.register(again).await.is_ok());
+        // Only active devices count (review item 14).
+        p.edit("dev-1", |raw| raw["state"] = "dead".into()).await;
+        assert!(p.client.register(request("one-more")).await.is_ok());
+        assert_eq!(
+            p.client.register(request("dev-1")).await,
+            Err(ClientError::TooManyDevices),
+            "a dead one coming back would make 65 active"
+        );
+    }
+
+    // Prevents: any worker on the engine re-pointing someone's device at
+    // its own sender or key (review item 2).
+    #[tokio::test]
+    async fn replacing_an_active_registration_needs_its_sender_secret() {
+        let p = parts();
+        p.client.register(request("dev-1")).await.unwrap();
+        let mut hijack = request("dev-1");
+        hijack.sender_id = format!("s1_{}", "x".repeat(16));
+        hijack.sender_secret = format!("ss1_{}", "x".repeat(52));
+        assert_eq!(
+            p.client.register(hijack.clone()).await,
+            Err(ClientError::NotAuthorized)
+        );
+        hijack.current_sender_secret = Some(format!("ss1_{}", "y".repeat(52)));
+        assert_eq!(
+            p.client.register(hijack.clone()).await,
+            Err(ClientError::NotAuthorized)
+        );
+        assert_eq!(
+            p.store.raw("dev-1").unwrap()["sender_id"],
+            format!("s1_{}", "b".repeat(16))
+        );
+        hijack.current_sender_secret = Some(format!("ss1_{}", "c".repeat(52)));
+        assert!(p.client.register(hijack).await.is_ok());
+        // The same sender proves itself: a new key or label needs nothing else.
+        let mut rekey = request("dev-1");
+        rekey.sender_id = format!("s1_{}", "x".repeat(16));
+        rekey.sender_secret = format!("ss1_{}", "x".repeat(52));
+        rekey.kid = "k1_rotated".into();
+        assert!(p.client.register(rekey).await.is_ok());
+        // A new device id is open.
+        assert!(p.client.register(request("dev-2")).await.is_ok());
+    }
+
+    // Prevents: an unreadable registration that can be neither seen, removed
+    // nor replaced (review item 13).
+    #[tokio::test]
+    async fn a_corrupt_registration_is_listed_removed_and_overwritten() {
+        let p = parts();
+        let corrupt = serde_json::json!({"device_id": "dev-9", "platform": "nokia", "sender_secret": "ss1_old"});
+        p.store.put_raw(
+            crate::store::SCOPE,
+            &crate::store::key("dev-9"),
+            corrupt.clone(),
+        );
+        let list = p.client.list().await.unwrap();
+        assert_eq!(list.devices[0].state, DeviceState::Corrupt);
+        assert_eq!(list.devices[0].platform, None);
+        assert!(!serde_json::to_string(&list).unwrap().contains("ss1_old"));
+        assert_eq!(
+            p.client.test("dev-9").await,
+            Err(ClientError::DeviceCorrupt)
+        );
+        assert!(
+            p.client.register(request("dev-9")).await.is_ok(),
+            "no secret needed"
+        );
+        assert_eq!(
+            p.client.list().await.unwrap().devices[0].state,
+            DeviceState::Active
+        );
+        p.store
+            .put_raw(crate::store::SCOPE, &crate::store::key("dev-9"), corrupt);
+        assert!(p.client.remove("dev-9").await.unwrap().removed);
+        assert!(p.client.list().await.unwrap().devices.is_empty());
+    }
+
+    // Prevents: dead devices piling up forever (review item 14).
+    #[tokio::test]
+    async fn devices_dead_for_thirty_days_are_swept() {
+        let p = parts();
+        let now = p.now.load(Ordering::SeqCst);
+        for (id, dead_ms) in [("old", now - DEAD_KEPT_MS - 1), ("recent", now - 1_000)] {
+            p.client.register(request(id)).await.unwrap();
+            p.edit(id, |raw| {
+                raw["state"] = "dead".into();
+                raw["dead_ms"] = dead_ms.into();
+            })
+            .await;
+        }
+        p.client.register(request("alive")).await.unwrap();
+        assert_eq!(p.client.sweep_dead().await.unwrap(), 1);
+        let ids: Vec<String> = p
+            .client
+            .list()
+            .await
+            .unwrap()
+            .devices
+            .into_iter()
+            .map(|d| d.device_id)
+            .collect();
+        assert_eq!(ids, ["alive", "recent"]);
     }
 }

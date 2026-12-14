@@ -244,10 +244,27 @@ fn write_canonical(value: &Value, out: &mut String) {
     }
 }
 
+/// The longest `item.title` and `item.subagent.name`, in characters: a
+/// notification shows no more, so they are cut before the summary is.
+pub const MAX_TITLE_CHARS: usize = 120;
+pub const MAX_SUBAGENT_NAME_CHARS: usize = 60;
+
+/// `text` cut to `max` characters, the last one an ellipsis.
+fn cut_chars(text: &str, max: usize) -> Option<String> {
+    if text.chars().count() <= max {
+        return None;
+    }
+    let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    cut.push(ELLIPSIS);
+    Some(cut)
+}
+
 /// The plaintext of one message: `payload` with `v`, `kind` and `at_ms`
 /// (which win over the payload's own), as canonical JSON of at most
-/// [`MAX_PLAINTEXT`] bytes. A longer one has `item.summary` cut (ending in
-/// "…") first, then `quick` dropped; still longer, it is refused.
+/// [`MAX_PLAINTEXT`] bytes. `item.title` and `item.subagent.name` are cut
+/// to [`MAX_TITLE_CHARS`] and [`MAX_SUBAGENT_NAME_CHARS`] first; a longer
+/// one has `item.summary` cut (ending in "…"), then `quick` dropped; still
+/// longer, it is refused.
 pub fn plaintext(
     kind: Kind,
     at_ms: i64,
@@ -258,6 +275,16 @@ pub fn plaintext(
     object.insert("kind".into(), json!(kind.as_str()));
     object.insert("at_ms".into(), json!(at_ms));
     let mut value = Value::Object(object);
+    for (pointer, max) in [
+        ("/item/title", MAX_TITLE_CHARS),
+        ("/item/subagent/name", MAX_SUBAGENT_NAME_CHARS),
+    ] {
+        if let Some(field) = value.pointer_mut(pointer)
+            && let Some(cut) = field.as_str().and_then(|text| cut_chars(text, max))
+        {
+            *field = json!(cut);
+        }
+    }
     let mut encoded = canonical_json(&value);
     if encoded.len() <= MAX_PLAINTEXT {
         return Ok(encoded);
@@ -462,6 +489,29 @@ mod tests {
             plaintext(Kind::Alert, 1, payload.as_object().unwrap()),
             Err(CryptoError::TooLarge(_))
         ));
+    }
+
+    // Prevents: a long title or sub-agent name eating the room the summary
+    // needs, or overflowing a notification line (review item 12).
+    #[test]
+    fn title_and_subagent_name_are_cut_before_the_summary() {
+        let payload = json!({"item": {
+            "title": "t".repeat(500),
+            "subagent": {"session_id": "ses_c", "name": "n".repeat(200)},
+            "summary": "short",
+        }});
+        let text = plaintext(Kind::Alert, 1, payload.as_object().unwrap()).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let title = value["item"]["title"].as_str().unwrap();
+        assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
+        assert!(title.ends_with(ELLIPSIS));
+        let name = value["item"]["subagent"]["name"].as_str().unwrap();
+        assert_eq!(name.chars().count(), MAX_SUBAGENT_NAME_CHARS);
+        assert_eq!(value["item"]["summary"], "short", "the summary stays whole");
+        // Short ones are left alone.
+        let payload = json!({"item": {"title": "Pricing page review"}});
+        let text = plaintext(Kind::Alert, 1, payload.as_object().unwrap()).unwrap();
+        assert!(text.contains(r#""title":"Pricing page review""#));
     }
 
     #[test]

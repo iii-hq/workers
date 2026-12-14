@@ -39,12 +39,15 @@ impl Kind {
     }
 }
 
-/// Whether deliveries still go to a device.
+/// Whether deliveries still go to a device. `corrupt` (only in
+/// `push-client::devices::list`): a stored registration this version can't
+/// read; `remove` deletes it and `register` may overwrite it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceState {
     Active,
     Dead,
+    Corrupt,
 }
 
 /// Why a device stopped receiving: the relay answered `401` (the sender was
@@ -96,6 +99,11 @@ pub struct RegisterRequest {
     pub kid: String,
     /// The AES-256 key, standard base64 of 32 bytes.
     pub key: String,
+    /// Replacing an active registration of this `device_id` needs the
+    /// sender secret it holds now: here, or as `sender_secret` when the
+    /// sender is unchanged. A dead, unreadable or new device needs none.
+    #[serde(default)]
+    pub current_sender_secret: Option<String>,
     #[serde(rename = "_caller_worker_id", default, skip_serializing)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -134,8 +142,11 @@ pub struct EmptyRequest {
 #[serde(deny_unknown_fields)]
 pub struct DeviceInfo {
     pub device_id: String,
+    /// Empty for a `corrupt` record.
     pub label: String,
-    pub platform: Platform,
+    /// Absent only for a `corrupt` record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Platform>,
     pub state: DeviceState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dead_reason: Option<DeadReason>,
@@ -218,6 +229,16 @@ pub struct Envelope {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeliverRequest {
+    /// This device's copy of the message: stable across retries, sent to
+    /// the relay as `idempotency_key`.
+    pub message_id: String,
+    /// The send's sequence: it grows with every send, so a message older
+    /// than one already posted for the same device and collapse id is
+    /// dropped (an alert never lands after its clear).
+    pub seq: u64,
+    /// Attempts made so far (the backoff grows with it).
+    #[serde(default)]
+    pub attempt: u32,
     pub device_id: String,
     /// The registration's revision the message was encrypted for; a device
     /// registered again (or marked dead) since drops it.
@@ -248,8 +269,11 @@ pub enum DeliveryState {
     Dead,
     /// Past its TTL before the relay took it.
     Expired,
-    /// The device was removed, registered again or marked dead since.
+    /// The device was removed, registered again or marked dead since, or a
+    /// newer message for the same notification was posted.
     Superseded,
+    /// Kept to try again later (a relay's `Retry-After`, a backoff).
+    Requeued,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -274,4 +298,18 @@ pub struct DeliverResponse {
 pub struct DeviceChangedEvent {
     pub device_id: String,
     pub revision: u64,
+}
+
+/// `push-client::stats`: what deliveries came to since this process started.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StatsResponse {
+    pub sent: u64,
+    pub requeued: u64,
+    /// Past their TTL before the relay took them (never dead-lettered
+    /// before).
+    pub expired: u64,
+    pub dropped: u64,
+    pub dead: u64,
+    pub superseded: u64,
 }

@@ -19,6 +19,7 @@ pub mod devices;
 pub mod error;
 pub mod functions;
 pub mod manifest;
+pub mod quick;
 pub mod relay;
 pub mod send;
 pub mod service;
