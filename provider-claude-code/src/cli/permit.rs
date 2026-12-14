@@ -191,9 +191,23 @@ impl Worker {
                     .collect()
             })
             .unwrap_or_default();
+        let Some(retrying) = self.with(id, |s| s.retrying.clone()) else {
+            return;
+        };
         for failed in due {
-            let (me, id) = (self.clone(), id.to_string());
+            let (me, id, retrying) = (self.clone(), id.to_string(), retrying.clone());
             tokio::spawn(async move {
+                // After a Try again that runs: it may have reported the
+                // outcome (gone) or tried (no longer claimed by the tick).
+                let _retrying = retrying.lock().await;
+                let claimed = me.with(&id, |s| {
+                    s.failed_relays
+                        .iter()
+                        .any(|f| f.question == failed.question && f.next_report_ms == u64::MAX)
+                });
+                if claimed != Some(true) {
+                    return;
+                }
                 let detail = failed.closed.clone().unwrap_or_default();
                 me.close_failed(&id, &failed, &detail).await;
             });
@@ -207,6 +221,8 @@ impl Worker {
     /// about `tool` once Claude Code had time to take it (the same dialog all
     /// along and no other card waiting), and reports `applied` or, when that
     /// fails, `failed` with the attach command. Never leaves `applying`.
+    /// `raised`: the dialog the card was raised by ([`Self::raised_dialog`]
+    /// when its answer came), the only one it answers.
     pub async fn relay_permission(
         self: &Arc<Self>,
         id: &str,
@@ -214,14 +230,26 @@ impl Worker {
         tool: &str,
         label: &str,
         decision: Decision,
+        raised: Option<String>,
     ) -> Relayed {
-        self.relay_permission_again(id, question, tool, label, decision, None)
+        self.relay_permission_again(id, question, tool, label, decision, Err(raised))
             .await
     }
 
-    /// [`Self::relay_permission`]; `retry`: the earlier relay of this
+    /// The identity of the permission dialog about `tool` the terminal
+    /// shows now: when a card's answer comes, before the hook gives it to
+    /// Claude Code, the dialog that raised the card.
+    pub fn raised_dialog(&self, id: &str, tool: &str) -> Option<String> {
+        let screen = self.pane(id)?.screen();
+        pane::permission_dialog(&screen)
+            .filter(|d| pane::dialog_names_tool(d, tool))
+            .map(|d| pane::dialog_identity(&d))
+    }
+
+    /// [`Self::relay_permission`]; `retry`: Ok, the earlier relay of this
     /// answer that failed (Try again): only its dialog is answered, and one
-    /// no longer there closed in the terminal since, not through the hook.
+    /// no longer there closed in the terminal since, not through the hook;
+    /// Err, the first relay's `raised`.
     async fn relay_permission_again(
         self: &Arc<Self>,
         id: &str,
@@ -229,7 +257,7 @@ impl Worker {
         tool: &str,
         label: &str,
         decision: Decision,
-        retry: Option<&FailedRelay>,
+        retry: Result<&FailedRelay, Option<String>>,
     ) -> Relayed {
         let _flight = InFlight::new(self, id);
         let choice = decision.choice();
@@ -251,10 +279,20 @@ impl Worker {
         };
         match &outcome {
             Relayed::Applied(detail) => {
-                self.with(id, |s| s.failed_relays.retain(|f| f.question != question));
+                // A Try again's record stays, claimed (the tick leaves it),
+                // until the harness takes the outcome: a second Try again
+                // finds it and waits for this one.
+                self.with(id, |s| {
+                    if let Some(f) = s.failed_relays.iter_mut().find(|f| f.question == question) {
+                        f.closed = Some(detail.clone());
+                        f.next_report_ms = u64::MAX;
+                    }
+                });
                 // Kept until the harness takes it: the tick and Try again
                 // report it again, and never give the answer again.
-                if !self.close_relay(id, question, &choice, detail).await {
+                if self.close_relay(id, question, &choice, detail).await {
+                    self.with(id, |s| s.failed_relays.retain(|f| f.question != question));
+                } else {
                     self.keep_failed(id, record(None, Some(detail.clone())));
                 }
             }
@@ -284,13 +322,13 @@ impl Worker {
         tool: &str,
         label: &str,
         decision: &Decision,
-        retry: Option<&FailedRelay>,
+        retry: Result<&FailedRelay, Option<String>>,
     ) -> (Relayed, Option<String>) {
         // No dialog: Claude Code took the hook's answer; on a retry, the
         // dialog went without it (answered in the terminal, or a Stop).
         let taken = || match retry {
-            None => Relayed::Applied(decision.detail().to_string()),
-            Some(failed) => Relayed::Applied(self.closed_since(id, failed.at_ms).to_string()),
+            Err(_) => Relayed::Applied(decision.detail().to_string()),
+            Ok(failed) => Relayed::Applied(self.closed_since(id, failed.at_ms).to_string()),
         };
         let Some(pane) = self.pane(id) else {
             return (taken(), None);
@@ -299,18 +337,22 @@ impl Worker {
             return (taken(), None);
         };
         let identity = pane::dialog_identity(&dialog);
-        // Try again answers only the dialog the answer was for: another
-        // (the next call of the same tool) waits for an answer of its own.
-        if let Some(failed) = retry {
-            match &failed.dialog {
-                Some(expected) if *expected == identity => {}
-                Some(_) => return (taken(), None),
-                None => {
-                    return (
-                        Relayed::Failed("the dialog it was for could not be confirmed".into()),
-                        None,
-                    );
-                }
+        // Only the dialog the answer was for (the one that raised the card,
+        // or the one a failed relay was about): another (the next call of
+        // the same tool) waits for an answer of its own, and none seen then
+        // is never answered blind.
+        let expected = match retry {
+            Ok(failed) => failed.dialog.as_deref(),
+            Err(ref raised) => raised.as_deref(),
+        };
+        match expected {
+            Some(expected) if expected == identity => {}
+            Some(_) => return (taken(), None),
+            None => {
+                return (
+                    Relayed::Failed("the dialog it was for could not be confirmed".into()),
+                    None,
+                );
             }
         }
         let failed = |why: &str| (Relayed::Failed(why.to_string()), Some(identity.clone()));
@@ -451,7 +493,7 @@ impl Worker {
                 &failed.tool,
                 &failed.label,
                 failed.decision.clone(),
-                Some(&failed),
+                Ok(&failed),
             )
             .await;
         let state = match outcome {
@@ -803,6 +845,16 @@ impl Worker {
                         .flatten();
                     if let Err(error) = pane.escape() {
                         tracing::warn!(%error, "pressing Escape for a terminal card failed");
+                        let attach = self.attach_of(id);
+                        self.notice_about(
+                            id,
+                            &format!(
+                                "Claude Code's terminal did not take Stop, so its dialog may still wait. Answer it there: {}",
+                                attach.as_deref().unwrap_or("claude attach")
+                            ),
+                            Some(question),
+                        )
+                        .await;
                     }
                     if let Some(turn) = owed {
                         self.end_turn_of(id, Some(&turn), "cancelled", json!({}), false)
@@ -964,13 +1016,15 @@ esac
         fake_worker_with(root, &script)
     }
 
+    /// Attaches, and waits for the fake's dialog or prompt drawn whole
+    /// (their last lines): a dialog's identity is read from all of it.
     async fn attached(w: &Arc<Worker>) {
         let pane = w.attach("c1", "ab12cd34").await.unwrap();
         let until = now_ms() + 3_000;
-        while now_ms() < until
-            && pane::open_dialog(&pane.screen()).is_none()
-            && !pane::shows_prompt(&pane.screen())
-        {
+        while now_ms() < until && {
+            let screen = pane.screen();
+            !screen.contains("esc to cancel") && !screen.contains("? for shortcuts")
+        } {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -1024,6 +1078,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
+                w.raised_dialog("c1", TOOL),
             )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
@@ -1071,8 +1126,15 @@ esac
         let choice = Decision::Deny {
             message: Some("Use the summary instead".into()),
         };
-        w.relay_permission("c1", "cc_p_2", TOOL, "Read all comments", choice)
-            .await;
+        w.relay_permission(
+            "c1",
+            "cc_p_2",
+            TOOL,
+            "Read all comments",
+            choice,
+            w.raised_dialog("c1", TOOL),
+        )
+        .await;
         let states: Vec<String> = relays(&w).into_iter().map(|r| r.0).collect();
         assert_eq!(states, ["applying", "applied"]);
         assert_eq!(
@@ -1107,6 +1169,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
+            w.raised_dialog("c1", TOOL),
         )
         .await;
         // Claude Code took it: applied, nothing typed.
@@ -1123,6 +1186,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
+            w.raised_dialog("c1", TOOL),
         )
         .await;
         w.stop();
@@ -1150,6 +1214,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
+            w.raised_dialog("c1", TOOL),
         )
         .await;
         assert!(chose(root).is_empty(), "{:?}", calls(root));
@@ -1180,6 +1245,7 @@ esac
                 TOOL,
                 "Read all comments in claude-artifacts",
                 Decision::AllowOnce,
+                w.raised_dialog("c1", TOOL),
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -1242,6 +1308,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
+                w.raised_dialog("c1", TOOL),
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -1344,7 +1411,14 @@ esac
             plain: "Read all comments".into(),
         };
         let outcome = w
-            .relay_permission("c1", "cc_p_8", TOOL, "Read all comments", always)
+            .relay_permission(
+                "c1",
+                "cc_p_8",
+                TOOL,
+                "Read all comments",
+                always,
+                w.raised_dialog("c1", TOOL),
+            )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
         let notices = crate::cli::worker::tests_support::notices(&w);
@@ -1501,6 +1575,7 @@ esac
                 "Write",
                 "Overwrite src/billing.ts",
                 Decision::AllowOnce,
+                w.raised_dialog("c1", "Write"),
             )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
@@ -1529,6 +1604,7 @@ esac
                     TOOL,
                     "Read all comments",
                     Decision::AllowOnce,
+                    w.raised_dialog("c1", TOOL),
                 )
                 .await
             })
@@ -1555,6 +1631,7 @@ esac
                     TOOL,
                     "Read all comments",
                     Decision::AllowOnce,
+                    w.raised_dialog("c1", TOOL),
                 )
                 .await
             })
@@ -2166,6 +2243,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
+                w.raised_dialog("c1", TOOL),
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -2181,6 +2259,140 @@ esac
             .collect();
         assert_eq!(applied, [json!("allowed")]);
         w.stop();
+    }
+
+    // Prevents: a relay answering a dialog drawn after its card's (the next
+    // call of the same tool, whose card had not opened yet) with the old
+    // answer, or a dialog no card was seen raised by (PR #2225 review).
+    #[tokio::test]
+    async fn a_relay_answers_only_the_dialog_its_card_was_raised_by() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(
+            root.join("held"),
+            "Claude Artifacts — Read All Comments Tool: (MCP)",
+        )
+        .unwrap();
+        attached(&w).await;
+        drawn(&w, "Read All Comments").await;
+        let earlier = Some("Tool use\nan earlier call".to_string());
+        let outcome = w
+            .relay_permission(
+                "c1",
+                "cc_p_a",
+                TOOL,
+                "Read all comments",
+                Decision::AllowOnce,
+                earlier,
+            )
+            .await;
+        assert_eq!(outcome, Relayed::Applied("allowed".into()));
+        let outcome = w
+            .relay_permission(
+                "c1",
+                "cc_p_b",
+                TOOL,
+                "Read all comments",
+                Decision::AllowOnce,
+                None,
+            )
+            .await;
+        assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
+        assert!(chose(root).is_empty(), "{:?}", calls(root));
+        // A Try again of the unconfirmed one gives nothing either.
+        assert_eq!(
+            w.retry_relay("c1", "cc_p_b").await.unwrap(),
+            json!({ "state": "failed" })
+        );
+        assert!(chose(root).is_empty(), "{:?}", calls(root));
+        w.stop();
+    }
+
+    // Prevents: a second Try again sent while the first one's outcome is
+    // being reported answering not_found (the record taken away before the
+    // report came back) (PR #2225 review).
+    #[tokio::test]
+    async fn a_try_again_keeps_its_record_until_its_report_returns() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(
+            root.join("held"),
+            "Claude Artifacts — Read All Comments Tool: (MCP)",
+        )
+        .unwrap();
+        std::fs::write(root.join("stuck"), "").unwrap();
+        attached(&w).await;
+        drawn(&w, "Read All Comments").await;
+        let outcome = w
+            .relay_permission(
+                "c1",
+                "cc_p_9",
+                TOOL,
+                "Read all comments",
+                Decision::AllowOnce,
+                w.raised_dialog("c1", TOOL),
+            )
+            .await;
+        assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
+        std::fs::remove_file(root.join("stuck")).unwrap();
+        // What a second Try again would find while the outcome is reported.
+        let found = Arc::new(std::sync::Mutex::new(None));
+        let (seen, me) = (found.clone(), Arc::downgrade(&w));
+        crate::cli::worker::tests_support::reply(&w, "harness::ask::relay", move |p| {
+            if p["state"] == "applied" {
+                let w = me.upgrade().unwrap();
+                *seen.lock().unwrap() = w.with("c1", |s| {
+                    s.failed_relays
+                        .iter()
+                        .any(|f| f.question == "cc_p_9" && f.next_report_ms == u64::MAX)
+                });
+            }
+            json!({})
+        });
+        let again = w.retry_relay("c1", "cc_p_9").await.unwrap();
+        assert_eq!(again, json!({ "state": "applied" }));
+        assert_eq!(*found.lock().unwrap(), Some(true));
+        assert_eq!(chose(root), ["chose Yes"]);
+        // Reported: gone, as a card never relayed.
+        assert!(w.retry_relay("c1", "cc_p_9").await.is_err());
+        w.stop();
+    }
+
+    // Prevents: a Try again and the tick both reporting one relay outcome
+    // (two reports of one card, and a `failed` answer for a card the other
+    // one updated) (PR #2225 review).
+    #[tokio::test]
+    async fn the_tick_and_a_try_again_never_report_one_outcome_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = sent.clone();
+        crate::cli::worker::tests_support::reply(&w, "harness::ask::relay", move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            json!({})
+        });
+        let sent = move || sent.load(std::sync::atomic::Ordering::SeqCst);
+        // While a Try again runs, the tick's report waits for it.
+        let retrying = w.with("c1", |s| s.retrying.clone()).unwrap();
+        let running = retrying.lock().await;
+        w.with("c1", |s| s.failed_relays.push(closed_relay("cc_p_q")));
+        w.terminal_tick().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(sent(), 0);
+        drop(running);
+        reports_sent(&w).await;
+        assert_eq!(sent(), 1);
+        // A Try again that reported first: the tick's report, still to go,
+        // sends nothing.
+        w.with("c1", |s| s.failed_relays.push(closed_relay("cc_p_r")));
+        w.terminal_tick().await;
+        let again = w.retry_relay("c1", "cc_p_r").await.unwrap();
+        assert_eq!(again, json!({ "state": "applied" }));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(sent(), 2);
+        assert_eq!(w.with("c1", |s| s.failed_relays.len()), Some(0));
     }
 
     // Prevents: a terminal card whose summary is the dialog's frame (a rule

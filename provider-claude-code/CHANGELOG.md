@@ -109,8 +109,12 @@
     the harness takes the report: it is sent again (off the terminal tick,
     one report at a time per card, and by Try again), never the keys, and
     newer failed relays do not push it out. A second Try again while one
-    runs waits and answers its outcome; each key of a terminal answer goes
-    from a screen that still shows its dialog. "The rule … is kept for this conversation" only when
+    runs (or its outcome is reported) waits and answers its outcome; each
+    key of a terminal answer goes from a screen that still shows its
+    dialog. A relay answers only the dialog its card was raised by (shown
+    when the answer came): one drawn since gets no keys, and with none
+    seen then the relay fails with the attach command. A terminal card's
+    Stop the terminal did not take says so, with the attach command. "The rule … is kept for this conversation" only when
     the ledger holds it; otherwise the notice says Claude Code asks again.
   - Risk marks: more MCP write verbs (confirm, save, share, submit, approve,
     deploy, run, execute, upsert, put, start, restart, transfer, release…),

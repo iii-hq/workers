@@ -794,7 +794,9 @@ impl Worker {
         };
         if !answer.cancelled {
             self.record_rule(id, &decision, answer.by.as_deref(), &question, &tool);
-            // Claude Code may not take it from the hook (`permit.rs`).
+            // Claude Code may not take it from the hook (`permit.rs`): the
+            // dialog shown now, before the hook answers, is the card's.
+            let raised = self.raised_dialog(id, &tool);
             let (me, id, question, tool, plain, decision) = (
                 self.clone(),
                 id.to_string(),
@@ -804,7 +806,7 @@ impl Worker {
                 decision.clone(),
             );
             tokio::spawn(async move {
-                me.relay_permission(&id, &question, &tool, &plain, decision)
+                me.relay_permission(&id, &question, &tool, &plain, decision, raised)
                     .await
             });
         }

@@ -315,8 +315,9 @@ The worker reports how the answer reached Claude Code with
 `harness::ask::relay`: `applying`, then `applied`, or `failed` with the
 `claude attach` command when it could answer neither through the hook nor in
 the terminal (`claude-code::permissions::retry-relay` tries again, on that
-same dialog only). The terminal answer goes only to the same dialog,
-compared whole (an option row's selection marker aside); when it is an
+same dialog only). The terminal answer goes only to the dialog that raised
+the card (shown when the answer came), compared whole (an option row's
+selection marker aside); with none seen then, the relay fails. When it is an
 Always for the project, the worker writes the rule into
 `.claude/settings.local.json` itself (the terminal's "Yes" allows once). A
 dialog that closes with no outcome on the screen is `closed_in_terminal`; a
