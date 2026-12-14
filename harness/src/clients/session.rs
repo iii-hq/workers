@@ -863,6 +863,26 @@ impl SessionClient {
         Ok(resp.get("entry").filter(|entry| !entry.is_null()).cloned())
     }
 
+    /// The message stored as `entry_id`, image bytes included: `None` when
+    /// the session or the entry is unknown, or the entry is not a message.
+    pub async fn message(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<AgentMessage>, HarnessError> {
+        let resp = self
+            .call(
+                "session::get-message",
+                json!({ "session_id": session_id, "entry_id": entry_id }),
+            )
+            .await?;
+        Ok(resp
+            .get("entry")
+            .and_then(|entry| entry.get("message"))
+            .filter(|message| !message.is_null())
+            .and_then(|message| serde_json::from_value(message.clone()).ok()))
+    }
+
     /// An entry's revision (0 when it is gone): every `update_message` moves it.
     pub async fn revision(&self, session_id: &str, entry_id: &str) -> Result<u64, HarnessError> {
         let resp = self

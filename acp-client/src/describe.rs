@@ -292,16 +292,16 @@ mod tests {
         assert_eq!(describe(&entry(), Some(&failed))["detail"], "boom");
     }
 
-    /// The Claude Code built-in run through `npx`.
-    fn claude_through_npx() -> AgentEntry {
+    /// The Codex built-in run through `npx`.
+    fn codex_through_npx() -> AgentEntry {
         AgentEntry {
-            key: "claude".into(),
-            name: "Claude Code".into(),
+            key: "codex".into(),
+            name: "Codex".into(),
             command: "/usr/bin/npx".into(),
             args: vec![
                 "--prefix=/usr".into(),
                 "-y".into(),
-                builtin::CLAUDE_ACP.into(),
+                builtin::CODEX_ACP.into(),
             ],
             builtin: true,
             ..entry()
@@ -311,13 +311,13 @@ mod tests {
     #[test]
     fn a_builtin_before_its_probe_shows_its_command_with_its_args() {
         assert_eq!(
-            describe(&claude_through_npx(), None)["description"],
-            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/claude-agent-acp@0.114.0`, over ACP"
+            describe(&codex_through_npx(), None)["description"],
+            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/codex-acp@2.13.0`, over ACP"
         );
         // An entry of the person's shows its command alone: its args may hold a secret.
         let mine = AgentEntry {
             builtin: false,
-            ..claude_through_npx()
+            ..codex_through_npx()
         };
         assert_eq!(
             describe(&mine, None)["description"],
@@ -329,34 +329,34 @@ mod tests {
     fn a_failed_builtin_through_npx_names_the_download_and_the_way_out() {
         let failed = with(ProbeStatus::Failed, Some("initialize timed out"));
         assert_eq!(
-            describe(&claude_through_npx(), Some(&failed))["detail"],
-            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/claude-agent-acp@0.114.0` from npm; \
-             a slow, offline or blocked download fails it. Install it with `npm install -g @agentclientprotocol/claude-agent-acp`, \
-             and the next recheck runs it. Turn it off with `\"agents\": {\"claude\": {\"disabled\": true}}`."
+            describe(&codex_through_npx(), Some(&failed))["detail"],
+            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/codex-acp@2.13.0` from npm; \
+             a slow, offline or blocked download fails it. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
+             and the next recheck runs it. Turn it off with `\"agents\": {\"codex\": {\"disabled\": true}}`."
         );
-        // Claude Code run by the adapter's own command is not told about `npx`.
+        // Codex run by the adapter's own command is not told about `npx`.
         let adapter = AgentEntry {
-            command: "/usr/bin/claude-agent-acp".into(),
+            command: "/usr/bin/codex-acp".into(),
             args: vec![],
-            ..claude_through_npx()
+            ..codex_through_npx()
         };
         assert_eq!(
             describe(&adapter, Some(&failed))["detail"],
-            "initialize timed out Turn it off with `\"agents\": {\"claude\": {\"disabled\": true}}`."
+            "initialize timed out Turn it off with `\"agents\": {\"codex\": {\"disabled\": true}}`."
         );
     }
 
     #[test]
-    fn claude_code_without_its_adapter_says_only_how_to_install_it() {
+    fn codex_without_its_adapter_says_only_how_to_install_it() {
         let alone = AgentEntry {
-            command: "claude-agent-acp".into(),
+            command: "codex-acp".into(),
             args: vec![],
-            ..claude_through_npx()
+            ..codex_through_npx()
         };
         let failed = with(ProbeStatus::Failed, Some("anything"));
         let d = describe(&alone, Some(&failed));
         assert_eq!(d["state"], "soon");
-        assert_eq!(d["detail"], builtin::CLAUDE_ACP_MISSING);
+        assert_eq!(d["detail"], builtin::CODEX_ACP_MISSING);
     }
 
     #[test]

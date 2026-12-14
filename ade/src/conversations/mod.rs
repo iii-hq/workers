@@ -583,16 +583,16 @@ mod tests {
     #[test]
     fn a_continued_import_sets_the_harness_and_the_launch_folder() {
         let source = summary(Source::ClaudeCode, Some("/work/app/sub"), Some("/work/app"));
-        let folder = continue_folder(&source, Some("acp-claude")).unwrap();
+        let folder = continue_folder(&source, Some("acp-opencode")).unwrap();
         let payload = create_payload(
             &source.title,
             source.source.as_str(),
             &source.id,
             source.cwd.as_deref(),
-            Some("acp-claude").zip(folder),
+            Some("acp-opencode").zip(folder),
             7,
         );
-        assert_eq!(payload["harness"], "acp-claude");
+        assert_eq!(payload["harness"], "acp-opencode");
         assert_eq!(
             payload["metadata"]["fs_scope"],
             json!({"root": "/work/app"})
@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn a_history_without_a_launch_folder_cannot_continue() {
         let source = summary(Source::ClaudeCode, Some("/work/app"), None);
-        let error = continue_folder(&source, Some("acp-claude")).unwrap_err();
+        let error = continue_folder(&source, Some("acp-opencode")).unwrap_err();
         assert_eq!(
             error.to_string(),
             "This history does not say which folder its session was started in, so it cannot be continued. Import it without continuing."
@@ -654,13 +654,13 @@ mod tests {
     #[test]
     fn the_import_request_tolerates_the_callers_key() {
         let request: ImportRequest = serde_json::from_value(json!({
-            "source":"claude-code", "id":ID, "continue_in":"acp-claude",
+            "source":"claude-code", "id":ID, "continue_in":"acp-opencode",
             "_caller_worker_id":"w"
         }))
         .unwrap();
         assert_eq!(request.source, Source::ClaudeCode);
         assert_eq!(request.id, ID);
-        assert_eq!(request.continue_in.as_deref(), Some("acp-claude"));
+        assert_eq!(request.continue_in.as_deref(), Some("acp-opencode"));
         let plain: ImportRequest =
             serde_json::from_value(json!({"source":"claude-code", "id":ID})).unwrap();
         assert_eq!(plain.continue_in, None);
@@ -706,7 +706,7 @@ mod tests {
             json!({"session_id": "chat-1", "agent_session_id": "ses_1", "cwd": "/work/app", "history": true})
         );
         assert_eq!(call.timeout_ms, Some(180_000));
-        let call = adopt_request("acp-claude", "chat-2", "ses_2", "/work/app", false);
+        let call = adopt_request("acp-codex", "chat-2", "ses_2", "/work/app", false);
         assert_eq!(
             call.payload,
             json!({"session_id": "chat-2", "agent_session_id": "ses_2", "cwd": "/work/app"})
@@ -898,7 +898,7 @@ mod tests {
         let adopt_requests = Arc::new(Mutex::new(Vec::<Value>::new()));
         let (answer, requests) = (adopt_answer.clone(), adopt_requests.clone());
         iii.register_function(
-            "acp-claude::harness::adopt",
+            "acp-opencode::harness::adopt",
             RegisterFunction::new(move |mut request: Value| {
                 // The engine stamps every call with its caller; the test checks what ADE sent.
                 request.as_object_mut().unwrap().remove("_caller_worker_id");
@@ -977,7 +977,7 @@ mod tests {
         fail.store(false, Ordering::SeqCst);
         assert!(adopt_requests.lock().unwrap().is_empty());
 
-        // A continued Claude Code history runs on its agent, in its launch folder.
+        // A continued history runs on the agent asked for, in its launch folder.
         let claude = || Transcript {
             conversation: ConversationSummary {
                 source: Source::ClaudeCode,
@@ -987,12 +987,12 @@ mod tests {
             },
             ..history()
         };
-        let continued = import_transcript(&iii, claude(), Some("acp-claude"))
+        let continued = import_transcript(&iii, claude(), Some("acp-opencode"))
             .await
             .unwrap();
         assert_eq!(
             sessions.lock().unwrap()[&continued.session_id]["harness"],
-            "acp-claude"
+            "acp-opencode"
         );
         assert_eq!(
             sessions.lock().unwrap()[&continued.session_id]["metadata"]["fs_scope"],
@@ -1012,7 +1012,7 @@ mod tests {
             "status":"refused", "reason":"in_use",
             "message":"Another chat already continues this session."
         });
-        let error = import_transcript(&iii, claude(), Some("acp-claude"))
+        let error = import_transcript(&iii, claude(), Some("acp-opencode"))
             .await
             .map(|_| ())
             .unwrap_err();
@@ -1043,7 +1043,7 @@ mod tests {
         let before = sessions.lock().unwrap().len();
         let blank = AttachRequest {
             title: "  ".into(),
-            ..attach_to("acp-claude")
+            ..attach_to("acp-opencode")
         };
         assert_eq!(
             attach(&iii, blank)
@@ -1054,7 +1054,7 @@ mod tests {
             "A chat needs a title."
         );
         assert_eq!(sessions.lock().unwrap().len(), before);
-        let attached = attach(&iii, attach_to("acp-claude")).await.unwrap();
+        let attached = attach(&iii, attach_to("acp-opencode")).await.unwrap();
         assert_eq!(attached.messages, 6);
         // The session's own title stays.
         assert!(patches.lock().unwrap().is_empty());
@@ -1062,8 +1062,8 @@ mod tests {
             let stored = sessions.lock().unwrap();
             let chat = &stored[&attached.session_id];
             assert_eq!(chat["title"], "Fix login");
-            assert_eq!(chat["harness"], "acp-claude");
-            assert_eq!(chat["metadata"]["external_source"], "acp-claude");
+            assert_eq!(chat["harness"], "acp-opencode");
+            assert_eq!(chat["metadata"]["external_source"], "acp-opencode");
             assert_eq!(chat["metadata"]["fs_scope"], json!({"root": "/work/app"}));
             assert!(chat.get("messages").is_none());
         }
@@ -1082,7 +1082,7 @@ mod tests {
         let made_up = || AttachRequest {
             title: "app · Dec 10".into(),
             own_title: false,
-            ..attach_to("acp-claude")
+            ..attach_to("acp-opencode")
         };
         let named = attach(&iii, made_up()).await.unwrap();
         assert_eq!(
@@ -1108,7 +1108,7 @@ mod tests {
             "status":"refused", "reason":"in_use",
             "message":"Another chat already continues this Fake session."
         });
-        let error = attach(&iii, attach_to("acp-claude"))
+        let error = attach(&iii, attach_to("acp-opencode"))
             .await
             .map(|_| ())
             .unwrap_err();

@@ -13,9 +13,9 @@ import './background.css'
 
 /**
  * What a call row carries when its call started background work, found by
- * the call's id (acp-client's `tool_call_id`): a shell's chip, or a
+ * the call's id (the wire's `tool_call_id`): a shell's chip, or a
  * monitor's live card. Nothing for any other call, or outside a
- * conversation acp-client follows. Each reads its own item from the store,
+ * conversation whose harness follows its background work. Each reads its own item from the store,
  * so a notice redraws the row it is about and no other.
  */
 export function BackgroundCallAttachment({

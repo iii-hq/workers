@@ -598,6 +598,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
+        // Only the worker an answer went to reports its relay; and the
+        // Needs-you index is the person's, kept from the gate's events.
+        || function_id == crate::ask_store::RELAY_ID
+        || function_id == crate::needs_you::LIST_ID
+        || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
@@ -610,6 +615,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // provider-claude-code's Chat harness: the observer that ends a
+            // conversation's background session, the list of its terminals.
+            "claude-code::",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
@@ -619,24 +627,31 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         .any(|prefix| function_id.starts_with(prefix))
 }
 
-/// `<ns>::harness::turn|cancel|answer|release|adopt|sessions`: what this
-/// harness or the import (`adopt`) calls in the worker that runs a foreign
-/// conversation, and what the ADE's import dialog calls in another harness's
-/// worker (`sessions`, which lists that agent's own sessions). This harness's
-/// own `harness::turn` has no namespace before it, so it never matches.
+/// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what
+/// this harness or the import (`adopt`) calls in the worker that runs a
+/// foreign conversation (`steer` types a message into its running turn), and
+/// what the ADE's import dialog calls in another harness's worker
+/// (`sessions`, which lists that agent's own sessions). This harness's own
+/// `harness::turn` has no namespace before it, so it never matches. Also
+/// `<ns>::background::list|read|stop|on-changed` (H26): the person's tray
+/// reads and stops another harness's background shells and monitors; an
+/// agent must not.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
-        ADOPT_SUFFIX, ANSWER_SUFFIX, CANCEL_SUFFIX, RELEASE_SUFFIX, SESSIONS_SUFFIX, TURN_SUFFIX,
+        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, RELEASE_SUFFIX,
+        SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
     };
     [
         TURN_SUFFIX,
         CANCEL_SUFFIX,
         ANSWER_SUFFIX,
+        STEER_SUFFIX,
         RELEASE_SUFFIX,
         ADOPT_SUFFIX,
         SESSIONS_SUFFIX,
     ]
     .iter()
+    .chain(BACKGROUND_SUFFIXES.iter())
     .any(|suffix| function_id.ends_with(suffix))
 }
 
@@ -3220,10 +3235,21 @@ pub(crate) mod tests {
         "acp-x::harness::turn",
         "claude::harness::cancel",
         "a::harness::answer",
+        "acp-x::harness::steer",
+        // Another harness's background shells and monitors (H26).
+        "claude-code::background::stop",
+        "acp-x::background::read",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
+        // Only the worker an answer went to reports its relay; the Needs-you
+        // index and its approval target are the person's (permission-requests).
+        crate::ask_store::RELAY_ID,
+        crate::needs_you::LIST_ID,
+        crate::needs_you::approvals::ON_APPROVAL_ID,
         "acp-client::agents::probe",
         "acp-client::sessions::preview",
+        "claude-code::sessions::list",
+        "claude-code::on-session-deleted",
         // A foreign harness's release, adopt and session list, moving a chat,
         // and its hand-off text (refused as a prefix) are the person's and the
         // agent worker's.
@@ -3445,10 +3471,20 @@ pub(crate) mod tests {
             "acp-x::harness::turn",
             "claude::harness::cancel",
             "a::harness::answer",
+            "acp-x::harness::steer",
+            "claude-code::harness::steer",
+            "claude-code::background::list",
+            "claude-code::background::read",
+            "claude-code::background::stop",
+            "claude-code::background::on-changed",
+            "acp-x::background::list",
+            "acp-x::background::stop",
             "harness::turn::report",
             "harness::ask::open",
             "acp-client::agents::probe",
             "acp-client::sessions::preview",
+            "claude-code::sessions::list",
+            "claude-code::on-session-deleted",
             "claude::harness::release",
             "claude::harness::adopt",
             "acp-x::harness::sessions",
@@ -3459,6 +3495,9 @@ pub(crate) mod tests {
         assert!(is_foreign_harness_control("claude::harness::release"));
         assert!(is_foreign_harness_control("claude::harness::adopt"));
         assert!(is_foreign_harness_control("acp-x::harness::sessions"));
+        assert!(is_foreign_harness_control("acp-x::harness::steer"));
+        assert!(is_foreign_harness_control("acp-x::background::stop"));
+        assert!(is_foreign_harness_control("acp-x::background::on-changed"));
         // This harness's own turn step is not another harness's control.
         assert!(!is_foreign_harness_control("harness::turn"));
         assert!(!agent_call_forbidden("harness::turn"));

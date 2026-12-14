@@ -1,3 +1,4 @@
+import type { HarnessEntry } from '@/lib/harnesses'
 import { III_MARK_DOTS, III_MARK_STEMS, III_MARK_VIEWBOX } from '@/lib/iii-mark'
 import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
@@ -5,9 +6,9 @@ import { ProviderIcon } from './ProviderIcon'
 
 /**
  * The provider marks this console ships that also name a harness, by harness
- * id: acp-client's agents are `acp-<key>`. Claude Code's is its provider's,
- * Codex's OpenAI's, Grok's xAI's. A harness without one gets the
- * initial-letter tile.
+ * id, for the harnesses whose catalogue row names no `mark`: acp-client's
+ * agents are `acp-<key>`. Claude Code's is its provider's, Codex's OpenAI's,
+ * Grok's xAI's.
  */
 const MARK_FOR_HARNESS: Record<string, string> = {
   'acp-antigravity': 'antigravity',
@@ -40,24 +41,27 @@ function IiiMark({ className }: { className?: string }) {
 
 /**
  * A harness's mark at the shared 16px icon size (chat harnesses D7): in the
- * composer's Harness chip, the chat list, the header and Settings.
+ * composer's Harness chip, the chat list, the header and Settings. The first
+ * mark this console ships among the catalogue row's `mark`, this console's
+ * map by harness id and the id itself, in its brand colour; else the row's
+ * own `icon_svg` in the text colour; else the initial-letter tile (H20).
  */
 export function HarnessMark({
-  harnessId,
-  name,
+  harness,
   className,
 }: {
-  harnessId: string
-  /** The harness's name, for the initial-letter fallback. */
-  name?: string
+  /** The harness's catalogue row (`harnessEntry`). */
+  harness: Pick<HarnessEntry, 'id' | 'name' | 'mark' | 'icon_svg'>
   className?: string
 }) {
-  if (harnessId === 'iii') return <IiiMark className={className} />
-  const markId = MARK_FOR_HARNESS[harnessId] ?? harnessId
+  if (harness.id === 'iii') return <IiiMark className={className} />
+  const markId = [harness.mark, MARK_FOR_HARNESS[harness.id], harness.id].find(
+    (id) => bundledProviderMark(id) !== undefined,
+  )
   return (
     <ProviderIcon
-      iconSvg={bundledProviderMark(markId)}
-      label={name || harnessId}
+      iconSvg={markId ? bundledProviderMark(markId) : harness.icon_svg}
+      label={harness.name || harness.id}
       providerId={markId}
       className={className}
     />

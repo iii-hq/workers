@@ -1,8 +1,11 @@
 //! The `acp-client` configuration entry: the agents it launches, the
 //! timeouts, whether agents are told about the iii command line tool, and
 //! whether every permission request is allowed. A wrong agent entry is
-//! reported as an [`Issue`] and skipped; the others load.
+//! reported as an [`Issue`] and skipped; the others load. So is an entry
+//! that runs Claude Code's ACP adapter: Claude Code is the `claude-code`
+//! Chat harness of the provider-claude-code worker, never an ACP agent here.
 
+use crate::builtin::names_package;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -19,6 +22,19 @@ pub const MAX_TIMEOUT_S: u64 = 7 * 24 * 3600;
 pub const MAX_NAME_CHARS: usize = 48;
 /// `acp-client` is the worker's own namespace.
 pub const RESERVED_KEYS: [&str; 1] = ["client"];
+
+/// Claude Code's ACP adapter, by its package and executable names, the
+/// earlier ones included. An entry that runs it is refused under any key.
+pub const CLAUDE_CODE_ADAPTER: [&str; 4] = [
+    "@agentclientprotocol/claude-agent-acp",
+    "claude-agent-acp",
+    "@zed-industries/claude-code-acp",
+    "claude-code-acp",
+];
+
+/// A variable only Claude Code's ACP adapter reads: an entry whose `env`
+/// sets it runs the adapter, whatever its command.
+pub const CLAUDE_CODE_ADAPTER_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
 
 pub(crate) const HARNESS_PREFIX: &str = "acp-";
 /// Copied from `harness/src/functions/harnesses.rs` (`MAX_ID_LEN`): the
@@ -243,6 +259,14 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
             "An agent must be an object with at least a `command`.",
         )]);
     };
+    if let Some(how) = claude_code_adapter(o) {
+        return Err(vec![issue(
+            format!("agents.{key}"),
+            format!(
+                "The agent `{key}` runs Claude Code's ACP adapter ({how}), which acp-client does not start. Claude Code runs as the `claude-code` Chat harness, from the provider-claude-code worker."
+            ),
+        )]);
+    }
     let mut issues = Vec::new();
 
     let name = match optional_text(o, "name") {
@@ -350,6 +374,34 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         disabled,
         builtin: false,
     })
+}
+
+/// How the raw entry `o`, enabled or not, runs Claude Code's ACP adapter, if
+/// it does: its `command` or one of its `args` names the adapter's package
+/// or executable ([`CLAUDE_CODE_ADAPTER`]) with or without a version or a
+/// folder, after an `=` (`--package=`) or as an `npm:` alias, whatever runs
+/// it (`npx`, `npm exec`, `bunx`, `node`, …); or its `env` sets
+/// [`CLAUDE_CODE_ADAPTER_ENV`]. Values of the wrong type are skipped here.
+fn claude_code_adapter(o: &Map<String, Value>) -> Option<String> {
+    let command = o.get("command").and_then(Value::as_str);
+    let args = o
+        .get("args")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    let words: Vec<&str> = command
+        .into_iter()
+        .chain(args.filter_map(Value::as_str))
+        .collect();
+    if let Some(name) = CLAUDE_CODE_ADAPTER
+        .iter()
+        .find(|n| words.iter().any(|w| names_package(w, n)))
+    {
+        return Some(format!("`{name}`"));
+    }
+    let env = o.get("env").and_then(Value::as_object);
+    env.is_some_and(|e| e.contains_key(CLAUDE_CODE_ADAPTER_ENV))
+        .then(|| format!("`{CLAUDE_CODE_ADAPTER_ENV}` in its `env`"))
 }
 
 /// Text that may be unset. A blank string is unset too: the form sends one
@@ -803,6 +855,105 @@ mod tests {
     fn harness_id_is_acp_dash_key() {
         let e = check_agent("antigravity", &json!({"command": "agy"})).unwrap();
         assert_eq!(e.harness_id(), "acp-antigravity");
+    }
+
+    #[test]
+    fn an_entry_that_runs_claude_codes_adapter_is_refused_under_any_key() {
+        let package = "@agentclientprotocol/claude-agent-acp";
+        let cases = [
+            (json!({"command": "claude-agent-acp"}), "`claude-agent-acp`"),
+            (
+                json!({"command": "/opt/claude-agent-acp-linux-x64/claude-agent-acp", "args": []}),
+                "`claude-agent-acp`",
+            ),
+            (
+                json!({"command": "npx", "args": ["-y", format!("{package}@0.114.0")]}),
+                "`@agentclientprotocol/claude-agent-acp`",
+            ),
+            (
+                json!({"command": "npx", "args": ["--prefix=/usr", "-y", package]}),
+                "`@agentclientprotocol/claude-agent-acp`",
+            ),
+            (
+                json!({"command": "npm", "args": ["exec", format!("--package={package}@0.114.0"), "--", "claude-agent-acp"]}),
+                "`@agentclientprotocol/claude-agent-acp`",
+            ),
+            (
+                json!({"command": "npx", "args": ["-p", format!("cc@npm:{package}"), "cc"]}),
+                "`@agentclientprotocol/claude-agent-acp`",
+            ),
+            (
+                json!({"command": "node", "args": [format!("/usr/lib/node_modules/{package}/dist/index.js")]}),
+                "`@agentclientprotocol/claude-agent-acp`",
+            ),
+            (
+                json!({"command": "bunx", "args": ["@zed-industries/claude-code-acp@0.5.0"]}),
+                "`@zed-industries/claude-code-acp`",
+            ),
+            (json!({"command": "claude-code-acp"}), "`claude-code-acp`"),
+            (
+                json!({"command": "/home/u/bin/claude-code-acp"}),
+                "`claude-code-acp`",
+            ),
+            (
+                json!({"command": "/home/u/bin/cc.sh", "env": {"CLAUDE_CODE_EXECUTABLE": "/usr/bin/claude"}}),
+                "`CLAUDE_CODE_EXECUTABLE` in its `env`",
+            ),
+            // Disabled, or with fields that fail their own checks: the
+            // adapter is the one issue.
+            (
+                json!({"command": "claude-agent-acp", "disabled": true}),
+                "`claude-agent-acp`",
+            ),
+            (
+                json!({"command": "claude-agent-acp", "args": [5], "name": 7}),
+                "`claude-agent-acp`",
+            ),
+        ];
+        for key in ["claude", "mine", "codex"] {
+            for (raw, how) in &cases {
+                let issues = entry_issues(key, raw.clone());
+                assert_eq!(
+                    issues,
+                    vec![issue(
+                        format!("agents.{key}"),
+                        format!(
+                            "The agent `{key}` runs Claude Code's ACP adapter ({how}), which acp-client does not start. \
+                             Claude Code runs as the `claude-code` Chat harness, from the provider-claude-code worker."
+                        )
+                    )],
+                    "{key}: {raw}"
+                );
+            }
+        }
+        // Skipped with an issue while the other entries load.
+        let s = settings(json!({"agents": {
+            "claude": {"command": "claude-agent-acp"},
+            "mine": {"command": "npx", "args": ["-y", package]},
+            "opencode": {"command": "opencode", "args": ["acp"]}
+        }}));
+        assert_eq!(s.agents.keys().collect::<Vec<_>>(), vec!["opencode"]);
+        assert_eq!(issue_paths(&s.issues), vec!["agents.claude", "agents.mine"]);
+    }
+
+    #[test]
+    fn the_key_claude_stays_usable_for_an_agent_that_is_not_the_adapter() {
+        // The old way to turn the built-in off still loads, with nothing to turn off.
+        let s = settings(json!({"agents": {"claude": {"disabled": true}}}));
+        assert_eq!(s.issues, vec![]);
+        assert!(s.agents["claude"].disabled);
+        for raw in [
+            json!({"command": "/opt/bin/my-agent", "args": ["acp"]}),
+            json!({"command": "claude"}),
+            json!({"command": "claude-agent-acp-extra"}),
+            json!({"command": "npx", "args": ["-y", "@agentclientprotocol/claude-agent-acp-extra"]}),
+            json!({"command": "npx", "args": ["--package=@agentclientprotocol/claude-agent-acp-extra"]}),
+            json!({"command": "npx", "args": ["-y", "@agentclientprotocol/codex-acp"]}),
+            json!({"command": "my-agent", "env": {"CLAUDE_CONFIG_DIR": "/home/u/.claude"}}),
+        ] {
+            let e = check_agent("claude", &raw).unwrap_or_else(|i| panic!("{raw}: {i:?}"));
+            assert_eq!(e.harness_id(), "acp-claude", "{raw}");
+        }
     }
 
     #[test]

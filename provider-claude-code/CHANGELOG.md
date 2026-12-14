@@ -1,5 +1,203 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Background shells and monitors** (chat-harnesses H26): the harness declares
+  `capabilities.background` and registers `claude-code::background::list`, `::read`,
+  `::stop` and `::on-changed` (internal), with acp-client 0.1.9's wire, so the Chat's
+  background tray works for `claude-code` conversations. The worker follows each
+  conversation's background Bash calls (`run_in_background`, or moved there with Ctrl+B)
+  and Monitor calls from the transcript it mirrors (a sub-agent's included, as
+  `transcript_session_id`) and from the `.output` file Claude Code writes for each task:
+  a shell's output, a monitor's lines as events, the end from Claude Code's
+  `<task-notification>`, a TaskStop result or the file's ending, and `lost` when nothing
+  writes a shell's file, a monitor's process is gone or its deadline passed. `stop`
+  signals the task's own process group (`SIGTERM`, then `SIGKILL` 3 s later), found by
+  the process that writes the shell's file or by the monitor's command and Claude Code
+  session, never another process, and answers `via: "signal"`. Items are saved with the
+  conversation and followed again after a restart, including what ended meanwhile.
+  Claude Code reports a task stopped that way as a failure ("failed with exit code
+  144"), so the background sessions' settings gain a UserPromptSubmit hook: when the
+  prompt Claude Code hands its model carries the notification of a task the person
+  stopped from the Chat, the worker adds a note for the model (`additionalContext`) that
+  the person stopped it, it did not fail and it is not to be started again unless asked,
+  and the Chat's line for that turn says the task was stopped from the Chat.
+- **Messages while Claude Code works** (chat-harnesses H24): the harness declares
+  `capabilities.steer` and registers `claude-code::harness::steer`. A message the Chat
+  sends while a turn runs is typed into the session at once, as Claude Code's terminal
+  does, so its model reads it at its next step; with harness support for `steer` the send
+  answers `merged: true` instead of waiting in the queue for the whole turn. The worker
+  answers before it types and refuses, leaving the message to the harness's queue, when
+  the turn is not the running one, is being stopped or has not shown its own prompt yet,
+  runs a slash command, Claude Code is starting or shows a dialog, the conversation is a
+  sub-agent's, or a question card waits for its answer (which then arrives as a turn of
+  its own). Claude Code's copy of the message (a `queued_command` attachment, or its next
+  prompt when its turn ended first) is matched by its text, so the Chat shows it once and
+  opens no "typed in the terminal" turn for it; a turn end that finds one on its way holds
+  the turn once, and after a Stop a turn opens to follow it. Messages are typed in the
+  order they were sent, matched also when Claude Code runs them in one prompt with lines
+  typed in its terminal (those lines open their own turn) or when they look like one of
+  Claude Code's notes, and saved with the conversation, so a worker that restarts (a
+  deploy) still recognizes them instead of showing them a second time. One that never
+  reaches Claude Code (Claude Code started again or exited, the worker stopped before
+  typing it, a Stop it dropped) is said in the Chat, and holds no later turn's end. An
+  older harness never calls it: messages wait in its queue, as before.
+
+### Fixed
+
+- **A permission answered in the Chat no longer leaves the turn waiting on Claude Code's
+  terminal** (chat-harnesses H19). Claude Code 2.1.346 does not take the hook's answer for
+  a tool that asks the person each time, such as claude-artifacts' `read_all_comments`
+  (it reads what other people wrote): its dialog stayed open and the turn hung. When the
+  same dialog about that tool is still open a moment after the answer, with no other card
+  waiting, the worker chooses the person's answer there ("Yes", or "No" for a denial,
+  never "don't ask again"), waiting for each redraw, and says so in the Chat; a denial's
+  words go to the conversation as the person's next message, since a "No" in the terminal
+  stops Claude Code. When it cannot, the Chat says how to answer in the terminal. A
+  cancelled card is never answered there. Permission dialogs ("… · esc to cancel") now
+  count as open dialogs, so nothing is typed into them.
+- **A conversation moved to another account's folder no longer hangs** (chat-harnesses
+  H25). Claude Code 2.1.346 does not continue a session another account started: resumed
+  in a folder signed in as another account, it holds the first message and asks "This
+  session belongs to another account" (Exit Claude Code, Change login, Copy to `<account>`
+  and continue), then "Copy this session to `<account>`?" (Continue, Go Back). The worker
+  took the question's `❯` for the prompt and typed the message into it, whose Enter chose
+  "Exit Claude Code" and left its terminal client in the agents list; it counted the session
+  as busy (`blocked`), so a turn never moved it back; and the turn waited for good. Now the
+  worker answers the question when the session runs in the folder of the conversation's
+  account (copy, continue; each key waits for Claude Code to draw the selection again), says
+  so in the Chat, and follows the copy, which Claude Code writes under a new Claude session
+  id: the first hook, stream request or listing that names an unknown id for it is the
+  copy's, so its cards and live text reach the Chat from the start. The message waiting in
+  Claude Code then runs. A session held by the question is not busy, so a turn that wants
+  another folder (the account that started it, say) stops it and moves it there; a turn held
+  by a question that is not the worker's to answer, or that it could not answer, fails and
+  stops the session, so the held message never runs ahead of the next one. A slash command's
+  watch leaves the question alone. Nothing is typed while a dialog shows at the bottom of the
+  terminal: one the Chat cannot answer fails the turn with its text and the `claude attach`
+  command to answer it. A turn whose prompt Claude Code has not shown asks the daemon every
+  30 s, after a minute, whether its session still runs, and ends as "Claude Code exited."
+  when it does not.
+- A model's context window (`context_window` in `claude-code::harness::models`,
+  the size the Chat's meter reads) is where Claude Code auto-compacts that model,
+  resolved as Claude Code 2.1.346 does: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the
+  settings' `env` block first (`400000`, `400k`, `1m`, `1,000,000`; below
+  100,000 reads 100,000), then the model's own `modelSettings` entry (its id, an
+  alias such as `haiku`, or its `[1m]` key; `"auto"` is the model's full
+  window, over a top-level value), then the top-level `autoCompactWindow`, else
+  the model's full 1M; whole numbers of at least 100,000 only, and never above
+  the model's 1M. Before, only a per-model number counted: a Sonnet 5.5 or Fable
+  5.2 conversation read 1M on a machine whose settings set the variable to
+  400,000 (Claude Code compacts it at 400k), a top-level `autoCompactWindow` was
+  never read, and a string such as `"300000"` counted though Claude Code ignores
+  it. The QA's Haiku 5.5 (400k here, 1M on the VPS) was right on both: each
+  machine's settings say so.
+- A running sub-agent whose child conversation reads another status than
+  `working` (harness 1.17.0 wrote `error`, "This conversation's turn was lost",
+  over every live sub-agent) reads `working` again on its next transcript
+  line, and `done` when it finishes as before. While a sub-agent's transcript
+  grows, its stored status is read back (`session::get`) at most every 10 s,
+  and `working` is written only when it reads otherwise; a sub-agent that
+  finishes meanwhile still ends `done`.
+
+- **A conversation pinned to a Claude Code account runs Claude Code signed
+  in as that account** (chat-harnesses H25). Claude Code used to stay signed
+  in to the global account and only its Messages API requests were re-signed,
+  so its transcript, `/status`, `/usage`, the claude.ai connectors, its other
+  endpoints and any request the proxy could not tie to a conversation went
+  out as the global account. Now a pinned account that is not the global one
+  runs in its own folder (`tmux::accounts::list`'s `dir`, asked at each turn
+  that types): every `claude` the harness runs for the conversation (`--bg`,
+  `agents`, `attach`, `stop`, `rm`, the folder-trust run) gets
+  `CLAUDE_CONFIG_DIR=<dir>`, and its transcript, sub-agents and context
+  window are read there. The global account, a pin to the account that is
+  global now, and no account run in `~/.claude` (or `harness.config_dir`) as
+  before. `sessions.json` keeps each conversation's folder (`config_dir`, and
+  the folder of its launch), so a restart finds its background session in
+  that folder's daemon.
+- When a conversation's folder changes between turns (another account, the
+  project's pin, or a switch of the global account), its idle background
+  session ends and the same conversation goes on in the new folder: the
+  transcript (and its `<uuid>/` folder) is copied there unless both share it,
+  both daemons forget the session, and it starts with every flag, keeping
+  its Claude session id. Nothing either folder had is lost: a copy there
+  that holds the whole conversation and more is kept, and one that went
+  another way is set aside as `<uuid>.jsonl.diverged-<ms>`. The old session
+  must have ended and the transcript must be there before any daemon forgets
+  it, so a step that fails leaves the conversation where it was, to move at
+  the next turn, never running twice. An account tmux does not know, or one
+  signed out, fails the turn before Claude Code starts, with the same
+  account failure card as before.
+- A turn never stops a session Claude Code is busy in (working, or waiting
+  on a question or a permission: a `blocked` job with an `idle` status), for
+  a move or for another model, effort or setup: the message goes to the
+  running session, and the restart waits for a turn that finds it idle.
+  Before, another model or effort stopped a session that was still working.
+- The stream proxy still signs a pinned conversation's Messages API
+  requests with its account's token, now a safety net for the moments its
+  folder does not hold that account.
+- The attach command the harness shows (`claude-code::sessions::list`, the
+  notice a start writes) names the folder:
+  `env CLAUDE_CONFIG_DIR=<dir> claude attach <id>`.
+
+## 0.4.0
+
+The worker is also a Chat harness: `claude-code` runs a Chat conversation in
+the interactive Claude Code CLI itself, in Claude Code's own background
+sessions (`claude --bg`), on the conversation's Claude Code account. Needs
+harness 1.17.0 or later, which resolves accounts and retries for foreign
+harnesses (`capabilities.accounts`, `capabilities.retry`); an older harness
+runs every conversation on the global account and refuses `harness::retry`.
+
+### Added
+
+- **The `claude-code` harness** (`src/cli`, Linux and macOS): registers
+  `claude-code::harness::{describe, turn, cancel, answer, models, commands}`,
+  the `session::on-deleted` observer `claude-code::on-session-deleted` and
+  `claude-code::sessions::list` (the command to open each conversation in a
+  terminal, `claude attach <id>`). Replies stream token by token through a
+  local proxy; AskUserQuestion, permission prompts and the folder-trust
+  question become Chat cards; sub-agents become child conversations; the
+  Chat's model and effort restart the session with `--model` and `--effort`;
+  attachments are saved and named in the prompt; a prompt typed in the
+  terminal becomes a Chat message. Its models and replies are filed under
+  this provider (`claude-code`), so the Chat's Claude Code account controls
+  apply to them.
+- **Accounts.** A turn's `account {id, source}` (the harness's D139
+  resolution) decides each request's sign-in: the global account goes out as
+  Claude Code sends it; any other account's requests to the Messages API get
+  that account's token from `tmux::accounts::credential` and lose
+  `metadata.user_id`. No token is a refused request and a failed turn, never
+  another account's token; a pinned account with no proxy running (off, or
+  not started) fails the turn (`harness.accounts_unavailable`) before Claude
+  Code starts. The describe declares `accounts` even then, so the harness
+  still names each turn's account and a pinned conversation never runs on
+  the global sign-in.
+- **Usage limits and retry.** A 429 the subscription backend rejected fails
+  the turn with the `llm.usage_limit` row (`details {usage_limit, window,
+  resets_at_ms, account}`) the Chat's limit card reads, and reports the same
+  `failure {code, retryable, details}` to `harness::turn::report`, which
+  `harness::status` answers; an API error Claude Code writes fails the turn
+  with its text. A turn with `retry: true` (`harness::retry`) types
+  `continue`, so Claude Code goes on from its own transcript on the newly
+  resolved account; a turn that failed before it typed the person's message
+  reports it `undelivered`, so the harness's retry hands that message over
+  again. With `stream: true` a debug log names the organization
+  each Messages API answer came from (never a token), to tell which account a
+  request went out as.
+- At start the turns left running are resumed once the harness answers
+  `harness::status` (asked again for up to 30 s): the engine starts both
+  workers together, and the harness can come second.
+- **`config.yaml`'s `harness` block** (`enabled`, `claude`, `claude_args`,
+  `config_dir`, `state_dir`, `stream`, `proxy_port`, `compact`). A file that
+  cannot be read or parsed (a symlink whose target is gone among them), or
+  an unknown key in the block, turns the harness off with a warning (nothing
+  at the path is the defaults). Other keys are still ignored with a warning.
+- `provider-claude-code hook --socket <path>`: the hook command the harness's
+  Claude Code sessions run.
+
 ## 0.3.1
 
 ### Changed

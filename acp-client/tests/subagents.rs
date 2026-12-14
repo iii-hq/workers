@@ -885,14 +885,14 @@ async fn a_codex_task_is_written_once_first_whichever_view_comes_first() {
 }
 
 #[tokio::test]
-async fn claude_and_codex_tasks_side_by_side_are_each_written_once() {
-    // Claude Code: one id for both views, the sender's first.
-    let claude = json!({"sessionUpdate": "session_message", "messageId": "toolu-1",
+async fn a_shared_id_task_and_a_codex_task_side_by_side_are_each_written_once() {
+    // One id for both views, the sender's first.
+    let shared = json!({"sessionUpdate": "session_message", "messageId": "toolu-1",
                         "senderSessionId": CONV, "recipientSessionId": "child-1",
                         "content": [{"type": "text", "text": "Find the bug"}]});
-    let mut sent = claude.clone();
+    let mut sent = shared.clone();
     sent["recipientMessageId"] = json!("toolu-1");
-    let mut received = claude;
+    let mut received = shared;
     received["senderMessageId"] = json!("toolu-1");
     let script = json!({"prompts": [{"updates": [
         announce("child-1", "Explore"),
@@ -917,7 +917,7 @@ async fn claude_and_codex_tasks_side_by_side_are_each_written_once() {
 
 #[tokio::test]
 async fn a_childs_reply_ends_its_own_transcript() {
-    // Claude Code: the child's answer comes only as its reply to the parent.
+    // The child's answer comes only as its reply to the parent.
     let read = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Count",
                       "kind": "execute", "status": "pending"});
     let read_done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
