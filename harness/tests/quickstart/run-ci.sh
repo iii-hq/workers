@@ -788,6 +788,13 @@ fi
 log "Step 5/9: Verify registered functions"
 wait_for_functions
 wait_for_providers
+# Compose leaves a project up without a container that is not required and
+# failed to start, so the steps below can pass while a new user's project lacks
+# a worker (iii-directory 1.4.0 needed GLIBC_2.43 and died on glibc 2.39).
+dead=$(grep -ahoE "containers? ('[^']+'(, )?)+ failed and (is|are) not required" "$log_dir"/compose*.log \
+  | grep -oE "'[^']+'" | tr -d "'" | sort -u | paste -sd, -) || true
+[[ -z "$dead" ]] || die "workers that failed to start: $dead (see logs/compose.log)"
+ok "no declared worker failed to start"
 
 log "Step 6/9: Verify Sonnet 5.5 and Luna availability"
 wait_for_model anthropic claude-sonnet-5-5 "$artifact_dir/model-anthropic.json"
