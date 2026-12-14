@@ -197,6 +197,7 @@ fn an_item_takes_its_tree() {
         name: Some("Update billing tests".into()),
         harness: None,
         known: true,
+        failed: false,
     };
     let item = finish(
         ask_draft(&entry(json!({"session_id": "child"})), None).unwrap(),
@@ -238,25 +239,52 @@ fn an_item_takes_its_tree() {
 #[test]
 fn every_change_bumps_the_revision_once() {
     let index = NeedsYou::starting_at(40);
-    let first = index.apply("a", Some(item("a", "r", 1))).unwrap();
+    let first = index.apply("a", Some(item("a", "r", 1)));
     assert_eq!(
         first,
-        NeedsYouEvent {
+        [NeedsYouEvent {
             item_id: "a".into(),
             root_session_id: "r".into(),
             op: NeedsYouOp::Set,
             revision: 41,
-        }
+        }]
     );
-    assert_eq!(index.apply("a", Some(item("a", "r", 1))), None);
+    assert_eq!(index.apply("a", Some(item("a", "r", 1))), []);
     let mut changed = item("a", "r", 1);
     changed.summary = "Edit src/billing.ts".into();
-    assert_eq!(index.apply("a", Some(changed)).unwrap().revision, 42);
+    assert_eq!(index.apply("a", Some(changed))[0].revision, 42);
     assert_eq!(index.get("a").unwrap().revision, 42);
-    let cleared = index.apply("a", None).unwrap();
-    assert_eq!((cleared.op, cleared.revision), (NeedsYouOp::Clear, 43));
-    assert_eq!(index.apply("a", None), None);
+    let cleared = index.apply("a", None);
+    assert_eq!(
+        (cleared.len(), cleared[0].op, cleared[0].revision),
+        (1, NeedsYouOp::Clear, 43)
+    );
+    assert_eq!(index.apply("a", None), []);
     assert_eq!(index.revision(), 43);
+}
+
+// Prevents: a consumer that follows one conversation never told that an
+// item left it (a fallback tree corrected to the real root): a move clears
+// the root it left and sets the new one, at the change's one revision.
+#[test]
+fn an_item_that_moves_tells_both_roots() {
+    let index = NeedsYou::starting_at(40);
+    index.apply("a", Some(item("a", "child", 1)));
+    let moved = index.apply("a", Some(item("a", "root", 1)));
+    let seen: Vec<(&str, NeedsYouOp, u64)> = moved
+        .iter()
+        .map(|e| (e.root_session_id.as_str(), e.op, e.revision))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("child", NeedsYouOp::Clear, 42),
+            ("root", NeedsYouOp::Set, 42)
+        ]
+    );
+    let mut changed = item("a", "root", 1);
+    changed.summary = "Edit src/billing.ts".into();
+    assert_eq!(index.apply("a", Some(changed)).len(), 1, "within one root");
 }
 
 // Prevents: a restarted harness reusing revisions an app already saw, so the
@@ -355,8 +383,8 @@ fn a_resolved_call_is_remembered_for_a_while_only() {
     let id = approval_item_id("s", "fc");
     index.approval_resolved(&id, 1_000);
     let later = 1_000 + RESOLVED_MEMORY_MS;
-    assert_eq!(index.approval_created(held("fc"), later - 1), None);
-    assert!(index.approval_created(held("fc"), later).is_some());
+    assert_eq!(index.approval_created(held("fc"), later - 1), []);
+    assert_eq!(index.approval_created(held("fc"), later).len(), 1);
 
     let index = NeedsYou::starting_at(0);
     index.approval_resolved(&id, 1_000);
@@ -447,6 +475,21 @@ fn quick_answers_are_for_one_question_cards_only() {
             "options": [{"label": "Allow once"}, {"label": "Deny"}]}]}));
     let draft = ask_draft(&two, None).unwrap();
     assert_eq!((draft.risk, draft.quick), (Risk::Normal, None));
+}
+
+// Prevents: a notification action that cannot work: a scalar `choice` for
+// a multi-select question (the answer is refused), or a quick answer on a
+// card whose answer is already reserved (the card takes no second one).
+#[test]
+fn quick_answers_are_for_open_single_select_cards_only() {
+    let multi = entry(json!({"permission": permission("normal"), "questions": [
+        {"header": "Permission", "question": "Run npm test?", "multi_select": true,
+            "options": [{"label": "Allow once"}, {"label": "Deny"}]}]}));
+    assert_eq!(ask_draft(&multi, None).unwrap().quick, None);
+    let reserved = entry(json!({"permission": permission("normal"),
+        "state": "answering", "outcome": "answered"}));
+    let draft = ask_draft(&reserved, None).unwrap();
+    assert_eq!((draft.kind, draft.quick), (ItemKind::Permission, None));
 }
 
 // Prevents: two items with one id (a session id with a dot, or an ask and a

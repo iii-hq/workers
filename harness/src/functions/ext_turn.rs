@@ -1163,16 +1163,46 @@ pub async fn ask_open(
             json!({ "session_id": session_id, "turn_id": req.turn_id }),
         ));
     };
-    crate::ask_store::accept_card(
+    let stored = crate::ask_store::accept_card(
         deps,
         session_id,
         &req.turn_id,
         &req.question_id,
         &req.request.ask,
         &req.request.card,
-        Some(record.namespace),
+        Some(record.namespace.clone()),
     )
     .await?;
+    // The question id had a card already: a retry of the same open answers
+    // it again while it is open; anything else is refused, never echoed as
+    // if it were shown.
+    let ids = json!({ "session_id": session_id, "question_id": req.question_id });
+    if !crate::ask_store::same_card(
+        &stored,
+        &req.turn_id,
+        &req.request.ask,
+        &req.request.card,
+        Some(&record.namespace),
+    ) {
+        return Err(HarnessError::rejected(
+            "ask.question_id_taken",
+            format!(
+                "Question {} of session {session_id} is another card already; open this one with a new question_id.",
+                req.question_id
+            ),
+            ids,
+        ));
+    }
+    if !stored.is_open() {
+        return Err(HarnessError::rejected(
+            "ask.question_closed",
+            format!(
+                "Question {} of session {session_id} is no longer open: it was answered, withdrawn or dismissed.",
+                req.question_id
+            ),
+            ids,
+        ));
+    }
     Ok(crate::ask::AskResponse {
         status: crate::ask::AskStatus::AwaitingAnswer,
         question_id: req.question_id,
@@ -1514,29 +1544,19 @@ async fn withdraw_worker_cards(
     turn_id: &str,
     reason: crate::ask_store::WithdrawReason,
 ) {
-    use crate::ask_store::{AskState, ListRequest, WithdrawRequest};
-    // shortcut: one page of 200; a worker keeps one card open at a time.
-    let open = crate::ask_store::list(
-        deps,
-        ListRequest {
-            session_id: Some(session_id.to_string()),
-            state: Some(AskState::Open),
-            limit: Some(200),
-            cursor: None,
-        },
-    )
-    .await;
-    let entries = match open {
-        Ok(page) => page.entries,
+    use crate::ask_store::WithdrawRequest;
+    // Filtered to the turn before anything is cut: open cards of earlier
+    // turns (a worker may leave them open) never hide this turn's.
+    let entries = match crate::ask_store::all(deps).await {
+        Ok(entries) => entries,
         Err(error) => {
             tracing::warn!(session_id, %error, "could not list the open questions of an ended foreign turn");
             return;
         }
     };
-    for entry in entries
-        .into_iter()
-        .filter(|e| e.deliver_to.is_some() && e.turn_id == turn_id)
-    {
+    for entry in entries.into_iter().filter(|e| {
+        e.session_id == session_id && e.turn_id == turn_id && e.deliver_to.is_some() && e.is_open()
+    }) {
         let req = WithdrawRequest {
             session_id: entry.session_id,
             question_id: entry.question_id,

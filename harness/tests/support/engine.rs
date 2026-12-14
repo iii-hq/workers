@@ -1,6 +1,7 @@
 //! An isolated engine process for tests that exercise the real bus.
 
 use std::io::Read as _;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use iii_sdk::runtime::WorkerMetadata;
@@ -11,7 +12,13 @@ pub struct Engine {
     pub url: String,
     child: std::process::Child,
     _dir: tempfile::TempDir,
+    /// Held while the engine runs on `III_TEST_ENGINE_PORT`: released after
+    /// the child is killed, for the next test that wants the port.
+    _port: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
+
+/// One engine at a time on `III_TEST_ENGINE_PORT` in this test binary.
+static EXPLICIT_PORT: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
 
 impl Drop for Engine {
     fn drop(&mut self) {
@@ -51,7 +58,8 @@ pub async fn isolated_engine_with(extra: &str) -> Option<Engine> {
                 .filter(|status| status.success())
                 .map(|_| std::path::PathBuf::from("iii"))
         })?;
-    start(binary, extra, false).await
+    let explicit = std::env::var_os("III_ENGINE_BIN").is_some();
+    start(binary, extra, false, explicit).await
 }
 
 /// The `(major, minor)` an engine binary's `--version` prints, if it runs.
@@ -71,36 +79,70 @@ fn version_of(binary: &std::ffi::OsStr) -> Option<(u64, u64)> {
 
 /// An isolated engine of iii 0.28 or later: `III_ENGINE_BIN_028`, else
 /// `III_ENGINE_BIN`, else `iiii` or `iii` on PATH, the first that runs and
-/// is new enough. `None` without one.
+/// is new enough. `None` without one. An engine named by either variable
+/// must start (and `III_ENGINE_BIN_028` must be 0.28+): the test fails
+/// rather than skip.
 #[allow(dead_code)]
 pub async fn isolated_engine_028() -> Option<Engine> {
+    let new_enough =
+        |binary: &std::ffi::OsStr| version_of(binary).is_some_and(|version| version >= (0, 28));
+    if let Some(binary) = std::env::var_os("III_ENGINE_BIN_028") {
+        assert!(
+            new_enough(&binary),
+            "III_ENGINE_BIN_028 ({binary:?}) is not an iii 0.28+ engine binary"
+        );
+        return start(binary.into(), "", true, true).await;
+    }
     let candidates = [
-        std::env::var_os("III_ENGINE_BIN_028"),
-        std::env::var_os("III_ENGINE_BIN"),
-        Some("iiii".into()),
-        Some("iii".into()),
+        (std::env::var_os("III_ENGINE_BIN"), true),
+        (Some("iiii".into()), false),
+        (Some("iii".into()), false),
     ];
-    let binary = candidates
+    let (binary, explicit) = candidates
         .into_iter()
-        .flatten()
-        .find(|binary| version_of(binary).is_some_and(|version| version >= (0, 28)))?;
-    start(binary.into(), "", true).await
+        .find_map(|(binary, explicit)| Some((binary.filter(|b| new_enough(b))?, explicit)))?;
+    start(binary.into(), "", true, explicit).await
 }
 
 /// Start `binary` on `III_TEST_ENGINE_PORT`, else a free port. With
 /// `own_home`, `HOME` is the engine's temporary directory, so the `iii ps`
-/// marker it writes under `$HOME/.iii/run` stays out of the user's.
-async fn start(binary: std::path::PathBuf, extra: &str, own_home: bool) -> Option<Engine> {
-    let port = match std::env::var("III_TEST_ENGINE_PORT")
+/// marker it writes under `$HOME/.iii/run` stays out of the user's. An
+/// `explicit` binary (one a variable named) that does not start fails the
+/// test; any other answers `None`, and the test skips.
+///
+/// The engine is ready when its own process still runs and answers on the
+/// port: an explicit port something else listens on is refused before the
+/// start, so another engine there never stands in for this one.
+async fn start(
+    binary: std::path::PathBuf,
+    extra: &str,
+    own_home: bool,
+    explicit: bool,
+) -> Option<Engine> {
+    let (port, port_guard) = match std::env::var("III_TEST_ENGINE_PORT")
         .ok()
         .and_then(|port| port.parse::<u16>().ok())
     {
-        Some(port) => port,
-        None => std::net::TcpListener::bind("127.0.0.1:0")
-            .ok()?
-            .local_addr()
-            .ok()?
-            .port(),
+        Some(port) => {
+            let guard = EXPLICIT_PORT
+                .get_or_init(Default::default)
+                .clone()
+                .lock_owned()
+                .await;
+            assert!(
+                std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+                "III_TEST_ENGINE_PORT {port} is in use: stop what listens there or pick another port"
+            );
+            (port, Some(guard))
+        }
+        None => (
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .ok()?
+                .local_addr()
+                .ok()?
+                .port(),
+            None,
+        ),
     };
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("config.yaml");
@@ -121,12 +163,26 @@ async fn start(binary: std::path::PathBuf, extra: &str, own_home: bool) -> Optio
     if own_home {
         command.env("HOME", dir.path());
     }
-    let mut child = command.spawn().ok()?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if explicit => panic!("the selected iii engine did not start: {error}"),
+        Err(_) => return None,
+    };
     let url = format!("ws://127.0.0.1:{port}");
     let probe = register_worker(&url, worker_options("probe"));
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if probe
+        // An engine that exited (its bind failed, say) is not ready, whatever
+        // answers on the port.
+        if let Ok(Some(status)) = child.try_wait() {
+            probe.shutdown_async().await;
+            return give_up(
+                child,
+                explicit,
+                &format!("exited before it was ready ({status})"),
+            );
+        }
+        let answered = probe
             .call(CallRequest {
                 function_id: "engine::workers::list".into(),
                 payload: json!({}),
@@ -134,28 +190,35 @@ async fn start(binary: std::path::PathBuf, extra: &str, own_home: bool) -> Optio
                 timeout_ms: Some(500),
             })
             .await
-            .is_ok()
-        {
+            .is_ok();
+        if answered && matches!(child.try_wait(), Ok(None)) {
             probe.shutdown_async().await;
             return Some(Engine {
                 url,
                 child,
                 _dir: dir,
+                _port: port_guard,
             });
         }
         if Instant::now() >= deadline {
             probe.shutdown_async().await;
-            let _ = child.kill();
-            let _ = child.wait();
-            if std::env::var_os("III_ENGINE_BIN").is_some() {
-                let mut stderr = String::new();
-                if let Some(mut pipe) = child.stderr.take() {
-                    let _ = pipe.read_to_string(&mut stderr);
-                }
-                panic!("iii engine did not become ready: {stderr}");
-            }
-            return None;
+            return give_up(child, explicit, "did not become ready");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Stop an engine that did not become ready: fail the test for an
+/// `explicit` one, with its stderr; else `None`, and the test skips.
+fn give_up(mut child: std::process::Child, explicit: bool, why: &str) -> Option<Engine> {
+    let _ = child.kill();
+    let _ = child.wait();
+    if explicit {
+        let mut stderr = String::new();
+        if let Some(mut pipe) = child.stderr.take() {
+            let _ = pipe.read_to_string(&mut stderr);
+        }
+        panic!("the selected iii engine {why}: {stderr}");
+    }
+    None
 }

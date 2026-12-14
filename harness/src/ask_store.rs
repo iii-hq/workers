@@ -403,9 +403,12 @@ pub async fn accept_with(
         deliver_to,
     )
     .await
+    .map(|_| ())
 }
 
-/// [`accept_with`] for a worker card that carries a v2 object.
+/// [`accept_with`] for a worker card that carries a v2 object. Answers the
+/// stored entry: the one written now, or the one the question id already
+/// had (kept as it is: a second open never replaces it).
 pub async fn accept_card(
     deps: &Deps,
     session_id: &str,
@@ -414,7 +417,7 @@ pub async fn accept_card(
     req: &AskRequest,
     card: &CardObjects,
     deliver_to: Option<String>,
-) -> Result<(), HarnessError> {
+) -> Result<Entry, HarnessError> {
     let metadata = deps.session().await.metadata_of(session_id).await?;
     let asked_by = metadata
         .as_ref()
@@ -467,10 +470,39 @@ pub async fn accept_card(
         arm(deps, &entry);
         announce(deps, crate::events::ON_ASK_FN, &entry).await;
         crate::needs_you::note_ask(deps, session_id, question_id).await;
-    } else {
-        arm(deps, &get(deps, session_id, question_id).await?);
+        return Ok(entry);
     }
-    Ok(())
+    let kept = get(deps, session_id, question_id).await?;
+    arm(deps, &kept);
+    Ok(kept)
+}
+
+/// Whether `entry` is the card a request for it would store: the same turn,
+/// questions, expiry, v2 object and worker, and the same `about` but for the
+/// ticket the session's metadata may have filled in.
+pub(crate) fn same_card(
+    entry: &Entry,
+    turn_id: &str,
+    req: &AskRequest,
+    card: &CardObjects,
+    deliver_to: Option<&str>,
+) -> bool {
+    let about_matches = match &req.about.ticket {
+        Some(_) => entry.about == req.about,
+        None => {
+            AskAbout {
+                ticket: None,
+                ..entry.about.clone()
+            } == req.about
+        }
+    };
+    entry.turn_id == turn_id
+        && entry.questions == req.questions
+        && about_matches
+        && entry.expires_in_min == req.expires_in_min
+        && entry.on_expiry == req.on_expiry
+        && entry.card == *card
+        && entry.deliver_to.as_deref() == deliver_to
 }
 
 /// Exactly the chat card's `formatAnswer`: question/option order, trimmed
@@ -935,6 +967,9 @@ pub async fn relay(
             ),
         ));
     }
+    // One relay write and its watch change at a time per card: an older
+    // handler must not cancel or replace the watch a newer state armed.
+    let watch = deps.locks.guard(&relay_watch_id(&first)).await;
     loop {
         let before = get(deps, &req.session_id, &req.question_id).await?;
         let answered = match before.state {
@@ -959,11 +994,12 @@ pub async fn relay(
             .clone()
             .or_else(|| before.relay.as_ref().and_then(|relay| relay.choice.clone()))
             .or_else(|| {
-                before
-                    .answers
-                    .as_ref()
-                    .and_then(|answers| answers.first())
-                    .and_then(|answer| answer.choice.clone())
+                // A multi-select answer names its picks in `choices`.
+                let answer = before.answers.as_ref()?.first()?;
+                answer
+                    .choice
+                    .clone()
+                    .or_else(|| answer.choices.as_ref()?.first().cloned())
             });
         let next = Entry {
             relay: Some(Relay {
@@ -977,6 +1013,7 @@ pub async fn relay(
         };
         if cas(deps, Some(&before), &next).await? {
             watch_relay(deps, &next);
+            drop(watch);
             announce(deps, crate::events::ON_ASK_RELAY_FN, &next).await;
             crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
             return Ok(next);
@@ -1006,7 +1043,8 @@ fn relay_watch_id(entry: &Entry) -> String {
 /// Watch an `applying` relay: unless its worker reports another state
 /// within [`RELAY_STALE_MS`], it becomes `failed` ([`relay_went_quiet`]),
 /// so the card stops spinning and the person is told. Any other state
-/// ends the watch.
+/// ends the watch. The caller holds the card's relay lock
+/// ([`relay_watch_id`]) from the write `entry` is through this call.
 // ponytail: in-process, re-armed from the store at boot (recover).
 fn watch_relay(deps: &Deps, entry: &Entry) {
     let id = relay_watch_id(entry);
@@ -1023,10 +1061,44 @@ fn watch_relay(deps: &Deps, entry: &Entry) {
     let (session, question) = (entry.session_id.clone(), entry.question_id.clone());
     deps.ask_timers
         .arm(id, since.saturating_add(RELAY_STALE_MS), async move {
-            if let Err(error) = relay_went_quiet(&worker, &session, &question, since).await {
-                tracing::warn!(session_id = %session, question_id = %question, %error, "could not fail a relay that went quiet");
-            }
+            fail_quiet_relay(&worker, &session, &question, since, RELAY_RETRY_FIRST).await;
         });
+}
+
+/// [`watch_relay`] for the card as it is now, read again under its relay
+/// lock: a snapshot read before (boot recovery) may be older than a relay
+/// state written since.
+async fn rewatch_relay(deps: &Deps, entry: &Entry) -> Result<(), HarnessError> {
+    let _watch = deps.locks.guard(&relay_watch_id(entry)).await;
+    if let Some(current) = find(deps, &entry.session_id, &entry.question_id).await? {
+        watch_relay(deps, &current);
+    }
+    Ok(())
+}
+
+/// The first wait before [`fail_quiet_relay`] tries again after a state
+/// error; each next wait doubles, up to [`RELAY_RETRY_MAX`].
+const RELAY_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const RELAY_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The watch's work: [`relay_went_quiet`], tried again after a state error
+/// until it answers. Each try reads the card again, so a relay a newer
+/// state replaced meanwhile (or a purged card) ends it with nothing done.
+// ponytail: in-process like the watch, no attempt limit; boot recovery
+// watches a relay still `applying` again.
+pub(crate) async fn fail_quiet_relay(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    since: i64,
+    first_wait: std::time::Duration,
+) {
+    let mut wait = first_wait;
+    while let Err(error) = relay_went_quiet(deps, session_id, question_id, since).await {
+        tracing::warn!(session_id, question_id, %error, ?wait, "could not fail a relay that went quiet; trying again");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(RELAY_RETRY_MAX);
+    }
 }
 
 /// Fail the relay of a card still `applying` since `since`: `failed` with
@@ -1403,14 +1475,19 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
     for entry in all(deps).await? {
         if !deps.session().await.exists(&entry.session_id).await? {
             purge(deps, &entry.session_id).await?;
-        } else if entry.state == AskState::Answering {
-            watch_relay(deps, &entry);
-            if let Err(error) = deliver(deps, entry).await {
-                tracing::warn!(%error, "ask recovery delivery failed; retry armed");
-            }
         } else {
-            watch_relay(deps, &entry);
-            arm(deps, &entry);
+            // Only a card with a relay can have a watch; a relay state
+            // written since this read sets its own.
+            if entry.relay.is_some() {
+                rewatch_relay(deps, &entry).await?;
+            }
+            if entry.state == AskState::Answering {
+                if let Err(error) = deliver(deps, entry).await {
+                    tracing::warn!(%error, "ask recovery delivery failed; retry armed");
+                }
+            } else {
+                arm(deps, &entry);
+            }
         }
     }
     Ok(())

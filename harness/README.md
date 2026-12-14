@@ -1844,7 +1844,11 @@ These internal functions serve the owning worker:
   `trust` or `terminal` (permission-requests §1–3), a JSON object of at most
   16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
   and the ask events, and reads only what the Needs-you index shows. A model's
-  `harness::ask` has no such fields.
+  `harness::ask` has no such fields. The same open again (same turn,
+  questions, `about` and object) answers the stored card while it is open; a
+  question id that is another card already is refused with
+  `harness/rejected` code `ask.question_id_taken`, and the same card no longer
+  open with `ask.question_closed`.
 - `harness::ask::relay { session_id, question_id, state, choice?, attach?,
   detail? }`: says how an answered card's answer reached the agent:
   `applying` (the worker took it, typically from its answer handler, while
@@ -1863,7 +1867,10 @@ These internal functions serve the owning worker:
   `answered` or has its answer in delivery. Anything else answers
   `harness/rejected` with code `ask.relay_not_owner`. A relay left `applying`
   for 120 s with no other state becomes `failed` with `detail`
-  `no update from the provider` and no `attach`.
+  `no update from the provider` and no `attach`. A card's relay write and
+  that watch go one at a time, so an older call never ends a newer
+  `applying` state's watch, and a watch whose state read fails tries again
+  (1 s doubling to 60 s) until the state answers.
 - `harness::handoff::render { session_id, before_entry_id }`: the
   conversation before `before_entry_id` as text, for an agent session that
   starts on a chat with history. Answers `{ text, omitted: { count,
@@ -1966,7 +1973,7 @@ summary, risk, subagent?, quick? }`:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
-| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two complete `harness::ask::answer` calls, `allow_once` and `deny` labels) only at `normal`, for a card with one question |
+| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two complete `harness::ask::answer` calls, `allow_once` and `deny` labels) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
@@ -1979,8 +1986,13 @@ call, `<n>` being the session id's length in bytes, so no two items share an
 id. `title` is the root session's title, `harness` the session's stored
 harness (else the card's worker namespace, else `iii`), and `subagent` the
 card's `permission.subagent`, else the asking session when it is not the root;
-a tree a failed session lookup gave is looked up again on the next write.
-The index is in memory: rebuilt from the ask store before `harness::on-ready`,
+a tree a failed session lookup gave is looked up again on the next write, and
+a card's note that could not finish (that lookup, or its read of the entry)
+is tried again, 2 s doubling to 60 s, reading the entry as it is then. An
+item that moves to another tree fires `clear` for the root it left and `set`
+for its new one, at one revision.
+The index is in memory: rebuilt from the ask store before `harness::on-ready`
+(a harness that cannot read the store does not start; 20 tries 250 ms apart),
 kept after every ask entry write and by the gate's events (observed through
 the internal target `harness::needs-you::on-approval`, which acts only on an
 observer's activation, matched by exact function id), and reconciled with
@@ -1990,8 +2002,12 @@ list cut at its page cap (20 pages of 500) only adds and updates items. A
 resolved call keeps a late created event or listing out for 10 minutes. Each
 change bumps `revision`, which starts at the clock or past the high-water mark
 kept in state (`harness_needs_you`/`revision`), whichever is higher, so it
-keeps growing across restarts, and fires `harness::on-needs-you`; a write that
-changes nothing fires nothing. Events may arrive out of revision order:
+keeps growing across restarts, and fires `harness::on-needs-you`. The mark is
+restored before `harness::needs-you::list` is registered (a harness that
+cannot read the mark, or keep the new one, does not start; a missing mark is
+a first run), read again before every write and never lowered, and a
+reconcile keeps a mark covering its whole batch before the batch is visible;
+a write that changes nothing fires nothing. Events may arrive out of revision order:
 consumers re-read `harness::needs-you::list`.
 
 ### Hook points

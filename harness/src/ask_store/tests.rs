@@ -46,6 +46,12 @@ struct Store {
     pending_calls: usize,
     relay_events: Vec<Value>,
     needs_you_events: Vec<Value>,
+    /// This many reads of an ask entry answer an error.
+    fail_ask_reads: usize,
+    /// This many listings of the ask store answer an error.
+    fail_ask_lists: usize,
+    /// This many reads of the Needs-you revision mark answer an error.
+    fail_mark_reads: usize,
 }
 
 async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
@@ -97,6 +103,21 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.fail_sends = db.fail_sends.saturating_sub(1);
                         rejected = true;
                     }
+                }
+                if scope == SCOPE && function.ends_with("::get") && db.fail_ask_reads > 0 {
+                    db.fail_ask_reads -= 1;
+                    rejected = true;
+                }
+                if scope == SCOPE && function.ends_with("::list") && db.fail_ask_lists > 0 {
+                    db.fail_ask_lists -= 1;
+                    rejected = true;
+                }
+                if scope == crate::needs_you::REVISION_SCOPE
+                    && function.ends_with("::get")
+                    && db.fail_mark_reads > 0
+                {
+                    db.fail_mark_reads -= 1;
+                    rejected = true;
                 }
                 match function {
                     "state::get" | "harness::state::get" if scope == SCOPE => {
@@ -1749,12 +1770,13 @@ async fn an_open_card_needs_you_until_it_settles() {
     let ops: Vec<&str> = events.iter().map(|e| e["op"].as_str().unwrap()).collect();
     assert_eq!(
         ops,
-        ["set", "clear"],
-        "answering changes nothing: {events:?}"
+        ["set", "set", "clear"],
+        "the reserved answer drops the quick answers, then the card settles: {events:?}"
     );
     assert_eq!(events[0]["item_id"], "ny_q_1_s.q");
     assert_eq!(events[0]["root_session_id"], "s");
     assert!(events[1]["revision"].as_u64() > events[0]["revision"].as_u64());
+    assert!(events[2]["revision"].as_u64() > events[1]["revision"].as_u64());
     server.abort();
 }
 
@@ -1843,6 +1865,141 @@ async fn an_applying_relay_that_goes_quiet_fails() {
     deps.ask_timers.cancel("ask-relay:s/q");
     recover(&deps).await.unwrap();
     assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    server.abort();
+}
+
+// Prevents: a card left `applying` for good because the watch's one try hit
+// a state error: it tries again until the state answers, and a watch a newer
+// state replaced still does nothing.
+#[tokio::test]
+async fn a_quiet_relay_still_fails_after_a_state_error() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+    let wait = std::time::Duration::from_millis(5);
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let since = applying.relay.as_ref().unwrap().at_ms;
+    db.lock().unwrap().fail_ask_reads = 2;
+    fail_quiet_relay(&deps, "s", "q", since, wait).await;
+    assert_eq!(db.lock().unwrap().fail_ask_reads, 0, "both errors were met");
+    let relay_state = get(&deps, "s", "q").await.unwrap().relay.unwrap();
+    assert_eq!(
+        (relay_state.state, relay_state.detail.as_deref()),
+        (RelayState::Failed, Some(RELAY_STALE_DETAIL))
+    );
+
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    let since = applying.relay.as_ref().unwrap().at_ms;
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_ask_reads = 1;
+    fail_quiet_relay(&deps, "s", "q", since, wait).await;
+    assert_eq!(
+        get(&deps, "s", "q").await.unwrap().relay.unwrap().state,
+        RelayState::Applied
+    );
+    server.abort();
+}
+
+// Prevents: an older relay handler cancelling (or replacing) the watch a
+// newer `applying` armed, so the card spins with no deadline: a relay write
+// and its watch change hold the card's relay lock, so the watch follows the
+// last state written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_relay_watch_follows_the_last_state_written() {
+    let (deps, db, server) = fixture().await;
+    answered_worker_card(&deps, &db, "q").await;
+
+    let held = deps.locks.guard("ask-relay:s/q").await;
+    let waiting = {
+        let deps = deps.clone();
+        tokio::spawn(
+            async move { relay(&deps, relay_req("q", RelayState::Applying), owner()).await },
+        )
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        get(&deps, "s", "q").await.unwrap().relay,
+        None,
+        "waits for the lock"
+    );
+    drop(held);
+    waiting.await.unwrap().unwrap();
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+
+    // Boot recovery reads the card again under the lock, so a snapshot
+    // older than the last state cannot undo its watch.
+    let stale = get(&deps, "s", "q").await.unwrap();
+    relay(&deps, relay_req("q", RelayState::Applied), owner())
+        .await
+        .unwrap();
+    relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    rewatch_relay(
+        &deps,
+        &Entry {
+            relay: Some(Relay {
+                state: RelayState::Applied,
+                ..stale.relay.clone().unwrap()
+            }),
+            ..stale
+        },
+    )
+    .await
+    .unwrap();
+    assert!(deps.ask_timers.is_armed("ask-relay:s/q"));
+    server.abort();
+}
+
+// Prevents: a relay of a multi-select answer that names no choice, so the
+// card cannot say what the person picked.
+#[tokio::test]
+async fn a_multi_select_answer_gives_the_relay_its_pick() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.worker_answer = json!({"delivered": true});
+        db.registrants
+            .insert("acp-fake::harness::answer".into(), "acp-worker".into());
+    }
+    let request: AskRequest = serde_json::from_value(json!({"questions": [{"header": "Permission",
+        "question": "Allow which?", "multi_select": true,
+        "options": [{"label": "Allow once"}, {"label": "Reject"}]}],
+        "about": {"class": "security"}}))
+    .unwrap();
+    accept_with(&deps, "s", "t", "q", &request, Some("acp-fake".into()))
+        .await
+        .unwrap();
+    let answered: AnswerRequest = serde_json::from_value(json!({"session_id": "s",
+        "question_id": "q", "answers": [{"header": "Permission", "choices": ["Allow once"]}],
+        "by": {"channel": "chat"}}))
+    .unwrap();
+    answer(&deps, answered).await.unwrap();
+
+    let applying = relay(&deps, relay_req("q", RelayState::Applying), owner())
+        .await
+        .unwrap();
+    assert_eq!(
+        applying.relay.unwrap().choice.as_deref(),
+        Some("Allow once")
+    );
+    // A choice the worker names comes first.
+    let named = relay(
+        &deps,
+        RelayRequest {
+            choice: Some("Reject".into()),
+            ..relay_req("q", RelayState::Applied)
+        },
+        owner(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(named.relay.unwrap().choice.as_deref(), Some("Reject"));
     server.abort();
 }
 
@@ -1942,7 +2099,7 @@ async fn the_revision_counts_on_past_the_kept_mark() {
         .unwrap()
         .state
         .insert(key.clone(), json!({ "revision": kept }));
-    crate::needs_you::restore_revision(&deps).await;
+    crate::needs_you::restore_revision(&deps).await.unwrap();
     assert_eq!(deps.needs_you.revision(), kept + 1);
     let mark = db.lock().unwrap().state[&key]["revision"].as_u64().unwrap();
     assert!(mark > kept + 1, "a new mark ahead of the counter: {mark}");
@@ -2104,8 +2261,13 @@ async fn the_index_is_rebuilt_from_the_ask_store() {
         ..deps
     };
     assert!(needs_you(&deps).is_empty());
+    // A first run: no mark kept yet.
+    db.lock().unwrap().state.remove(&(
+        crate::needs_you::REVISION_SCOPE.to_string(),
+        "revision".to_string(),
+    ));
 
-    crate::needs_you::rebuild_asks(&deps).await;
+    assert_eq!(crate::needs_you::rebuild_asks(&deps).await.unwrap(), 1);
 
     let listed = deps
         .needs_you
@@ -2119,6 +2281,241 @@ async fn the_index_is_rebuilt_from_the_ask_store() {
         ["ny_q_1_s.open"]
     );
     assert_eq!((listed.revision, listed.items[0].revision), (8, 8));
+    server.abort();
+}
+
+/// Whether `check` holds within 2 s.
+async fn eventually(mut check: impl FnMut() -> bool) -> bool {
+    for _ in 0..200 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    check()
+}
+
+// Prevents: a sub-agent's card stuck in the wrong conversation because a
+// session lookup failed and the card gets no other write: the note is tried
+// again until the tree resolves, an app following the wrong root is told
+// the item left it, and a card settled meanwhile never comes back.
+#[tokio::test]
+async fn an_unresolved_card_is_placed_again_once_its_tree_resolves() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.sessions.insert(
+            "gc".into(),
+            json!({"session_id": "gc", "title": "Run billing tests",
+                "metadata": {"parent_session_id": "child"}}),
+        );
+        db.sessions.insert(
+            "child".into(),
+            json!({"session_id": "child", "title": "Update billing",
+                "metadata": {"parent_session_id": "s"}}),
+        );
+        db.sessions.insert(
+            "s".into(),
+            json!({"session_id": "s", "title": "Pricing page review"}),
+        );
+        db.failing_sessions.insert("child".into());
+    }
+    accept(&deps, "gc", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(needs_you(&deps)[0].root_session_id, "child", "the fallback");
+
+    db.lock().unwrap().failing_sessions.clear();
+    assert!(eventually(|| needs_you(&deps)[0].root_session_id == "s").await);
+    assert_eq!(
+        needs_you(&deps)[0].title.as_deref(),
+        Some("Pricing page review")
+    );
+    assert!(!deps.ask_timers.is_armed("needs-you-note:ny_q_2_gc.q"));
+    assert!(eventually(|| db.lock().unwrap().needs_you_events.len() >= 3).await);
+    let events = db.lock().unwrap().needs_you_events.clone();
+    let seen: Vec<(&str, &str)> = events
+        .iter()
+        .map(|e| {
+            (
+                e["op"].as_str().unwrap(),
+                e["root_session_id"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [("set", "child"), ("clear", "child"), ("set", "s")],
+        "{events:?}"
+    );
+    assert_eq!(events[1]["revision"], events[2]["revision"]);
+
+    // A card settled while its retry waits stays settled.
+    db.lock().unwrap().failing_sessions.insert("child".into());
+    accept(&deps, "gc", "t", "q2", &request(json!({})))
+        .await
+        .unwrap();
+    withdraw(
+        &deps,
+        WithdrawRequest {
+            session_id: "gc".into(),
+            question_id: "q2".into(),
+            reason: None,
+            detail: None,
+        },
+    )
+    .await
+    .unwrap();
+    db.lock().unwrap().failing_sessions.clear();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(needs_you(&deps).len(), 1, "only q waits");
+    server.abort();
+}
+
+// Prevents: a card left in Needs you after it settled because the note's
+// read of the entry failed once: the note is tried again, and reads the
+// entry as it is then.
+#[tokio::test]
+async fn a_note_whose_read_failed_is_tried_again() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(needs_you(&deps).len(), 1);
+    {
+        let mut db = db.lock().unwrap();
+        db.rows.get_mut("s/q").unwrap()["state"] = json!("withdrawn");
+        db.fail_ask_reads = 1;
+    }
+    crate::needs_you::note_ask(&deps, "s", "q").await;
+    assert_eq!(needs_you(&deps).len(), 1, "the failed read changed nothing");
+    assert!(eventually(|| needs_you(&deps).is_empty()).await);
+    server.abort();
+}
+
+// Prevents: a revision a restarted harness hands out again because a
+// reconcile made more changes visible at once than the kept mark covered.
+#[tokio::test]
+async fn a_reconciles_batch_is_kept_before_it_is_visible() {
+    use crate::needs_you::approvals::reconcile;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (deps, db, server) = fixture().await;
+    crate::needs_you::restore_revision(&deps).await.unwrap();
+    let records: Vec<Value> = (0..1_100)
+        .map(|n| {
+            json!({"session_id": "s", "turn_id": "t", "function_call_id": format!("fc{n}"),
+                "function_id": "shell::exec", "pending_at": 10, "kind": "function"})
+        })
+        .collect();
+    db.lock().unwrap().pending = json!({ "pending": records });
+    // What a list read would answer, against the mark kept at that moment.
+    let done = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let (deps, db, done) = (deps.clone(), db.clone(), done.clone());
+        tokio::spawn(async move {
+            let key = (
+                crate::needs_you::REVISION_SCOPE.to_string(),
+                "revision".to_string(),
+            );
+            let mut ahead = None;
+            while !done.load(Ordering::Relaxed) {
+                let visible = deps.needs_you.revision();
+                let kept = db.lock().unwrap().state[&key]["revision"].as_u64().unwrap();
+                if visible > kept {
+                    ahead = Some((visible, kept));
+                }
+                tokio::task::yield_now().await;
+            }
+            ahead
+        })
+    };
+    reconcile(&deps).await;
+    done.store(true, Ordering::Relaxed);
+    assert_eq!(needs_you(&deps).len(), 1_100);
+    assert_eq!(
+        watcher.await.unwrap(),
+        None,
+        "(revision visible, mark kept)"
+    );
+    server.abort();
+}
+
+// Prevents: a restarted harness that could not read the kept mark handing
+// out revisions below it, or writing a lower mark over it: a failed read is
+// no absent mark (the restore fails, and boot tries it again), and a mark
+// is never written below the one kept.
+#[tokio::test]
+async fn the_kept_mark_is_never_guessed_nor_lowered() {
+    let (deps, db, server) = fixture().await;
+    let key = (
+        crate::needs_you::REVISION_SCOPE.to_string(),
+        "revision".to_string(),
+    );
+    let kept = 9_000_000_000_000_u64;
+    {
+        let mut db = db.lock().unwrap();
+        db.state.insert(key.clone(), json!({ "revision": kept }));
+        db.fail_mark_reads = 1;
+    }
+    let before = deps.needs_you.revision();
+    assert!(crate::needs_you::restore_revision(&deps).await.is_err());
+    assert_eq!(
+        deps.needs_you.revision(),
+        before,
+        "nothing seeded on a guess"
+    );
+    assert_eq!(db.lock().unwrap().state[&key]["revision"], kept);
+
+    db.lock().unwrap().fail_mark_reads = 3;
+    crate::needs_you::restore_revision_at_boot(&deps)
+        .await
+        .unwrap();
+    assert_eq!(deps.needs_you.revision(), kept + 1);
+    assert_eq!(db.lock().unwrap().fail_mark_reads, 0, "tried again");
+
+    // Another run kept a higher mark meanwhile: it is never written over.
+    let higher = kept + 50_000;
+    db.lock()
+        .unwrap()
+        .state
+        .insert(key.clone(), json!({ "revision": higher }));
+    assert!(deps.needs_you.reserve_for(2_000));
+    assert!(crate::needs_you::persist_revision(&deps).await);
+    let mark = db.lock().unwrap().state[&key]["revision"].as_u64().unwrap();
+    assert!(mark > higher, "{mark}");
+    assert_eq!(deps.needs_you.revision(), higher + 1);
+
+    // A mark that cannot be read for good stops the boot.
+    db.lock().unwrap().fail_mark_reads = 100;
+    assert!(
+        crate::needs_you::restore_revision_at_boot(&deps)
+            .await
+            .is_err()
+    );
+    server.abort();
+}
+
+// Prevents: a harness that says it is ready with saved cards missing from
+// Needs you because the ask store could not be read at boot.
+#[tokio::test]
+async fn the_boot_rebuild_tries_again_and_never_passes_a_failed_read() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "open", &request(json!({})))
+        .await
+        .unwrap();
+    let deps = Deps {
+        needs_you: crate::needs_you::NeedsYou::starting_at(7),
+        ..deps
+    };
+    db.lock().unwrap().fail_ask_lists = 2;
+    assert_eq!(
+        crate::needs_you::rebuild_asks_at_boot(&deps).await.unwrap(),
+        1
+    );
+    assert_eq!(needs_you(&deps).len(), 1);
+
+    db.lock().unwrap().fail_ask_lists = 100;
+    assert!(crate::needs_you::rebuild_asks_at_boot(&deps).await.is_err());
     server.abort();
 }
 
@@ -2173,10 +2570,20 @@ async fn held_calls_need_you_until_the_gate_resolves_them() {
     db.lock().unwrap().pending = json!({"pending": [record("fc3"), approved]});
     reconcile(&deps).await;
     assert_eq!(ids(&deps), ["ny_a_1_s.fc3"]);
-    // A failed read changes nothing; an empty list clears.
+    // A failed read changes nothing, nor does a reply without the list; an
+    // empty list clears.
     db.lock().unwrap().pending = Value::Null;
     reconcile(&deps).await;
     assert_eq!(ids(&deps), ["ny_a_1_s.fc3"]);
+    for reply in [
+        json!({}),
+        json!({"pending": null}),
+        json!({"pending": "none"}),
+    ] {
+        db.lock().unwrap().pending = reply.clone();
+        reconcile(&deps).await;
+        assert_eq!(ids(&deps), ["ny_a_1_s.fc3"], "{reply}");
+    }
     db.lock().unwrap().pending = json!({"pending": []});
     reconcile(&deps).await;
     assert!(ids(&deps).is_empty());

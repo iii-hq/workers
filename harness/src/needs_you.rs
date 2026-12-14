@@ -199,6 +199,9 @@ pub(crate) struct Tree {
     /// Every session lookup it took answered. A tree some lookup failed
     /// for is a fallback: never kept, looked up again on the next write.
     pub known: bool,
+    /// A session lookup answered an error (not "no such session"): the
+    /// tree may resolve once session-manager answers again.
+    pub failed: bool,
 }
 
 /// `<prefix><n>_<session_id>.<reference>`: the session id's length makes
@@ -251,16 +254,21 @@ pub(crate) fn permission_risk(permission: &serde_json::Map<String, Value>) -> Ri
     }
 }
 
-/// The quick answers of a normal-risk, single-question permission card:
-/// the labels its `allow_once` and `deny` choices carry, when the question
-/// offers both.
+/// The quick answers of an open, normal-risk permission card with one
+/// single-select question: the labels its `allow_once` and `deny` choices
+/// carry, when the question offers both. None once the answer is reserved
+/// (`answering`): the card takes no second answer.
 fn permission_quick(entry: &Entry, permission: &serde_json::Map<String, Value>) -> Option<Quick> {
-    if permission_risk(permission) != Risk::Normal {
+    if !entry.is_open() || permission_risk(permission) != Risk::Normal {
         return None;
     }
     let [question] = entry.questions.as_slice() else {
         return None;
     };
+    // A scalar `choice` answers a single-select question only.
+    if question.multi_select {
+        return None;
+    }
     let label = |kind: &str| -> Option<String> {
         permission
             .get("choices")?
@@ -521,8 +529,13 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
         root_session_id: session_id.to_owned(),
         ..Tree::default()
     };
-    let Ok(Some((title, harness, parent))) = session_facts(deps, session_id).await else {
-        return tree;
+    let (title, harness, parent) = match session_facts(deps, session_id).await {
+        Ok(Some(facts)) => facts,
+        Ok(None) => return tree,
+        Err(_) => {
+            tree.failed = true;
+            return tree;
+        }
     };
     tree.name = title.clone();
     tree.harness = harness;
@@ -544,8 +557,13 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
                 root_title = title;
                 next = parent;
             }
-            Ok(None) | Err(_) => {
+            Ok(None) => {
                 complete = false;
+                break;
+            }
+            Err(_) => {
+                complete = false;
+                tree.failed = true;
                 break;
             }
         }
@@ -619,7 +637,31 @@ impl NeedsYou {
         let mut index = self.index();
         index.revision = index.revision.max(persisted.saturating_add(1));
         index.written = index.written.max(persisted);
-        index.reserved = index.revision.saturating_add(REVISION_RESERVE);
+        index.reserved = index
+            .reserved
+            .max(index.revision.saturating_add(REVISION_RESERVE));
+    }
+
+    /// Before `changes` more changes become visible at once (a reconcile's
+    /// batch): reserve a high-water mark that covers them all. `true` when
+    /// the kept one does not, so it must be written first.
+    pub(crate) fn reserve_for(&self, changes: u64) -> bool {
+        let mut index = self.index();
+        let needed = index.revision.saturating_add(changes);
+        if needed <= index.written {
+            return false;
+        }
+        index.reserved = index.reserved.max(needed.saturating_add(REVISION_RESERVE));
+        true
+    }
+
+    /// How many approval items the index holds.
+    pub(crate) fn approval_count(&self) -> usize {
+        self.index()
+            .items
+            .keys()
+            .filter(|id| is_approval_id(id))
+            .count()
     }
 
     /// The high-water mark to keep, when it is ahead of the one kept.
@@ -631,6 +673,14 @@ impl NeedsYou {
     fn written(&self, mark: u64) {
         let mut index = self.index();
         index.written = index.written.max(mark);
+    }
+
+    /// The mark read from state before a write: one ahead of the last this
+    /// index wrote is another run's, so the counter moves past it.
+    fn kept(&self, kept: u64) {
+        if kept > self.index().written {
+            self.seed(kept);
+        }
     }
 
     /// The high-water mark the index wants kept (tests).
@@ -686,9 +736,9 @@ impl NeedsYou {
         }
     }
 
-    /// Set `id` to `item` (`None` clears it). The event to announce, or
-    /// `None` when nothing changed.
-    pub(crate) fn apply(&self, id: &str, item: Option<Item>) -> Option<NeedsYouEvent> {
+    /// Set `id` to `item` (`None` clears it). The events to announce
+    /// ([`apply_locked`]), none when nothing changed.
+    pub(crate) fn apply(&self, id: &str, item: Option<Item>) -> Vec<NeedsYouEvent> {
         apply_locked(&mut self.index(), id, item)
     }
 
@@ -699,12 +749,12 @@ impl NeedsYou {
 
     /// A live `on-pending-created`: set the item unless its resolved event
     /// came first (within [`RESOLVED_MEMORY_MS`]).
-    pub(crate) fn approval_created(&self, item: Item, now_ms: i64) -> Option<NeedsYouEvent> {
+    pub(crate) fn approval_created(&self, item: Item, now_ms: i64) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.forget_resolved(now_ms);
         if index.resolved.contains_key(&item.id) {
             index.trees.remove(&item.id);
-            return None;
+            return Vec::new();
         }
         index.generation += 1;
         let generation = index.generation;
@@ -714,7 +764,7 @@ impl NeedsYou {
     }
 
     /// A live `on-pending-resolved`: clear the item, and remember it.
-    pub(crate) fn approval_resolved(&self, id: &str, now_ms: i64) -> Option<NeedsYouEvent> {
+    pub(crate) fn approval_resolved(&self, id: &str, now_ms: i64) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.generation += 1;
         let generation = index.generation;
@@ -757,9 +807,7 @@ impl NeedsYou {
             {
                 continue;
             }
-            if let Some(event) = apply_locked(&mut index, &id, pending.get(&id).cloned()) {
-                events.push(event);
-            }
+            events.extend(apply_locked(&mut index, &id, pending.get(&id).cloned()));
         }
         index.touched.retain(|_, at| *at > started);
         let Index { trees, items, .. } = &mut *index;
@@ -784,38 +832,56 @@ impl Index {
     }
 }
 
-fn apply_locked(index: &mut Index, id: &str, item: Option<Item>) -> Option<NeedsYouEvent> {
+/// Set `id` to `item` (`None` clears it): one change, one revision. The
+/// events to announce: none when nothing changed, else a `set` or `clear`
+/// for the item's root, and, when the item moved to another tree, a `clear`
+/// for the root it left first, at the same revision.
+fn apply_locked(index: &mut Index, id: &str, item: Option<Item>) -> Vec<NeedsYouEvent> {
+    let event = |root: String, op, revision| NeedsYouEvent {
+        item_id: id.to_owned(),
+        root_session_id: root,
+        op,
+        revision,
+    };
     match item {
         Some(mut item) => {
+            let mut left = None;
             if let Some(current) = index.items.get(id) {
                 item.revision = current.revision;
                 if *current == item {
-                    return None;
+                    return Vec::new();
                 }
+                left = (current.root_session_id != item.root_session_id)
+                    .then(|| current.root_session_id.clone());
             }
             index.revision += 1;
             index.reserve_ahead();
-            item.revision = index.revision;
-            let event = NeedsYouEvent {
-                item_id: id.to_owned(),
-                root_session_id: item.root_session_id.clone(),
-                op: NeedsYouOp::Set,
-                revision: index.revision,
-            };
+            let revision = index.revision;
+            item.revision = revision;
+            let mut events: Vec<NeedsYouEvent> = left
+                .map(|root| event(root, NeedsYouOp::Clear, revision))
+                .into_iter()
+                .collect();
+            events.push(event(
+                item.root_session_id.clone(),
+                NeedsYouOp::Set,
+                revision,
+            ));
             index.items.insert(id.to_owned(), item);
-            Some(event)
+            events
         }
         None => {
             index.trees.remove(id);
-            let removed = index.items.remove(id)?;
+            let Some(removed) = index.items.remove(id) else {
+                return Vec::new();
+            };
             index.revision += 1;
             index.reserve_ahead();
-            Some(NeedsYouEvent {
-                item_id: id.to_owned(),
-                root_session_id: removed.root_session_id,
-                op: NeedsYouOp::Clear,
-                revision: index.revision,
-            })
+            vec![event(
+                removed.root_session_id,
+                NeedsYouOp::Clear,
+                index.revision,
+            )]
         }
     }
 }
@@ -848,49 +914,113 @@ pub(crate) async fn ask_root(deps: &Deps, session_id: &str, question_id: &str) -
     tree.known.then_some(tree.root_session_id)
 }
 
-/// Call `harness::on-needs-you` for a change, then keep the revision's
-/// high-water mark if it moved.
-async fn announce(deps: &Deps, event: Option<NeedsYouEvent>) {
-    if let Some(event) = event {
-        deps.events.emit_needs_you(&event).await;
-        persist_revision(deps).await;
+/// Call `harness::on-needs-you` for each event of a change, then keep the
+/// revision's high-water mark if it moved.
+async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
+    if events.is_empty() {
+        return;
     }
+    for event in &events {
+        deps.events.emit_needs_you(event).await;
+    }
+    persist_revision(deps).await;
+}
+
+/// The high-water mark kept in state: 0 when none is (a first run). An
+/// error when it cannot be read: never taken for an absent one.
+async fn kept_mark(deps: &Deps) -> Result<u64, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let value = crate::state::state_get(&deps.iii, REVISION_SCOPE, REVISION_KEY, timeout).await?;
+    Ok(value.get("revision").and_then(Value::as_u64).unwrap_or(0))
 }
 
 /// Write the revision's high-water mark to state when the index wants a
-/// newer one kept. A failed write is only logged; the next change retries.
-pub(crate) async fn persist_revision(deps: &Deps) {
+/// newer one kept. The kept mark is read first and never lowered: one
+/// ahead of the index (another run's) moves the counter past it. `true`
+/// when the kept mark covers what the index wants; a failed read or write
+/// is logged, and the next change tries again.
+pub(crate) async fn persist_revision(deps: &Deps) -> bool {
     let needs_you = &deps.needs_you;
     let _one_writer = needs_you.persist.lock().await;
+    if needs_you.unwritten().is_none() {
+        return true;
+    }
+    match kept_mark(deps).await {
+        Ok(kept) => needs_you.kept(kept),
+        Err(error) => {
+            tracing::warn!(%error, "needs-you: could not read the revision's high-water mark before keeping a new one");
+            return false;
+        }
+    }
     let Some(mark) = needs_you.unwritten() else {
-        return;
+        return true;
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     let value = json!({ "revision": mark });
     match crate::state::state_set(&deps.iii, REVISION_SCOPE, REVISION_KEY, value, timeout).await {
-        Ok(()) => needs_you.written(mark),
+        Ok(()) => {
+            needs_you.written(mark);
+            true
+        }
         Err(error) => {
             tracing::warn!(%error, "needs-you: could not keep the revision's high-water mark");
+            false
         }
     }
 }
 
-/// At boot, before any item: count on past the high-water mark a previous
-/// run kept (`max(clock, kept + 1)`), and keep the new one.
-pub async fn restore_revision(deps: &Deps) {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    match crate::state::state_get(&deps.iii, REVISION_SCOPE, REVISION_KEY, timeout).await {
-        Ok(value) => {
-            let kept = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
-            deps.needs_you.seed(kept);
-        }
-        Err(error) => {
-            // Not overwritten either: the next change keeps a new mark.
-            tracing::warn!(%error, "needs-you: could not read the revision's high-water mark; the clock seeds it");
-            return;
+/// At boot, before the index is served or changed: count on past the
+/// high-water mark a previous run kept (`max(clock, kept + 1)`), and keep
+/// the new one. An error when the kept mark cannot be read or the new one
+/// written: the index is not served on a guess.
+pub async fn restore_revision(deps: &Deps) -> Result<(), HarnessError> {
+    deps.needs_you.seed(kept_mark(deps).await?);
+    if persist_revision(deps).await {
+        Ok(())
+    } else {
+        Err(HarnessError::State(
+            "needs-you: could not keep the revision's high-water mark".into(),
+        ))
+    }
+}
+
+/// How many times a boot step of the index is tried, and how long apart:
+/// the state worker may still be coming up.
+const BOOT_ATTEMPTS: u32 = 20;
+#[cfg(not(test))]
+const BOOT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(250);
+#[cfg(test)]
+const BOOT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// [`restore_revision`], tried [`BOOT_ATTEMPTS`] times. The harness does
+/// not start without it.
+pub async fn restore_revision_at_boot(deps: &Deps) -> Result<(), HarnessError> {
+    at_boot("restore the revision", || restore_revision(deps)).await
+}
+
+/// [`rebuild_asks`], tried [`BOOT_ATTEMPTS`] times before the harness
+/// says it is ready; the number of cards that wait on the person.
+pub async fn rebuild_asks_at_boot(deps: &Deps) -> Result<usize, HarnessError> {
+    at_boot("rebuild the cards", || rebuild_asks(deps)).await
+}
+
+async fn at_boot<T, F, Fut>(what: &str, mut step: F) -> Result<T, HarnessError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, HarnessError>>,
+{
+    let mut attempt = 1;
+    loop {
+        match step().await {
+            Ok(value) => return Ok(value),
+            Err(error) if attempt < BOOT_ATTEMPTS => {
+                tracing::warn!(attempt, %error, "needs-you: could not {what} at boot; trying again");
+                tokio::time::sleep(BOOT_BACKOFF).await;
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
         }
     }
-    persist_revision(deps).await;
 }
 
 /// What the person calls the agent an ask's answer went to: its harness's
@@ -910,21 +1040,59 @@ async fn agent_name(deps: &Deps, entry: &Entry) -> Option<String> {
 /// Bring the item of one ask entry up to date after a write of the entry.
 /// Reads the entry again, one note per entry at a time, so the last note
 /// sees the last write whatever order the writers finish in. Never fails
-/// the write: a failed read is only logged.
+/// the write: a note that cannot finish (the read failed, or a session
+/// lookup of the card's tree did) is noted again later ([`retry_note`]).
 pub async fn note_ask(deps: &Deps, session_id: &str, question_id: &str) {
     // Boxed: every ask write awaits it, and the writers' futures are deep
     // already (an expiry delivery runs a whole send).
-    Box::pin(note_ask_now(deps, session_id, question_id)).await
+    if Box::pin(note_ask_now(deps, session_id, question_id)).await {
+        retry_note(deps, session_id, question_id, NOTE_RETRY_FIRST);
+    } else {
+        deps.ask_timers
+            .cancel(&note_retry_id(session_id, question_id));
+    }
 }
 
-async fn note_ask_now(deps: &Deps, session_id: &str, question_id: &str) {
+/// The first wait before an unfinished note is tried again; each next
+/// wait doubles, up to [`NOTE_RETRY_MAX`].
+#[cfg(not(test))]
+const NOTE_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(test)]
+const NOTE_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(20);
+const NOTE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn note_retry_id(session_id: &str, question_id: &str) -> String {
+    format!("needs-you-note:{}", ask_item_id(session_id, question_id))
+}
+
+/// Note the entry again after `wait`, and again, each wait twice the last,
+/// while the note cannot finish. Each try reads the entry as it is then,
+/// so a card settled meanwhile clears and never comes back.
+// ponytail: in-process like the ask timers; a restart rebuilds every item.
+fn retry_note(deps: &Deps, session_id: &str, question_id: &str, wait: std::time::Duration) {
+    let key = note_retry_id(session_id, question_id);
+    if deps.ask_timers.is_armed(&key) {
+        return;
+    }
+    let worker = deps.clone();
+    let (session, question) = (session_id.to_owned(), question_id.to_owned());
+    let at = AgentMessage::now_ms().saturating_add(wait.as_millis() as i64);
+    deps.ask_timers.arm(key, at, async move {
+        if Box::pin(note_ask_now(&worker, &session, &question)).await {
+            retry_note(&worker, &session, &question, (wait * 2).min(NOTE_RETRY_MAX));
+        }
+    });
+}
+
+/// One note ([`note_ask`]): `true` when it could not finish.
+async fn note_ask_now(deps: &Deps, session_id: &str, question_id: &str) -> bool {
     let id = ask_item_id(session_id, question_id);
     let _guard = deps.needs_you.locks.guard(&id).await;
     let entry = match crate::ask_store::find(deps, session_id, question_id).await {
         Ok(entry) => entry,
         Err(error) => {
-            tracing::warn!(session_id, question_id, %error, "needs-you: could not read an ask entry");
-            return;
+            tracing::warn!(session_id, question_id, %error, "needs-you: could not read an ask entry; noting it again later");
+            return true;
         }
     };
     let relay_failed = entry.as_ref().is_some_and(|entry| {
@@ -937,28 +1105,29 @@ async fn note_ask_now(deps: &Deps, session_id: &str, question_id: &str) {
         Some(entry) if relay_failed => agent_name(deps, entry).await,
         _ => None,
     };
+    let mut unresolved = false;
     let item = match entry
         .as_ref()
         .and_then(|entry| ask_draft(entry, agent.as_deref()))
     {
-        Some(draft) => Some(place(deps, draft).await),
+        Some(draft) => {
+            let tree = tree_for(deps, &draft.id, &draft.session_id).await;
+            unresolved = tree.failed;
+            Some(finish(draft, &tree))
+        }
         None => None,
     };
-    let event = deps.needs_you.apply(&id, item);
-    announce(deps, event).await;
+    let events = deps.needs_you.apply(&id, item);
+    announce(deps, events).await;
+    unresolved
 }
 
 /// Rebuild the ask items from the store (at boot): every entry that waits
 /// on the person, read again under its note lock. Approvals follow from
-/// the gate ([`approvals::reconcile`]).
-pub async fn rebuild_asks(deps: &Deps) {
-    let entries = match crate::ask_store::all(deps).await {
-        Ok(entries) => entries,
-        Err(error) => {
-            tracing::warn!(%error, "needs-you: could not read the ask store at boot");
-            return;
-        }
-    };
+/// the gate ([`approvals::reconcile`]). An error when the store cannot be
+/// read; the number of cards that wait on the person.
+pub async fn rebuild_asks(deps: &Deps) -> Result<usize, HarnessError> {
+    let entries = crate::ask_store::all(deps).await?;
     let waiting: Vec<(String, String)> = entries
         .iter()
         .filter(|entry| ask_draft(entry, None).is_some())
@@ -988,6 +1157,7 @@ pub async fn rebuild_asks(deps: &Deps) {
         items = waiting.len(),
         "needs-you: ask items rebuilt from the store"
     );
+    Ok(waiting.len())
 }
 
 /// `harness::needs-you::list`.
