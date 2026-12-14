@@ -642,19 +642,6 @@ impl NeedsYou {
             .max(index.revision.saturating_add(REVISION_RESERVE));
     }
 
-    /// Before `changes` more changes become visible at once (a reconcile's
-    /// batch): reserve a high-water mark that covers them all. `true` when
-    /// the kept one does not, so it must be written first.
-    pub(crate) fn reserve_for(&self, changes: u64) -> bool {
-        let mut index = self.index();
-        let needed = index.revision.saturating_add(changes);
-        if needed <= index.written {
-            return false;
-        }
-        index.reserved = index.reserved.max(needed.saturating_add(REVISION_RESERVE));
-        true
-    }
-
     /// How many approval items the index holds.
     pub(crate) fn approval_count(&self) -> usize {
         self.index()
@@ -664,23 +651,36 @@ impl NeedsYou {
             .count()
     }
 
-    /// The high-water mark to keep, when it is ahead of the one kept.
-    fn unwritten(&self) -> Option<u64> {
+    /// The high-water mark to write once `kept`, the mark read from state,
+    /// is known: it covers what the index reserved and the counter plus
+    /// `changes` more changes at once (a reconcile's batch), the counter
+    /// taken past a `kept` ahead of the last mark this index wrote
+    /// (another run's). `None` when the marks kept cover all that already.
+    fn mark_to_keep(&self, kept: u64, changes: u64) -> Option<u64> {
         let index = self.index();
-        (index.reserved > index.written).then_some(index.reserved)
-    }
-
-    fn written(&self, mark: u64) {
-        let mut index = self.index();
-        index.written = index.written.max(mark);
-    }
-
-    /// The mark read from state before a write: one ahead of the last this
-    /// index wrote is another run's, so the counter moves past it.
-    fn kept(&self, kept: u64) {
-        if kept > self.index().written {
-            self.seed(kept);
+        let (mut revision, mut reserved, mut written) =
+            (index.revision, index.reserved, index.written);
+        if kept > written {
+            revision = revision.max(kept.saturating_add(1));
+            reserved = reserved.max(revision.saturating_add(REVISION_RESERVE));
+            written = kept;
         }
+        let needed = revision.saturating_add(changes);
+        if needed > written {
+            reserved = reserved.max(needed.saturating_add(REVISION_RESERVE));
+        }
+        (reserved > written).then_some(reserved)
+    }
+
+    /// `mark` ([`Self::mark_to_keep`]) is kept: only now does a `kept`
+    /// of another run move the counter past it.
+    fn keep(&self, kept: u64, mark: u64) {
+        let mut index = self.index();
+        if kept > index.written {
+            index.revision = index.revision.max(kept.saturating_add(1));
+        }
+        index.reserved = index.reserved.max(mark);
+        index.written = index.written.max(mark);
     }
 
     /// The high-water mark the index wants kept (tests).
@@ -936,30 +936,40 @@ async fn kept_mark(deps: &Deps) -> Result<u64, HarnessError> {
 
 /// Write the revision's high-water mark to state when the index wants a
 /// newer one kept. The kept mark is read first and never lowered: one
-/// ahead of the index (another run's) moves the counter past it. `true`
-/// when the kept mark covers what the index wants; a failed read or write
-/// is logged, and the next change tries again.
+/// ahead of the index (another run's) moves the counter past it, once the
+/// mark written covers that. `true` when the kept mark covers what the
+/// index wants; a failed read or write is logged, and the next change
+/// tries again.
 pub(crate) async fn persist_revision(deps: &Deps) -> bool {
+    keep_revisions(deps, 0).await
+}
+
+/// [`persist_revision`] before a batch of `changes` becomes visible at
+/// once (a reconcile's): the mark kept covers the counter plus the whole
+/// batch, the counter as the kept mark moves it, so a mark another run
+/// kept is covered too. `true` when it is kept; only then may the batch be
+/// applied. No write when the kept mark covers it already.
+pub(crate) async fn keep_revisions(deps: &Deps, changes: u64) -> bool {
     let needs_you = &deps.needs_you;
     let _one_writer = needs_you.persist.lock().await;
-    if needs_you.unwritten().is_none() {
+    if needs_you.mark_to_keep(0, changes).is_none() {
         return true;
     }
-    match kept_mark(deps).await {
-        Ok(kept) => needs_you.kept(kept),
+    let kept = match kept_mark(deps).await {
+        Ok(kept) => kept,
         Err(error) => {
             tracing::warn!(%error, "needs-you: could not read the revision's high-water mark before keeping a new one");
             return false;
         }
-    }
-    let Some(mark) = needs_you.unwritten() else {
+    };
+    let Some(mark) = needs_you.mark_to_keep(kept, changes) else {
         return true;
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     let value = json!({ "revision": mark });
     match crate::state::state_set(&deps.iii, REVISION_SCOPE, REVISION_KEY, value, timeout).await {
         Ok(()) => {
-            needs_you.written(mark);
+            needs_you.keep(kept, mark);
             true
         }
         Err(error) => {
@@ -1044,13 +1054,16 @@ async fn agent_name(deps: &Deps, entry: &Entry) -> Option<String> {
 /// lookup of the card's tree did) is noted again later ([`retry_note`]).
 pub async fn note_ask(deps: &Deps, session_id: &str, question_id: &str) {
     // Boxed: every ask write awaits it, and the writers' futures are deep
-    // already (an expiry delivery runs a whole send).
-    if Box::pin(note_ask_now(deps, session_id, question_id)).await {
-        retry_note(deps, session_id, question_id, NOTE_RETRY_FIRST);
-    } else {
-        deps.ask_timers
-            .cancel(&note_retry_id(session_id, question_id));
-    }
+    // already (an expiry delivery runs a whole send). Never an error: an
+    // entry it cannot read is noted again.
+    let _ = Box::pin(note_ask_now(
+        deps,
+        session_id,
+        question_id,
+        NOTE_RETRY_FIRST,
+        Unread::Retry,
+    ))
+    .await;
 }
 
 /// The first wait before an unfinished note is tried again; each next
@@ -1065,9 +1078,10 @@ fn note_retry_id(session_id: &str, question_id: &str) -> String {
     format!("needs-you-note:{}", ask_item_id(session_id, question_id))
 }
 
-/// Note the entry again after `wait`, and again, each wait twice the last,
-/// while the note cannot finish. Each try reads the entry as it is then,
-/// so a card settled meanwhile clears and never comes back.
+/// Note the entry again after `wait`, unless a retry is already armed.
+/// Each try reads the entry as it is then, so a card settled meanwhile
+/// clears and never comes back; one that still cannot finish arms the
+/// next, its wait twice the last. Called under the item's note lock.
 // ponytail: in-process like the ask timers; a restart rebuilds every item.
 fn retry_note(deps: &Deps, session_id: &str, question_id: &str, wait: std::time::Duration) {
     let key = note_retry_id(session_id, question_id);
@@ -1078,23 +1092,70 @@ fn retry_note(deps: &Deps, session_id: &str, question_id: &str, wait: std::time:
     let (session, question) = (session_id.to_owned(), question_id.to_owned());
     let at = AgentMessage::now_ms().saturating_add(wait.as_millis() as i64);
     deps.ask_timers.arm(key, at, async move {
-        if Box::pin(note_ask_now(&worker, &session, &question)).await {
-            retry_note(&worker, &session, &question, (wait * 2).min(NOTE_RETRY_MAX));
-        }
+        let next = (wait * 2).min(NOTE_RETRY_MAX);
+        let _ = Box::pin(note_ask_now(
+            &worker,
+            &session,
+            &question,
+            next,
+            Unread::Retry,
+        ))
+        .await;
     });
 }
 
-/// One note ([`note_ask`]): `true` when it could not finish.
-async fn note_ask_now(deps: &Deps, session_id: &str, question_id: &str) -> bool {
+/// What a note does with an entry it cannot read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    /// Note it again later (after a write).
+    Retry,
+    /// Answer the error (the boot rebuild, which is tried again whole).
+    Fail,
+}
+
+/// One note ([`note_ask`]): read the entry, set its item, and arm or
+/// cancel its retry ([`retry_note`], `wait` away), all under the item's
+/// note lock, so the retry follows the read it is about: an older note
+/// can neither cancel the retry a newer one armed nor arm one after a
+/// newer note finished. An error only for an entry it cannot read with
+/// [`Unread::Fail`].
+async fn note_ask_now(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    wait: std::time::Duration,
+    unread: Unread,
+) -> Result<(), HarnessError> {
     let id = ask_item_id(session_id, question_id);
     let _guard = deps.needs_you.locks.guard(&id).await;
-    let entry = match crate::ask_store::find(deps, session_id, question_id).await {
-        Ok(entry) => entry,
+    let unfinished = match project_ask(deps, session_id, question_id, &id).await {
+        Ok(unresolved) => unresolved,
+        Err(error) if unread == Unread::Fail => return Err(error),
         Err(error) => {
             tracing::warn!(session_id, question_id, %error, "needs-you: could not read an ask entry; noting it again later");
-            return true;
+            true
         }
     };
+    if unfinished {
+        retry_note(deps, session_id, question_id, wait);
+    } else {
+        deps.ask_timers
+            .cancel(&note_retry_id(session_id, question_id));
+    }
+    Ok(())
+}
+
+/// Set item `id` from its ask entry as it is now; the caller holds the
+/// item's note lock. `true` when a session lookup of the card's tree
+/// failed (the item waits under its own session meanwhile); an error when
+/// the entry cannot be read.
+async fn project_ask(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    id: &str,
+) -> Result<bool, HarnessError> {
+    let entry = crate::ask_store::find(deps, session_id, question_id).await?;
     let relay_failed = entry.as_ref().is_some_and(|entry| {
         entry
             .relay
@@ -1117,15 +1178,18 @@ async fn note_ask_now(deps: &Deps, session_id: &str, question_id: &str) -> bool 
         }
         None => None,
     };
-    let events = deps.needs_you.apply(&id, item);
+    let events = deps.needs_you.apply(id, item);
     announce(deps, events).await;
-    unresolved
+    Ok(unresolved)
 }
 
 /// Rebuild the ask items from the store (at boot): every entry that waits
 /// on the person, read again under its note lock. Approvals follow from
-/// the gate ([`approvals::reconcile`]). An error when the store cannot be
-/// read; the number of cards that wait on the person.
+/// the gate ([`approvals::reconcile`]). An error when the store or one of
+/// those entries cannot be read, so the boot tries again instead of
+/// serving the index without the card; a card whose tree lookup fails is
+/// listed under its own session and noted again later, as after a write.
+/// The number of cards that wait on the person.
 pub async fn rebuild_asks(deps: &Deps) -> Result<usize, HarnessError> {
     let entries = crate::ask_store::all(deps).await?;
     let waiting: Vec<(String, String)> = entries
@@ -1141,8 +1205,18 @@ pub async fn rebuild_asks(deps: &Deps) -> Result<usize, HarnessError> {
         .filter(|item| !is_approval_id(&item.id))
         .map(|item| item.id)
         .collect();
+    let note = |session_id: String, question_id: String| async move {
+        Box::pin(note_ask_now(
+            deps,
+            &session_id,
+            &question_id,
+            NOTE_RETRY_FIRST,
+            Unread::Fail,
+        ))
+        .await
+    };
     for (session_id, question_id) in &waiting {
-        note_ask(deps, session_id, question_id).await;
+        note(session_id.clone(), question_id.clone()).await?;
     }
     // Items of entries gone from the store (a rebuild after boot).
     for id in known {
@@ -1150,7 +1224,7 @@ pub async fn rebuild_asks(deps: &Deps) -> Result<usize, HarnessError> {
             && let Some(item) = deps.needs_you.get(&id)
             && let Some(question_id) = item.reference.question_id
         {
-            note_ask(deps, &item.session_id, &question_id).await;
+            note(item.session_id, question_id).await?;
         }
     }
     tracing::info!(

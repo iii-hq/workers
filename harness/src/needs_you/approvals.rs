@@ -160,19 +160,21 @@ pub async fn reconcile(deps: &Deps) {
         }
     }
     let count = items.len();
-    // Every revision the batch takes is kept before any of it is visible
-    // (the write is skipped when the kept mark covers it already).
+    // Every revision the batch takes is kept before any of it is visible.
+    // When that mark cannot be kept, the batch waits for the next round:
+    // the index stays as it was, and nothing is announced.
     let changes = count
         + if pending.complete {
             deps.needs_you.approval_count()
         } else {
             0
         };
-    if deps.needs_you.reserve_for(changes as u64) && !super::persist_revision(deps).await {
+    if !super::keep_revisions(deps, changes as u64).await {
         tracing::warn!(
             changes,
-            "needs-you: the revision mark a reconcile needs could not be kept"
+            "needs-you: the revision mark a reconcile needs could not be kept; the batch waits for the next round"
         );
+        return;
     }
     let events = deps.needs_you.reconcile_approvals(
         started,

@@ -1990,11 +1990,13 @@ harness (else the card's worker namespace, else `iii`), and `subagent` the
 card's `permission.subagent`, else the asking session when it is not the root;
 a tree a failed session lookup gave is looked up again on the next write, and
 a card's note that could not finish (that lookup, or its read of the entry)
-is tried again, 2 s doubling to 60 s, reading the entry as it is then. An
-item that moves to another tree fires `clear` for the root it left and `set`
-for its new one, at one revision.
+is tried again, 2 s doubling to 60 s, reading the entry as it is then (a
+note arms or cancels that retry under the card's lock, so an older note
+never cancels a newer one's). An item that moves to another tree fires
+`clear` for the root it left and `set` for its new one, at one revision.
 The index is in memory: rebuilt from the ask store before `harness::on-ready`
-(a harness that cannot read the store does not start; 20 tries 250 ms apart),
+(a harness that cannot read the store, or a saved card in it, does not start;
+20 tries 250 ms apart),
 kept after every ask entry write and by the gate's events (observed through
 the internal target `harness::needs-you::on-approval`, which acts only on an
 observer's activation, matched by exact function id), and reconciled with
@@ -2007,8 +2009,10 @@ kept in state (`harness_needs_you`/`revision`), whichever is higher, so it
 keeps growing across restarts, and fires `harness::on-needs-you`. The mark is
 restored before `harness::needs-you::list` is registered (a harness that
 cannot read the mark, or keep the new one, does not start; a missing mark is
-a first run), read again before every write and never lowered, and a
-reconcile keeps a mark covering its whole batch before the batch is visible;
+a first run), read again before every write and never lowered (another
+run's higher mark moves the counter past it once the new mark is kept), and
+a reconcile keeps a mark covering its whole batch, counted from there,
+before the batch is visible, or leaves the batch to the next round;
 a write that changes nothing fires nothing. Events may arrive out of revision order:
 consumers re-read `harness::needs-you::list`.
 

@@ -64,14 +64,17 @@
 - A Needs-you card could stay under the wrong conversation, or stay after it settled, when a
   session lookup or the note's read of the entry failed and the card got no other write: such
   a note is tried again (2 s doubling to 60 s), reading the entry as it is then, until it
-  finishes. An item that moves to another tree fires `harness::on-needs-you` `clear` for the
-  root it left and `set` for its new one, at one revision.
+  finishes. A note arms or cancels that retry under the card's lock, so an older note no
+  longer cancels a newer one's. An item that moves to another tree fires
+  `harness::on-needs-you` `clear` for the root it left and `set` for its new one, at one
+  revision.
 - Needs-you revisions are kept before anyone can see them. The harness restores the
   high-water mark before it registers `harness::needs-you::list`, and does not start when the
   mark cannot be read or the new one written (20 tries, 250 ms apart; a missing mark is a
-  first run); likewise it is not ready until the cards are rebuilt from the ask store. A mark
-  is never written below the one kept, and a reconcile keeps a mark covering its whole batch
-  before applying it.
+  first run); likewise it is not ready until the cards are rebuilt from the ask store (a saved
+  card that cannot be read fails the try). A mark is never written below the one kept, and a
+  reconcile keeps a mark covering its whole batch, counted from where another run's mark moves
+  the counter, before applying it; when it cannot, the batch waits for the next round.
 
 - Background shells and monitors of another harness (tech-specs/2026-12-chat-harnesses H26).
   A harness can declare `capabilities.background` in its `<namespace>::harness::describe`
