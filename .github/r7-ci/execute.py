@@ -25,7 +25,7 @@ def transcript_ok(raw, case):
             re.fullmatch(r'test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [0-9.]+s', summaries[0]) is not None)
 
 
-def main(scenario, case):
+def main(scenario, case, *, mark):
     # /infra contains only reviewed, base-owned verifier code. -I excludes cwd.
     sys.path.insert(0, '/infra')
     from witness import verify
@@ -67,7 +67,8 @@ def main(scenario, case):
         try:
             # Collect independent data and kernel observations BEFORE checking the
             # transcript. There is no mode in which the transcript can replace them.
-            verify(scenario, observer, placement, until)
+            verify(scenario, observer, placement, until, mark=mark)
+            mark(77)  # Verdict also requires the exact libtest result.
             status = proc.wait(timeout=max(0, until - time.monotonic()))
             reader.join(max(0, until - time.monotonic()))
             if status or reader.is_alive() or len(output) != 1 or not transcript_ok(output[0], case):
@@ -80,8 +81,23 @@ def main(scenario, case):
                 os.close(fd)
 
 
-if __name__ == '__main__':
+def exit_status(*args):
+    phase = 70
+
+    def mark(code):
+        nonlocal phase
+        if type(code) is not int or not 71 <= code <= 77:
+            raise ValueError('unknown verifier phase')
+        phase = code
+
     try:
-        main(*sys.argv[1:])
+        main(*args, mark=mark)
     except Exception:
-        sys.exit('qualification evidence incomplete')
+        # Only a fixed negative status may cross the unit boundary. The
+        # candidate, transcript, Python exception and host paths stay private.
+        return phase
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(exit_status(*sys.argv[1:]))
