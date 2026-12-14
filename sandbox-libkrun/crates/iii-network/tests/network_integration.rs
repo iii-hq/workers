@@ -277,6 +277,41 @@ async fn poll_iteration_dns_no_tcp_connection() {
     assert_eq!(result.new_connections, 0);
 }
 
+fn guest_udp_frame(
+    config: &PollLoopConfig,
+    dst: Ipv4Addr,
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let udp = UdpRepr { src_port, dst_port };
+    let ip = Ipv4Repr {
+        src_addr: config.guest_ipv4,
+        dst_addr: dst,
+        next_header: IpProtocol::Udp,
+        payload_len: udp.header_len() + payload.len(),
+        hop_limit: 64,
+    };
+    let eth = EthernetRepr {
+        src_addr: EthernetAddress(config.guest_mac),
+        dst_addr: EthernetAddress(config.gateway_mac),
+        ethertype: EthernetProtocol::Ipv4,
+    };
+    let mut frame = vec![0u8; 14 + ip.buffer_len() + ip.payload_len];
+    let caps = ChecksumCapabilities::default();
+    eth.emit(&mut EthernetFrame::new_unchecked(&mut frame));
+    ip.emit(&mut Ipv4Packet::new_unchecked(&mut frame[14..]), &caps);
+    udp.emit(
+        &mut UdpPacket::new_unchecked(&mut frame[14 + ip.buffer_len()..]),
+        &config.guest_ipv4.into(),
+        &dst.into(),
+        payload.len(),
+        |buf| buf.copy_from_slice(payload),
+        &caps,
+    );
+    frame
+}
+
 /// A DNS query sent to an explicit server (here 8.8.8.8) is intercepted, so
 /// its reply must come from that server's address: connected resolvers
 /// (glibc, Go) drop a reply from any other source, such as the gateway.
@@ -291,35 +326,7 @@ async fn dns_reply_comes_from_the_queried_server() {
     // `localhost.` is answered inside hickory, so no network is needed.
     let query: &[u8] = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\
         \x09localhost\x00\x00\x01\x00\x01";
-    let udp = UdpRepr {
-        src_port: 33333,
-        dst_port: 53,
-    };
-    let ip = Ipv4Repr {
-        src_addr: config.guest_ipv4,
-        dst_addr: server_ip,
-        next_header: IpProtocol::Udp,
-        payload_len: udp.header_len() + query.len(),
-        hop_limit: 64,
-    };
-    let eth = EthernetRepr {
-        src_addr: EthernetAddress(config.guest_mac),
-        dst_addr: EthernetAddress(config.gateway_mac),
-        ethertype: EthernetProtocol::Ipv4,
-    };
-    let mut frame = vec![0u8; 14 + ip.buffer_len() + udp.header_len() + query.len()];
-    let caps = ChecksumCapabilities::default();
-    eth.emit(&mut EthernetFrame::new_unchecked(&mut frame));
-    ip.emit(&mut Ipv4Packet::new_unchecked(&mut frame[14..]), &caps);
-    udp.emit(
-        &mut UdpPacket::new_unchecked(&mut frame[14 + ip.buffer_len()..]),
-        &config.guest_ipv4.into(),
-        &server_ip.into(),
-        query.len(),
-        |buf| buf.copy_from_slice(query),
-        &caps,
-    );
-
+    let frame = guest_udp_frame(&config, server_ip, 33333, 53, query);
     let guest = TestGuest::new(&config, server_ip, 33333, 53);
     shared.tx_ring.push(guest.arp_announce()).unwrap();
     shared.tx_ring.push(frame).unwrap();
@@ -1290,4 +1297,247 @@ async fn server_half_close_keeps_guest_upload_flowing() {
         b"after-eof",
         "bytes sent after server EOF must reach the server"
     );
+}
+
+// Network-layer acceptance only: drive the same poll loop as an ordinary guest,
+// with a prepared policy and a local journal, not a managed worker or real VM.
+mod sealed_network {
+    use super::*;
+    use hickory_proto::op::{Message, Query, ResponseCode};
+    use hickory_proto::rr::{Name, RData, RecordType};
+    use hickory_proto::serialize::binary::{BinDecodable, BinEncodable};
+    use iii_network::seal::{SealBreach, SealJournal, SealPolicy, SealRun, SealedNetwork};
+    use serde_json::{from_value, json, to_value};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, UdpSocket};
+    use tokio::time::timeout;
+
+    const SERVICE: &str = "service.localhost";
+    const DEADLINE: Duration = Duration::from_secs(5);
+
+    fn prepared(host: &str, port: u16) -> (Arc<SharedState>, SealRun, Arc<SealJournal>) {
+        let run: SealRun = from_value(json!({
+            "vm_id": "echo-fixture", "instance": 3, "seal_id": "00000000000040008000000000000001"
+        }))
+        .unwrap();
+        let journal = Arc::new(SealJournal::new(run.clone(), 8).unwrap());
+        let destination = from_value(json!({ "host": host, "port": port })).unwrap();
+        let policy = SealPolicy::compile(&[destination], |name| {
+            assert_eq!(name, SERVICE);
+            Ok(Ipv4Addr::LOCALHOST.into())
+        })
+        .unwrap();
+        let seal = SealedNetwork::new(policy, journal.clone());
+        let shared = Arc::new(SharedState::with_seal(2048, Arc::new(seal)));
+        (shared, run, journal)
+    }
+
+    async fn assert_refusal(
+        notices: &mut tokio::sync::broadcast::Receiver<SealBreach>,
+        journal: &SealJournal,
+        run: &SealRun,
+        host: &str,
+        port: u16,
+    ) {
+        let notice = timeout(DEADLINE, notices.recv())
+            .await
+            .expect("refusal notice")
+            .unwrap();
+        let notice = to_value(notice).unwrap();
+        let at_ms = notice["event"]["at_ms"].as_u64().expect("event timestamp");
+        let event = json!({ "sequence": 1, "at_ms": at_ms, "host": host, "port": port });
+        assert_eq!(notice, json!({ "run": run, "event": event }));
+        assert_eq!(
+            to_value(journal.snapshot(run, 0).unwrap()).unwrap(),
+            json!({ "run": run, "events": [event], "next": 1, "dropped": 0 })
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_gateway_echo_and_unlisted_port_notice() {
+        let echo = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = echo.local_addr().unwrap().port();
+        let unlisted = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        unlisted.set_nonblocking(true).unwrap();
+        let refused_port = unlisted.local_addr().unwrap().port();
+        let config = test_config();
+        let host = config.gateway_ipv4.to_string();
+        let (shared, run, journal) = prepared(&host, port);
+        let mut notices = journal.subscribe();
+        let handle = tokio::runtime::Handle::current();
+        let mut state = build_state(&shared, &config, &handle);
+        let mut guest = TestGuest::new(&config, config.gateway_ipv4, 42000, port);
+
+        let server = async {
+            let (mut stream, _) = echo.accept().await.unwrap();
+            let mut buf = [0; 4];
+            stream.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"echo");
+            stream.write_all(&buf).await.unwrap();
+        };
+        let client = async {
+            shared.tx_ring.push(guest.arp_announce()).unwrap();
+            shared.tx_ring.push(guest.syn()).unwrap();
+            pump_until(
+                &mut state,
+                &shared,
+                &config,
+                &handle,
+                &mut guest,
+                |g, _| g.established,
+                "handshake",
+            )
+            .await;
+            shared.tx_ring.push(guest.data(b"echo")).unwrap();
+            pump_until(
+                &mut state,
+                &shared,
+                &config,
+                &handle,
+                &mut guest,
+                |g, _| g.received == b"echo",
+                "echo bytes",
+            )
+            .await;
+        };
+        timeout(DEADLINE, async { tokio::join!(server, client) })
+            .await
+            .expect("TCP echo round trip");
+
+        let mut refused = TestGuest::new(&config, config.gateway_ipv4, 42001, refused_port);
+        shared.tx_ring.push(refused.syn()).unwrap();
+        let result = poll_iteration(&mut state, &shared, &config, &handle);
+        assert_eq!(result.new_connections, 0, "no TCP proxy started");
+        assert!(!state.conn_tracker.has_socket_for(
+            &(config.guest_ipv4, 42001).into(),
+            &(config.gateway_ipv4, refused_port).into()
+        ));
+        assert_refusal(&mut notices, &journal, &run, &host, refused_port).await;
+        assert_eq!(
+            unlisted.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    // Send one ordinary datagram and wait for its addressed reply. In particular,
+    // a dropped DNS request must not be mistaken for a negative DNS answer.
+    async fn udp_exchange(
+        state: &mut PollLoopState,
+        shared: &Arc<SharedState>,
+        config: &PollLoopConfig,
+        dst: Ipv4Addr,
+        port: u16,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        const SOURCE: u16 = 33333;
+        let handle = tokio::runtime::Handle::current();
+        shared
+            .tx_ring
+            .push(guest_udp_frame(config, dst, SOURCE, port, payload))
+            .unwrap();
+        timeout(DEADLINE, async {
+            loop {
+                poll_iteration(state, shared, config, &handle);
+                while let Some(frame) = shared.rx_ring.pop() {
+                    let eth = EthernetFrame::new_checked(&frame[..]).unwrap();
+                    if eth.ethertype() != EthernetProtocol::Ipv4 {
+                        continue;
+                    }
+                    let ip = Ipv4Packet::new_checked(eth.payload()).unwrap();
+                    assert_eq!(ip.next_header(), IpProtocol::Udp);
+                    let udp = UdpPacket::new_checked(ip.payload()).unwrap();
+                    assert_eq!((ip.src_addr(), udp.src_port()), (dst, port));
+                    assert_eq!((ip.dst_addr(), udp.dst_port()), (config.guest_ipv4, SOURCE));
+                    return udp.payload().to_vec();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("addressed guest UDP reply")
+    }
+
+    #[tokio::test]
+    async fn udp_uses_only_the_prepared_dns_answer_and_port() {
+        let echo = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = echo.local_addr().unwrap().port();
+        let unlisted = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let refused_port = unlisted.local_addr().unwrap().port();
+        let (shared, run, journal) = prepared(SERVICE, port);
+        let mut notices = journal.subscribe();
+        let config = test_config();
+        let handle = tokio::runtime::Handle::current();
+        let mut state = build_state(&shared, &config, &handle);
+        let guest = TestGuest::new(&config, config.gateway_ipv4, 33333, 53);
+        shared.tx_ring.push(guest.arp_announce()).unwrap();
+
+        // Ordinary resolution of localhost returns loopback. A matching negative
+        // reply demonstrates that the sealed guest did not get that legacy answer.
+        let mut service_ip = None;
+        for (id, name) in [(1, "localhost."), (2, "service.localhost.")] {
+            let mut query = Message::query();
+            query.metadata.id = id;
+            query.add_query(Query::query(Name::from_ascii(name).unwrap(), RecordType::A));
+            let raw = udp_exchange(
+                &mut state,
+                &shared,
+                &config,
+                config.gateway_ipv4,
+                53,
+                &query.to_bytes().unwrap(),
+            )
+            .await;
+            let answer = Message::from_bytes(&raw).unwrap();
+            assert_eq!(answer.id, id);
+            assert_eq!(answer.queries, query.queries);
+            if id == 1 {
+                assert!(
+                    answer.answers.is_empty(),
+                    "unlisted localhost must not resolve"
+                );
+            } else {
+                assert_eq!(answer.response_code, ResponseCode::NoError);
+                assert_eq!(answer.answers.len(), 1);
+                let RData::A(addr) = &answer.answers[0].data else {
+                    panic!("expected an A record")
+                };
+                service_ip = Some(addr.0);
+            }
+        }
+        let dst = service_ip.unwrap();
+        let server = async {
+            let mut buf = [0; 32];
+            let (n, peer) = echo.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"datagram");
+            echo.send_to(&buf[..n], peer).await.unwrap();
+        };
+        let client = udp_exchange(&mut state, &shared, &config, dst, port, b"datagram");
+        let ((), reply) = timeout(DEADLINE, async { tokio::join!(server, client) })
+            .await
+            .expect("UDP echo round trip");
+        assert_eq!(reply, b"datagram");
+
+        shared
+            .tx_ring
+            .push(guest_udp_frame(
+                &config,
+                dst,
+                33333,
+                refused_port,
+                b"datagram",
+            ))
+            .unwrap();
+        poll_iteration(&mut state, &shared, &config, &handle);
+        assert_refusal(&mut notices, &journal, &run, SERVICE, refused_port).await;
+        // The refusal is the positive signal; also watch the actual listener so
+        // a wrongly spawned asynchronous relay has a chance to deliver.
+        let mut buf = [0; 32];
+        assert!(
+            timeout(Duration::from_millis(250), unlisted.recv_from(&mut buf))
+                .await
+                .is_err(),
+            "a datagram reached the unlisted listener"
+        );
+    }
 }

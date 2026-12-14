@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
+use crate::conn::TcpTarget;
 use crate::shared::SharedState;
 
 const SERVER_READ_BUF_SIZE: usize = 16384;
@@ -38,9 +39,36 @@ pub fn spawn_tcp_proxy(
     shared: Arc<SharedState>,
     gateway_ipv4: Ipv4Addr,
 ) {
+    let target = match shared.seal() {
+        Some(seal) => match seal.route(dst, gateway_ipv4) {
+            Some(peer) => TcpTarget::Pinned(peer),
+            None => return,
+        },
+        None => TcpTarget::Legacy(forward),
+    };
+    spawn_admitted_proxy(
+        handle,
+        dst,
+        target,
+        from_smoltcp,
+        to_smoltcp,
+        shared,
+        gateway_ipv4,
+    );
+}
+
+pub(crate) fn spawn_admitted_proxy(
+    handle: &tokio::runtime::Handle,
+    dst: SocketAddr,
+    target: TcpTarget,
+    from_smoltcp: mpsc::Receiver<Bytes>,
+    to_smoltcp: mpsc::Sender<Bytes>,
+    shared: Arc<SharedState>,
+    gateway_ipv4: Ipv4Addr,
+) {
     handle.spawn(async move {
         if let Err(e) =
-            tcp_proxy_task(dst, forward, from_smoltcp, to_smoltcp, shared, gateway_ipv4).await
+            tcp_proxy_task(dst, target, from_smoltcp, to_smoltcp, shared, gateway_ipv4).await
         {
             tracing::debug!(dst = %dst, error = %e, "TCP proxy task ended");
         }
@@ -61,17 +89,21 @@ pub(crate) fn resolve_host_dst(dst: SocketAddr, gateway_ipv4: Ipv4Addr) -> Socke
 
 async fn tcp_proxy_task(
     dst: SocketAddr,
-    forward: Option<u16>,
+    target: TcpTarget,
     mut from_smoltcp: mpsc::Receiver<Bytes>,
     to_smoltcp: mpsc::Sender<Bytes>,
     shared: Arc<SharedState>,
     gateway_ipv4: Ipv4Addr,
 ) -> io::Result<()> {
     // The route the SYN was admitted for: a later policy does not change it.
-    let host_dst = match forward {
-        // A forward of the policy: a test answers for this destination.
-        Some(port) => SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-        None => resolve_host_dst(dst, gateway_ipv4),
+    let host_dst = match (target, shared.seal()) {
+        // Recheck at dial: the journal could have failed during the guest handshake.
+        (TcpTarget::Pinned(peer), Some(seal)) if seal.route(dst, gateway_ipv4) == Some(peer) => {
+            peer
+        }
+        (TcpTarget::Legacy(Some(port)), None) => (Ipv4Addr::LOCALHOST, port).into(),
+        (TcpTarget::Legacy(None), None) => resolve_host_dst(dst, gateway_ipv4),
+        _ => return Err(io::ErrorKind::PermissionDenied.into()),
     };
     let stream = TcpStream::connect(host_dst).await?;
     // The other half of the Nagle fix in `conn::create_tcp_socket`. This relay
@@ -146,6 +178,22 @@ mod tests {
     use std::time::{Duration, SystemTime};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[tokio::test]
+    async fn sealed_tcp_rechecks_before_dialing_a_pending_connection() {
+        let (seal, journal) = crate::shared::test_seal();
+        let dst = (seal.dns_a("echo.test").unwrap(), 43210).into();
+        let gateway = Ipv4Addr::new(100, 96, 0, 1);
+        let peer = seal.route(dst, gateway).unwrap();
+        let shared = Arc::new(SharedState::with_seal(4, seal));
+        // Simulate an unrecordable refusal between the SYN and the proxy handoff.
+        journal.record_refusal("echo.test", 0);
+        assert!(!journal.is_healthy());
+        let (_, rx) = mpsc::channel(1);
+        let (tx, _) = mpsc::channel(1);
+        let result = tcp_proxy_task(dst, TcpTarget::Pinned(peer), rx, tx, shared, gateway).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
     fn aged_beacon(name: &str) -> (std::path::PathBuf, SystemTime) {
         let path = std::env::temp_dir().join(format!(
             "iii-net-activity-proxy-{}-{name}",
@@ -197,7 +245,7 @@ mod tests {
         let gateway = Ipv4Addr::new(10, 0, 2, 2);
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
-            None,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             shared.clone(),
@@ -233,7 +281,7 @@ mod tests {
         let gateway = Ipv4Addr::new(10, 0, 2, 2);
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
-            None,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             shared.clone(),
@@ -272,7 +320,7 @@ mod tests {
         let shared = Arc::new(SharedState::new(64));
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
-            None,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             shared,
@@ -312,7 +360,7 @@ mod tests {
         let (from_task_tx, from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
-            None,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -342,7 +390,7 @@ mod tests {
         let (from_task_tx, mut from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
-            None,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -386,7 +434,7 @@ mod tests {
         let (from_task_tx, mut from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
-            None,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -426,7 +474,7 @@ mod tests {
         let (from_task_tx, _from_task_rx) = mpsc::channel(8);
         let _task = tokio::spawn(tcp_proxy_task(
             dst,
-            Some(port),
+            TcpTarget::Legacy(Some(port)),
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),

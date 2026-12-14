@@ -1,7 +1,7 @@
 //! DNS query interception and resolution.
 //!
 //! The [`DnsInterceptor`] bridges the smoltcp UDP socket (bound to port 53)
-//! and the host DNS resolvers via hickory-resolver. Queries are read from
+//! and either the local seal table or the legacy host resolver. Queries are read from
 //! the socket, forwarded to a background tokio task for resolution, and
 //! responses are sent back through the socket on the next poll iteration.
 
@@ -14,6 +14,7 @@ use smoltcp::storage::PacketMetadata;
 use smoltcp::wire::IpListenEndpoint;
 use tokio::sync::mpsc;
 
+use crate::seal::SealedNetwork;
 use crate::shared::SharedState;
 
 const DNS_PORT: u16 = 53;
@@ -125,10 +126,27 @@ impl DnsInterceptor {
 }
 
 async fn dns_resolver_task(
-    query_rx: mpsc::Receiver<DnsQuery>,
+    mut query_rx: mpsc::Receiver<DnsQuery>,
     response_tx: mpsc::Sender<DnsResponse>,
     shared: Arc<SharedState>,
 ) {
+    if let Some(seal) = shared.seal() {
+        // Do not even read the host resolver configuration for a sealed guest.
+        while let Some(query) = query_rx.recv().await {
+            shared.note_activity();
+            if let Some(data) = sealed_answer(&query.data, seal) {
+                let response = DnsResponse {
+                    data,
+                    dest: query.source,
+                };
+                if response_tx.send(response).await.is_err() {
+                    break;
+                }
+                shared.proxy_wake.wake();
+            }
+        }
+        return;
+    }
     let resolver = match hickory_resolver::Resolver::builder_tokio().and_then(|b| b.build()) {
         Ok(r) => r,
         Err(e) => {
@@ -137,6 +155,41 @@ async fn dns_resolver_task(
         }
     };
     serve_queries(query_rx, response_tx, shared, resolver).await;
+}
+
+/// A sealed DNS reply is entirely local and is not itself permission to connect.
+fn sealed_answer(raw_query: &[u8], seal: &SealedNetwork) -> Option<Bytes> {
+    use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
+    use hickory_proto::rr::rdata::A;
+    use hickory_proto::rr::{DNSClass, RData, Record, RecordType};
+    use hickory_proto::serialize::binary::{BinDecodable, BinEncodable};
+
+    let query = Message::from_bytes(raw_query).ok()?;
+    if query.message_type != MessageType::Query {
+        return None;
+    }
+    let mut reply = Message::response(query.id, query.op_code);
+    reply.metadata.recursion_desired = query.recursion_desired;
+    reply.metadata.response_code = match query.queries.as_slice() {
+        [question] if query.op_code == OpCode::Query && question.query_class() == DNSClass::IN => {
+            reply.add_query(question.clone());
+            match seal.dns_a(&question.name().to_ascii()) {
+                None => ResponseCode::NXDomain,
+                Some(ip) => {
+                    if question.query_type() == RecordType::A {
+                        reply.add_answer(Record::from_rdata(
+                            question.name().clone(),
+                            1,
+                            RData::A(A(ip)),
+                        ));
+                    }
+                    ResponseCode::NoError
+                }
+            }
+        }
+        _ => ResponseCode::Refused,
+    };
+    reply.to_bytes().ok().map(Bytes::from)
 }
 
 async fn serve_queries(
@@ -357,6 +410,32 @@ mod tests {
         msg.metadata.recursion_desired = true;
         msg.add_query(Query::query(Name::from_ascii(name).unwrap(), record_type));
         msg.to_bytes().unwrap()
+    }
+
+    #[test]
+    fn sealed_dns_answers_only_declared_a_records() {
+        use hickory_proto::op::{Message, ResponseCode};
+        use hickory_proto::rr::{RData, RecordType};
+        use hickory_proto::serialize::binary::BinDecodable;
+
+        let (seal, _) = crate::shared::test_seal();
+        let answer = |name, ty| {
+            let bytes = sealed_answer(&query_bytes(name, ty), &seal).unwrap();
+            Message::from_bytes(&bytes).unwrap()
+        };
+        let reply = answer("EcHo.Test.", RecordType::A);
+        assert_eq!(reply.id, 0x4242);
+        assert!(!reply.recursion_available);
+        assert_eq!(reply.answers.len(), 1);
+        assert!(
+            matches!(reply.answers[0].data, RData::A(a) if Some(a.0) == seal.dns_a("echo.test"))
+        );
+        let unknown = answer("unlisted.test.", RecordType::A);
+        assert_eq!(unknown.response_code, ResponseCode::NXDomain);
+        assert!(unknown.answers.is_empty());
+        let nodata = answer("echo.test.", RecordType::AAAA);
+        assert_eq!(nodata.response_code, ResponseCode::NoError);
+        assert!(nodata.answers.is_empty());
     }
 
     async fn answer_for(

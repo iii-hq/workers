@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 const FIXTURE: &str = include_str!("fixtures/wire_examples.json");
 const OPERATION_SCHEMAS: &str = include_str!("fixtures/operation_schemas.json");
 const SCOPED_AUTH: &str = include_str!("fixtures/scoped_auth.json");
+const WORKER_SEAL: &str = include_str!("fixtures/worker_seal.json");
 
 /// Every type the adapter copies; `RouterInfo` is answered only by the router.
 const COPIED: &[&str] = &[
@@ -102,6 +103,7 @@ fn wire_examples_round_trip() {
         "WorkerBuildRequest@1.5",
         "WorkerStartRequest@1.5",
         "AdapterInfo@1.6",
+        "AdapterInfo@1.7",
     ] {
         assert!(seen.contains(&name), "fixture has no example for {name}");
     }
@@ -379,7 +381,7 @@ fn constants_match_the_contract() {
     let fixture: serde_json::Map<String, Value> = serde_json::from_str(FIXTURE).unwrap();
     let version = serde_json::to_value(ContractVersion::CURRENT).unwrap();
     assert_eq!(version, fixture["ContractVersion"]);
-    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 7));
+    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 8));
     assert_eq!(
         fixture["AdapterInfo"]["boundaries"],
         json!([BOUNDARY_VM, BOUNDARY_JAIL])
@@ -395,9 +397,13 @@ fn constants_match_the_contract() {
             FEATURE_BINARY,
             FEATURE_PRUNE,
             FEATURE_NETWORK_POLICY,
-            FEATURE_MOUNTS
+            FEATURE_MOUNTS,
+            FEATURE_WORKER_SEAL
         ])
     );
+    // The contract fixture illustrates optional capabilities, not this adapter's reply.
+    let seal: Value = serde_json::from_str(WORKER_SEAL).unwrap();
+    assert_eq!(seal["feature"], FEATURE_WORKER_SEAL);
     assert_eq!(FEATURE_BUILD, "worker.build");
     assert_eq!(FEATURE_MOUNTS, "worker.mounts");
     assert_eq!(

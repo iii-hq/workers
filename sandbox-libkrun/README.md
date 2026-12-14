@@ -47,10 +47,27 @@ when the call returns. The first call pulls the image, so it is slower. `sandbox
 | `create`, `exec`, `stop`, `list`, `catalog::list`, `run` | Sandbox lifecycle and one-call runs |
 | `fs::ls`, `fs::stat`, `fs::mkdir`, `fs::rm`, `fs::chmod`, `fs::mv`, `fs::grep`, `fs::sed`, `fs::write`, `fs::read` | Files inside a live sandbox |
 | `network::set`, `network::events` | The policy of a sandbox's network, and what its guest tried to reach (contract 1.5) |
-| `adapter::info` | Adapter name, version, the sandbox contract version it implements, and the `boundaries` this host can make (contract 1.7) |
+| `adapter::info` | Adapter name and version, wire contract version, optional `features`, and the `boundaries` this host can make |
 | `worker::build`, `worker::prepare`, `worker::start`, `worker::status`, `worker::logs`, `worker::stop`, `worker::destroy` | Compose's worker VMs, with host folders as `mounts` (contract 1.6; see below) |
 
 Every id is prefixed with `sandbox-libkrun::`.
+
+### Contract 1.8 and sealed workers
+
+`adapter::info` reports wire contract 1.8. Neither overlay nor legacy mode
+advertises `worker.seal`, so callers must not request a sealed start. The
+internal network layer can restrict destinations and record refusals; it does
+not change ordinary worker starts or ephemeral Allow/Observe traffic. A sealed
+start still needs a trusted boot path that binds the policy and denial journal
+to the worker instance before any worker code runs, enforces file and directory
+mounts, and applies the required Linux VMM hardening.
+
+The current sealed network supports unicast IPv4 peers. A trusted resolver pins
+one address per declared name at setup; an unsupported or unresolved peer fails
+setup rather than widening access. Guest DNS is answered locally. An unknown name
+gets NXDOMAIN; a DNS lookup alone is not a refused TCP or UDP connection. The
+bounded refusal journal belongs to one network instance and is not persistent
+engine breach state.
 
 ## Configuration
 

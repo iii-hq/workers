@@ -9,13 +9,17 @@
 //! setting `III_ROOTFS_MODE` races no other test.
 
 use sandbox_libkrun::sandbox_daemon::adapter_info;
-use sandbox_libkrun::wire::{FEATURE_BINARY, FEATURE_BUILD, FEATURE_MOUNTS, FEATURE_PRUNE};
-
-fn advertises(feature: &str) -> bool {
-    adapter_info().features.iter().any(|f| f == feature)
-}
+use sandbox_libkrun::wire::{
+    FEATURE_BINARY, FEATURE_BUILD, FEATURE_MOUNTS, FEATURE_PRUNE, FEATURE_WORKER_SEAL,
+};
 
 fn advertises_build() -> bool {
+    let info = adapter_info();
+    let advertises = |feature: &str| info.features.iter().any(|f| f == feature);
+    assert!(
+        !advertises(FEATURE_WORKER_SEAL),
+        "neither mode supports sealed starts"
+    );
     let build = advertises(FEATURE_BUILD);
     // A binary package boots only a build, and only a start with build boots on
     // the data a destroy without prune kept. Mounts need the overlay mode too.

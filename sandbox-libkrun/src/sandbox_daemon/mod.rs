@@ -854,7 +854,7 @@ mod registration_tests {
             ),
             ("0", "5")
         );
-        assert_eq!((i.contract.major, i.contract.minor), (1, 7));
+        assert_eq!((i.contract.major, i.contract.minor), (1, 8));
         // What `iii sandbox run` and `iii sandbox build` refuse an adapter without.
         assert_eq!(
             adapter_info_for(true, vec![]).features,

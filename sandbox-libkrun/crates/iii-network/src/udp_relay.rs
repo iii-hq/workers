@@ -78,6 +78,24 @@ impl UdpRelay {
             return;
         };
 
+        // Check before session lookup: a cached channel is not authorization.
+        // In particular an unhealthy seal cannot turn into a direct route.
+        let host_dst = match self.shared.seal() {
+            Some(seal) => match seal.route(dst, self.gateway_ipv4) {
+                Some(peer) => peer,
+                None => return,
+            },
+            None => {
+                if self
+                    .shared
+                    .observer()
+                    .is_some_and(|o| !o.admit_udp(dst, self.gateway_ipv4))
+                {
+                    return;
+                }
+                crate::proxy::resolve_host_dst(dst, self.gateway_ipv4)
+            }
+        };
         let key = (src, dst);
 
         // A closed channel means the relay task exited (idle timeout, or a
@@ -91,7 +109,7 @@ impl UdpRelay {
                 tracing::debug!(%src, %dst, "UDP session limit reached, dropping datagram");
                 return;
             }
-            let outbound_tx = self.create_session(src, dst);
+            let outbound_tx = self.create_session(src, dst, host_dst);
             self.sessions.insert(key, outbound_tx);
         }
 
@@ -110,14 +128,17 @@ impl UdpRelay {
 }
 
 impl UdpRelay {
-    fn create_session(&self, guest_src: SocketAddr, guest_dst: SocketAddr) -> mpsc::Sender<Bytes> {
+    fn create_session(
+        &self,
+        guest_src: SocketAddr,
+        guest_dst: SocketAddr,
+        host_dst: SocketAddr,
+    ) -> mpsc::Sender<Bytes> {
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
 
         let shared = self.shared.clone();
         let gateway_mac = self.gateway_mac;
         let guest_mac = self.guest_mac;
-        // Same rule as TCP: the gateway IP stands for the host's loopback.
-        let host_dst = crate::proxy::resolve_host_dst(guest_dst, self.gateway_ipv4);
         let max_payload = self.max_payload;
 
         self.tokio_handle.spawn(async move {
@@ -340,6 +361,30 @@ mod tests {
             EthernetAddress([0; 6]),
         );
         relay.relay_outbound(&frame, src, dst);
+    }
+
+    #[tokio::test]
+    async fn sealed_udp_checks_admission_even_with_a_cached_session() {
+        let (seal, journal) = crate::shared::test_seal();
+        let dst = (seal.dns_a("echo.test").unwrap(), 43210).into();
+        let src = (Ipv4Addr::new(100, 96, 0, 2), 40000).into();
+        let mut relay = UdpRelay::new(
+            Arc::new(SharedState::with_seal(4, seal)),
+            [0; 6],
+            [0; 6],
+            GATEWAY,
+            1500,
+            tokio::runtime::Handle::current(),
+        );
+        // The cached channel is in-process: no host socket is opened by this test.
+        let (tx, mut rx) = mpsc::channel(2);
+        relay.sessions.insert((src, dst), tx);
+        send_outbound(&mut relay, src, dst, b"first");
+        assert_eq!(rx.try_recv().unwrap().as_ref(), b"first");
+        journal.record_refusal("echo.test", 0);
+        assert!(!journal.is_healthy());
+        send_outbound(&mut relay, src, dst, b"second");
+        assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
     }
 
     /// A relay task that died (here: ICMP port-unreachable before the host
