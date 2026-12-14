@@ -38,6 +38,22 @@ impl Project {
         PinnedMountSet::admit(&self.root, mounts, MountAuthority::Project, &[])
     }
 }
+#[test]
+fn admission_invariant_source_root_selection() {
+    let p = Project::new();
+    let q = Project::new();
+    let source = p.root.label.join("data");
+    let roots = [q.root.label.clone(), p.root.label.clone()];
+    let root = ProjectMountRoot::for_source(&roots, &source, false).unwrap();
+    let pinned = root.pin_source(&source, &q.root.dir).unwrap();
+    assert_eq!(
+        identity(pinned.dir()).unwrap(),
+        identity(&File::open(&source).unwrap()).unwrap()
+    );
+    assert!(ProjectMountRoot::for_source(&roots, &source, true).is_err());
+    let nested = [p.root.label.clone(), source.clone()];
+    assert!(ProjectMountRoot::for_source(&nested, &source, false).is_err());
+}
 
 #[test]
 fn admission_invariant_exact_files_have_one_link() {
@@ -57,13 +73,15 @@ fn admission_invariant_manager_below_source_is_unsupported_even_under_excluded_n
     let manager = p.root.label.join(".iii/manager");
     fs::create_dir_all(&manager).unwrap();
     let manager = File::open(manager).unwrap();
+    let root =
+        ProjectMountRoot::for_source(std::slice::from_ref(&p.root.label), &p.root.label, false)
+            .unwrap();
     assert!(matches!(
-        p.root.pin_source(&p.root.label, &manager),
+        root.pin_source(&p.root.label, &manager),
         Err(MountError::Reserved)
     ));
     assert!(
-        p.root
-            .pin_source(&p.root.label.join("data"), &manager)
+        root.pin_source(&p.root.label.join("data"), &manager)
             .is_ok()
     );
 }

@@ -194,7 +194,11 @@ fn manager_control_wrong_project_fd_is_rejected() {
 async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
-    let state = tempfile::tempdir_in("/tmp").unwrap();
+    let state = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    mount_claims::fixture::directory(state.path().join("manager"));
     let req = f.req("notes", Some(("a", false)), false);
     std::fs::set_permissions(f.root.join("a"), std::fs::Permissions::from_mode(0o600)).unwrap();
     let manager = WorkerVms::new(
@@ -210,6 +214,7 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
             Some(SealBoundary::Vm),
             mounts,
             MountAuthority::Project,
+            !mounts.is_empty(),
         )
     };
     assert!(admit(&manager).is_err());

@@ -32,6 +32,25 @@ struct Channels {
     failure: tokio::sync::watch::Sender<bool>,
 }
 impl Channels {
+    // Subscribe only to terminal events: SDK payload never wakes this waiter.
+    fn disconnected(&self, timeout: i32) -> io::Result<bool> {
+        let mut fds = [&self.ctrl, &self.bytes].map(|s| libc::pollfd {
+            fd: s.as_raw_fd(),
+            events: libc::POLLRDHUP,
+            revents: 0,
+        });
+        loop {
+            // SAFETY: both sockets and the poll array stay live across poll.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+            if n >= 0 {
+                return Ok(n != 0);
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
     fn stop(&self, unexpected: bool) -> io::Result<()> {
         {
             let _gate = self.admission.lock().unwrap_or_else(|p| p.into_inner());
@@ -67,7 +86,7 @@ fn spawn_service(
 
 pub(crate) struct Owner {
     channels: Arc<Channels>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Vec<JoinHandle<()>>>,
     panicked: AtomicBool,
 }
 impl Owner {
@@ -113,14 +132,17 @@ impl Owner {
         let worker = spawn_service(session, move |channels| {
             let _ = rt.block_on(serve(g, files, ctrl, bytes, channels));
         })?;
-        Ok((
-            Self {
-                channels,
-                worker: Mutex::new(Some(worker)),
-                panicked: AtomicBool::new(false),
-            },
-            (peer, data),
-        ))
+        let mut owner = Self {
+            channels,
+            worker: Mutex::new(vec![worker]),
+            panicked: AtomicBool::new(false),
+        };
+        // If spawn fails, Owner::drop shuts down and joins the service.
+        let monitor = spawn_service(owner.channels.clone(), |channels| {
+            let _ = channels.disconnected(-1);
+        })?;
+        owner.worker.get_mut().unwrap().push(monitor);
+        Ok((owner, (peer, data)))
     }
     /// Per-generation operational loss, not a cleanup or operation receipt.
     pub(crate) fn failure_signal(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -133,9 +155,10 @@ impl Owner {
         // Once joined, cleanup does not depend on the peer's transport status.
         let _ = self.revoke();
         let mut guard = self.worker.lock().map_err(|_| ERR(libc::EIO))?;
-        if let Some(worker) = guard.take() {
-            self.panicked
-                .store(worker.join().is_err(), Ordering::Relaxed);
+        for worker in guard.drain(..) {
+            if worker.join().is_err() {
+                self.panicked.store(true, Ordering::Relaxed);
+            }
         }
         if self.panicked.load(Ordering::Relaxed) {
             Err(ERR(libc::EIO))
@@ -200,7 +223,11 @@ async fn serve(
         let [seq, op, slot, handle, offset, size, flags]: [u64; 7] = std::array::from_fn(|i| {
             u64::from_le_bytes(frame[32 + i * 8..40 + i * 8].try_into().unwrap())
         });
-        if frame[..32] != g || seq != expected || channels.closed.load(Ordering::SeqCst) {
+        if frame[..32] != g
+            || seq != expected
+            || channels.disconnected(0)?
+            || channels.closed.load(Ordering::SeqCst)
+        {
             return Err(ERR(libc::EPROTO));
         }
         let Some((file, mode)) = usize::try_from(slot).ok().and_then(|i| files.get(i)) else {
@@ -348,7 +375,7 @@ async fn service_unwind_reports_loss_and_caches_join_error() -> io::Result<()> {
     let worker = spawn_service(channels.clone(), |_| panic!("synthetic service unwind"))?;
     let owner = Owner {
         channels,
-        worker: Mutex::new(Some(worker)),
+        worker: Mutex::new(vec![worker]),
         panicked: AtomicBool::new(false),
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), loss.changed())
@@ -359,6 +386,6 @@ async fn service_unwind_reports_loss_and_caches_join_error() -> io::Result<()> {
     for _ in 0..2 {
         assert_eq!(owner.drain().unwrap_err().raw_os_error(), Some(libc::EIO));
     }
-    assert!(owner.worker.lock().unwrap().is_none());
+    assert!(owner.worker.lock().unwrap().is_empty());
     Ok(())
 }

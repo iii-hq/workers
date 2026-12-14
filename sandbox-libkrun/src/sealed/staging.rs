@@ -24,7 +24,7 @@ mod tests;
 
 pub(crate) async fn prepare(
     request: &WorkerStartSealedRequest,
-    source_dir: std::fs::File,
+    source_dir: super::mounts::PinnedSource,
     admitted_build: Option<&Path>,
     scratch: &Path,
     selected: SealBoundary,

@@ -8,7 +8,9 @@ use super::*;
 use crate::sealed::{
     boot_plan::BootPlan,
     handoff,
-    mounts::{BootFileGrants, MountAuthority, MountError, PinnedMountSet, ProjectMountRoot},
+    mounts::{
+        BootFileGrants, MountAuthority, MountError, PinnedMountSet, PinnedSource, ProjectMountRoot,
+    },
     supervisor::Supervisor,
 };
 use crate::wire::{
@@ -298,7 +300,8 @@ impl WorkerVms {
         } else {
             None
         };
-        let (source_fd, pins) = self.pin_grants(grants, &dir, selected, files, authority)?;
+        let (source_fd, pins) =
+            self.pin_grants(grants, &dir, selected, files, authority, !mounts.is_empty())?;
         let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
         let evidence = match &pins {
             Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),
@@ -529,18 +532,16 @@ impl WorkerVms {
         selected: Option<SealBoundary>,
         files: &[crate::wire::SealMount],
         authority: MountAuthority,
-    ) -> Result<(File, Pins), SandboxError> {
-        let [root] = self.roots.as_slice() else {
-            return Err(SandboxError::BoundaryUnavailable(
-                "sealed admission requires one unambiguous project root".into(),
-            ));
-        };
+        has_mounts: bool,
+    ) -> Result<(PinnedSource, Pins), SandboxError> {
         let denied = |e: MountError| SandboxError::SourceRejected(e.to_string());
-        let root = ProjectMountRoot::open(root).map_err(denied)?;
+        let roots =
+            ProjectMountRoot::for_source(&self.roots, source, has_mounts).map_err(denied)?;
         std::fs::create_dir_all(&self.base).map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
         let state = File::open(base).map_err(boot_error)?;
-        let source = root.pin_source(source, &state).map_err(denied)?;
+        let source = roots.pin_source(source, &state).map_err(denied)?;
+        let root = roots.selected();
         #[cfg(target_os = "linux")]
         if selected == Some(SealBoundary::Vm) && !files.is_empty() {
             let placement = self
@@ -561,7 +562,7 @@ impl WorkerVms {
                 other.push(File::open(dir).map_err(boot_error)?);
             }
             let eligible = crate::sealed::mounts::mediated::EligibleFiles::admit(
-                &root,
+                root,
                 Some(placement),
                 files,
                 authority,
@@ -573,7 +574,7 @@ impl WorkerVms {
         }
         Ok((
             source,
-            Pins::Direct(grants.pin(&root, &[state]).map_err(denied)?),
+            Pins::Direct(grants.pin(root, &[state]).map_err(denied)?),
         ))
     }
 

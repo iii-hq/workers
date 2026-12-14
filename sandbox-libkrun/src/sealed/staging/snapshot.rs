@@ -115,7 +115,7 @@ fn private_name(n: &str) -> bool {
 }
 
 struct Snapshot<'a> {
-    root: File,
+    root: crate::sealed::mounts::PinnedSource,
     dest: &'a Path,
     source: &'a WorkerSource,
     built: bool,
@@ -126,7 +126,7 @@ struct Snapshot<'a> {
 }
 
 pub(super) fn copy(
-    root: File,
+    root: crate::sealed::mounts::PinnedSource,
     dest: &Path,
     kind: &WorkerSource,
     built: bool,
@@ -146,7 +146,11 @@ pub(super) fn copy(
         links: Vec::new(),
         stop,
     };
-    tree.walk(Path::new(""), tree.root.try_clone().map_err(io_error)?, 0)?;
+    tree.walk(
+        Path::new(""),
+        tree.root.dir().try_clone().map_err(io_error)?,
+        0,
+    )?;
     // Links are copied as links (never dereferenced in the source). Check the
     // resolved chain in the finished, private tree before manifest helpers or
     // the guest can use it. Refuse dangling/external/recursive links.
@@ -174,6 +178,7 @@ impl Snapshot<'_> {
         if depth > 48 {
             return Err(limit());
         }
+        self.root.check_directory(&dir).map_err(|_| rejected())?;
         let before = dir.metadata().map_err(io_error)?;
         for entry in fs::read_dir(proc_fd(&dir)).map_err(io_error)? {
             check(self.stop)?;
@@ -201,8 +206,8 @@ impl Snapshot<'_> {
                 continue;
             }
             let fd: File = openat2(
-                &self.root,
-                &path,
+                &dir,
+                name,
                 OpenHow::new()
                     .flags(OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW)
                     .resolve(
@@ -257,6 +262,7 @@ impl Snapshot<'_> {
                 return Err(rejected());
             }
         }
+        self.root.check_directory(&dir).map_err(|_| rejected())?;
         if stamp(&before) != stamp(&dir.metadata().map_err(io_error)?) {
             return Err(rejected());
         }

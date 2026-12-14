@@ -9,6 +9,8 @@
 
 #[cfg(target_os = "linux")]
 pub(crate) mod mediated;
+mod source;
+pub(crate) use source::PinnedSource;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, OsStr};
@@ -123,31 +125,6 @@ pub(crate) fn require_disjoint(a: &File, b: &File) -> Result<()> {
 }
 
 impl ProjectMountRoot {
-    pub(crate) fn pin_source(&self, label: &Path, manager: &File) -> Result<File> {
-        let rel = label
-            .strip_prefix(&self.label)
-            .map_err(|_| MountError::OutsideRoot)?;
-        if !rel.components().all(plain) {
-            return Err(MountError::Reserved);
-        }
-        let source = if rel.as_os_str().is_empty() {
-            self.dir.try_clone().map_err(|_| MountError::Unavailable)?
-        } else {
-            open_relative(&self.dir, rel, dir_flags(), true).map_err(|_| MountError::Unavailable)?
-        };
-        let mut state = ReservedState::default();
-        state.collect_project(&self.dir)?;
-        walk_up(&source, |id| {
-            if state.hidden.contains_key(&id) {
-                Err(MountError::Reserved)
-            } else {
-                Ok(true)
-            }
-        })?;
-        require_disjoint(&source, manager)?;
-        Ok(source)
-    }
-
     /// The label is trusted configuration. Refuse a whole-host anchor, redirected roots
     /// (including symlinks above the root), and roots under Compose state/package caches.
     pub(crate) fn open(path: &Path) -> Result<Self> {

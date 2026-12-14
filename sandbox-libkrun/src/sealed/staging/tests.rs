@@ -21,17 +21,89 @@ fn admission_invariant_snapshot_reads_the_selected_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let (src, run) = dirs(tmp.path());
     let src = src.canonicalize().unwrap();
-    let project = crate::sealed::mounts::ProjectMountRoot::open(src.parent().unwrap()).unwrap();
     fs::write(src.join("marker"), b"selected").unwrap();
-    let selected = project
-        .pin_source(&src, &File::open(&run).unwrap())
-        .unwrap();
+    let selected = fixture_pin(&src, &run);
     fs::rename(&src, tmp.path().join("retained")).unwrap();
     fs::create_dir(&src).unwrap();
     fs::write(src.join("marker"), b"different").unwrap();
     let dest = run.join("copy");
     super::snapshot::copy(selected, &dest, &request().source, false, &false.into()).unwrap();
     assert_eq!(fs::read(dest.join("marker")).unwrap(), b"selected");
+}
+
+fn fixture_pin(src: &Path, manager: &Path) -> crate::sealed::mounts::PinnedSource {
+    let src = src.canonicalize().unwrap();
+    let roots = [src.parent().unwrap().to_owned()];
+    crate::sealed::mounts::ProjectMountRoot::for_source(&roots, &src, false)
+        .unwrap()
+        .pin_source(&src, &File::open(manager).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn compose_package_snapshot_is_leaf_only_and_keeps_its_object() {
+    use crate::sealed::mounts::ProjectMountRoot;
+    let t = tempfile::tempdir().unwrap();
+    let tmp = t.path().canonicalize().unwrap();
+    let project = tmp.join("project");
+    let manager = tmp.join("manager");
+    fs::create_dir(&manager).unwrap();
+    let iii = project.join(".iii");
+    let workers = iii.join("workers");
+    let pkg = workers.join("test-worker");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("marker"), b"original").unwrap();
+    fs::create_dir(pkg.join(".iii")).unwrap();
+    fs::write(pkg.join(".iii/private"), b"exclude").unwrap();
+    let manager = File::open(manager).unwrap();
+    let roots = [project.clone()];
+    let no_grants = ProjectMountRoot::for_source(&roots, &pkg, false).unwrap();
+    for forbidden in [&iii, &workers, &iii.join("other"), &pkg.join(".iii")] {
+        assert!(no_grants.pin_source(forbidden, &manager).is_err());
+    }
+    let alias = project.join("shortcut");
+    std::os::unix::fs::symlink(&pkg, &alias).unwrap();
+    assert!(no_grants.pin_source(&alias, &manager).is_err());
+    assert!(
+        ProjectMountRoot::for_source(&roots, &pkg, true)
+            .unwrap()
+            .pin_source(&pkg, &manager)
+            .is_err()
+    );
+    let admitted = no_grants.pin_source(&pkg, &manager).unwrap();
+    fs::rename(&pkg, workers.join("retained")).unwrap();
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("marker"), b"replacement").unwrap();
+    let dest = tmp.join("snapshot");
+    super::snapshot::copy(admitted, &dest, &request().source, false, &false.into()).unwrap();
+    assert_eq!(fs::read(dest.join("marker")).unwrap(), b"original");
+    assert!(!dest.join(".iii").exists());
+}
+
+#[test]
+fn snapshot_rejects_reserved_directory_identity_from_a_non_selected_root() {
+    use crate::sealed::mounts::ProjectMountRoot;
+    let t = tempfile::tempdir().unwrap();
+    let tmp = t.path().canonicalize().unwrap();
+    let a = tmp.join("a");
+    let b = tmp.join("b");
+    let source = a.join("source");
+    let ns = b.join(".iii/compose/fixture");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&ns).unwrap();
+    fs::write(ns.join("marker"), b"synthetic reserved").unwrap();
+    let manager = tmp.join("manager");
+    fs::create_dir(&manager).unwrap();
+    let roots = ProjectMountRoot::for_source(&[a, b], &source, false).unwrap();
+    let selected = roots
+        .pin_source(&source, &File::open(manager).unwrap())
+        .unwrap();
+    drop(roots);
+    fs::rename(ns, source.join("foreign")).unwrap();
+    let dest = tmp.join("snapshot");
+    let result = super::snapshot::copy(selected, &dest, &request().source, false, &false.into());
+    assert!(matches!(result, Err(SandboxError::SourceRejected(_))));
+    assert!(!dest.join("foreign/marker").exists());
 }
 
 fn request() -> WorkerStartSealedRequest {
@@ -192,7 +264,7 @@ async fn local_build_keeps_current_source_private_and_the_installed_lower_intact
     req.build = Some(build);
     let w = prepare(
         &req,
-        File::open(&src).unwrap(),
+        fixture_pin(&src, &run),
         Some(&artifact),
         &run,
         SealBoundary::Vm,
@@ -255,7 +327,7 @@ async fn built_binary_materializes_only_the_verified_image_for_jail() {
     req.build = Some(build);
     let w = prepare(
         &req,
-        File::open(&src).unwrap(),
+        fixture_pin(&src, &run),
         Some(&artifact),
         &run,
         SealBoundary::Jail,
@@ -292,7 +364,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
     .unwrap();
     let err = prepare(
         &req,
-        File::open(&src).unwrap(),
+        fixture_pin(&src, &run),
         Some(&artifact),
         &run,
         SealBoundary::Vm,
@@ -315,7 +387,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
     assert!(matches!(
         prepare(
             &req,
-            File::open(&src).unwrap(),
+            fixture_pin(&src, &run),
             Some(&artifact),
             &run,
             SealBoundary::Vm
@@ -329,7 +401,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
         assert!(matches!(
             prepare(
                 &req,
-                File::open(&src).unwrap(),
+                fixture_pin(&src, &run),
                 Some(&artifact),
                 &run,
                 boundary
@@ -339,14 +411,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
         ));
     }
     assert!(matches!(
-        prepare(
-            &req,
-            File::open(&src).unwrap(),
-            None,
-            &run,
-            SealBoundary::Vm
-        )
-        .await,
+        prepare(&req, fixture_pin(&src, &run), None, &run, SealBoundary::Vm).await,
         Err(SandboxError::BuildMismatch(_))
     ));
     assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
@@ -355,7 +420,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
         .insert("HOME".into(), "/workspace/configured".into());
     let w = prepare(
         &req,
-        File::open(&src).unwrap(),
+        fixture_pin(&src, &run),
         Some(&artifact),
         &run,
         SealBoundary::Vm,
@@ -386,7 +451,7 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
         let home = home.clone();
         super::linux::prepare(
             req,
-            File::open(&src).unwrap(),
+            fixture_pin(&src, run),
             None,
             run,
             SealBoundary::Vm,

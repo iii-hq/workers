@@ -212,3 +212,92 @@ fn direct_drain_wakes_partial_control_frame_without_failure() -> io::Result<()> 
     assert!(!*failure.borrow());
     Ok(())
 }
+
+#[tokio::test]
+async fn data_loss_revokes_even_with_incomplete_control() -> io::Result<()> {
+    for partial in [false, true] {
+        for half in [false, true] {
+            let (owner, (mut ctrl, data)) =
+                Owner::new(G, vec![(tempfile::tempfile()?, GrantMode::ReadOnly)])?;
+            let mut loss = owner.failure_signal();
+            if partial {
+                ctrl.write_all(&G[..13])?;
+            }
+            if half {
+                data.shutdown(std::net::Shutdown::Write)?;
+            } else {
+                drop(data);
+            }
+            tokio::time::timeout(Duration::from_secs(5), loss.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(*loss.borrow());
+            assert!(closed(
+                request(&mut ctrl, G, [1, 2, 0, 0, 0, 0, 0])
+                    .and_then(|()| reply(&mut ctrl))
+                    .unwrap_err()
+            ));
+            owner.drain()?;
+            assert!(*owner.failure_signal().borrow());
+        }
+    }
+    Ok(())
+}
+
+fn record(ctrl: &mut UnixStream, seq: u64, status: u64, value: u64) -> io::Result<()> {
+    ctrl.write_all(&G)?;
+    for word in [seq, status, value] {
+        ctrl.write_all(&word.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_read_errno_preserves_only_unambiguous_wire() -> io::Result<()> {
+    for case in ["clean", "pending", "sequence", "truncated"] {
+        let (mut ctrl, c) = UnixStream::pair()?;
+        let (mut data, d) = UnixStream::pair()?;
+        ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
+        c.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let client = Client::new(G, (c, d), vec![GrantMode::ReadOnly; 2])?;
+        let peer = std::thread::spawn(move || -> io::Result<()> {
+            let mut req = [0; 88];
+            ctrl.read_exact(&mut req)?;
+            record(&mut ctrl, 1, 0, 0)?;
+            if case == "pending" {
+                data.write_all(b"x")?;
+            }
+            if case == "truncated" {
+                return ctrl.write_all(&G);
+            }
+            record(
+                &mut ctrl,
+                if case == "sequence" { 2 } else { 1 },
+                libc::EINVAL as u64,
+                0,
+            )?;
+            if case == "clean" {
+                ctrl.read_exact(&mut req)?;
+                let word = |at| u64::from_le_bytes(req[at..at + 8].try_into().unwrap());
+                assert_eq!((word(32), word(40), word(48)), (2, 3, 1));
+                record(&mut ctrl, 2, 0, 0)?;
+                data.write_all(b"slot B")?;
+                record(&mut ctrl, 2, 0, 6)?;
+            } else {
+                assert_eq!(ctrl.read(&mut req)?, 0);
+            }
+            Ok(())
+        });
+        let err = read(&client.slot(0)?, 1, 0, 1).unwrap_err();
+        if case == "clean" {
+            assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+            assert_eq!(read(&client.slot(1)?, 2, 0, 8)?, b"slot B");
+        } else {
+            assert_eq!(err.raw_os_error(), Some(libc::EIO));
+            assert!(client.slot(1)?.size().is_err());
+        }
+        peer.join().unwrap()?;
+    }
+    Ok(())
+}

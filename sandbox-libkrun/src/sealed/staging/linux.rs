@@ -67,7 +67,7 @@ impl Drop for Pending {
 
 pub(super) async fn prepare(
     req: &WorkerStartSealedRequest,
-    source: fs::File,
+    source: crate::sealed::mounts::PinnedSource,
     image: Option<&Path>,
     scratch: &Path,
     boundary: SealBoundary,
@@ -89,7 +89,8 @@ pub(super) async fn prepare(
     // the last cancellation check and delivery, dropping the result cleans up.
     let (work, mut pending) = tokio::task::spawn_blocking(move || {
         let scratch_fd = snapshot::pin(&scratch, true).map_err(io_error)?;
-        crate::sealed::mounts::require_disjoint(&source, &scratch_fd).map_err(|_| rejected())?;
+        crate::sealed::mounts::require_disjoint(source.dir(), &scratch_fd)
+            .map_err(|_| rejected())?;
         let meta = scratch_fd.metadata().map_err(io_error)?;
         if meta.uid() != effective_uid() || meta.mode() & 0o077 != 0 {
             return Err(rejected());

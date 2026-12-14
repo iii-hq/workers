@@ -37,6 +37,9 @@ impl Wire {
         Ok(if status == 0 {
             Ok(word(48))
         } else {
+            if word(48) != 0 {
+                return Err(invalid());
+            }
             Err(errno(status))
         })
     }
@@ -51,6 +54,7 @@ struct ReadBody<'a> {
     max: u64,
     received: u64,
     end: Option<u64>,
+    operation_error: Option<io::Error>,
 }
 impl Read for ReadBody<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -90,7 +94,26 @@ impl Read for ReadBody<'_> {
                 return Err(e);
             }
             if fds[0].revents != 0 {
-                let n = self.wire.reply(self.generation)??;
+                let n = match self.wire.reply(self.generation)? {
+                    Ok(n) => n,
+                    Err(e) if self.received == 0 => {
+                        // The terminal record follows all payload writes. Recheck
+                        // after decoding it, including when max == 0.
+                        let mut data = libc::pollfd {
+                            fd: self.wire.data.as_raw_fd(),
+                            events: libc::POLLIN | libc::POLLRDHUP,
+                            revents: 0,
+                        };
+                        // SAFETY: the exclusively borrowed wire owns this descriptor.
+                        if unsafe { libc::poll(&mut data, 1, 0) } != 0 {
+                            return Err(invalid());
+                        }
+                        self.operation_error = Some(e);
+                        self.end = Some(0);
+                        return Ok(0);
+                    }
+                    Err(_) => return Err(invalid()),
+                };
                 if n < self.received || n > self.max {
                     return Err(invalid());
                 }
@@ -228,17 +251,17 @@ impl Slot {
             if ready != 0 {
                 return Err(invalid());
             }
-            io::copy(
-                &mut ReadBody {
-                    wire,
-                    generation: &self.client.generation,
-                    max: len,
-                    received: 0,
-                    end: None,
-                },
-                target,
-            )
-        })
+            let mut body = ReadBody {
+                wire,
+                generation: &self.client.generation,
+                max: len,
+                received: 0,
+                end: None,
+                operation_error: None,
+            };
+            let n = io::copy(&mut body, target)?;
+            Ok(body.operation_error.map_or(Ok(n), Err))
+        })?
     }
     pub(crate) fn write_from<R: Read + ?Sized>(
         &self,
