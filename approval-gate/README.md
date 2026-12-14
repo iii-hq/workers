@@ -90,6 +90,14 @@ unchanged from the proven implementation):
 5. fall through to configuration **`rules`** (first match wins):
    `allow` → allow · `deny` → deny · no match → **hold**
 
+One call skips 2-4 and every rule but a `deny`: `harness::spawn` that names
+a `harness` other than `iii` (a sub-agent in another harness, the harness's
+chat-harnesses H32) is **held** for the person in every mode, past an allow
+rule, a trust entry or an "approve always" grant. Its agent runs with the
+person's own permissions in that harness (their Claude Code rules), so the
+person approves each one; the harness starts it only on the release of this
+hold. `approval::evaluate` answers `needs_approval` for it (or `deny`).
+
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
 worker seeds/backfills the stored entry so `rules` are editable in the console.

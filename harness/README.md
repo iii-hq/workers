@@ -1910,12 +1910,33 @@ calls `<namespace>::harness::turn` with `parent_session_id`, so the worker
 knows the turn is an agent's sub-agent, the `model` and `provider` it named,
 `thinking_level` (only when the harness declares `effort`) and `cwd`, the
 caller's folder or `options.filesystem_root` when that folder lies inside
-it. The answer is `{ child_session_id, child_turn_id, reused, report }`, and
-the child's end wakes the parent like an iii child's:
-`[notification] child <name> finished: …` with the last reply the child's
-agent wrote, or `child ended: … status=failed error=…`; a cancelled child is
-silent. The parent's Stop reaches the child (`<namespace>::harness::cancel`),
-and so does deleting the parent's session tree.
+it, with its links resolved (the path checked is the path used; the worker
+refuses to start where a link has moved it since). The answer is
+`{ child_session_id, child_turn_id, reused, report }`, and the child's end
+wakes the parent like an iii child's: `[notification] child <name> finished:
+…`, then the last reply the child's agent wrote, quoted between
+`<sub_agent_reply>` lines and framed as the sub-agent's own output, not the
+person's words, or `child ended: … status=failed error=…`; a cancelled child
+is silent. That reply enters the parent's context as the child's output, a
+prompt-injection channel like any function's result: whatever the child read
+(a file, a web page) can speak through it, and the parent weighs it as data.
+A failure the harness holds for the person's retry (the worker never handed
+the task over) is no ending: the parent is woken once, when the retried turn
+ends. The parent's Stop reaches the child (`<namespace>::harness::cancel`),
+and so does deleting the parent's session tree; a parent whose turn is
+stopping starts no sub-agent.
+
+The child's agent runs with the person's own permissions in that harness
+(their Claude Code rules, say), so the person approves each delegation,
+whatever the caller's function policy says: approval-gate holds every
+`harness::spawn` that names another harness for the person, in every mode
+and past an allow rule, a trust entry or an "approve always" grant (a deny
+rule still denies it), and the harness starts one only when the person's
+approval released it. Its permission questions then come to the person as
+Chat cards. The task is typed into the agent's terminal as a message: it
+cannot start with a character the terminal reads as a command (`!`, Claude
+Code's shell mode, which runs with no permission question; `/`, `&`, `#`),
+nor hold a control character, which the terminal reads as a key.
 
 Only a harness that declares both `permissions` (its agent's permission
 questions come to the person as Chat cards) and `delegation` (its worker runs
@@ -1932,17 +1953,26 @@ session (`agent_send_unsupported` stands), and never calls the child's turn
 controls. Its one follow-up is a spawn naming the child's `session_id` again,
 which runs a new turn there (queued behind a running one, never steered)
 only when the child is its own: the session's `parent_session_id` names the
-caller and the child has been a sub-agent since its first turn. A spawn of
-this kind is refused, `harness/rejected`, before anything is written, with a
-`code`:
+caller and the child has been a sub-agent since its first turn. Its folder
+stays the one it started in. A spawn of this kind is refused,
+`harness/rejected`, before anything is written, with a `code`:
 
 - `unsupported_by_harness` `{ harness, what: "delegation" }`: the harness
   does not declare both `delegation` and `permissions` (an ACP agent, an
   older worker); `what: "thinking_level"`: it has no effort control.
+- `delegation_needs_approval` `{ harness }`: no person approved it (no
+  approval gate runs, or one older than this harness let it through).
+- `task_command_prefix` `{ harness, prefix }`: the task starts with `!`, `/`,
+  `&` or `#`; `task_control_character` `{ harness, character }`: it holds a
+  control character other than a newline or a tab.
+- `invalid_session_id` `{ session_id }`: the named `session_id` is not
+  letters, digits, `_` and `-` (at most 128).
+- `parent_stopping` `{ turn_id }`: the caller's turn is stopping.
 - `iii_only_options` `{ harness, options }`: options that configure an iii
   agent (`agent`, `options.system_prompt`, `system_prompt_strategy`,
   `max_turns`, `max_output_tokens`, `output`, `max_validation_retries`,
-  `functions`, `skills`, `orchestrator`, `max_children`), named.
+  `functions`, `skills`, `orchestrator`, `max_children`), named; and
+  `options.filesystem_root` on a re-task.
 - `outside_caller_root` `{ filesystem_root, root }`: `options.filesystem_root`
   is not inside the caller's folder.
 - `unknown_model` `{ harness, model, models }`: the model is not one of

@@ -45,6 +45,11 @@ adapt to).
    `WorkerConfig`, then `state::get approval_settings/<sid>` (tolerant — an
    outage degrades to configuration defaults, which never widen beyond what the
    operator configured).
+3b. A sub-agent in another harness (`decision::is_foreign_spawn`:
+   `harness::spawn` whose `arguments.harness` is anything but absent, empty
+   or `iii`): a config rule `deny` → deny; anything else → **hold** (step 6),
+   skipping steps 4 and 5's allows. Its agent runs with the person's own
+   permissions there, so no mode, trust list or allow rule approves it.
 4. Pure short-circuits (`decision::pre_policy_allow`): `full` → continue;
    `approved_always` hit → continue (every mode); `auto` + `always_allow`
    hit → continue. `always_allow` entries match by equality fast-path or `*`

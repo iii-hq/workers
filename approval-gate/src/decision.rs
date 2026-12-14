@@ -9,8 +9,34 @@
 //!   3. approved_always hit → allow (every mode; exact id, never a glob)
 //!   4. mode auto AND always_allow hit → allow (dormant under manual; globs)
 //!   5. fall through to configuration `rules` (permissions module)
+//!
+//! A sub-agent in another harness ([`is_foreign_spawn`]) skips 2-4 and
+//! every rule but a deny: the person approves each one.
+
+use serde_json::Value;
 
 use crate::types::{AlwaysAllowEntry, ApprovalSettings, PermissionMode};
+
+/// The harness's spawn: an agent starting a sub-agent.
+pub const SPAWN_ID: &str = "harness::spawn";
+
+/// `harness::spawn` naming a harness other than `iii` (chat-harnesses
+/// H32): a sub-agent whose agent runs with the person's own permissions in
+/// that harness (Claude Code's, say). Whatever the mode, the session's
+/// trust lists or an allow rule say, the person approves each one; a deny
+/// rule still denies it. Any `harness` but an absent, empty or `iii` one
+/// counts, so one the harness would refuse is held too.
+pub fn is_foreign_spawn(function_id: &str, arguments: &Value) -> bool {
+    function_id == SPAWN_ID
+        && match arguments.get("harness") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(harness)) => {
+                let harness = harness.trim();
+                !harness.is_empty() && harness != "iii"
+            }
+            Some(_) => true,
+        }
+}
 
 /// `approval::*` and `configuration::*` are operator surfaces — an agent
 /// that could call them would approve its own calls (spec § Human-only
@@ -114,6 +140,29 @@ pub fn pre_policy_allow(
 mod tests {
     use super::*;
     use crate::types::GrantedBy;
+
+    #[test]
+    fn a_spawn_into_another_harness_is_foreign() {
+        use serde_json::json;
+        for harness in [json!("claude-code"), json!(" cc "), json!(7), json!({})] {
+            assert!(
+                is_foreign_spawn(SPAWN_ID, &json!({ "task": "x", "harness": harness })),
+                "{harness}"
+            );
+        }
+        for args in [
+            json!({ "task": "x" }),
+            json!({ "task": "x", "harness": null }),
+            json!({ "task": "x", "harness": "" }),
+            json!({ "task": "x", "harness": " iii " }),
+        ] {
+            assert!(!is_foreign_spawn(SPAWN_ID, &args), "{args}");
+        }
+        assert!(!is_foreign_spawn(
+            "shell::exec",
+            &json!({ "harness": "claude-code" })
+        ));
+    }
 
     fn entry(namespace: Option<&str>, function_id: &str) -> AlwaysAllowEntry {
         AlwaysAllowEntry {

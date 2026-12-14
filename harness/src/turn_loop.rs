@@ -2751,8 +2751,10 @@ async fn finish_step(
             // Guard failures skip post_call.
             if call.function_id == crate::functions::SPAWN_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                // Not held: no person approved it (a sub-agent in another
+                // harness needs that, `delegation::admit`).
                 let (mut data, child) = match Box::pin(crate::subagent::spawn_from_turn(
-                    deps, &record, &call.id, &eff_args,
+                    deps, &record, &call.id, &eff_args, false,
                 ))
                 .await
                 {

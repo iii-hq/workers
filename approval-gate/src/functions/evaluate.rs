@@ -51,23 +51,28 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
     // defaults rather than failing the probe open.
     let stored = settings::read_tolerant(deps.iii.as_ref(), &req.session_id).await;
     let (effective, _) = settings::effective(stored, &cfg);
+    let arguments = req
+        .arguments
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
 
-    if decision::pre_policy_allow(
-        &effective,
-        req.namespace.as_deref(),
-        req.implicit_namespace.as_deref(),
-        &req.function_id,
-    ) {
+    // A sub-agent in another harness: the person approves each one (the
+    // gate's own step), unless a deny rule denies it.
+    let foreign_spawn = decision::is_foreign_spawn(&req.function_id, &arguments);
+    if !foreign_spawn
+        && decision::pre_policy_allow(
+            &effective,
+            req.namespace.as_deref(),
+            req.implicit_namespace.as_deref(),
+            &req.function_id,
+        )
+    {
         return Ok(EvaluateResponse {
             verdict: EvaluateVerdict::Allow,
             reason: None,
         });
     }
 
-    let arguments = req
-        .arguments
-        .clone()
-        .unwrap_or_else(|| serde_json::json!({}));
     let verdict = match cfg.permissions().check_call(
         req.namespace.as_deref(),
         req.implicit_namespace.as_deref(),
@@ -75,6 +80,14 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         &arguments,
         effective.mode,
     ) {
+        Decision::Allow { .. } | Decision::NeedsApproval if foreign_spawn => EvaluateResponse {
+            verdict: EvaluateVerdict::NeedsApproval,
+            reason: Some(format!(
+                "{} into another harness always asks the person: its agent runs with their \
+                 own permissions there",
+                req.function_id
+            )),
+        },
         Decision::Allow { .. } => EvaluateResponse {
             verdict: EvaluateVerdict::Allow,
             reason: None,
@@ -189,6 +202,39 @@ mod tests {
             let out = handle(&stack.deps, req("approval::resolve")).await.unwrap();
             assert_eq!(out.verdict, EvaluateVerdict::Deny);
             assert!(out.reason.unwrap().contains("human-only"));
+        })
+        .await;
+    }
+
+    // Prevents: the probe reporting `allow` for a sub-agent in another
+    // harness that the gate itself would hold for the person.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sub_agent_in_another_harness_needs_the_person_even_in_full_mode() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            set_mode::handle(
+                &stack.deps,
+                SetModeRequest {
+                    session_id: "s_1".into(),
+                    mode: PermissionMode::Full,
+                },
+            )
+            .await
+            .unwrap();
+            let spawn = |harness: &str| EvaluateRequest {
+                arguments: Some(serde_json::json!({ "task": "x", "harness": harness })),
+                ..req(crate::decision::SPAWN_ID)
+            };
+            assert_eq!(
+                handle(&stack.deps, spawn("iii")).await.unwrap().verdict,
+                EvaluateVerdict::Allow
+            );
+            assert_eq!(
+                handle(&stack.deps, spawn("claude-code"))
+                    .await
+                    .unwrap()
+                    .verdict,
+                EvaluateVerdict::NeedsApproval
+            );
         })
         .await;
     }

@@ -61,6 +61,32 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     let stored = settings::read_tolerant(deps.iii.as_ref(), &input.session_id).await;
     let (effective, _) = settings::effective(stored, &cfg);
 
+    // A sub-agent in another harness (chat-harnesses H32): its agent runs
+    // with the person's own permissions there, so the person approves each
+    // one, in every mode and whatever the trust lists or an allow rule say.
+    // A deny rule still denies it.
+    if decision::is_foreign_spawn(&call.function_id, &call.arguments) {
+        if let Decision::Deny {
+            rule_id,
+            matched_constraint,
+        } = cfg.permissions().check_call(
+            call.namespace.as_deref(),
+            call.implicit_namespace.as_deref(),
+            &call.function_id,
+            &call.arguments,
+            effective.mode,
+        ) {
+            let envelope = permissions_deny_envelope(
+                &call.function_id,
+                &rule_id,
+                matched_constraint,
+                &call.arguments,
+            );
+            return Ok(deny(&envelope.reason));
+        }
+        return Ok(hold(deps, &input, &call).await);
+    }
+
     // 3-5. Mode / allow-list short-circuits.
     if decision::pre_policy_allow(
         &effective,
@@ -405,6 +431,118 @@ mod tests {
                 HookOutput::Deny { .. }
             ));
         })
+        .await;
+    }
+
+    /// `harness::spawn` from turn `t_1`, naming `harness` (none: an iii
+    /// sub-agent), as call `call`.
+    fn spawn_input(call: &str, harness: Option<&str>) -> HookInput {
+        let mut v = test_hook_input("s_1", call, crate::decision::SPAWN_ID);
+        v["call"]["arguments"] = json!({ "task": "fix the test" });
+        if let Some(harness) = harness {
+            v["call"]["arguments"]["harness"] = json!(harness);
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// An iii sub-agent passes as the policy allows; one in another harness
+    /// is held for the person, with its record in the inbox.
+    async fn only_the_foreign_spawn_is_held(stack: &crate::testkit::TestStack) {
+        for (call, harness) in [("c_iii", None), ("c_iii2", Some("iii"))] {
+            assert_eq!(
+                handle(&stack.deps, spawn_input(call, harness))
+                    .await
+                    .unwrap(),
+                HookOutput::Continue,
+                "{harness:?}"
+            );
+        }
+        assert_eq!(
+            handle(&stack.deps, spawn_input("c_cc", Some("claude-code")))
+                .await
+                .unwrap(),
+            HookOutput::Hold
+        );
+        let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
+        assert_eq!(record["function_id"], json!("harness::spawn"));
+        assert!(
+            state_get(&stack.iii, PENDING_SCOPE, "s_1/c_iii")
+                .await
+                .is_null()
+        );
+    }
+
+    // Prevents: a policy that allows harness::spawn (an allow rule, full
+    // mode, an auto-mode trust entry, an approve-always grant) starting a
+    // sub-agent in another harness without the person's approval: its agent
+    // runs with their own permissions there (chat-harnesses H32).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sub_agent_in_another_harness_always_asks_the_person() {
+        with_stack(
+            BootOpts::allow_function(crate::decision::SPAWN_ID),
+            |stack| async move { only_the_foreign_spawn_is_held(&stack).await },
+        )
+        .await;
+        let granted = AlwaysAllowEntry {
+            namespace: None,
+            function_id: crate::decision::SPAWN_ID.into(),
+            granted_at: 0,
+            granted_by: GrantedBy::UserClick,
+        };
+        for mode in [PermissionMode::Full, PermissionMode::Auto] {
+            let granted = granted.clone();
+            with_stack(BootOpts::needs_approval(), move |stack| async move {
+                seed_settings(
+                    &stack.iii,
+                    "s_1",
+                    &ApprovalSettings {
+                        mode,
+                        always_allow: vec![granted.clone()],
+                        approved_always: vec![granted],
+                        ..Default::default()
+                    },
+                )
+                .await;
+                only_the_foreign_spawn_is_held(&stack).await;
+            })
+            .await;
+        }
+    }
+
+    // Prevents: the person's own approval of a sub-agent in another harness
+    // held again when its release reaches the gate.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_approved_sub_agent_in_another_harness_passes() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            let input = spawn_input("c_cc", Some("claude-code"));
+            assert_eq!(
+                handle(&stack.deps, input.clone()).await.unwrap(),
+                HookOutput::Hold
+            );
+            let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
+            record["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_cc", record).await;
+            assert_eq!(
+                handle(&stack.deps, input).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deny_rule_still_denies_a_sub_agent_in_another_harness() {
+        with_stack(
+            BootOpts::deny_function(crate::decision::SPAWN_ID),
+            |stack| async move {
+                assert!(matches!(
+                    handle(&stack.deps, spawn_input("c_cc", Some("claude-code")))
+                        .await
+                        .unwrap(),
+                    HookOutput::Deny { .. }
+                ));
+            },
+        )
         .await;
     }
 

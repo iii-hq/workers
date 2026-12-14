@@ -67,6 +67,147 @@ pub(crate) fn iii_only_options(req: &SpawnRequest) -> Vec<&'static str> {
     named
 }
 
+/// What a spawn into `harness` must pass before anything is read or written
+/// for it, on both of its paths (the turn's own call, the person's
+/// approval releasing it):
+///
+/// - the person approved it (`person_approved`): its agent runs with the
+///   person's own permissions there, so the approval gate asks the person
+///   for each one, whatever the caller's policy allows;
+/// - the parent turn is not stopping, so no child starts after the stop
+///   cascade went by;
+/// - a `session_id` the agent names is one the harness could have made;
+/// - the task reaches the agent as a message: a terminal agent reads a
+///   leading `!`, `/`, `&` or `#` as a command, and a control character as
+///   a key.
+pub(crate) fn admit(
+    deps: &Deps,
+    parent: &TurnRecord,
+    req: &SpawnRequest,
+    harness: &str,
+    person_approved: bool,
+) -> Result<(), HarnessError> {
+    if !person_approved {
+        return Err(HarnessError::rejected(
+            "delegation_needs_approval",
+            format!(
+                "A sub-agent in {harness} runs with the person's own permissions there, so the \
+                 person approves each one, and this spawn reached the harness without their \
+                 approval: the approval gate is not running, or it is older than this harness. \
+                 Tell the person; do not retry it."
+            ),
+            json!({ "harness": harness }),
+        ));
+    }
+    stopping(deps, parent)?;
+    if let Some(id) = req.session_id.as_deref() {
+        check_session_id(id)?;
+    }
+    let task = send::normalize_message(req.task.clone())?;
+    typed_refusal(&task, harness)
+}
+
+/// A turn the person stopped starts no sub-agent: the stop's cascade may
+/// already have gone past its children.
+fn stopping(deps: &Deps, parent: &TurnRecord) -> Result<(), HarnessError> {
+    if parent.abort || deps.cancels.is_fired(&parent.turn_id) {
+        return Err(HarnessError::rejected(
+            "parent_stopping",
+            "Your turn is stopping: no sub-agent starts now.",
+            json!({ "turn_id": parent.turn_id }),
+        ));
+    }
+    Ok(())
+}
+
+/// The longest `session_id` an agent may name for a sub-agent in another
+/// harness. The harness's own ids (`s_` and 32 hex digits) are far shorter.
+const SESSION_ID_MAX: usize = 128;
+
+/// A `session_id` an agent names: letters, digits, `_` and `-`, as the ids
+/// the harness makes. It keys state records and the other worker's files,
+/// so nothing else reaches them.
+fn check_session_id(id: &str) -> Result<(), HarnessError> {
+    let fits = !id.is_empty()
+        && id.len() <= SESSION_ID_MAX
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    if fits {
+        return Ok(());
+    }
+    Err(HarnessError::rejected(
+        "invalid_session_id",
+        format!(
+            "spawn session_id {id:?} is not a session id: use letters, digits, _ and - \
+             (at most {SESSION_ID_MAX}), or the session_id an earlier spawn answered."
+        ),
+        json!({ "session_id": id }),
+    ))
+}
+
+/// The characters a terminal agent reads, at the start of what is typed,
+/// as a command instead of a message: Claude Code's `!` (a shell command,
+/// run with no permission question), `/` (a command or skill), `&` (a
+/// background or cloud task) and `#` (a memory entry, before 2.0.70).
+pub(crate) const COMMAND_PREFIXES: [char; 4] = ['!', '/', '&', '#'];
+
+/// The text a terminal agent's worker types for `message`: a string
+/// `content`, or its text blocks one per line.
+fn typed_text(message: &crate::types::message::AgentMessage) -> String {
+    let value = serde_json::to_value(message).unwrap_or_default();
+    match &value["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Why `task` cannot be typed for a sub-agent in `harness`, if it cannot.
+fn typed_refusal(
+    task: &crate::types::message::AgentMessage,
+    harness: &str,
+) -> Result<(), HarnessError> {
+    let text = typed_text(task);
+    if let Some(prefix) = text
+        .trim_start()
+        .chars()
+        .next()
+        .filter(|c| COMMAND_PREFIXES.contains(c))
+    {
+        return Err(HarnessError::rejected(
+            "task_command_prefix",
+            format!(
+                "A task for a sub-agent in {harness} cannot start with {prefix:?}: its terminal \
+                 reads a leading ! / & or # as a command, not as your message. Start the task \
+                 with a word."
+            ),
+            json!({ "harness": harness, "prefix": prefix.to_string() }),
+        ));
+    }
+    if let Some(control) = text
+        .chars()
+        .find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        return Err(HarnessError::rejected(
+            "task_control_character",
+            format!(
+                "A task for a sub-agent in {harness} cannot hold the control character U+{:04X}: \
+                 its terminal would read it as a key. Send plain text.",
+                control as u32
+            ),
+            json!({ "harness": harness, "character": format!("U+{:04X}", control as u32) }),
+        ));
+    }
+    Ok(())
+}
+
 /// A direct `harness::spawn` naming another harness: there is no turn whose
 /// session the child would report to, and no dispatcher to vouch for one.
 pub(crate) fn outside_turn(harness: &str) -> HarnessError {
@@ -82,7 +223,7 @@ pub(crate) fn outside_turn(harness: &str) -> HarnessError {
 
 /// Start (or re-task) `req`'s child in `harness` for the turn `parent`,
 /// spawning through `link`. The guards of [`subagent::spawn_from_turn`]
-/// already ran; `reuse_only` is its at-capacity admission.
+/// and [`admit`] already ran; `reuse_only` is its at-capacity admission.
 pub(crate) async fn spawn(
     deps: &Deps,
     cfg: &WorkerConfig,
@@ -195,6 +336,18 @@ pub(crate) async fn spawn(
             // a person can still write to. `ext_turn::delegate` checks the
             // rest under the child's lock.
             if let Some((stored, stored_harness)) = &existing {
+                // Its agent keeps the folder it started in.
+                if let Some(root) = options.filesystem_root.as_deref() {
+                    return Err(HarnessError::rejected(
+                        "iii_only_options",
+                        format!(
+                            "A sub-agent in {harness} keeps the folder it started in: drop \
+                             options.filesystem_root ({root:?}) to give session {id} another \
+                             task, or omit session_id to start a sub-agent in that folder."
+                        ),
+                        json!({ "harness": harness, "options": ["options.filesystem_root"] }),
+                    ));
+                }
                 harnesses::check_session_harness(
                     Some(&target.harness),
                     id,
@@ -235,7 +388,11 @@ pub(crate) async fn spawn(
         cwd: Some(cwd),
         parent_session_id: Some(link.session_id.clone()),
     };
-    let started = ext_turn::delegate(deps, &target, &child, task, opts, reused).await;
+    // A stop that came while the child was being set up.
+    let started = match stopping(deps, parent) {
+        Ok(()) => ext_turn::delegate(deps, &target, &child, task, opts, reused).await,
+        Err(error) => Err(error),
+    };
     let turn_id = match started {
         Ok(turn_id) => turn_id,
         Err(error) => {
@@ -259,7 +416,9 @@ pub(crate) async fn spawn(
 
 /// The folder a foreign child works in: the caller's root, or a folder
 /// inside it that the spawn names (narrow, never widen). A caller without a
-/// root has the default one, as a new chat does.
+/// root has the default one, as a new chat does. Answered with its links
+/// resolved, the path checked is the path used: the other worker starts its
+/// agent there, and refuses it once a link appears on the way.
 fn child_root(
     cfg: &WorkerConfig,
     parent: &TurnRecord,
@@ -277,19 +436,20 @@ fn child_root(
                     .into(),
             )
         })?;
+    let resolve = |path: &str| subagent::resolve_confined(std::path::Path::new(path));
+    let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
     let Some(requested) = requested else {
-        return Ok(caller);
+        return Ok(resolve(&caller).map(text).unwrap_or(caller));
     };
     if !std::path::Path::new(requested).is_absolute() {
         return Err(HarnessError::InvalidRequest(format!(
             "spawn filesystem_root must be an absolute path, got {requested:?}"
         )));
     }
-    let resolve = |path: &str| subagent::resolve_confined(std::path::Path::new(path));
     let inside = resolve(requested)
         .zip(resolve(&caller))
-        .is_some_and(|(child, root)| child.starts_with(root));
-    if !inside {
+        .filter(|(child, root)| child.starts_with(root));
+    let Some((child, _)) = inside else {
         return Err(HarnessError::rejected(
             "outside_caller_root",
             format!(
@@ -299,8 +459,8 @@ fn child_root(
             ),
             json!({ "filesystem_root": requested, "root": caller }),
         ));
-    }
-    Ok(requested.to_string())
+    };
+    Ok(text(child))
 }
 
 /// The model a foreign child runs on: a row of the harness's

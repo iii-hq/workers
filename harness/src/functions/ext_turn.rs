@@ -1475,6 +1475,9 @@ async fn settle(
         TurnStatus::Cancelled => "cancelled",
         _ => "failed",
     };
+    // Nothing continues it: no queued message starts now, and its own
+    // message is not held for a retry ([`holds_queue`]).
+    let terminal = !holds_queue(&done) && queued.is_empty();
     deps.events
         .emit_completed(
             session_id,
@@ -1485,14 +1488,15 @@ async fn settle(
             end.reason.as_deref(),
             None,
             None,
-            queued.is_empty(),
+            terminal,
             foreign_snapshot(&done).as_ref(),
             open_asks,
             None,
         )
         .await;
-    // A sub-agent's end for good wakes its parent (chat-harnesses H32).
-    crate::child_report::on_foreign_completed(deps, &done, queued.is_empty());
+    // A sub-agent's end for good wakes its parent (chat-harnesses H32); a
+    // failure held for its retry wakes it when the retry ends.
+    crate::child_report::on_foreign_completed(deps, &done, terminal);
     Ok(Some((done, queued)))
 }
 
@@ -1508,7 +1512,7 @@ async fn settle(
 /// only on the cards it draws for a failure's code. `settle` keeps
 /// `undelivered_entry_id` and `failure` only on a failed undelivered end,
 /// so the record alone answers it.
-fn holds_queue(record: &ExtTurnRecord) -> bool {
+pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
     record.status == TurnStatus::Failed
         && record.failure.is_some()
         && record.retry

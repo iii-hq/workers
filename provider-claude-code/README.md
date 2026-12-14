@@ -393,11 +393,22 @@ permission than the person's own conversations:
   `--permission-mode default`; any other mode stays.
 - It starts on its own settings file (`claude-settings-delegated.json` in
   `state_dir`), the hooks' file plus `permissions.disableBypassPermissionsMode:
-  "disable"`, and the rules screen never shows it in bypass.
+  "disable"`, and the rules screen never shows it in bypass. `--settings` and
+  `--setting-sources` in `claude_args` are dropped for it.
 - Its permission questions are the same Chat cards, answered by the person
   only: a turn for it is refused while a card waits (the agent's message
   would answer the card), and so is a delegated turn for a conversation the
-  person already started.
+  person already started, before anything of the conversation changes.
+- What is typed into it is a message: a turn whose text starts with a
+  character Claude Code reads as a command (`!` runs a shell command with no
+  permission question, `/` a command or skill, `&` a background task, `#` a
+  memory entry before 2.0.70), or that holds a control character (the
+  terminal reads it as a key), is refused, and a message that reaches the
+  terminal anyway (a retry's) fails the turn instead of being typed. A
+  person who needs one of those types it in the terminal.
+- It starts only in the folder the harness checked: the harness passes it
+  with its links resolved, and a folder that no longer resolves to itself (a
+  link put on the way since) fails the start.
 
 The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and

@@ -1281,6 +1281,50 @@ async fn a_control_the_model_named_in_another_namespace_is_refused() {
     }
 }
 
+/// A spawn into another harness (H32) that no person approved: under a
+/// policy that lets the turn call `harness::spawn` without the approval
+/// gate's hold, nothing starts, and the agent reads why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_in_another_harness_the_turn_did_not_hold_starts_nothing() {
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] = json!({"function": crate::functions::SPAWN_ID,
+        "payload": {"task": "fix the test", "harness": "claude-code"}});
+    let (_, calls, turn) = generate(reply).await;
+    assert!(
+        calls.iter().any(|(f, data)| f == "session::append"
+            && data.to_string().contains("delegation_needs_approval")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|(f, _)| f.starts_with("claude-code::")),
+        "{calls:?}"
+    );
+    assert!(
+        turn["calls"]["call_hold"]["child_session_id"].is_null(),
+        "{turn}"
+    );
+}
+
+/// The release of a spawn into another harness is the person's approval
+/// only when the approval gate held it: another hook's hold is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_approval_gates_release_starts_a_sub_agent_in_another_harness() {
+    for (holder, refused) in [
+        ("test::gate", true),
+        (crate::hooks::APPROVAL_GATE_ID, false),
+    ] {
+        let mut held = held_call();
+        held["function_id"] = json!(crate::functions::SPAWN_ID);
+        held["held_by"] = json!(holder);
+        held["held_arguments"] = json!({"task": "fix the test", "harness": "claude-code"});
+        let (_, calls, _) = release(json!({"call_hold": held}), json!({})).await;
+        let refusal = calls.iter().any(|(f, data)| {
+            f == "session::append" && data.to_string().contains("delegation_needs_approval")
+        });
+        assert_eq!(refusal, refused, "{holder}: {calls:?}");
+    }
+}
+
 /// A spawn approved for another namespace is refused: the generic release
 /// path would dispatch it to that namespace's harness, which seeds a child
 /// with none of this turn's guards.

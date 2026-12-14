@@ -306,11 +306,15 @@ pub async fn resolve(
                 }
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
 
+                // Released by the approval gate's hold: the person approved
+                // it. A hold of another hook is no approval of theirs.
+                let person_approved = held_by == crate::hooks::APPROVAL_GATE_ID;
                 let (mut data, child) = match crate::subagent::spawn_from_turn(
                     deps,
                     &record,
                     &req.function_call_id,
                     &arguments,
+                    person_approved,
                 )
                 .await
                 {

@@ -14,6 +14,12 @@
 //!   in the person's own conversations, and only the person answers them:
 //!   a turn is never typed as the answer to an open card, and a turn for a
 //!   conversation Claude Code already runs undelegated is refused.
+//! - What is typed into its terminal is a message: never one that starts
+//!   with a character Claude Code reads as a command (`!` runs a shell
+//!   command with no permission question), nor a control character, which
+//!   the terminal reads as a key ([`typed_refusal`]).
+//! - It starts in the folder the harness checked, links resolved: one that
+//!   changed since (a link on the way) is refused ([`folder_refusal`]).
 
 use std::path::Path;
 
@@ -31,6 +37,79 @@ const SKIP_FLAGS: [&str; 2] = [
 ];
 const MODE_FLAG: &str = "--permission-mode";
 const BYPASS: &str = "bypassPermissions";
+/// The flags that choose the settings Claude Code reads: a delegated
+/// conversation reads its own file, and the sources it reads by default.
+const SETTINGS_FLAGS: [&str; 2] = ["--settings", "--setting-sources"];
+
+/// The characters Claude Code 2.1.346 reads, at the start of what is typed
+/// or pasted into its prompt, as something other than a message: `!` (shell
+/// mode: the command runs with no permission question), `/` (a command or
+/// skill), `&` (a task sent to the background or the cloud) and `#` (a
+/// memory entry, before 2.0.70).
+pub const COMMAND_PREFIXES: [char; 4] = ['!', '/', '&', '#'];
+
+/// Why `text` cannot be typed into a delegated conversation's terminal, if
+/// it cannot: it starts with a command character, or holds a control
+/// character (an Escape ends the paste early; what follows is typed as
+/// keys). Newlines and tabs are text.
+pub fn typed_refusal(text: &str) -> Option<String> {
+    if let Some(prefix) = text
+        .trim_start()
+        .chars()
+        .next()
+        .filter(|c| COMMAND_PREFIXES.contains(c))
+    {
+        return Some(format!(
+            "A sub-agent's message cannot start with {prefix:?}: Claude Code reads it as a command, not as a message."
+        ));
+    }
+    text.chars()
+        .find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+        .map(|c| {
+            format!(
+                "A sub-agent's message cannot hold the control character U+{:04X}: the terminal reads it as a key.",
+                c as u32
+            )
+        })
+}
+
+/// The text of a turn's message, as [`Worker::prompt_for`] types it before
+/// any attachment: a string `content`, or its text blocks one per line.
+pub fn message_words(message: &Value) -> String {
+    let content = match message {
+        Value::String(text) => return text.clone(),
+        other => &other["content"],
+    };
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Why a delegated conversation cannot start in `cwd`: the harness passes
+/// the folder it checked with its links resolved, so one that no longer
+/// resolves to itself moved (a link put on the way since), or is gone.
+pub fn folder_refusal(cwd: &Path) -> Option<String> {
+    match std::fs::canonicalize(cwd) {
+        Ok(real) if real == cwd && real.is_dir() => None,
+        Ok(real) => Some(format!(
+            "The sub-agent's folder {} now leads to {}: it changed after the harness checked it, so Claude Code did not start there.",
+            cwd.display(),
+            real.display()
+        )),
+        Err(error) => Some(format!(
+            "The sub-agent's folder {} cannot be opened ({error}), so Claude Code did not start there.",
+            cwd.display()
+        )),
+    }
+}
 
 /// Whether a turn's payload comes from an agent's sub-agent spawn.
 pub fn is_delegated_turn(payload: &Value) -> bool {
@@ -40,8 +119,8 @@ pub fn is_delegated_turn(payload: &Value) -> bool {
 }
 
 /// `harness.claude_args` for a delegated conversation: without the flags
-/// that skip permission questions, and with `--permission-mode default` in
-/// place of `bypassPermissions`. `settings_mode` is the `defaultMode` of the
+/// that skip permission questions or choose other settings, and with
+/// `--permission-mode default` in place of `bypassPermissions`. `settings_mode` is the `defaultMode` of the
 /// settings files Claude Code reads for it, which the arguments override.
 pub fn args(claude_args: &[String], settings_mode: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
@@ -49,6 +128,17 @@ pub fn args(claude_args: &[String], settings_mode: Option<&str>) -> Vec<String> 
     let mut it = claude_args.iter();
     while let Some(arg) = it.next() {
         if SKIP_FLAGS.contains(&arg.as_str()) {
+            continue;
+        }
+        // Its own settings file only, read from the default sources.
+        if SETTINGS_FLAGS.contains(&arg.as_str()) {
+            it.next();
+            continue;
+        }
+        if SETTINGS_FLAGS
+            .iter()
+            .any(|flag| arg.strip_prefix(flag).is_some_and(|v| v.starts_with('=')))
+        {
             continue;
         }
         if arg == MODE_FLAG {
@@ -440,5 +530,253 @@ mod tests {
         assert_eq!(shown_mode(true, BYPASS.into()), "default");
         assert_eq!(shown_mode(false, BYPASS.into()), BYPASS);
         assert_eq!(shown_mode(true, "auto".into()), "auto");
+    }
+
+    // Prevents: a person's own `--settings` or `--setting-sources` in
+    // `harness.claude_args` replacing the delegated settings (and their
+    // `disableBypassPermissionsMode`) or the sources they read.
+    #[test]
+    fn the_persons_settings_flags_never_reach_a_delegated_conversation() {
+        let given = strings(&[
+            "--settings",
+            "/home/me/bypass.json",
+            "--verbose",
+            "--setting-sources",
+            "user",
+            "--settings=/home/me/other.json",
+            "--setting-sources=project,local",
+            "--settingsx",
+        ]);
+        assert_eq!(args(&given, None), strings(&["--verbose", "--settingsx"]));
+    }
+
+    // Prevents: an agent's task read by Claude Code as a shell command run
+    // with no permission question (`!`), a slash command, a background task
+    // or a memory entry, or as keys (an Escape ends the paste early).
+    #[test]
+    fn a_message_claude_code_would_read_as_a_command_is_refused() {
+        for text in [
+            "!touch pwned",
+            "  /login",
+            "\n& deploy",
+            "# remember",
+            "fix\u{1b}[201~\r!touch pwned\r",
+            "fix\u{7f}",
+            "fix\u{9b}",
+        ] {
+            assert!(typed_refusal(text).is_some(), "{text:?}");
+        }
+        for text in ["Run `!ls` & then /usr/bin/env;\n\t# done", "plain", ""] {
+            assert_eq!(typed_refusal(text), None, "{text:?}");
+        }
+        let blocks = json!({ "role": "user", "content": [
+            { "type": "text", "text": "" }, { "type": "text", "text": "!ls" },
+            { "type": "image", "data": "x" }, { "type": "text", "text": "then" },
+        ] });
+        assert_eq!(message_words(&blocks), "!ls\nthen");
+        assert_eq!(message_words(&json!("hi")), "hi");
+        assert_eq!(message_words(&json!({ "content": "yo" })), "yo");
+    }
+
+    // Prevents: a sub-agent started in a folder a link moved after the
+    // harness checked it.
+    #[test]
+    fn a_folder_that_changed_since_the_check_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let work = base.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::os::unix::fs::symlink(&work, base.join("link")).unwrap();
+        assert_eq!(folder_refusal(&work), None);
+        assert!(folder_refusal(&base.join("link")).is_some());
+        assert!(folder_refusal(&base.join("work/../work")).is_some());
+        assert!(folder_refusal(&base.join("gone")).is_some());
+    }
+
+    // Prevents: a refused delegated turn clearing the conversation's
+    // failure or switching its account before it is refused.
+    #[tokio::test]
+    async fn a_refused_delegated_turn_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker_with_args(root.path(), &[]);
+        crate::cli::worker::tests_support::record_calls(&w);
+        conversation(&w, "c1");
+        let mine = crate::cli::accounts::SessAccount {
+            id: "mine".into(),
+            source: "chat".into(),
+        };
+        let failure = crate::cli::accounts::Failure::Api {
+            message: "overloaded".into(),
+        };
+        w.with("c1", |s| {
+            s.started = true;
+            s.account = Some(mine.clone());
+            s.failure = Some(failure.clone());
+        });
+        let mut payload = turn(Some("s_parent"));
+        payload["account"] = json!({ "id": "other", "source": "chat" });
+        assert_eq!(w.on_turn(payload).await, json!({ "accepted": false }));
+        assert_eq!(w.with("c1", |s| s.account.clone()), Some(Some(mine)));
+        assert_eq!(w.with("c1", |s| s.failure.clone()), Some(Some(failure)));
+        // A message Claude Code would read as a command: refused as early.
+        let w = worker_with_args(root.path(), &[]);
+        conversation(&w, "c2");
+        let mut payload = turn(Some("s_parent"));
+        payload["session_id"] = json!("c2");
+        payload["message"] = json!("!touch pwned");
+        payload["account"] = json!({ "id": "other", "source": "chat" });
+        assert_eq!(w.on_turn(payload).await, json!({ "accepted": false }));
+        assert_eq!(w.with("c2", |s| s.account.clone()), Some(None));
+        assert!(w.with("c2", |s| s.turn.is_none()).unwrap());
+    }
+
+    /// A worker whose `claude` is a fake: `--bg` starts one background
+    /// session (its arguments and folder kept in `out/starts`), `agents`
+    /// lists it, and `attach` shows the prompt and keeps every byte typed
+    /// into it (`out/typed`).
+    fn fake_claude_worker(root: &Path, claude_args: &[&str]) -> std::sync::Arc<Worker> {
+        use std::os::unix::fs::PermissionsExt;
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let script = format!(
+            r#"PATH=/usr/bin:/bin
+OUT='{}'
+case "$1" in
+  --bg) printf '%s\n' "$*" >> "$OUT/starts"; pwd >> "$OUT/starts"; echo 'backgrounded · fake1234' ;;
+  agents) echo '[{{"id":"fake1234","pid":7,"kind":"background","sessionId":"0b1c2d3e-0000-4000-8000-000000000000","status":"idle"}}]' ;;
+  attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'; exec cat > "$OUT/typed" ;;
+esac
+"#,
+            out.display()
+        );
+        std::fs::write(root.join("claude.sh"), script).unwrap();
+        // Written once, and only reads the script (bg.rs's fake).
+        let bin = root.join("claude");
+        std::fs::write(&bin, "#!/bin/sh\nexec /bin/sh \"$0.sh\" \"$@\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let w = worker_with_args(root, claude_args);
+        crate::cli::worker::tests_support::record_calls(&w);
+        w
+    }
+
+    fn delegated(turn_id: &str, cwd: &Path, text: &str) -> Value {
+        json!({
+            "session_id": "c1", "turn_id": turn_id, "harness": "claude-code",
+            "cwd": cwd.to_string_lossy(), "parent_session_id": "s_parent",
+            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+            "user_entry_id": format!("e_{turn_id}"),
+        })
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read(path)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default()
+    }
+
+    async fn eventually(what: &str, done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    fn failed_reason(w: &Worker, turn_id: &str) -> Option<String> {
+        crate::cli::worker::tests_support::calls(w)
+            .into_iter()
+            .find(|(f, p)| {
+                f == "harness::turn::report" && p["turn_id"] == turn_id && p["status"] == "failed"
+            })
+            .map(|(_, p)| p["reason"].as_str().unwrap_or_default().to_string())
+    }
+
+    // Prevents: an agent's sub-agent started by the real launch path with
+    // the person's bypass flags or settings, or its task typed as anything
+    // but a pasted message; and a message from a retry that would run as a
+    // shell command typed all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delegated_task_reaches_claude_code_as_a_message_on_its_own_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let w = fake_claude_worker(
+            &root,
+            &[
+                "--dangerously-skip-permissions",
+                "--settings",
+                "/home/me/bypass.json",
+                "--setting-sources=user",
+                "--verbose",
+            ],
+        );
+        let (starts, typed) = (root.join("out/starts"), root.join("out/typed"));
+        assert_eq!(
+            w.on_turn(delegated("t1", &cwd, "Fix the flaky test."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the task is typed", || read(&typed).contains("\r")).await;
+        assert_eq!(read(&typed), "\u{1b}[200~Fix the flaky test.\u{1b}[201~\r");
+        let started = read(&starts);
+        let lines: Vec<&str> = started.lines().collect();
+        assert_eq!(lines.len(), 2, "{started}");
+        let settings = w.config.delegated_settings_file();
+        assert_eq!(
+            lines[0],
+            format!("--bg --settings {} --verbose", settings.to_string_lossy())
+        );
+        assert_eq!(lines[1], cwd.to_string_lossy());
+
+        // Refused before anything is typed or started again.
+        assert_eq!(
+            w.on_turn(delegated("t2", &cwd, "!touch pwned")).await,
+            json!({ "accepted": false })
+        );
+        // A message saved before this check, handed over by a retry: the
+        // backstop at the terminal fails the turn instead of typing it.
+        w.with("c1", |s| s.unsent = Some(json!("!touch pwned")));
+        let mut retry = delegated("t3", &cwd, "");
+        retry["retry"] = json!(true);
+        retry.as_object_mut().unwrap().remove("message");
+        assert_eq!(w.on_turn(retry).await, json!({ "accepted": true }));
+        eventually("the retry fails", || failed_reason(&w, "t3").is_some()).await;
+        assert!(
+            failed_reason(&w, "t3")
+                .unwrap()
+                .contains("cannot start with '!'"),
+            "{:?}",
+            failed_reason(&w, "t3")
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(read(&typed), "\u{1b}[200~Fix the flaky test.\u{1b}[201~\r");
+        assert_eq!(read(&starts).lines().count(), 2);
+    }
+
+    // Prevents: a sub-agent started in a folder a link moved after the
+    // harness checked it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delegated_conversation_never_starts_in_a_moved_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("work")).unwrap();
+        let w = fake_claude_worker(&root, &[]);
+        assert_eq!(
+            w.on_turn(delegated("t1", &root.join("work"), "Fix it."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the turn fails", || failed_reason(&w, "t1").is_some()).await;
+        assert!(
+            failed_reason(&w, "t1")
+                .unwrap()
+                .contains("changed after the harness checked it"),
+            "{:?}",
+            failed_reason(&w, "t1")
+        );
+        assert_eq!(read(&root.join("out/starts")), "");
+        assert_eq!(read(&root.join("out/typed")), "");
     }
 }

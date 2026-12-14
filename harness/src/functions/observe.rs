@@ -589,6 +589,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
         || function_id == crate::functions::FUNCTION_CALL_ID
+        // Releases a held call: an agent would approve a call the person
+        // has to (a sub-agent in another harness, H32), whatever the mode.
+        || function_id == crate::functions::FUNCTION_RESOLVE_ID
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID
@@ -3225,6 +3228,7 @@ pub(crate) mod tests {
         // Re-entering the pipeline for the caller's own session would wait on
         // the session lock the running step holds across tool execution.
         crate::functions::FUNCTION_CALL_ID,
+        crate::functions::FUNCTION_RESOLVE_ID,
         "provider-openai-codex::state::future-operation",
         // Its payload names a binding: a direct call would deliver into it.
         crate::functions::observer_deliver::DELIVER_ID,

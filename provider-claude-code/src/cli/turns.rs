@@ -194,6 +194,13 @@ impl Worker {
             }
             return Ok(false);
         }
+        // An agent's sub-agent starts only in the folder the harness
+        // checked, before anything of the running session stops.
+        if self.with(id, |s| s.delegated) == Some(true)
+            && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd))
+        {
+            return Err(EnsureError::Failed(why));
+        }
         let model = want
             .model
             .clone()
@@ -352,6 +359,25 @@ impl Worker {
             tracing::info!(turn = %turn_id, "turn refused: the conversation is a sub-agent's");
             return json!({ "accepted": false });
         }
+        // An agent's sub-agent (`delegated.rs`), refused before anything of
+        // the conversation changes.
+        let marked = match self.delegated_turn(&session_id, &payload) {
+            Ok(marked) => marked,
+            Err(why) => {
+                tracing::info!(turn = %turn_id, "turn refused: {why}");
+                return json!({ "accepted": false });
+            }
+        };
+        if (crate::cli::delegated::is_delegated_turn(&payload)
+            || marked
+            || self.with(&session_id, |s| s.delegated) == Some(true))
+            && let Some(why) = crate::cli::delegated::typed_refusal(
+                &crate::cli::delegated::message_words(&payload["message"]),
+            )
+        {
+            tracing::info!(turn = %turn_id, "turn refused: {why}");
+            return json!({ "accepted": false });
+        }
         let created = {
             let mut w = self.world();
             if w.sessions.contains_key(&session_id) {
@@ -386,19 +412,26 @@ impl Worker {
                 moved
             })
             .unwrap_or(false);
-        // An agent's sub-agent (`delegated.rs`).
-        let delegated = match self.delegated_turn(&session_id, &payload) {
-            Ok(marked) => marked,
-            Err(why) => {
-                tracing::info!(turn = %turn_id, "turn refused: {why}");
-                return json!({ "accepted": false });
-            }
-        };
+        // A conversation this turn created is marked now.
+        let delegated = marked
+            || match self.delegated_turn(&session_id, &payload) {
+                Ok(marked) => marked,
+                Err(why) => {
+                    tracing::info!(turn = %turn_id, "turn refused: {why}");
+                    return json!({ "accepted": false });
+                }
+            };
         if created || moved || delegated {
             self.save_state();
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();
         let plan = self.with(&session_id, |s| {
+            // A card opened since the check above: the message would answer
+            // it, and only the person answers a sub-agent's cards.
+            if s.delegated && !s.asks.is_empty() {
+                tracing::info!(turn = %turn_id, "turn refused: an agent's sub-agent waits on the person's answer to a card");
+                return None;
+            }
             if let Some(old) = &s.turn {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
@@ -440,8 +473,9 @@ impl Worker {
             let entry = Some(entry_id)
                 .filter(|e| delivers && !e.is_empty())
                 .map(str::to_string);
-            (plan, message, entry)
-        });
+            Some((plan, message, entry))
+        })
+        .flatten();
         let (plan, message, entry) = match plan {
             Some((plan, message, entry)) => (Some(plan), message, entry),
             None => (None, Value::Null, None),
@@ -555,6 +589,16 @@ impl Worker {
                 false,
             )
             .await;
+            return;
+        }
+        // What an agent's sub-agent is handed is a message, whatever turn
+        // typed it (a retry, a message from before this check).
+        if self.with(id, |s| s.delegated) == Some(true)
+            && let Some(why) = crate::cli::delegated::typed_refusal(&text)
+        {
+            tracing::info!(turn = %turn_id, "nothing typed: {why}");
+            self.end_turn(id, "failed", json!({ "reason": why }), false)
+                .await;
             return;
         }
         let mut prompt = text.clone();

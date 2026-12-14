@@ -63,6 +63,9 @@ pub(crate) struct Data {
     /// `session::ensure` answer one listed here with its own row.
     pub(crate) own_sessions: bool,
     pub(crate) sessions: BTreeMap<String, Value>,
+    /// A stop that comes during a call: answering the function named here
+    /// fires the cancel of the turn named here first.
+    pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -76,6 +79,11 @@ impl Data {
     }
     fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), p.clone()));
+        if let Some((during, cancels, turn)) = &self.stop_during
+            && during == function
+        {
+            cancels.fire(turn);
+        }
         if action["type"] == "enqueue" {
             return Ok(json!({"message_receipt_id":"inert"}));
         }
