@@ -601,7 +601,7 @@ function unwrapFunctionCall(
   }
   // A direct call with the wrapper's arguments, recorded before the harness
   // recorded it as the `agent_call` it ran as.
-  const envelope = directCallEnvelope(block.arguments)
+  const envelope = directCallEnvelope(block.function_id, block.arguments)
   if (envelope) {
     return {
       functionId: block.function_id,

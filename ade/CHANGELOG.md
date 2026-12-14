@@ -24,9 +24,10 @@
   `agent_call` keep it that way, and its card named the function with `{description, payload}`
   under ARGUMENTS. The card now shows the description in its header and the payload as the
   input. Arguments count as that envelope only when their keys are some of `description`,
-  `payload` and `namespace`, `payload` among them, and the payload is an object or JSON text
-  holding one object and nothing else, which is what the harness dispatched; a call the
-  harness refused (any other payload) and a function's own arguments are left alone. The
-  transcript does not say which exposure a turn ran in, so in native exposure a function whose
-  own arguments are exactly `{payload}` or `{description, payload}` with an object payload
-  shows that way too; the ADE sends `agent_call` itself.
+  `payload` and `namespace`, `payload` among them, and the payload is an object or strict JSON
+  text holding one object and nothing else, with no `_partial`, `_raw` or `_invalid` mark, which
+  is what the harness dispatched; a call the harness refused (any other payload), the harness's
+  own tools (`harness::todo`, `harness::set-description`), `submit_result` and a function's own
+  arguments are left alone. The transcript does not say which exposure a turn ran in, so in
+  native exposure a function whose own arguments are exactly `{payload}` or `{description,
+  payload}` with an object payload shows that way too; the ADE sends `agent_call` itself.

@@ -839,6 +839,24 @@ describe('entrySegments', () => {
     expect((plain as FunctionCallMessage).description).toBeUndefined()
   })
 
+  // The harness plans its own tools as themselves: their arguments are
+  // theirs, whatever their shape.
+  it("keeps the harness's own calls as written", () => {
+    const args = { description: 'Plan', payload: { items: [] } }
+    const [call] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'harness::todo',
+          arguments: args,
+        },
+      ]),
+    )
+    expect(call).toMatchObject({ functionId: 'harness::todo', input: args })
+    expect((call as FunctionCallMessage).description).toBeUndefined()
+  })
+
   it("keeps a real function's own description and arguments", () => {
     const args = { name: 'review', description: 'A skill that reviews' }
     const [call] = entrySegments(

@@ -68,6 +68,19 @@ const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * The calls the harness plans as themselves, never as a wrapper's target:
+ * its own tools (`is_own_tool`) and the turn's result.
+ */
+const OWN_FUNCTIONS: ReadonlySet<string> = new Set([
+  'harness::set-description',
+  'harness::todo',
+  'submit_result',
+])
+
+/** The marks of arguments the harness refuses to run (`DEGRADED_MARKERS`). */
+const DEGRADED_MARKERS = ['_partial', '_raw', '_invalid'] as const
+
+/**
  * The envelope of a direct call recorded as the model wrote it. In
  * `agent_call` exposure a model sometimes calls the target by its own name
  * with the wrapper's arguments (`coder::read-file` with `{description,
@@ -75,10 +88,12 @@ const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
  * now records such a call as `agent_call`; transcripts written before keep
  * the raw form. The arguments are an envelope when their keys are some of
  * `description`, `payload` and `namespace`, `payload` among them, and the
- * payload is an object or JSON text holding one object and nothing else:
- * what the harness dispatched (it never routed the `namespace`). The harness
- * refused any other payload, so that call shows as written. `null` for any
- * other arguments, a real function's own ones included.
+ * payload is an object or strict JSON text holding one object and nothing
+ * else, with no `_partial`, `_raw` or `_invalid` mark: what the harness
+ * dispatched (it never routed the `namespace`). The harness refused any
+ * other payload, so that call shows as written. The harness's own tools,
+ * `submit_result` and the wrappers are never envelopes. `null` for any other
+ * call, a real function's own arguments included.
  *
  * The transcript does not say which exposure a turn ran in. In native
  * exposure a function whose own arguments are exactly `{payload}` or
@@ -88,15 +103,19 @@ const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
  * from other callers' sends and spawns.
  */
 export function directCallEnvelope(
+  functionId: string,
   args: unknown,
 ): { description?: string; payload: Record<string, unknown> } | null {
+  if (OWN_FUNCTIONS.has(functionId) || isAgentCall(functionId)) return null
   const fields = recordOf(args)
   if (!fields || Object.keys(fields).some((key) => !ENVELOPE_KEYS.has(key))) {
     return null
   }
   // No `payload` reads as none: such arguments were the target's own.
   const payload = payloadObject(fields.payload)
-  if (!payload) return null
+  if (!payload || DEGRADED_MARKERS.some((marker) => marker in payload)) {
+    return null
+  }
   const description =
     typeof fields.description === 'string' && fields.description.trim()
       ? fields.description.trim()
@@ -104,7 +123,12 @@ export function directCallEnvelope(
   return { ...(description ? { description } : {}), payload }
 }
 
-/** The object a payload is, or the one its JSON text holds whole. */
+/**
+ * The object a payload is, or the one its JSON text holds whole. `JSON.parse`
+ * is as strict as the harness's parser: no `NaN`, hex or leading zeros, no
+ * raw control characters in strings, nothing but whitespace after the
+ * object.
+ */
 function payloadObject(payload: unknown): Record<string, unknown> | null {
   if (typeof payload !== 'string') return recordOf(payload)
   try {
