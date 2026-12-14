@@ -698,7 +698,8 @@ class ProfileContractTests(unittest.TestCase):
             # Kept ended: the pointer tells them apart, no comment is parsed.
             "Cards under a `blocked` claim, or that the baseline's check card delivered `unverified` (Autonomy), join no set; `baseline` =",
             "So do the `aside` keys still in `backlog` with outcome `unverified`, only when the person typed this `resume=<R>` or `continue` (never on a card's answer, in a PR round, when another session started yours, or with an adopted run still working).",
-            "With any such key: a pointer write of `aside` with `sets` [], then one of `batch` with `keys` = the stored ones plus those keys, `reasons` = the stored ones plus their sets', `base` = the first set's, `scope` = `keys` plus every other subtask whose terminal comment names `landed`, `verified` = HEAD's sha, `moved` as stored, and `repairs`, `timeouts`, `moving`, `waits` and `reuse` left out: they count anew.",
+            "With any such key, before moving them: a pointer write of `batch` with `keys` = the stored ones plus those keys, `reasons` = the stored ones plus their sets', each once, `base` = the first set's, `scope` = `keys` plus every other subtask whose terminal comment names `landed`, `verified` = HEAD's sha, `moved` as stored, and `repairs`, `timeouts`, `moving`, `waits` and `reuse` left out: they count anew;",
+            "they count anew; after, one of `aside` with `sets` []. Step B's Repair first",
             # Never Q_N and a solo wave, whose work node is told to implement the card whole.
             "Step B's Repair first then re-checks or repairs them on the commits `<branch>` holds, never a wave of Step C.",
             "every one begins `env:`, `not finished:`, `<KEY>: stack:` or `<KEY>: live not checked:` (nothing to repair)",
@@ -1360,13 +1361,13 @@ class ProfileContractTests(unittest.TestCase):
     def test_each_wave_takes_only_the_tickets_the_budget_left_fits(self):
         self.assertHasAll(self.profile, [
             "Budget left: L = budget_tokens − Tok",
-            "Ticket estimate E = (Tok − T0) ÷ D", "E = 300000",
+            "Ticket estimate E = (Tok − T0) ÷ D", "E = 300000", "budget gate of this goal read", "the waves this goal started since",
             "F = L ÷ E, rounded down", "at least 1 until one of those waves ended",
             "In one reply: the budget gate, then F (Names and rules): this wave takes at most F of the ready tickets, and F = 0 goes to Step F."])
 
     def test_no_round_starts_when_one_more_ticket_does_not_fit(self):
         self.assertHasAll(self.profile, [
-            "the budget is spent, or budget_tokens is set, a wave of this session ended and L < E while R still has a `todo` subtask or a batch awaiting repair"])
+            "the budget is spent, or budget_tokens is set, a wave of this goal ended and L < E while R still has a `todo` subtask or a batch awaiting repair"])
         self.assertIn("the first wave always takes one", self.readme)
         self.assertEqual(self.profile.count("Tok ≥ budget_tokens"), 0)
 
@@ -1898,6 +1899,7 @@ class ProfileContractTests(unittest.TestCase):
                       "plan you delivered in this session, or an item of it, has answered `Start` (`Build it now`; a push "
                       "still waits for the Finish card), and no card asks it again. When the goal says not to ask, or "
                       "`Start` is answered and no decision is open, there is no card:", self.annex)
+        self.assertIn("unless the goal says not to ask or answered `Start` with no decision open (Step 0, item 2)", self.annex)
         self.assertNotIn("a run starts only on the answer to its brief's card", self.annex)
         # Any other run goal still ends its brief on `Start`.
         self.assertIn("- **Start**, always the last question:", self.annex)
@@ -1910,7 +1912,7 @@ class ProfileContractTests(unittest.TestCase):
                       paragraph)
         self.assertIn("ask none: in auto mode, a question that only asks to let its card change more files, none past the "
                       "brief (Step A.8), on a card with no `Decided in auto mode` line, takes the answer update below with "
-                      "`- **Decided in auto mode:** yes, <the files>` as its line, and the card runs next round; any other "
+                      "`- **Decided in auto mode:** yes, <the files>` as its line and those files added to its **Files**, and the card runs next round; any other "
                       "question is the Question bullet", self.annex)
         self.assertNotIn("whatever step settled the card", self.annex)
         self.assertIn("N ≥ 2 and the round moved nothing to done, created nothing and answered no blocked question in "
