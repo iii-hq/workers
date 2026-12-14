@@ -47,7 +47,10 @@ pub async fn isolated_engine() -> Option<Engine> {
 #[allow(dead_code)]
 pub async fn isolated_engine_with(extra: &str) -> Option<Engine> {
     let binary = std::env::var_os("III_ENGINE_BIN")
-        .map(std::path::PathBuf::from)
+        .map(|binary| {
+            explicit_version("III_ENGINE_BIN", &binary);
+            std::path::PathBuf::from(binary)
+        })
         .or_else(|| {
             std::process::Command::new("iii")
                 .arg("--version")
@@ -77,31 +80,40 @@ fn version_of(binary: &std::ffi::OsStr) -> Option<(u64, u64)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
+/// The version of a binary a variable (`name`) names: one whose
+/// `--version` does not run, or prints no version, fails the test.
+#[allow(dead_code)]
+fn explicit_version(name: &str, binary: &std::ffi::OsStr) -> (u64, u64) {
+    version_of(binary).unwrap_or_else(|| {
+        panic!("{name} ({binary:?}) is not an iii engine binary: its --version does not run or prints no version")
+    })
+}
+
 /// An isolated engine of iii 0.28 or later: `III_ENGINE_BIN_028`, else
 /// `III_ENGINE_BIN`, else `iiii` or `iii` on PATH, the first that runs and
-/// is new enough. `None` without one. An engine named by either variable
-/// must start (and `III_ENGINE_BIN_028` must be 0.28+): the test fails
-/// rather than skip.
+/// is new enough. `None` without one (an `III_ENGINE_BIN` below 0.28
+/// included), and the test skips. A binary either variable names must run
+/// `--version` and start (and `III_ENGINE_BIN_028` must be 0.28+): the
+/// test fails rather than skip.
 #[allow(dead_code)]
 pub async fn isolated_engine_028() -> Option<Engine> {
-    let new_enough =
-        |binary: &std::ffi::OsStr| version_of(binary).is_some_and(|version| version >= (0, 28));
+    const NEW_ENOUGH: (u64, u64) = (0, 28);
     if let Some(binary) = std::env::var_os("III_ENGINE_BIN_028") {
         assert!(
-            new_enough(&binary),
+            explicit_version("III_ENGINE_BIN_028", &binary) >= NEW_ENOUGH,
             "III_ENGINE_BIN_028 ({binary:?}) is not an iii 0.28+ engine binary"
         );
         return start(binary.into(), "", true, true).await;
     }
-    let candidates = [
-        (std::env::var_os("III_ENGINE_BIN"), true),
-        (Some("iiii".into()), false),
-        (Some("iii".into()), false),
-    ];
-    let (binary, explicit) = candidates
+    if let Some(binary) = std::env::var_os("III_ENGINE_BIN")
+        && explicit_version("III_ENGINE_BIN", &binary) >= NEW_ENOUGH
+    {
+        return start(binary.into(), "", true, true).await;
+    }
+    let binary = ["iiii", "iii"]
         .into_iter()
-        .find_map(|(binary, explicit)| Some((binary.filter(|b| new_enough(b))?, explicit)))?;
-    start(binary.into(), "", true, explicit).await
+        .find(|binary| version_of(binary.as_ref()).is_some_and(|version| version >= NEW_ENOUGH))?;
+    start(binary.into(), "", true, false).await
 }
 
 /// Start `binary` on `III_TEST_ENGINE_PORT`, else a free port. With
