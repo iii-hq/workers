@@ -87,6 +87,11 @@ pub struct Worker {
     /// (None: sent, to an engine that is not there).
     #[cfg(test)]
     pub calls: Mutex<Option<Vec<(String, Value)>>>,
+    /// Tests: what a recorded call answers, by function, in place of `{}`.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub replies:
+        Mutex<std::collections::HashMap<String, Arc<dyn Fn(&Value) -> Value + Send + Sync>>>,
 }
 
 fn internal() -> Value {
@@ -561,6 +566,8 @@ impl Worker {
             bg_base: now_ms(),
             #[cfg(test)]
             calls: Mutex::new(None),
+            #[cfg(test)]
+            replies: Mutex::new(Default::default()),
         })
     }
 
@@ -1056,6 +1063,19 @@ pub(crate) mod tests_support {
     /// From now on `w`'s engine calls are kept, each answered `{}`.
     pub fn record_calls(w: &Worker) {
         *w.calls.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
+    /// (an answer with `__error` fails the call with it).
+    pub fn reply(
+        w: &Worker,
+        function: &str,
+        reply: impl Fn(&Value) -> Value + Send + Sync + 'static,
+    ) {
+        w.replies
+            .lock()
+            .unwrap()
+            .insert(function.to_string(), Arc::new(reply));
     }
 
     /// The engine calls `w` made since [`record_calls`].

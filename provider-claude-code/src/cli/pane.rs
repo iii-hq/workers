@@ -356,15 +356,38 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
             .collect()
     }
     let short = tool.rsplit("__").next().unwrap_or(tool);
-    let word = match short {
-        "Write" => "create",
-        "WebFetch" => "fetch",
-        "MultiEdit" => "edit",
-        "NotebookEdit" => "notebook",
-        other => other,
+    // A Write asks "Create file" for a new file, "Overwrite file" for one
+    // that is there.
+    let words: &[&str] = match short {
+        "Write" => &["create", "overwrite", "write"],
+        "WebFetch" => &["fetch"],
+        "MultiEdit" => &["edit"],
+        "NotebookEdit" => &["notebook"],
+        other => &[other],
     };
-    let word = letters(word);
-    !word.is_empty() && letters(dialog).contains(&word)
+    let shown = letters(dialog);
+    words
+        .iter()
+        .map(|w| letters(w))
+        .any(|w| !w.is_empty() && shown.contains(&w))
+}
+
+/// A dialog as compared with another: every line without the selection
+/// marker and with its spaces folded, so the same dialog with another
+/// option selected reads the same, and another dialog (another command,
+/// another file) does not.
+pub fn dialog_identity(dialog: &str) -> String {
+    dialog
+        .lines()
+        .map(|l| {
+            l.replace('❯', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Claude Code waits at its prompt: no work, no dialog.
@@ -619,6 +642,19 @@ mod tests {
     #[test]
     fn the_overwrite_prompt_is_a_permission_dialog() {
         let screen = "────────────────────────────────────────\n Overwrite file                                    │\n src/new.ts                                        │\n Do you want to overwrite new.ts?                  │\n ❯ 1. Yes                                          │\n   2. No                                           │\n tab to amend · esc to cancel                      │";
-        assert!(permission_dialog(screen).is_some());
+        let dialog = permission_dialog(screen).unwrap();
+        // Prevents: a Write over an existing file never matched to its card
+        // (its dialog says "Overwrite", not "Create"), so an answer Claude
+        // Code did not take was never given in the terminal.
+        assert!(dialog_names_tool(&dialog, "Write"));
+        assert!(!dialog_names_tool(&dialog, "Bash"));
+        assert!(!dialog_names_tool(&dialog, "Edit"));
+        let create = screen
+            .replace("Overwrite file", "Create file")
+            .replace("overwrite", "create");
+        assert!(dialog_names_tool(
+            &permission_dialog(&create).unwrap(),
+            "Write"
+        ));
     }
 }

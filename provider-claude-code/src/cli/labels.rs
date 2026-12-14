@@ -632,6 +632,41 @@ pub fn describe_call(name: &str, input: &Value, ctx: &LabelCtx) -> Option<String
 }
 
 // ---------------------------------------------------------------------------
+// Card text built from tool input
+
+/// Whether `c` reorders or hides text: the bidi embeddings, overrides and
+/// isolates (U+202A–U+202E, U+2066–U+2069) and the zero-width characters
+/// (U+200B–U+200F, U+FEFF).
+fn hides_text(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}')
+}
+
+/// Text from a tool's input (or a terminal) as a card or a notice shows it:
+/// no C0 or C1 control (a tab reads as a space; a line break is kept only
+/// when `multiline`), no bidi control and no zero-width character, so what
+/// the person reads is what Claude Code runs.
+pub fn sanitize(text: &str, multiline: bool) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            '\n' if multiline => Some('\n'),
+            '\t' => Some(' '),
+            c if c.is_control() || hides_text(c) => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// [`sanitize`] on every string in `value`.
+pub fn sanitize_value(value: &mut Value, multiline: bool) {
+    match value {
+        Value::String(s) => *s = sanitize(s, multiline),
+        Value::Array(items) => items.iter_mut().for_each(|v| sanitize_value(v, multiline)),
+        Value::Object(map) => map.values_mut().for_each(|v| sanitize_value(v, multiline)),
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The plain line of a permission request (permission-requests D19)
 
 /// The most a request's plain line takes.
@@ -792,7 +827,7 @@ pub fn plain(tool: &str, input: &Value, ctx: &LabelCtx, project: &str, exists: b
             },
         }
     };
-    clip(&line, PLAIN_MAX)
+    clip(&sanitize(&line, false), PLAIN_MAX)
 }
 
 /// `new URL(input)`'s `host` and `pathname`, None where the constructor throws.
@@ -1624,6 +1659,22 @@ mod tests {
 
     // Prevents: a request's plain line reading as a label ("Running npm
     // test") or naming a path the card's reader cannot place (D19).
+    #[test]
+    fn card_text_hides_no_characters() {
+        // Prevents: a command that reads one way on the card and runs
+        // another (a right-to-left override, a zero-width space, an escape
+        // sequence that redraws the line).
+        let tricky = "rm -rf \u{202E}gnp.txt\u{202C} build\u{200B}\u{FEFF}\u{2066}x\u{2069}\x1b[2K\u{85}\tok\nnext";
+        assert_eq!(sanitize(tricky, false), "rm -rf gnp.txt buildx[2K oknext");
+        assert_eq!(sanitize(tricky, true), "rm -rf gnp.txt buildx[2K ok\nnext");
+        let mut v = serde_json::json!({ "a": ["x\u{200F}y"], "b": { "c": "1\r2" } });
+        sanitize_value(&mut v, false);
+        assert_eq!(v, serde_json::json!({ "a": ["xy"], "b": { "c": "12" } }));
+        let input = serde_json::json!({ "command": "echo \u{202E}hi" });
+        let line = plain("Bash", &input, &LabelCtx::default(), "acme", false);
+        assert_eq!(line, "Run echo hi in acme");
+    }
+
     #[test]
     fn a_requests_plain_line_is_imperative() {
         let ctx = acme();

@@ -12,7 +12,7 @@
 //! all too: a Write outside the project needs both the folder
 //! (`addDirectories`) and the edit mode (`setMode`) not to ask again.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
@@ -27,6 +27,8 @@ pub const MAX_BYTES: usize = 12 * 1024;
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const ALWAYS_SESSION: &str = "Always allow in this conversation";
 pub const ALL_EDITS_SESSION: &str = "Allow all edits in this conversation";
+/// The conversation choice that allows this call's rule and every edit.
+pub const THIS_AND_EDITS_SESSION: &str = "Always allow this and all edits in this conversation";
 pub const ALWAYS_PROJECT: &str = "Always allow in this project";
 pub const DENY: &str = "Deny";
 /// v1 cards' labels, still taken (contract §1.6).
@@ -68,22 +70,92 @@ impl Place {
         }
     }
 
-    /// Whether `path` (absolute) is outside the project folder and every
-    /// added folder.
+    /// The project folder and every added folder, resolved.
+    pub fn resolved_dirs(&self) -> Vec<PathBuf> {
+        std::iter::once(&self.cwd)
+            .chain(self.dirs.iter())
+            .filter(|d| !d.is_empty())
+            .filter_map(|d| resolve(d))
+            .collect()
+    }
+
+    /// Whether `path` (relative to the project folder unless absolute) is
+    /// outside the project folder and every added folder, symbolic links
+    /// resolved on both sides. A path that cannot be resolved is outside.
     pub fn outside(&self, path: &str) -> bool {
-        if !path.starts_with('/') || self.cwd.is_empty() {
+        if self.cwd.is_empty() {
             return false;
         }
-        !std::iter::once(&self.cwd)
-            .chain(self.dirs.iter())
-            .any(|dir| under(path, dir))
+        let full = if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("{}/{path}", self.cwd)
+        };
+        let Some(real) = resolve(&full) else {
+            return true;
+        };
+        !self.resolved_dirs().iter().any(|dir| real.starts_with(dir))
     }
 }
 
-/// Whether `path` is `dir` or inside it (both absolute, compared by parts).
-fn under(path: &str, dir: &str) -> bool {
-    let rel = labels::relative(dir, path);
-    rel.is_empty() || !(rel == ".." || rel.starts_with("../") || rel.starts_with('/'))
+/// How many symbolic links [`resolve`] follows before it gives up.
+const LINKS_MAX: usize = 40;
+
+/// `path` (absolute) as the file system reaches it: the longest prefix that
+/// exists, every symbolic link in it resolved (a dangling link's target
+/// too), and the rest folded (`.` dropped, `..` one folder up). None when
+/// `path` is not absolute or a part cannot be read (no permission, a loop).
+pub fn resolve(path: &str) -> Option<PathBuf> {
+    resolve_in(Path::new(path), 0)
+}
+
+fn resolve_in(path: &Path, links: usize) -> Option<PathBuf> {
+    if !path.is_absolute() || links > LINKS_MAX {
+        return None;
+    }
+    let parts: Vec<Component> = path.components().collect();
+    for n in (1..=parts.len()).rev() {
+        let prefix: PathBuf = parts[..n].iter().collect();
+        match std::fs::canonicalize(&prefix) {
+            Ok(real) => return Some(fold(real, &parts[n..])),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                // A link whose target is not there yet: a write through it
+                // creates the target.
+                if let Ok(meta) = std::fs::symlink_metadata(&prefix)
+                    && meta.file_type().is_symlink()
+                {
+                    let target = std::fs::read_link(&prefix).ok()?;
+                    let parent = prefix.parent().unwrap_or(Path::new("/"));
+                    let mut next = parent.join(target);
+                    for part in &parts[n..] {
+                        next.push(part.as_os_str());
+                    }
+                    return resolve_in(&next, links + 1);
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// `base` with `rest` added part by part: `.` dropped, `..` one folder up.
+fn fold(mut base: PathBuf, rest: &[Component]) -> PathBuf {
+    for part in rest {
+        match part {
+            Component::ParentDir => {
+                base.pop();
+            }
+            Component::Normal(name) => base.push(name),
+            _ => {}
+        }
+    }
+    base
 }
 
 /// One request, as the hook brought it.
@@ -377,33 +449,238 @@ pub fn details(req: &Request, place: &Place, exists: bool) -> Value {
     Value::Object(d)
 }
 
+/// The simple commands of a shell line, as words: the parts between `;`,
+/// `&`, `|`, line breaks, parentheses (`$(…)`, `<(…)`) and backticks, with
+/// quotes dropped, without what runs another command first (`sudo`, `env`,
+/// `command`, `exec`, `nohup`, `time`, `nice`, `xargs`, `NAME=value`), and
+/// the program as its bare name (`/bin/rm` and `\rm` read `rm`). Loose on
+/// purpose: a mark too many is safe, a missed one is not.
+pub fn simple_commands(line: &str) -> Vec<Vec<String>> {
+    line.split([';', '&', '|', '\n', '(', ')', '`'])
+        .filter_map(|part| {
+            let words: Vec<String> = part
+                .split_whitespace()
+                .map(|w| w.replace(['"', '\''], ""))
+                .filter(|w| !w.is_empty())
+                .collect();
+            let words = unwrapped(&words);
+            let (program, args) = words.split_first()?;
+            let program = program.trim_start_matches('\\');
+            let program = program.rsplit('/').next().unwrap_or(program);
+            if program.is_empty() || program == "$" || program == "<" || program == ">" {
+                return None;
+            }
+            let mut out = vec![program.to_string()];
+            out.extend(args.iter().cloned());
+            Some(out)
+        })
+        .collect()
+}
+
+/// `words` without the leading wrappers that run the command after them.
+fn unwrapped(words: &[String]) -> &[String] {
+    let mut at = 0;
+    let assignment = |w: &str| {
+        w.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    while let Some(word) = words.get(at) {
+        let bare = word.trim_start_matches('\\');
+        let bare = bare.rsplit('/').next().unwrap_or(bare);
+        let takes_value: &[&str] = match bare {
+            "sudo" | "doas" => &["-u", "-g", "-C", "-h", "-p", "-U"],
+            "nice" => &["-n"],
+            "xargs" => &["-I", "-n", "-P", "-L", "-d", "-a", "-s", "-E"],
+            "env" | "command" | "exec" | "nohup" | "time" | "builtin" | "stdbuf" => &[],
+            _ if assignment(word) => {
+                at += 1;
+                continue;
+            }
+            _ => break,
+        };
+        at += 1;
+        while let Some(flag) = words.get(at) {
+            if !(flag.starts_with('-') || (bare == "env" && assignment(flag))) {
+                break;
+            }
+            at += 1;
+            if takes_value.contains(&flag.as_str()) {
+                at += 1;
+            }
+        }
+    }
+    &words[at.min(words.len())..]
+}
+
+/// A git command's subcommand and its arguments (`-C dir`, `-c k=v` skipped).
+fn git_sub(args: &[String]) -> Option<(&str, &[String])> {
+    let mut at = 0;
+    while let Some(word) = args.get(at) {
+        if word == "-C" || word == "-c" {
+            at += 2;
+        } else if word.starts_with('-') {
+            at += 1;
+        } else {
+            return Some((word.as_str(), &args[at + 1..]));
+        }
+    }
+    None
+}
+
+/// A short-flag word (`-fd`) holding `letter`, or the long flag `long`.
+fn has_flag(args: &[String], letter: char, long: &str) -> bool {
+    args.iter().any(|a| {
+        a == long
+            || a.starts_with(&format!("{long}="))
+            || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains(letter))
+    })
+}
+
 /// A command that deletes or overwrites.
-fn destructive_command(command: &str) -> bool {
+pub fn destructive_command(command: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"(?i)(^|[;&|(\s])(rm\s+-[a-z]*[rf]|rm\s+--(recursive|force)|git\s+push\s+(.*\s)?(-f|--force)\b|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|dd\s+|mkfs|shred\s|truncate\s|chmod\s+-R|chown\s+-R)|>\s*/dev/sd|\bdrop\s+(table|database)\b",
-        )
+        regex::Regex::new(r"(?i)>\s*/dev/(sd|nvme|disk|hd)|\bdrop\s+(table|database|schema)\b")
+            .unwrap()
+    });
+    if RE.is_match(command) {
+        return true;
+    }
+    simple_commands(command).iter().any(|words| {
+        let args = &words[1..];
+        match words[0].as_str() {
+            "rm" | "shred" | "truncate" | "dd" => true,
+            p if p.starts_with("mkfs") => true,
+            "chmod" | "chown" => has_flag(args, 'R', "--recursive"),
+            "find" => {
+                args.iter().any(|a| a == "-delete")
+                    || args.windows(2).any(|w| {
+                        (w[0] == "-exec" || w[0] == "-execdir")
+                            && w[1].rsplit('/').next() == Some("rm")
+                    })
+            }
+            "git" => match git_sub(args) {
+                Some(("push", rest)) => {
+                    has_flag(rest, 'f', "--force")
+                        || rest
+                            .iter()
+                            .any(|a| a.starts_with("--force") || a.starts_with('+'))
+                }
+                Some(("reset", rest)) => rest.iter().any(|a| a == "--hard"),
+                Some(("clean", rest)) => has_flag(rest, 'f', "--force"),
+                _ => false,
+            },
+            _ => false,
+        }
+    })
+}
+
+/// A command that runs code it downloads (`curl … | sh`, `bash <(curl …)`,
+/// `sh -c "$(wget -O- …)"`).
+pub fn runs_downloaded_code(command: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let shell = r"(\S*/)?((ba|z|da|k)?sh|fish|python[0-9.]*|perl|ruby|node)\b";
+        regex::Regex::new(&format!(
+            r#"(?i)\b(curl|wget|fetch)\b[^;&\n]*\|\s*(sudo\s+(-\S+\s+)*)?{shell}|\b((ba|z|da|k)?sh|source|\.)\s+<\(\s*(curl|wget)\b|\b((ba|z|da|k)?sh\s+-c|eval)\s+["']?\$\(\s*(curl|wget)\b"#
+        ))
         .unwrap()
     });
     RE.is_match(command)
 }
 
-/// Verbs of an MCP tool that changes something.
-const WRITE_VERBS: [&str; 18] = [
-    "create", "update", "add", "post", "send", "delete", "remove", "edit", "set", "merge", "close",
-    "assign", "write", "publish", "comment", "reply", "move", "archive",
-];
-const DELETE_VERBS: [&str; 3] = ["delete", "remove", "archive"];
+/// The host a network command reaches (`curl https://x/…`, `ssh me@x`,
+/// `git clone git@x:…`), or "" when it names none; None when the command
+/// reaches no other machine.
+pub fn network_host(command: &str) -> Option<String> {
+    let host_of = |word: &str| -> String {
+        if word.contains("://") {
+            return labels::url::host_and_path(word)
+                .map(|(h, _)| h)
+                .unwrap_or_default();
+        }
+        let word = word.rsplit('@').next().unwrap_or(word);
+        word.split([':', '/']).next().unwrap_or(word).to_string()
+    };
+    let remote = |word: &str| {
+        word.contains("://") || (!word.starts_with(['/', '.', '-', '~']) && word.contains(':'))
+    };
+    for words in simple_commands(command) {
+        let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+        let operand = || args.iter().find(|a| !a.starts_with('-')).copied();
+        let found = match words[0].as_str() {
+            "curl" | "wget" => Some(
+                args.iter()
+                    .find(|a| a.contains("://"))
+                    .or_else(|| args.iter().find(|a| !a.starts_with('-') && a.contains('.')))
+                    .map(|a| host_of(a))
+                    .unwrap_or_default(),
+            ),
+            "ssh" | "sftp" | "telnet" => Some(operand().map(host_of).unwrap_or_default()),
+            "nc" | "ncat" | "netcat" => Some(operand().map(str::to_string).unwrap_or_default()),
+            "scp" => Some(
+                args.iter()
+                    .find(|a| remote(a))
+                    .map(|a| host_of(a))
+                    .unwrap_or_default(),
+            ),
+            "rsync" => args.iter().find(|a| remote(a)).map(|a| host_of(a)),
+            "git" => match git_sub(&words[1..]) {
+                Some(("clone", rest)) => Some(
+                    rest.iter()
+                        .find(|a| !a.starts_with('-'))
+                        .map(|a| host_of(a))
+                        .unwrap_or_default(),
+                ),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(host) = found {
+            return Some(labels::sanitize(&host, false));
+        }
+    }
+    None
+}
 
+/// Verbs of an MCP tool that changes something.
+const WRITE_VERBS: [&str; 34] = [
+    "create", "update", "add", "post", "send", "delete", "remove", "edit", "set", "merge", "close",
+    "assign", "write", "publish", "comment", "reply", "move", "archive", "confirm", "save",
+    "share", "submit", "approve", "deploy", "run", "execute", "upsert", "put", "start", "restart",
+    "transfer", "release", "drop", "destroy",
+];
+const DELETE_VERBS: [&str; 5] = ["delete", "remove", "archive", "drop", "destroy"];
+
+/// A tool name's words, lower case: split at `_`, `-`, `.`, spaces and
+/// camelCase humps (`createTicket` reads `create`, `ticket`).
 fn tool_words(tool: &str) -> Vec<String> {
-    tool.split(['_', '-'])
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut prev: Option<char> = None;
+    for c in tool.chars() {
+        if matches!(c, '_' | '-' | '.' | ' ' | '/') {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            if c.is_uppercase()
+                && prev.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit())
+                && !word.is_empty()
+            {
+                words.push(std::mem::take(&mut word));
+            }
+            word.extend(c.to_lowercase());
+        }
+        prev = Some(c);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 fn mark(mark: &str, tone: &str, text: String) -> Value {
-    json!({ "mark": mark, "tone": tone, "text": text })
+    json!({ "mark": mark, "tone": tone, "text": labels::sanitize(&text, false) })
 }
 
 /// The marks that make a request high risk (D19).
@@ -470,6 +747,20 @@ pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Val
                     format!("Deletes or overwrites: {}", clip(&command, 80)),
                 ));
             }
+            if runs_downloaded_code(&command) {
+                out.push(mark(
+                    "network",
+                    "danger",
+                    "Runs code downloaded from the internet.".into(),
+                ));
+            } else if let Some(host) = network_host(&command) {
+                let text = if host.is_empty() {
+                    "Reaches the internet.".to_string()
+                } else {
+                    format!("Reaches {} on the internet.", clip(&host, 80))
+                };
+                out.push(mark("network", "caution", text));
+            }
             // A command Claude Code sees reaching outside the project asks
             // to add that folder.
             let dirs = req
@@ -528,14 +819,15 @@ pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Val
             "Searches the web; what it finds reaches Claude.".into(),
         )),
         "mcp" => {
-            let tool = req.tool.rsplit("__").next().unwrap_or(&req.tool);
+            let rest = req.tool.strip_prefix("mcp__").unwrap_or(&req.tool);
+            let (server, tool) = rest.split_once("__").unwrap_or(("", rest));
             let words = tool_words(tool);
             let writes = words.iter().any(|w| WRITE_VERBS.contains(&w.as_str()));
-            let lower = tool.to_lowercase();
-            let others = place
-                .others_content
-                .iter()
-                .any(|p| !p.is_empty() && lower.contains(&p.to_lowercase()));
+            let (lower, server) = (tool.to_lowercase(), server.to_lowercase());
+            let others = place.others_content.iter().any(|p| {
+                let p = p.to_lowercase();
+                !p.is_empty() && (lower.contains(&p) || server.contains(&p))
+            });
             let first = plain.chars().next().map(|c| c.to_lowercase().to_string());
             let phrase = first
                 .map(|f| format!("{f}{}", &plain[plain.chars().next().unwrap().len_utf8()..]))
@@ -585,14 +877,25 @@ pub fn canonical(update: &Value) -> String {
     out.to_string()
 }
 
-/// A suggestion the session choice may echo.
+/// A suggestion the session choice may echo. Of the modes, only "accept
+/// edits": a choice never switches Claude Code to another mode (`plan`,
+/// `bypassPermissions`, `dontAsk`) behind the person's back.
 fn session_kind(s: &Value) -> bool {
     match s["type"].as_str() {
         Some("addRules") => s["behavior"] == "allow" && s["rules"].is_array(),
-        Some("setMode") => s["mode"].is_string(),
+        Some("setMode") => s["mode"] == "acceptEdits",
         Some("addDirectories") => s["directories"].is_array(),
         _ => false,
     }
+}
+
+/// The suggestions the session choice echoes, as they are offered.
+pub fn session_entries(suggestions: &[Value]) -> Vec<Value> {
+    suggestions
+        .iter()
+        .filter(|s| session_kind(s))
+        .cloned()
+        .collect()
 }
 
 /// A rule as Claude Code writes it: `Bash(npm test *)`, `mcp__tracker__x`.
@@ -682,10 +985,8 @@ pub fn readings(updates: &[Value], ctx: &LabelCtx) -> (String, String) {
 /// The choices of a request (contract §1.5), in option order.
 pub fn choices(req: &Request, place: &Place) -> Vec<Value> {
     let ctx = place.label_ctx();
-    let session: Vec<Value> = req
-        .suggestions
+    let session: Vec<Value> = session_entries(&req.suggestions)
         .iter()
-        .filter(|s| session_kind(s))
         .map(|s| with_destination(s, "session"))
         .collect();
     let project: Vec<Value> = req
@@ -700,12 +1001,13 @@ pub fn choices(req: &Request, place: &Place) -> Vec<Value> {
     };
     let mut out = vec![json!({ "id": "allow_once", "label": ALLOW_ONCE, "kind": "allow_once" })];
     if !session.is_empty() {
-        // The edit mode alone; with a folder or a rule it allows more.
-        let edits = session
-            .iter()
-            .all(|u| u["type"] == "setMode" && u["mode"] == "acceptEdits");
-        let label = if edits {
+        // The edit mode alone; with a folder or a rule it allows more, and
+        // the label says both.
+        let is_edits = |u: &Value| u["type"] == "setMode" && u["mode"] == "acceptEdits";
+        let label = if session.iter().all(is_edits) {
             ALL_EDITS_SESSION
+        } else if session.iter().any(is_edits) {
+            THIS_AND_EDITS_SESSION
         } else {
             ALWAYS_SESSION
         };
@@ -718,25 +1020,81 @@ pub fn choices(req: &Request, place: &Place) -> Vec<Value> {
     out
 }
 
-/// Cuts the object's longest texts until it fits [`MAX_BYTES`].
+fn size(value: &Value) -> usize {
+    value.to_string().len()
+}
+
+/// `value`'s text cut to `max` bytes with "…", when it is longer.
+fn clip_text(value: &mut Value, max: usize) {
+    if let Value::String(text) = value
+        && text.len() > max
+    {
+        let (head, _) = cut(text, max.saturating_sub(3));
+        *text = format!("{head}…");
+    }
+}
+
+/// Cuts the object until it fits [`MAX_BYTES`], the whole of it: at each
+/// step (1 KiB, 256 and 80 bytes a text) the plain line, the marks' texts,
+/// the rules' texts and readings, the project folder, then the details
+/// (cut texts and lists, marked `truncated` with `bytes_total`). What a
+/// choice sends (`rule.update`, `rule.updates`) is never cut: when only
+/// that is left too big, the duplicate `rule.update` goes, then the
+/// details, then the Always choices (`always: none`).
 fn fit(mut perm: Value) -> Value {
-    let total = perm.to_string().len();
+    let total = size(&perm);
     if total <= MAX_BYTES {
         return perm;
     }
     for (text_max, list_max) in [(1024usize, 24usize), (256, 8), (80, 3)] {
+        clip_text(&mut perm["plain"], text_max.min(PLAIN_BYTES));
+        if let Some(marks) = perm["risk"]["marks"].as_array_mut() {
+            marks
+                .iter_mut()
+                .for_each(|m| clip_text(&mut m["text"], text_max));
+        }
+        if let Some(choices) = perm["choices"].as_array_mut() {
+            for c in choices.iter_mut().filter(|c| c["rule"].is_object()) {
+                clip_text(&mut c["rule"]["text"], text_max);
+                clip_text(&mut c["rule"]["plain"], text_max);
+            }
+        }
+        clip_text(&mut perm["project"]["folder"], text_max);
         if let Some(details) = perm.get_mut("details") {
             shrink(details, text_max, list_max);
             details["truncated"] = json!(true);
             details["bytes_total"] = json!(total);
         }
-        if perm.to_string().len() <= MAX_BYTES {
+        if size(&perm) <= MAX_BYTES {
             return perm;
         }
     }
+    if let Some(choices) = perm["choices"].as_array_mut() {
+        for c in choices
+            .iter_mut()
+            .filter(|c| c["rule"]["updates"].is_array())
+        {
+            if let Some(rule) = c["rule"].as_object_mut() {
+                rule.remove("update");
+            }
+        }
+    }
+    if size(&perm) <= MAX_BYTES {
+        return perm;
+    }
     perm["details"] = json!({ "truncated": true, "bytes_total": total });
+    if size(&perm) <= MAX_BYTES {
+        return perm;
+    }
+    if let Some(choices) = perm["choices"].as_array_mut() {
+        choices.retain(|c| c["kind"] != "allow_always");
+    }
+    perm["always"] = json!("none");
     perm
 }
+
+/// The most bytes the plain line takes ([`labels::PLAIN_MAX`] characters).
+const PLAIN_BYTES: usize = labels::PLAIN_MAX * 4;
 
 fn shrink(value: &mut Value, text_max: usize, list_max: usize) {
     match value {
@@ -770,19 +1128,35 @@ pub fn object(req: &Request, place: &Place) -> Value {
     } else {
         "none"
     };
+    let mut details = details(req, place, exists);
+    // What the card shows of the tool's input reads as it runs (D115).
+    labels::sanitize_value(&mut details, true);
+    let mut choices = choices;
+    for c in choices.iter_mut().filter(|c| c["rule"].is_object()) {
+        labels::sanitize_value(&mut c["rule"]["text"], false);
+        labels::sanitize_value(&mut c["rule"]["plain"], false);
+    }
+    let mut subagent = req.subagent.clone().unwrap_or(Value::Null);
+    labels::sanitize_value(&mut subagent["name"], false);
+    if subagent["name"].is_null() {
+        subagent = req.subagent.clone().unwrap_or(Value::Null);
+    }
     fit(json!({
         "v": VERSION,
         "kind": kind,
-        "kind_label": kind_label,
+        "kind_label": labels::sanitize(&kind_label, false),
         "tool": req.tool,
         "plain": plain,
-        "details": details(req, place, exists),
+        "details": details,
         "risk": risk(marks(req, place, exists, &plain)),
         "choices": choices,
         "always": always,
-        "subagent": req.subagent.clone().unwrap_or(Value::Null),
-        "project": { "folder": place.cwd, "name": project },
-        "host": place.host,
+        "subagent": subagent,
+        "project": {
+            "folder": labels::sanitize(&place.cwd, false),
+            "name": labels::sanitize(&project, false),
+        },
+        "host": labels::sanitize(&place.host, false),
         "request_id": req.request_id,
         "tool_use_id": req.tool_use_id,
         "asked_ms": req.asked_ms,
@@ -881,11 +1255,37 @@ impl Decision {
     }
 }
 
+/// The option label of the card `request` that `words` name exactly (any
+/// case, a final period or spaces aside).
+fn label_named(request: &Value, words: &str) -> Option<String> {
+    let bare = words
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .trim()
+        .to_lowercase();
+    let labels = request["permission"]["choices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            request["questions"][0]["options"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(|c| c["label"].as_str());
+    labels
+        .into_iter()
+        .find(|l| l.to_lowercase() == bare)
+        .map(str::to_string)
+}
+
 /// The person's decision for the card `request` from its answer (contract
 /// §4): the chosen label through `permission.choices`, else the v1 labels;
-/// a dismissed card, any other label or words alone deny (the words as the
-/// note). An Always label the request no longer offers (a new request after
-/// a restart) allows once.
+/// words alone choose an option only when they are its label exactly (any
+/// case); a dismissed card, any other label or other words deny (the words
+/// as the note). An Always label the request no longer offers (a new
+/// request after a restart) allows once.
 pub fn decide(request: &Value, answer: &Value) -> Decision {
     let note = || {
         let item = answer["answers"].as_array().and_then(|a| a.first());
@@ -898,18 +1298,19 @@ pub fn decide(request: &Value, answer: &Value) -> Decision {
     if answer["dismissed"] == true {
         return Decision::Deny { message: None };
     }
-    let Some(label) = crate::cli::ask::chosen(answer) else {
-        // A message that only says allow or deny (an old card's labels).
-        let words = note();
-        let bare = words.as_deref().map(|w| {
-            w.trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
-                .to_lowercase()
-        });
-        return match bare.as_deref() {
-            Some("allow" | "allow once" | "yes") => Decision::AllowOnce,
-            Some("deny" | "no") => Decision::Deny { message: None },
-            _ => Decision::Deny { message: words },
-        };
+    let chosen = crate::cli::ask::chosen(answer);
+    let named = chosen
+        .is_none()
+        .then(|| note().and_then(|w| label_named(request, &w)))
+        .flatten();
+    let Some(label) = chosen.or(named.as_deref()) else {
+        // Words that are no option's label ("yes", "go ahead"): a denial,
+        // the words its note (D82).
+        return Decision::Deny { message: note() };
+    };
+    let note = || {
+        // The words that named the option are not a note.
+        if named.is_some() { None } else { note() }
     };
     let choices = request["permission"]["choices"]
         .as_array()
@@ -942,7 +1343,14 @@ pub fn decide(request: &Value, answer: &Value) -> Decision {
         }
         Some("deny") => Decision::Deny { message: note() },
         _ if label == V1_ALLOW || label == ALLOW_ONCE => Decision::AllowOnce,
-        _ if [ALWAYS_SESSION, ALL_EDITS_SESSION, ALWAYS_PROJECT].contains(&label) => {
+        _ if [
+            ALWAYS_SESSION,
+            ALL_EDITS_SESSION,
+            THIS_AND_EDITS_SESSION,
+            ALWAYS_PROJECT,
+        ]
+        .contains(&label) =>
+        {
             Decision::AllowOnce
         }
         _ => Decision::Deny { message: note() },

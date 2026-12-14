@@ -22,6 +22,12 @@
 //! whoever started the daemon, not the one of each `claude --bg`: what a
 //! session needs from the worker has to come through its settings.
 //!
+//! - PreToolUse on every tool (`--gate`): a call a conversation rule the
+//!   person removed in the Chat would still allow (Claude Code keeps session
+//!   rules in memory until the session restarts) is answered
+//!   `permissionDecision: "ask"`, so Claude Code asks again; every other
+//!   call gets no answer at once, and Claude Code goes on as it would.
+//!
 //! The hook command is this binary (`provider-claude-code hook --socket <path>`). It
 //! talks to the worker over a Unix socket in the worker's state folder, one
 //! JSON line each way; an empty line means "ask in the terminal".
@@ -52,6 +58,11 @@ pub struct ProxyEnv {
 /// Seconds Claude Code gives the UserPromptSubmit hook before it goes on
 /// without it.
 const PROMPT_HOOK_TIMEOUT_S: u64 = 10;
+/// Seconds Claude Code gives the gate (it answers in milliseconds).
+const GATE_TIMEOUT_S: u64 = 5;
+/// The key the gate's events carry, so the worker tells them from the
+/// AskUserQuestion hook's.
+pub const GATE: &str = "iii_gate";
 
 /// Writes the settings file every background session starts with.
 pub fn write_settings(
@@ -84,10 +95,14 @@ pub fn write_settings(
         // A prompt waits for its hook: this one answers at once, or not at all.
         let prompt_hook =
             json!({ "type": "command", "command": command, "timeout": PROMPT_HOOK_TIMEOUT_S });
+        let gate = json!({ "type": "command", "command": format!("{command} --gate"), "timeout": GATE_TIMEOUT_S });
         settings.insert(
             "hooks".into(),
             json!({
-                "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [hook] }],
+                "PreToolUse": [
+                    { "matcher": "AskUserQuestion", "hooks": [hook] },
+                    { "matcher": "*", "hooks": [gate] },
+                ],
                 "PermissionRequest": [{ "matcher": "*", "hooks": [hook] }],
                 "UserPromptSubmit": [{ "hooks": [prompt_hook] }],
             }),
@@ -210,13 +225,16 @@ pub fn start_server(socket: &Path, on_hook: OnHook) -> Result<()> {
 /// (PermissionRequest).
 pub const REQUEST_ID: &str = "iii_request_id";
 
-fn with_request_id(input: &str) -> String {
+fn with_request_id(input: &str, gate: bool) -> String {
     match serde_json::from_str::<Value>(input) {
         Ok(Value::Object(mut event)) => {
             event.insert(
                 REQUEST_ID.into(),
                 Value::String(crate::cli::util::random_hex(12)),
             );
+            if gate {
+                event.insert(GATE.into(), Value::Bool(true));
+            }
             serde_json::to_string(&Value::Object(event)).unwrap_or_else(|_| input.to_string())
         }
         _ => input.to_string(),
@@ -227,6 +245,13 @@ fn with_request_id(input: &str) -> String {
 fn is_prompt_event(input: &str) -> bool {
     serde_json::from_str::<Value>(input)
         .is_ok_and(|event| event["hook_event_name"] == "UserPromptSubmit")
+}
+
+/// Whether the hook command waits through a worker restart for `input`:
+/// not for a prompt (what its hook adds is a note, not an answer someone
+/// waits for) and not for the gate (every tool call passes it).
+fn held(input: &str, gate: bool) -> bool {
+    !gate && !is_prompt_event(input)
 }
 
 const RETRY_FOR: Duration = Duration::from_secs(90);
@@ -259,16 +284,15 @@ fn post(socket: &Path, input: &str) -> Try {
 /// The `hook` subcommand. Without the worker (no socket, a refused
 /// connection) it prints nothing, and Claude Code asks in the terminal. When
 /// the worker goes away while a card is open (a restart), it asks again for a
-/// while: the new worker picks the open card up.
-pub async fn run_hook_command(socket: &Path) {
+/// while: the new worker picks the open card up. The gate (`gate`) never
+/// waits: a tool call goes on as Claude Code would have it.
+pub async fn run_hook_command(socket: &Path, gate: bool) {
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() || input.trim().is_empty() {
         return;
     }
-    // A prompt is not held while the worker restarts: what its hook adds is
-    // a note, not an answer someone waits for.
-    let waits = !is_prompt_event(&input);
-    let input = with_request_id(&input);
+    let waits = held(&input, gate);
+    let input = with_request_id(&input, gate);
     let socket = socket.to_path_buf();
     let answer = tokio::task::spawn_blocking(move || {
         let mut result = post(&socket, &input);
@@ -328,6 +352,14 @@ mod tests {
             "'/bin/provider-claude-code' hook --socket '/s/hook.sock'"
         );
         assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");
+        // Every tool call passes the gate, briefly, flagged as such.
+        let gate = &v["hooks"]["PreToolUse"][1];
+        assert_eq!(gate["matcher"], "*");
+        assert_eq!(
+            gate["hooks"][0]["command"],
+            "'/bin/provider-claude-code' hook --socket '/s/hook.sock' --gate"
+        );
+        assert_eq!(gate["hooks"][0]["timeout"], GATE_TIMEOUT_S);
         // Every prompt, a task's notification included, goes past the
         // worker, which may add a note for the model; briefly.
         let prompt = &v["hooks"]["UserPromptSubmit"][0];
@@ -348,16 +380,30 @@ mod tests {
             r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#
         ));
         assert!(!is_prompt_event("not json"));
+        let permission = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
+        let prompt = r#"{"hook_event_name":"UserPromptSubmit","prompt":"hi"}"#;
+        assert!(held(permission, false));
+        assert!(!held(prompt, false));
+        // Prevents: every tool call stalling for 90 s while the worker
+        // restarts.
+        let call = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
+        assert!(!held(call, true));
     }
 
     #[test]
     fn the_event_gets_an_id_of_its_own() {
-        let a: Value = serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#)).unwrap();
-        let b: Value = serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#)).unwrap();
+        let a: Value =
+            serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#, false)).unwrap();
+        let b: Value =
+            serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#, false)).unwrap();
         assert_eq!(a["tool_name"], "Bash");
         assert_eq!(a[REQUEST_ID].as_str().unwrap().len(), 24);
         assert_ne!(a[REQUEST_ID], b[REQUEST_ID]);
-        assert_eq!(with_request_id("not json"), "not json");
+        assert!(a.get(GATE).is_none());
+        assert_eq!(with_request_id("not json", false), "not json");
+        let g: Value =
+            serde_json::from_str(&with_request_id(r#"{"tool_name":"Bash"}"#, true)).unwrap();
+        assert_eq!(g[GATE], true);
     }
 
     #[tokio::test]

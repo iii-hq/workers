@@ -1168,6 +1168,10 @@ impl Worker {
         let mut wait_ms = HARNESS_WAIT_MS;
         for (id, bg_id) in ids {
             self.withdraw_stale_cards(&id).await;
+            {
+                let (me, id) = (self.clone(), id.clone());
+                tokio::spawn(async move { me.withdraw_orphan_hook_cards(&id).await });
+            }
             let status = match self.harness_status(&id, &mut wait_ms).await {
                 Ok(status) => status,
                 Err(error) => {

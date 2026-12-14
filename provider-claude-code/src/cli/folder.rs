@@ -96,6 +96,8 @@ fn shell_word(text: &str) -> String {
 /// attach <id>` through the daemon of `env_dir`, the `CLAUDE_CONFIG_DIR`
 /// the session's `claude` runs with (none: the slot's).
 pub fn attach_command(env_dir: Option<&Path>, bg: &str) -> String {
+    // The id comes from the daemon's listing: one word, whatever it holds.
+    let bg = shell_word(bg);
     match env_dir {
         Some(dir) => format!(
             "env CLAUDE_CONFIG_DIR={} claude attach {bg}",
@@ -661,6 +663,16 @@ mod tests {
         assert_eq!(
             attach_command(Some(Path::new("/Users/Me/My Accounts/x")), "ab"),
             "env CLAUDE_CONFIG_DIR='/Users/Me/My Accounts/x' claude attach ab"
+        );
+        // Prevents: an id with shell syntax run as a command when the person
+        // pastes the line.
+        assert_eq!(
+            attach_command(None, "ab; rm -rf ~"),
+            "claude attach 'ab; rm -rf ~'"
+        );
+        assert_eq!(
+            attach_command(None, "it's$(x)"),
+            r"claude attach 'it'\''s$(x)'"
         );
     }
 

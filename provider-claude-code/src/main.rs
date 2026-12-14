@@ -45,6 +45,11 @@ enum Command {
         /// The worker's hook socket.
         #[arg(long)]
         socket: std::path::PathBuf,
+        /// The PreToolUse gate every tool call passes (a removed
+        /// conversation rule asks again): answers at once or not at all,
+        /// never waits for a worker that restarts.
+        #[arg(long)]
+        gate: bool,
     },
 }
 
@@ -108,12 +113,12 @@ fn harness_config(path: &str) -> Option<cli::config::Config> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    if let Some(Command::Hook { socket }) = &cli.command {
+    if let Some(Command::Hook { socket, gate }) = &cli.command {
         // Nothing on stderr either: Claude Code shows a hook's stderr to the person.
         #[cfg(unix)]
-        cli::hooks::run_hook_command(socket).await;
+        cli::hooks::run_hook_command(socket, *gate).await;
         #[cfg(not(unix))]
-        let _ = socket;
+        let _ = (socket, gate);
         return Ok(());
     }
 

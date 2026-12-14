@@ -838,11 +838,22 @@ mod tests {
         ] {
             assert_eq!(answers_from_message(&card, words), vec![expected]);
         }
-        // A v1 word typed as the message still allows.
+        // A word that is no option's label denies, the word its note (D82)...
         assert_eq!(
             crate::cli::permission::decide(
                 &card,
                 &json!({ "answers": answers_from_message(&card, "Allow") })
+            ),
+            crate::cli::permission::Decision::Deny {
+                message: Some("Allow".into())
+            }
+        );
+        // ...and allows on a v1 card, whose option it is.
+        let v1 = json!({ "questions": [{ "header": "Permission", "question": "Claude Code asks: Run make", "multi_select": false, "options": [{ "label": "Allow" }, { "label": "Deny" }] }] });
+        assert_eq!(
+            crate::cli::permission::decide(
+                &v1,
+                &json!({ "answers": answers_from_message(&v1, "allow") })
             ),
             crate::cli::permission::Decision::AllowOnce
         );

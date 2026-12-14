@@ -32,8 +32,18 @@ impl Worker {
             .unwrap_or_else(|p| p.into_inner())
             .as_mut()
         {
-            calls.push((function_id.to_string(), payload));
-            return Ok(serde_json::json!({}));
+            calls.push((function_id.to_string(), payload.clone()));
+            let reply = self
+                .replies
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(function_id)
+                .cloned();
+            let answer = reply.map_or_else(|| serde_json::json!({}), |r| r(&payload));
+            if let Some(error) = answer.get("__error").and_then(|e| e.as_str()) {
+                return Err(anyhow::anyhow!("{function_id}: {error}"));
+            }
+            return Ok(answer);
         }
         self.iii
             .call(CallRequest {
@@ -109,6 +119,8 @@ impl Worker {
     /// app that shows the card's relay state hides it (permission-requests
     /// §6.3); an older app reads it.
     pub async fn notice_about(&self, id: &str, message: &str, question: Option<&str>) {
+        // A notice may quote a tool's input or the terminal: no hidden text.
+        let message = crate::cli::labels::sanitize(message, true);
         let mut data = json!({ "reason": "info", "message": message });
         if let Some(question) = question {
             data["question_id"] = json!(question);

@@ -127,6 +127,10 @@ pub struct CardAnswer {
     pub by: Option<String>,
 }
 
+/// How long a prompt the Chat sent may take to reach the transcript after a
+/// card ended its turn; a prompt later than that was typed in the terminal.
+pub const PROMPT_OWED_MS: u64 = 30_000;
+
 /// A permission answer the worker could not give in Claude Code's terminal
 /// (`permit.rs`): kept for `claude-code::permissions::retry-relay`.
 #[derive(Debug, Clone)]
@@ -135,6 +139,8 @@ pub struct FailedRelay {
     pub tool: String,
     pub label: String,
     pub decision: crate::cli::permission::Decision,
+    /// When the relay failed.
+    pub at_ms: u64,
 }
 
 pub struct Pending {
@@ -290,10 +296,10 @@ pub struct Sess {
     /// When the person last stopped a turn (`<ns>::harness::cancel`): a hook
     /// Claude Code drops just after went with the Stop, not with its worker.
     pub stopped_ms: u64,
-    /// A card ended the asking turn before its prompt reached the transcript
-    /// (the hook can beat it): the next prompt there is the Chat's, not one
-    /// typed in the terminal.
-    pub prompt_owed: bool,
+    /// When a card ended the asking turn before its prompt reached the
+    /// transcript (the hook can beat it): the next prompt there, within
+    /// [`PROMPT_OWED_MS`], is the Chat's, not one typed in the terminal.
+    pub prompt_owed: Option<u64>,
     /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
     pub ready_wait: bool,
 }
@@ -354,7 +360,7 @@ impl Sess {
             failed_relays: Vec::new(),
             hooks_in_flight: 0,
             stopped_ms: 0,
-            prompt_owed: false,
+            prompt_owed: None,
             ready_wait: false,
             term_card: None,
             dialog_since: None,

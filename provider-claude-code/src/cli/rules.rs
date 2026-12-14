@@ -9,10 +9,12 @@
 //! from outside. So the ledger keeps what was allowed, keyed by the Chat
 //! conversation (a resume with flags, a copy or an account move gives
 //! Claude Code a new session id, the conversation keeps its own); a request
-//! whose suggestions hold every entry of an active rule is allowed at once
-//! with them again; and a removed rule is undone with the next allow
-//! (`removeRules`, `removeDirectories`, the default mode) and by restarting
-//! the session at its first idle point.
+//! whose suggestions are exactly an active rule's entries, from the same
+//! tool, is allowed at once with them again (an edit, inside the folders the
+//! rule was approved for); and a removed rule is undone with the next allow
+//! (`removeRules`, `removeDirectories`, the default mode), asked again by
+//! the PreToolUse gate for every call it covers until then, and dropped by
+//! restarting the session at its first idle point.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,6 +73,14 @@ pub struct Rule {
     /// The entries that undo it went out with an allow.
     #[serde(default, skip_serializing_if = "is_false")]
     pub undo_sent: bool,
+    /// The tool whose request the person allowed it for (`Bash`, `Write`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+    /// For an "all edits" rule: the folders, resolved, its edits were
+    /// approved in (the project folder and the conversation's folders then,
+    /// with the ones it added).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirs: Vec<String>,
 }
 
 impl Rule {
@@ -83,10 +93,16 @@ impl Rule {
     }
 
     fn canonical(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.entries().iter().map(permission::canonical).collect();
-        out.sort();
-        out
+        canonical_set(&self.entries())
     }
+}
+
+/// `entries` as a set: canonical JSON (destination ignored), sorted, once each.
+fn canonical_set(entries: &[Value]) -> Vec<String> {
+    let mut out: Vec<String> = entries.iter().map(permission::canonical).collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// `<state>/rules/<conversation>.json`.
@@ -129,8 +145,10 @@ pub fn load(path: &Path) -> Ledger {
 }
 
 /// Writes `bytes` to `path` through a temporary file in the same folder,
-/// renamed over it: a reader sees the old file or the new one, never half.
+/// synced and renamed over it, then syncs the folder: a reader sees the old
+/// file or the new one, never half, also after a crash.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let name = path
@@ -138,13 +156,35 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.{}.tmp", random_hex(4)));
-    std::fs::write(&tmp, bytes)?;
-    if let Ok(meta) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
-    }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        if let Ok(meta) = std::fs::metadata(path) {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
-    })
+    }
+    written?;
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// The file a write to the settings file `path` goes to: the target of a
+/// symbolic link (followed to its end), so the link stays a link.
+pub fn settings_target(path: &Path) -> PathBuf {
+    let mut at = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::read_link(&at) {
+            Ok(target) => {
+                at = at.parent().unwrap_or(Path::new("/")).join(target);
+            }
+            Err(_) => return at,
+        }
+    }
+    at
 }
 
 pub fn save(path: &Path, ledger: &Ledger) -> std::io::Result<()> {
@@ -159,14 +199,17 @@ pub fn save(path: &Path, ledger: &Ledger) -> std::io::Result<()> {
     write_atomic(path, &bytes)
 }
 
-/// The active conversation rule whose every entry is among `suggestions`
-/// (canonical JSON, destination ignored): the request is allowed with it.
-pub fn rearm<'a>(ledger: &'a Ledger, suggestions: &[Value]) -> Option<&'a Rule> {
-    let offered: Vec<String> = suggestions.iter().map(permission::canonical).collect();
+/// The active conversation rule allowed for `tool` whose entries are
+/// exactly what the request's session choice would send (canonical JSON,
+/// destination ignored): the request is allowed with it. A request that
+/// needs more than the rule (a folder besides the rule) or less asks.
+pub fn rearm<'a>(ledger: &'a Ledger, tool: &str, suggestions: &[Value]) -> Option<&'a Rule> {
+    let offered = canonical_set(&permission::session_entries(suggestions));
+    if offered.is_empty() {
+        return None;
+    }
     ledger.rules.iter().find(|r| {
-        r.scope == "session"
-            && r.state == ACTIVE
-            && r.canonical().iter().all(|c| offered.contains(c))
+        r.scope == "session" && r.state == ACTIVE && r.tool == tool && r.canonical() == offered
     })
 }
 
@@ -178,32 +221,178 @@ fn accepts_edits(entry: &Value) -> bool {
 }
 
 /// The active conversation rule "Allow all edits" (accept edits, with the
-/// folders it added) for an edit inside the conversation's folders. Claude
-/// Code 2.1.346 restores the mode's name on a resume but not what it allows,
-/// and then suggests nothing for an edit (`permission_mode: acceptEdits`,
-/// no suggestions): [`rearm`] alone would ask again.
-pub fn rearm_edits<'a>(ledger: &'a Ledger, tool: &str, edit_inside: bool) -> Option<&'a Rule> {
-    if !edit_inside || !EDIT_TOOLS.contains(&tool) {
+/// folders it added), allowed for an edit, for an edit of `file` (resolved)
+/// inside the folders it was approved in. Claude Code 2.1.346 restores the
+/// mode's name on a resume but not what it allows, and then suggests
+/// nothing for an edit (`permission_mode: acceptEdits`, no suggestions):
+/// [`rearm`] alone would ask again. Any edit tool: the person allowed all
+/// edits.
+pub fn rearm_edits<'a>(ledger: &'a Ledger, tool: &str, file: Option<&Path>) -> Option<&'a Rule> {
+    let file = file?;
+    if !EDIT_TOOLS.contains(&tool) {
         return None;
     }
     ledger.rules.iter().find(|r| {
         let entries = r.entries();
         r.scope == "session"
             && r.state == ACTIVE
+            && EDIT_TOOLS.contains(&r.tool.as_str())
             && entries.iter().any(accepts_edits)
             && entries
                 .iter()
                 .all(|e| accepts_edits(e) || e["type"] == "addDirectories")
+            && r.dirs.iter().any(|d| file.starts_with(d))
     })
 }
 
-/// Adds `rule`, in place of an active one with the same entries.
+/// Adds `rule`, in place of an active one with the same entries and tool.
 pub fn record(ledger: &mut Ledger, rule: Rule) {
     let same = rule.canonical();
-    ledger
-        .rules
-        .retain(|r| !(r.scope == rule.scope && r.state == ACTIVE && r.canonical() == same));
+    ledger.rules.retain(|r| {
+        !(r.scope == rule.scope
+            && r.state == ACTIVE
+            && r.tool == rule.tool
+            && r.canonical() == same)
+    });
     ledger.rules.push(rule);
+}
+
+/// The file a call of `tool` names (`file_path`, `notebook_path`, `path`).
+fn call_file(input: &Value) -> Option<&str> {
+    ["file_path", "notebook_path", "path"]
+        .iter()
+        .find_map(|k| input[*k].as_str())
+        .filter(|p| !p.trim().is_empty())
+}
+
+/// `path` resolved, relative to `cwd` unless absolute.
+fn resolve_at(path: &str, cwd: &str) -> Option<PathBuf> {
+    if path.starts_with('/') {
+        permission::resolve(path)
+    } else if !cwd.is_empty() {
+        permission::resolve(&format!("{cwd}/{path}"))
+    } else {
+        None
+    }
+}
+
+/// Whether the call of `tool` with `input` (in `cwd`) falls under the
+/// `updatedPermissions` entry `entry`. Loose on purpose: the gate asking
+/// once too often is safe, letting a removed rule allow is not.
+pub fn covers(entry: &Value, tool: &str, input: &Value, cwd: &str) -> bool {
+    match entry["type"].as_str() {
+        Some("addRules") => entry["rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|rule| rule_covers(rule, tool, input)),
+        // Accept edits covers the edit tools; any other mode (an older
+        // ledger's) everything.
+        Some("setMode") => !accepts_edits(entry) || EDIT_TOOLS.contains(&tool),
+        Some("addDirectories") => {
+            let dirs: Vec<String> = entry["directories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            if let Some(file) = call_file(input) {
+                let Some(file) = resolve_at(file, cwd) else {
+                    return true;
+                };
+                return dirs
+                    .iter()
+                    .filter_map(|d| permission::resolve(d))
+                    .any(|d| file.starts_with(d));
+            }
+            let command = input["command"].as_str().unwrap_or_default();
+            dirs.iter()
+                .any(|d| !d.is_empty() && command.contains(d.as_str()))
+        }
+        _ => false,
+    }
+}
+
+/// Whether one rule (`{toolName, ruleContent?}`) covers the call.
+fn rule_covers(rule: &Value, tool: &str, input: &Value) -> bool {
+    let name = rule["toolName"].as_str().unwrap_or_default();
+    let named = name == tool
+        || (name.starts_with("mcp__")
+            && (tool.starts_with(&format!("{}__", name.trim_end_matches("__*")))
+                || (name.ends_with('*') && tool.starts_with(name.trim_end_matches('*')))));
+    if !named {
+        return false;
+    }
+    let content = rule["ruleContent"].as_str().unwrap_or_default().trim();
+    if content.is_empty() || content == "*" {
+        return true;
+    }
+    match tool {
+        "Bash" => {
+            let command = input["command"].as_str().unwrap_or_default();
+            // `npm test *`, `npm test:*` and `npm *test*` read as prefixes.
+            let prefix = content
+                .find('*')
+                .map(|at| content[..at].trim_end_matches([':', ' ']).trim());
+            let segments = command
+                .split(['\n', ';', '&', '|', '(', ')', '`'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut segments = segments.peekable();
+            if segments.peek().is_none() {
+                return true;
+            }
+            segments.any(|segment| {
+                // Without the `NAME=value` words before the command.
+                let words: Vec<&str> = segment
+                    .split_whitespace()
+                    .skip_while(|w| {
+                        w.split_once('=').is_some_and(|(n, _)| {
+                            !n.is_empty()
+                                && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        })
+                    })
+                    .collect();
+                let segment = words.join(" ");
+                match prefix {
+                    Some(p) => segment.starts_with(p),
+                    None => segment == content,
+                }
+            })
+        }
+        "WebFetch" => match content.strip_prefix("domain:") {
+            Some(domain) => {
+                let url = input["url"].as_str().unwrap_or_default();
+                match crate::cli::labels::url::host_and_path(url) {
+                    Some((host, _)) => {
+                        let host = host.to_lowercase();
+                        let domain = domain.to_lowercase();
+                        host == domain || host.ends_with(&format!(".{domain}"))
+                    }
+                    None => true,
+                }
+            }
+            None => true,
+        },
+        // Paths and anything else: every call of the tool.
+        _ => true,
+    }
+}
+
+/// The PreToolUse answer that makes Claude Code ask for the call: the
+/// removed rule `text` would allow it.
+pub fn gate_output(text: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": format!(
+                "The rule {} was removed in the Chat; Claude Code asks again until it restarts.",
+                crate::cli::labels::sanitize(text, false)
+            ),
+        },
+    })
 }
 
 /// The entries that undo the removing rules not undone yet, marked sent.
@@ -293,7 +482,12 @@ pub fn remove_settings_rule(path: &Path, id: &str) -> Result<String, RemoveError
     else {
         return Err(RemoveError::NotFound);
     };
+    // Only the permission lists: an id never reaches another key.
+    if !["allow", "deny", "ask"].contains(&behavior) {
+        return Err(RemoveError::NotRemovable);
+    }
     let index: usize = index.parse().map_err(|_| RemoveError::NotFound)?;
+    let path = &settings_target(path);
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(RemoveError::RuleChanged),
@@ -316,6 +510,50 @@ pub fn remove_settings_rule(path: &Path, id: &str) -> Result<String, RemoveError
     out.push(b'\n');
     write_atomic(path, &out).map_err(|e| RemoveError::Io(e.to_string()))?;
     Ok(text)
+}
+
+/// Adds the rules of the `addRules` entries `updates` to the settings file
+/// `path` (through a symbolic link to its target), each under its
+/// behaviour once, keeping every other key; answers the rules added.
+pub fn add_settings_rules(path: &Path, updates: &[Value]) -> Result<Vec<String>, String> {
+    let path = &settings_target(path);
+    let mut settings: Value = match std::fs::read(path) {
+        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => json!({}),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{} is not JSON: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !settings.is_object() {
+        return Err(format!("{} is not a JSON object", path.display()));
+    }
+    let mut added = Vec::new();
+    for update in updates.iter().filter(|u| u["type"] == "addRules") {
+        let behavior = update["behavior"].as_str().unwrap_or("allow");
+        if !["allow", "deny", "ask"].contains(&behavior) {
+            continue;
+        }
+        if !settings["permissions"].is_object() {
+            settings["permissions"] = json!({});
+        }
+        if !settings["permissions"][behavior].is_array() {
+            settings["permissions"][behavior] = json!([]);
+        }
+        let list = settings["permissions"][behavior].as_array_mut().unwrap();
+        for text in rule_texts(update) {
+            if !list.iter().any(|r| r.as_str() == Some(text.as_str())) {
+                list.push(json!(text));
+                added.push(text);
+            }
+        }
+    }
+    if added.is_empty() {
+        return Ok(added);
+    }
+    let mut out = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
+    out.push(b'\n');
+    write_atomic(path, &out).map_err(|e| e.to_string())?;
+    Ok(added)
 }
 
 /// The rule texts an `addRules` entry holds.
@@ -359,19 +597,23 @@ impl Worker {
         (path, ledger)
     }
 
-    /// Before a card: the active conversation rule this request's
-    /// suggestions hold (D13's re-arm), as the entries to allow it with.
+    /// Before a card: the active conversation rule allowed for this tool
+    /// with exactly this request's suggestions, or the "all edits" rule for
+    /// an edit of `file` inside its folders (D13's re-arm), as the entries
+    /// to allow it with.
     pub fn rearm_rule(
         &self,
         id: &str,
         suggestions: &[Value],
         tool: &str,
-        edit_inside: bool,
+        file: Option<&str>,
     ) -> Option<(String, Vec<Value>)> {
         let owner = self.rules_owner(id)?;
         let (_, ledger) = self.session_ledger(&owner);
-        let rule =
-            rearm(&ledger, suggestions).or_else(|| rearm_edits(&ledger, tool, edit_inside))?;
+        let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
+        let file = file.and_then(|f| resolve_at(f, &cwd));
+        let rule = rearm(&ledger, tool, suggestions)
+            .or_else(|| rearm_edits(&ledger, tool, file.as_deref()))?;
         let entries = rule
             .entries()
             .iter()
@@ -396,9 +638,68 @@ impl Worker {
         out
     }
 
-    /// Records an Always choice: a conversation rule in the ledger, a
-    /// project rule's who and when beside its settings file.
-    pub fn record_rule(&self, id: &str, decision: &Decision, by: Option<&str>, question: &str) {
+    /// The PreToolUse gate (`hook --gate`): Claude Code asks for a call a
+    /// conversation rule the person removed would still allow (it keeps the
+    /// rule in memory until the session restarts); None for every other
+    /// call, at once.
+    pub fn gate(&self, id: &str, event: &Value) -> Option<Value> {
+        let tool = event["tool_name"].as_str()?;
+        if tool == "AskUserQuestion" {
+            return None;
+        }
+        let owner = self.rules_owner(id)?;
+        let (_, ledger) = self.session_ledger(&owner);
+        let removing: Vec<&Rule> = ledger
+            .rules
+            .iter()
+            .filter(|r| r.scope == "session" && r.state == REMOVING)
+            .collect();
+        if removing.is_empty() {
+            return None;
+        }
+        let cwd = event["cwd"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| self.with(id, |s| s.cwd.clone()))
+            .unwrap_or_default();
+        let input = &event["tool_input"];
+        let rule = removing
+            .into_iter()
+            .find(|r| r.entries().iter().any(|e| covers(e, tool, input, &cwd)))?;
+        tracing::info!(session = %owner, %tool, rule = %rule.text, "a removed conversation rule would allow this call: Claude Code asks");
+        Some(gate_output(&rule.text))
+    }
+
+    /// A project Always choice Claude Code did not take from its hook (the
+    /// terminal's Yes allows once): its rules written into the project's
+    /// `.claude/settings.local.json` by the worker. Answers the rules added.
+    pub fn save_project_rules(&self, id: &str, updates: &[Value]) -> Result<Vec<String>, String> {
+        let owner = self
+            .rules_owner(id)
+            .ok_or_else(|| "the conversation is gone".to_string())?;
+        let cwd = self.with(&owner, |s| s.cwd.clone()).unwrap_or_default();
+        if cwd.is_empty() {
+            return Err("the conversation has no folder".into());
+        }
+        let added = add_settings_rules(
+            &Path::new(&cwd).join(".claude/settings.local.json"),
+            updates,
+        )?;
+        tracing::info!(session = %owner, rules = ?added, "saved a project permission rule Claude Code did not take from its hook");
+        Ok(added)
+    }
+
+    /// Records an Always choice for a request of `tool`: a conversation
+    /// rule in the ledger (with the tool and, for "all edits", the folders
+    /// approved), a project rule's who and when beside its settings file.
+    pub fn record_rule(
+        &self,
+        id: &str,
+        decision: &Decision,
+        by: Option<&str>,
+        question: &str,
+        tool: &str,
+    ) {
         let Decision::Always {
             scope,
             updates,
@@ -432,11 +733,30 @@ impl Worker {
                         question_id: question.to_string(),
                         state: ACTIVE.into(),
                         undo_sent: false,
+                        tool: tool.to_string(),
+                        dirs: Vec::new(),
                     });
                 }
             }
             save(&path, &ledger)
         } else {
+            let dirs = if updates.iter().any(accepts_edits) {
+                let mut place = self.place(id);
+                place.dirs.extend(
+                    updates
+                        .iter()
+                        .filter(|u| u["type"] == "addDirectories")
+                        .flat_map(|u| u["directories"].as_array().cloned().unwrap_or_default())
+                        .filter_map(|d| d.as_str().map(str::to_string)),
+                );
+                place
+                    .resolved_dirs()
+                    .iter()
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let (path, mut ledger) = self.session_ledger(&owner);
             record(
                 &mut ledger,
@@ -456,6 +776,8 @@ impl Worker {
                     question_id: question.to_string(),
                     state: ACTIVE.into(),
                     undo_sent: false,
+                    tool: tool.to_string(),
+                    dirs,
                 },
             );
             save(&path, &ledger)
@@ -634,29 +956,51 @@ impl Worker {
             tracing::info!(session = %owner, rule = %text, "removed a project permission rule");
             return Ok(json!({ "removed": true, "state": "removed" }));
         }
+        if !self
+            .session_ledger(&owner)
+            .1
+            .rules
+            .iter()
+            .any(|r| r.id == id)
+        {
+            return Err(RemoveError::NotFound.into_error(id));
+        }
+        // Claude Code not running: the rule went with its session. Not
+        // known (the daemon did not answer): it may still hold it.
+        let running = self.session_running(&owner).await;
+        // Read again after the wait: a rule recorded meanwhile stays.
         let (path, mut ledger) = self.session_ledger(&owner);
         let Some(rule) = ledger.rules.iter_mut().find(|r| r.id == id) else {
             return Err(RemoveError::NotFound.into_error(id));
         };
-        // Claude Code not running: the rule went with its session.
-        let running = self.pane(&owner).is_some()
-            || match self.with(&owner, |s| s.bg.clone()).flatten() {
-                Some(bg_id) => matches!(
-                    bg::find(&self.claude_config(&owner), &bg_id).await,
-                    Ok(Some(_))
-                ),
-                None => false,
-            };
-        let state = if running {
-            rule.state = REMOVING.into();
-            REMOVING
-        } else {
+        let state = if running == Some(false) {
             ledger.rules.retain(|r| r.id != id);
             "removed"
+        } else {
+            rule.state = REMOVING.into();
+            REMOVING
         };
         save(&path, &ledger).map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
         tracing::info!(session = %owner, rule = %id, %state, "removing a conversation permission rule");
         Ok(json!({ "removed": true, "state": state }))
+    }
+
+    /// Whether Claude Code runs the conversation's session: None when the
+    /// daemon could not say (`claude agents` failed).
+    async fn session_running(&self, owner: &str) -> Option<bool> {
+        if self.pane(owner).is_some() {
+            return Some(true);
+        }
+        let Some(bg_id) = self.with(owner, |s| s.bg.clone()).flatten() else {
+            return Some(false);
+        };
+        match bg::find(&self.claude_config(owner), &bg_id).await {
+            Ok(found) => Some(found.is_some()),
+            Err(error) => {
+                tracing::warn!(%error, session = %owner, "could not tell whether Claude Code runs");
+                None
+            }
+        }
     }
 
     /// Restarts, at their first idle point, the sessions whose removed
@@ -693,13 +1037,25 @@ impl Worker {
             let Ok(_launching) = launching.try_lock() else {
                 continue;
             };
+            // The rules go only once Claude Code is known not to hold them:
+            // a daemon that does not answer is asked again next time.
             if let Some(bg_id) = self.with(&id, |s| s.bg.clone()).flatten() {
                 let config = self.claude_config(&id);
-                if matches!(bg::find(&config, &bg_id).await, Ok(Some(_))) {
-                    tracing::info!(session = %id, bg = %bg_id, "restarting Claude Code without the removed permission rules");
-                    self.set_pane(&id, None);
-                    if let Err(error) = bg::stop(&config, &bg_id).await {
-                        tracing::warn!(%error, "stopping the session to drop its removed rules failed");
+                match bg::find(&config, &bg_id).await {
+                    Ok(Some(_)) => {
+                        tracing::info!(session = %id, bg = %bg_id, "restarting Claude Code without the removed permission rules");
+                        self.set_pane(&id, None);
+                        if let Err(error) = bg::stop(&config, &bg_id).await {
+                            tracing::warn!(%error, "stopping the session to drop its removed rules failed");
+                            continue;
+                        }
+                        if !matches!(bg::find(&config, &bg_id).await, Ok(None)) {
+                            continue;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, session = %id, "could not tell whether Claude Code still holds removed rules");
                         continue;
                     }
                 }
