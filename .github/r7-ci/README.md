@@ -14,7 +14,7 @@ The root controller authenticates a Noble `minbase` with the Ubuntu archive keyr
 
 `R7 image stage: package database clean` only establishes package readiness. The base controller prints static start/completion labels per transient unit. A nonzero unit status includes a fixed phase label when known (for example, `checkout-fetch`, `guest-init-build`, `ready-frame-header` or `cleanup-witness`); an unknown status is `unclassified`, never success. Labels identify the operation that did not finish, not a root-cause diagnosis. Unit stdout/stderr and the candidate's transcript, paths, and payloads are not published. A diagnostic phase cannot issue a receipt or satisfy the verifier. Host setup/retirement failures are also labeled separately.
 
-At startup the verifier first sends `start-command`, then reads a bounded `ready-frame-header` and `ready-frame-body`, checks `ready-receipt-identity`, and captures the kernel `ready-cgroup-witness`. A header failure means no valid length was received; it cannot distinguish a failed manager from a lost harness connection or a deadline. A cgroup-witness failure means the receipt matched, not that a running sealed instance was independently confirmed. No candidate logs or new wire messages are used.
+At startup the verifier first sends `start-command`, then reads a bounded `ready-frame-header` and `ready-frame-body`, checks `ready-receipt-identity`, and captures the kernel `ready-cgroup-witness`. A header failure means no valid length was received; it cannot distinguish a failed manager from a lost harness connection or a deadline. A cgroup-witness failure means the receipt matched, not that a running sealed instance was independently confirmed. No candidate logs are read for diagnostics.
 
 ## Trusted evidence and consumer interface
 
@@ -25,6 +25,19 @@ The base-owned, unprivileged verifier drives an ephemeral allow-listener and che
 `R7_EVIDENCE_FD` is a host-test-only, preconnected Unix socket, never a worker credential. Records are a big-endian u32 length followed by a JSON object (at most 4096 bytes of **test metadata**). The verifier sends `prepare` (`v=1`, `scenario`, `state_key`, `seal_id`, `allow_port`, `deny_port`, disposable canary `label`). The harness uses the real admission/manager, replies `placement` (live only: `name` is the direct publisher basename), waits for `start`, then forwards the actual `started` receipt (`boundary`, `run`). Use the trusted peer as `sealed-peer`, with `ALLOW_PORT`, `DENY_PORT` and either `LIVE_NOTES=<label>` or `EXACT_FILES=1`. The exact profile maps physical `a` RO and `b` RW to `/data/a` and `/data/b`; `sibling` is not granted. The harness waits for `stop` (`vm_id`, `instance`), stops that instance through the manager, drains its session and forwards `stopped` (`vm_id`, `instance`, `state`, `exit_code`, `signal`). The verifier sends `verified` only after its own observations pass. The harness must neither generate the verdict nor receive the file challenges on this control lane. No ready/stop receipt is synthesized from test output, absence of a test, a PID or a timeout.
 
 On the exact lane, `R7_EXACT_PROJECT_ROOT` and `R7_EXACT_PROJECT_FD` originate in the base supervisor before starting candidate code; its independent held directory descriptor must be adopted by the real host-side manager as a provisioning input, never reopened from a worker-supplied label or sent to the VMM. A consumer missing this contract must fail. Neither introducing this prerequisite nor unit-testing the verifier certifies #2229.
+
+### Private negative startup report (optional)
+
+Only after `start` and instead of `started`, the host harness may send exactly `{"stage":"start-failed","code":1}` on the existing `R7_EVIDENCE_FD`. `code` is a JSON integer from 1 to 24, not a process exit status. No text, paths, errno, logs, payloads or additional fields. The connection already belongs to one attempt; this message must not be routed to a worker or a public API. Older consumers need not send it. A missing or invalid frame fails as before.
+
+This message **always fails the run**. The base translates a recognized code to exit status `89 + code` and the fixed `reported-*` label in `diagnostics.sh`. These are hints from the candidate, not independent observations. `reported-unclassified` (24) is for a known refusal without a more specific category; invalid codes do not select a label. Neither a report nor its absence certifies launch, permissions, cleanup, or even that the reported operation ran. The harness must still perform its usual cancellation and cleanup; it must not rely on the verifier keeping it alive after a terminal message. Successful runs still require the full ready/peer/effects/stop/cleanup sequence and an exact successful test.
+
+| Codes | Categories, in order |
+|---|---|
+| 1–6 | manager request, authorization, source admission, file grant, folder enrollment, boundary selection |
+| 7–12 | generation reservation, build admission, staging, private handoff, process spawn, backend install |
+| 13–18 | release, manager transport, receipt mismatch, boot assets, cgroup placement, namespace setup |
+| 19–24 | private mounts, network setup, VMM setup, guest install, lifeline loss, unclassified |
 
 ## Required consumer change after merge
 

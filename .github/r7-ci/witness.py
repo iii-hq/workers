@@ -107,12 +107,19 @@ def listen(stack):
 
 
 def start_and_witness(ctrl, leaf, key, seal, boundary, until, mark):
-    # Each mark identifies only the base-owned operation that did not finish.
+    # Marks 72, 78-81 are independent base observations.
     mark(72)
     send(ctrl, {'stage': 'start'}, until)
     mark(78)
     message = receive(ctrl, until, after_length=lambda: mark(79))
     mark(80)
+    # Only in this state, on this run's private socket. Never render its contents.
+    if isinstance(message, dict) and message.get('stage') == 'start-failed':
+        code = message.get('code')
+        require(set(message) == {'stage', 'code'} and type(code) is int and 1 <= code <= 24,
+                'invalid startup refusal')
+        mark(89 + code)  # 90-113: candidate-reported hints, never verifier observations.
+        raise ValueError('candidate reported startup failure')
     identity = ready(message, key, seal, boundary)
     mark(81)
     leaf.capture()
