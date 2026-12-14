@@ -71,6 +71,11 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             sudo git ca-certificates curl jq python3 build-essential pkg-config lsb-release xz-utils zstd unzip
+          # The container runs as root over a workspace the runner's user owns.
+          # actions/checkout trusts it only in a temporary HOME it drops again,
+          # so every later git call (the SSH rewrite, the build's rev-parse)
+          # would refuse it as dubious ownership. Trust it for the whole job.
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
           getconf GNU_LIBC_VERSION
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
