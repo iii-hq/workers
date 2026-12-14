@@ -16,7 +16,7 @@ use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::permission::AnswerRequest;
 use crate::reconcile::{Wanted, WantedSet};
-use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, TurnRequest};
+use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, SteerRequest, TurnRequest};
 use crate::sessions::SessionsRequest;
 use crate::task::{TaskRequest, TaskResponse};
 
@@ -80,7 +80,7 @@ fn no_fields() -> Value {
 
 /// The functions of one enabled agent.
 pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
-    WantedSet::from([
+    let mut functions = WantedSet::from([
         wanted(
             entry,
             "describe",
@@ -182,7 +182,22 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             }),
         ),
         task(manager, entry),
-    ])
+    ]);
+    // Only ACP v2 lets a message reach the agent while it works.
+    if entry.protocol == 2 {
+        functions.extend([wanted(
+            entry,
+            "steer",
+            "Hand a message the person sent while a turn of this ACP agent runs to that turn: {accepted: true} once the agent gets it, else {accepted: false, reason} and the harness queues it.".to_string(),
+            serde_json::to_value(schemars::schema_for!(SteerRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: SteerRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a steer request: {e}"))?;
+                Ok(json!(m.steer(&key, request).await))
+            }),
+        )]);
+    }
+    functions
 }
 
 /// `<ns>::task`, for agents to list and call: not internal.

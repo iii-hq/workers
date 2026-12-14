@@ -2,7 +2,7 @@
 //! `session/list`, for the ADE's import dialog. Each call starts the agent
 //! the way the probe does, in the asked folder or an empty temporary one,
 //! and stops it; it opens no session, takes no lock and writes nothing to
-//! state.
+//! state but a change in whether the agent takes ACP v2.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -18,12 +18,12 @@ use crate::builtin::{iii_cli_env, missing_adapter};
 use crate::cache::{AgentCache, field};
 use crate::manager::Manager;
 use crate::probe::{
-    Failure, MAX_DETAIL_CHARS, TEMP_PREFIX, call, initialize_params, no_answer, refuse,
-    temp_folder, with_stderr,
+    Failure, MAX_DETAIL_CHARS, TEMP_PREFIX, call, no_answer, refuse, temp_folder, with_stderr,
 };
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
 use crate::runtime::{cannot_resume, is_folder, is_session_id};
+use crate::wire::{self, Wire};
 
 pub const LIST_BUDGET: Duration = Duration::from_secs(60);
 /// A listed title is cut to this many characters.
@@ -129,27 +129,41 @@ impl Manager {
             path: agent_path.as_deref(),
             cwd,
         };
-        let (mut agent, mut inbound) = match process::spawn(&spec) {
-            Ok(started) => started,
-            Err(SpawnError::NotFound(_)) => {
-                return Ok(failed(format!(
-                    "`{}` was not found on the worker's PATH.",
-                    entry.command
-                )));
-            }
-            Err(SpawnError::Failed(e)) => return Ok(failed(e)),
-        };
         let mut cache = self.cache(key).await.unwrap_or_else(|| AgentCache::new(""));
-        let outcome = talk(
-            &agent,
-            &mut inbound,
-            &entry.name,
-            asked.as_deref(),
-            deadline,
-            &mut cache,
-        )
-        .await;
         let stop_grace = self.options.probe.stop_grace;
+        let mut offer = wire::offer(entry.protocol, cache.v2_refused);
+        let (mut agent, outcome) = loop {
+            let (agent, mut inbound) = match process::spawn(&spec) {
+                Ok(started) => started,
+                Err(SpawnError::NotFound(_)) => {
+                    return Ok(failed(format!(
+                        "`{}` was not found on the worker's PATH.",
+                        entry.command
+                    )));
+                }
+                Err(SpawnError::Failed(e)) => return Ok(failed(e)),
+            };
+            let outcome = talk(
+                &agent,
+                &mut inbound,
+                &entry.name,
+                asked.as_deref(),
+                deadline,
+                &mut cache,
+                offer,
+            )
+            .await;
+            if outcome.is_err() && agent.rpc.refused_v2() {
+                self.record_v2(key, true).await;
+                agent.stop(stop_grace).await;
+                offer = Wire::V1;
+                continue;
+            }
+            if agent.rpc.wire() == Wire::V2 {
+                self.record_v2(key, false).await;
+            }
+            break (agent, outcome);
+        };
         let answer = match outcome {
             Ok(answer) => answer,
             Err(Failure::SignIn) => SessionsResponse::SignIn {
@@ -197,8 +211,10 @@ async fn talk(
     cwd: Option<&str>,
     deadline: Instant,
     cache: &mut AgentCache,
+    offer: Wire,
 ) -> Result<SessionsResponse, Failure> {
-    let init = ask(agent, inbound, "initialize", initialize_params(), deadline).await?;
+    let params = wire::initialize_params(offer);
+    let init = ask(agent, inbound, "initialize", params, deadline).await?;
     cache.absorb_initialize(&init);
     if !cache.caps.list {
         return Ok(SessionsResponse::Unsupported {

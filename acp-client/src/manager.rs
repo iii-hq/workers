@@ -252,6 +252,9 @@ impl Manager {
             &old,
             &keep,
         );
+        if !new.protocol_v2 {
+            new.agents.values_mut().for_each(|e| e.protocol = 1);
+        }
         if from_engine {
             applying.stored = Some(raw);
         } else {
@@ -536,6 +539,17 @@ impl Manager {
                 return;
             }
             *inner.outcomes.entry(key.to_string()).or_default() += 1;
+            // Only an answer to the probe's offer of 2 tells about v2: a probe
+            // that got none keeps what an earlier offer learned.
+            let answered =
+                cache.v2_refused || (entry.protocol == 2 && cache.protocol_version == Some(2));
+            if !answered {
+                cache.v2_refused = inner
+                    .caches
+                    .get(key)
+                    .filter(|old| old.fingerprint == cache.fingerprint)
+                    .is_some_and(|old| old.v2_refused);
+            }
             // The agent may list its commands after the probe stopped waiting:
             // the list a restored cache or a live session holds still stands.
             if cache.available_commands.is_none() {
@@ -702,6 +716,19 @@ impl Manager {
     /// newer than any probe already running, which then stores nothing.
     pub(crate) async fn record_outcome(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
         self.write_cache(key, true, f).await;
+    }
+
+    /// Whether the agent's turns, lists and history loads offer ACP v1.
+    pub(crate) fn v2_refused(&self, key: &str) -> bool {
+        self.lock().caches.get(key).is_some_and(|c| c.v2_refused)
+    }
+
+    /// Stores what an offer of ACP v2 found: `refused` when it was answered
+    /// with version 1 or an error; written only when that changes it.
+    pub(crate) async fn record_v2(&self, key: &str, refused: bool) {
+        if self.v2_refused(key) != refused {
+            self.update_cache(key, |c| c.v2_refused = refused).await;
+        }
     }
 
     async fn write_cache(&self, key: &str, outcome: bool, f: impl FnOnce(&mut AgentCache) + Send) {

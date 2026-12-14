@@ -32,7 +32,8 @@
 //!   list of them, sent one after another with `delay_ms` before each but the
 //!   first; an entry with a `method` key (`{method, params}`) is sent with
 //!   that method and its `params` instead, `sessionId` set to the prompt's
-//!   session when `params` has none, still as `perm-<n>` and waited for; then
+//!   session when `params` has none, still as `perm-<n>` and waited for (an
+//!   entry's `id` key, a number say, is sent as the request id instead); then
 //!   `then`: `end` (the default: answers `error` if set, else
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
@@ -47,6 +48,42 @@
 //!   default `initialize` answer advertises.
 //! - `additional_directories` (default false): the default `initialize`
 //!   answer advertises `sessionCapabilities.additionalDirectories`.
+//! - `protocol`: `2` makes the agent speak ACP v2 when an `initialize`
+//!   offers 2 (`protocolVersion` 2 or more); a v1 offer is answered as
+//!   without it. On v2 the default `initialize` answer is v2-shaped (`info`,
+//!   `capabilities.session`, `authMethods` with `methodId`), `session/new`
+//!   names its options `configId` (the effort one `reasoning_effort`) and
+//!   lists `availableCommands`, `session/resume` sends `state_update` idle
+//!   and answers its `configOptions`, and `session/load`,
+//!   `session/set_mode` and `session/set_model` are not found. A v2 prompt
+//!   step goes as Codex's: `raw`; `state_update` running; a
+//!   `user_message_chunk` per prompt block (one `messageId`); the answer
+//!   `{messageId}` (or the step's `error` before running, and nothing
+//!   more); with `local: true` the echo and answer come before running, as
+//!   for a local slash command; with `reject` (an error) the prompt is
+//!   answered with it right after running, or after the final idle with
+//!   `reject_after_idle: true`, and never echoed; `echo`; `updates`; each
+//!   `permission`
+//!   between `state_update` requires_action and running;
+//!   then `state_update` idle with `stop_reason` (`end`), with `stopReason`
+//!   `error` and the step's `idle_error` as `error` when that is set, with
+//!   `cancelled` once `session/cancel` names the session (`stall`), each
+//!   key of the step's `idle_keys` added to that idle, or the exit (`exit`);
+//!   then `later`. A prompt that comes while a step of its
+//!   session runs gets its echo and answer only, as a steered message.
+//!   With `steer` (`{before?, after?, error?, hold?}`) the step waits, after
+//!   its `updates`, for such a prompt: it sends `before`, then that prompt's
+//!   echo and answer (or the `error` as its answer, with no echo; with
+//!   `hold: true` that error waits and is the first thing the process's next
+//!   `session/prompt` sends, before its `raw`), then `after`, and goes on
+//!   with `permission` and the end. A `stall` step with `cancel_exit` exits
+//!   with that code at the cancel instead of going idle.
+//! - `auth_status` (default false): the v2 `initialize` answer advertises
+//!   `capabilities.auth.status`, as Codex's does; script its `auth/status`
+//!   answer with `answers`.
+//! - `refuse_v2`: an `initialize` that offers 2 is answered with this
+//!   JSON-RPC error (`{code, message}`); a v1 offer is answered as usual.
+//!   Without `protocol` and `refuse_v2`, a v2 offer gets the v1 answer.
 //!
 //! A `prompts` entry with `echo: true` first sends one `agent_message_chunk`
 //! that tells what the prompt carried: each text block verbatim, in a
@@ -73,10 +110,10 @@
 //!   `raw_output: true` its `rawOutput` carries the same base64 too, as an
 //!   Anthropic `image` block.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -89,7 +126,7 @@ struct Agent {
     sessions: AtomicUsize,
     prompts: AtomicUsize,
     permissions: AtomicUsize,
-    /// The prompt threads waiting for the answer to their `perm-<n>`.
+    /// The prompt threads waiting for the answer to their request, by its id as JSON text.
     permission_answers: Mutex<HashMap<String, Sender<()>>>,
     /// One per prompt thread: its session and the channel `session/cancel`
     /// signals. Signalled before the thread stalls too, so a cancel that
@@ -97,6 +134,16 @@ struct Agent {
     cancels: Mutex<Vec<(Value, Sender<()>)>>,
     /// How many requests of each method this process answered from a list of answers.
     calls: Mutex<HashMap<String, usize>>,
+    /// This process agreed to ACP v2.
+    v2: AtomicBool,
+    /// The sessions a v2 prompt step runs in, by their id as JSON text.
+    busy: Mutex<HashSet<String>>,
+    /// The v2 prompt messages so far, for their `messageId`.
+    messages: AtomicUsize,
+    /// The v2 steps waiting for a steered prompt, by their session as JSON text.
+    joins: Mutex<HashMap<String, Sender<(Value, Value)>>>,
+    /// Steered prompts whose error answer waits for the next prompt: (id, answer).
+    held: Mutex<Vec<(Value, Value)>>,
 }
 
 fn main() {
@@ -136,6 +183,11 @@ fn main() {
         permission_answers: Mutex::new(HashMap::new()),
         cancels: Mutex::new(Vec::new()),
         calls: Mutex::new(HashMap::new()),
+        v2: AtomicBool::new(false),
+        busy: Mutex::new(HashSet::new()),
+        messages: AtomicUsize::new(0),
+        joins: Mutex::new(HashMap::new()),
+        held: Mutex::new(Vec::new()),
     });
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -209,9 +261,11 @@ impl Agent {
         let params = frame.get("params").cloned().unwrap_or(Value::Null);
         match (method, frame.get("id")) {
             (None, Some(id)) => {
-                let waiting = id
-                    .as_str()
-                    .and_then(|id| self.permission_answers.lock().unwrap().remove(id));
+                let waiting = self
+                    .permission_answers
+                    .lock()
+                    .unwrap()
+                    .remove(&id.to_string());
                 if let Some(waiting) = waiting {
                     let _ = waiting.send(());
                 }
@@ -227,6 +281,27 @@ impl Agent {
             (Some("session/prompt"), Some(id))
                 if self.script["answers"].get("session/prompt").is_none() =>
             {
+                // A v2 prompt while its session's step runs joins that turn.
+                if self.v2.load(Ordering::SeqCst)
+                    && self
+                        .busy
+                        .lock()
+                        .unwrap()
+                        .contains(&params["sessionId"].to_string())
+                {
+                    let join = self
+                        .joins
+                        .lock()
+                        .unwrap()
+                        .remove(&params["sessionId"].to_string());
+                    match join {
+                        Some(join) => {
+                            let _ = join.send((id.clone(), params));
+                        }
+                        None => self.inserted(id, &params),
+                    }
+                    return;
+                }
                 let (cancel, cancelled) = mpsc::channel();
                 let session = params["sessionId"].clone();
                 self.cancels.lock().unwrap().push((session, cancel));
@@ -272,8 +347,15 @@ impl Agent {
                 std::process::exit(scripted["exit"].as_i64().unwrap_or(1) as i32)
             }
             Some(scripted) => scripted.clone(),
-            None => self.default_answer(method),
+            None => self.default_answer(method, params),
         };
+        // A v2 resume ends with the session's current state.
+        if method == "session/resume"
+            && self.v2.load(Ordering::SeqCst)
+            && answer.get("error").is_none()
+        {
+            self.state(&params["sessionId"], json!({"state": "idle"}));
+        }
         self.answer(id, &answer);
         let session = match &answer["result"]["sessionId"] {
             Value::Null => &params["sessionId"],
@@ -282,7 +364,16 @@ impl Agent {
         self.updates(session, &self.script["after"][method], Duration::ZERO);
     }
 
-    fn default_answer(&self, method: &str) -> Value {
+    fn default_answer(&self, method: &str, params: &Value) -> Value {
+        let offers_v2 = method == "initialize" && params["protocolVersion"].as_u64() >= Some(2);
+        if offers_v2 && let Some(error) = self.script.get("refuse_v2") {
+            return json!({"error": error});
+        }
+        if offers_v2 && self.script["protocol"] == json!(2) {
+            self.v2.store(true, Ordering::SeqCst);
+            return json!({"result": self.initialize_v2()});
+        }
+        let v2 = self.v2.load(Ordering::SeqCst);
         let result = match method {
             "initialize" => json!({
                 "protocolVersion": 1,
@@ -298,14 +389,21 @@ impl Agent {
             }),
             "session/new" => {
                 let n = self.sessions.fetch_add(1, Ordering::SeqCst) + 1;
-                json!({
-                    "sessionId": format!("fake-{n}"),
-                    "configOptions": [
-                        select("model", "Model", "fake-smart", &[("fake-fast", "Fast"), ("fake-smart", "Smart")]),
-                        select("thought_level", "Thinking", "medium", &[("low", "Low"), ("medium", "Medium"), ("high", "High")]),
-                        select("mode", "Mode", "default", &[("default", "Default"), ("auto", "Auto")]),
-                    ],
-                })
+                let mut answer =
+                    json!({"sessionId": format!("fake-{n}"), "configOptions": config_options(v2)});
+                if v2 {
+                    answer["availableCommands"] = json!([{
+                        "name": "review", "description": "Review the changes",
+                        "input": {"hint": "[branch]", "type": "text"}, "type": "command",
+                    }]);
+                }
+                answer
+            }
+            "session/resume" if v2 => json!({"configOptions": config_options(true)}),
+            // v2 folds load into resume, and modes and models into options.
+            "session/load" | "session/set_model" | "session/set_mode" if v2 => {
+                let message = format!("Method not found: {method}");
+                return json!({"error": {"code": -32601, "message": message}});
             }
             "session/load"
             | "session/resume"
@@ -319,6 +417,29 @@ impl Agent {
             }
         };
         json!({"result": result})
+    }
+
+    /// The v2 `initialize` answer: the v1 one, renamed and with object markers.
+    fn initialize_v2(&self) -> Value {
+        let mut session = json!({"prompt": {}});
+        if self.script["prompt_image"] != json!(false) {
+            session["prompt"]["image"] = json!({});
+        }
+        if self.script["additional_directories"] == json!(true) {
+            session["additionalDirectories"] = json!({});
+        }
+        let mut auth = json!({});
+        if self.script["auth_status"] == json!(true) {
+            auth["status"] = json!({});
+        }
+        json!({
+            "protocolVersion": 2,
+            "info": {"name": "fake-acp-agent", "title": "Fake Agent", "version": "0.0.1"},
+            "capabilities": {"session": session, "auth": auth},
+            "authMethods": [
+                {"methodId": "login", "name": "Log in", "description": "Run `fake login` in the terminal"},
+            ],
+        })
     }
 
     fn session_capabilities(&self) -> Value {
@@ -338,8 +459,44 @@ impl Agent {
             .unwrap_or(json!({}));
         let session = &params["sessionId"];
         let delay = Duration::from_millis(step["delay_ms"].as_u64().unwrap_or(0));
+        let (v2, busy) = (self.v2.load(Ordering::SeqCst), session.to_string());
+        if v2 {
+            self.busy.lock().unwrap().insert(busy.clone());
+        }
+        // Registered before the answer, so a steer the answer allows finds it.
+        let steered = step.get("steer").filter(|_| v2).map(|_| {
+            let (join, joined) = mpsc::channel();
+            self.joins.lock().unwrap().insert(busy.clone(), join);
+            joined
+        });
+        let held = std::mem::take(&mut *self.held.lock().unwrap());
+        for (steer_id, answer) in held {
+            self.answer(&steer_id, &answer);
+        }
         for frame in step["raw"].as_array().into_iter().flatten() {
             self.send(frame.clone());
+        }
+        if v2 {
+            // Not taken in: the answer is the error, and no turn runs.
+            if let Some(error) = step.get("error") {
+                self.busy.lock().unwrap().remove(&busy);
+                self.answer(id, &json!({"error": error}));
+                return;
+            }
+            // Codex's order: a model turn runs before the message is taken
+            // in; a local command is taken in at once and runs after.
+            if step["local"] == json!(true) {
+                self.inserted(id, params);
+                self.state(session, json!({"state": "running"}));
+            } else {
+                self.state(session, json!({"state": "running"}));
+                // A turn that ends without taking the message in rejects it.
+                match step.get("reject") {
+                    Some(_) if step["reject_after_idle"] == json!(true) => {}
+                    Some(error) => self.answer(id, &json!({"error": error})),
+                    None => self.inserted(id, params),
+                }
+            }
         }
         if step["echo"] == json!(true) {
             let text = echo(&params["prompt"]);
@@ -347,18 +504,62 @@ impl Agent {
             self.updates(session, &json!([update]), Duration::ZERO);
         }
         self.updates(session, &step["updates"], delay);
+        if let Some(Ok((steer_id, steer_params))) = steered.map(|joined| joined.recv()) {
+            let steer = &step["steer"];
+            self.updates(session, &steer["before"], delay);
+            match steer.get("error") {
+                Some(error) if steer["hold"] == json!(true) => {
+                    let answer = json!({"error": error});
+                    self.held.lock().unwrap().push((steer_id, answer));
+                }
+                Some(error) => self.answer(&steer_id, &json!({"error": error})),
+                None => self.inserted(&steer_id, &steer_params),
+            }
+            self.updates(session, &steer["after"], delay);
+        }
+        // On v2 the turn waits on the person while a request is open.
+        let ask = |permission: &Value| {
+            if v2 {
+                self.state(session, json!({"state": "requires_action"}));
+            }
+            self.ask(session, permission);
+            if v2 {
+                self.state(session, json!({"state": "running"}));
+            }
+        };
         match step.get("permission") {
             Some(Value::Array(asks)) => {
                 for (i, permission) in asks.iter().enumerate() {
                     if i > 0 {
                         std::thread::sleep(delay);
                     }
-                    self.ask(session, permission);
+                    ask(permission);
                 }
             }
-            Some(permission) => self.ask(session, permission),
+            Some(permission) => ask(permission),
             None => {}
         }
+        // v1 ends the turn with the prompt's answer, v2 with an idle state.
+        let end = |stop_reason: &str, error: Option<&Value>| {
+            if !v2 {
+                return match error {
+                    Some(error) => self.answer(id, &json!({"error": error})),
+                    None => self.answer(id, &json!({"result": {"stopReason": stop_reason}})),
+                };
+            }
+            self.busy.lock().unwrap().remove(&busy);
+            let mut idle = json!({"state": "idle", "stopReason": stop_reason});
+            if let Some(error) = error {
+                idle["error"] = error.clone();
+            }
+            for (key, value) in step["idle_keys"].as_object().into_iter().flatten() {
+                idle[key] = value.clone();
+            }
+            self.state(session, idle);
+            if step["reject_after_idle"] == json!(true) {
+                self.answer(id, &json!({"error": step["reject"]}));
+            }
+        };
         match step["then"].as_str().unwrap_or("end") {
             "stall" => {
                 if self.script["ignore_cancel"] == json!(true) {
@@ -367,36 +568,62 @@ impl Agent {
                     }
                 }
                 if cancelled.recv().is_ok() {
+                    if let Some(code) = step["cancel_exit"].as_i64() {
+                        std::process::exit(code as i32);
+                    }
                     if let Some(permission) = step.get("permission_after_cancel") {
                         self.ask(session, permission);
                     }
-                    self.answer(id, &json!({"result": {"stopReason": "cancelled"}}));
+                    end("cancelled", None);
                 }
             }
             "exit" => std::process::exit(step["exit_code"].as_i64().unwrap_or(1) as i32),
-            _ => match step.get("error") {
-                Some(error) => self.answer(id, &json!({"error": error})),
-                None => {
-                    let stop_reason = step["stop_reason"].as_str().unwrap_or("end_turn");
-                    self.answer(id, &json!({"result": {"stopReason": stop_reason}}));
-                }
-            },
+            _ => {
+                let error = step.get(if v2 { "idle_error" } else { "error" });
+                let stop_reason = match error {
+                    Some(_) if v2 => "error",
+                    _ => step["stop_reason"].as_str().unwrap_or("end_turn"),
+                };
+                end(stop_reason, error);
+            }
         }
         let later = Duration::from_millis(step["later_delay_ms"].as_u64().unwrap_or(0));
         self.updates(session, &step["later"], later);
     }
 
+    /// A v2 prompt taken in: each of its blocks echoed as one user message,
+    /// then the answer with that message's id.
+    fn inserted(&self, id: &Value, params: &Value) {
+        let n = self.messages.fetch_add(1, Ordering::SeqCst) + 1;
+        let message_id = format!("msg-{n}");
+        for block in params["prompt"].as_array().into_iter().flatten() {
+            let chunk = json!({"sessionUpdate": "user_message_chunk", "messageId": message_id, "content": block});
+            self.send_update(&params["sessionId"], chunk);
+        }
+        self.answer(id, &json!({"result": {"messageId": message_id}}));
+    }
+
+    /// A v2 `state_update` of `session`, with no background work.
+    fn state(&self, session: &Value, mut state: Value) {
+        state["sessionUpdate"] = json!("state_update");
+        state["background"] = json!([]);
+        self.send_update(session, state);
+    }
+
     /// Sends `permission` (or its `method` and `params`) as request
-    /// `perm-<n>` and waits for its answer.
+    /// `perm-<n>` (or its `id`) and waits for its answer.
     fn ask(&self, session: &Value, permission: &Value) {
         let n = self.permissions.fetch_add(1, Ordering::SeqCst) + 1;
-        let request_id = format!("perm-{n}");
+        let request_id = permission
+            .get("id")
+            .cloned()
+            .unwrap_or(json!(format!("perm-{n}")));
         let (answered, answer) = mpsc::channel();
         // Registered before the request leaves, so a fast answer finds it.
         self.permission_answers
             .lock()
             .unwrap()
-            .insert(request_id.clone(), answered);
+            .insert(request_id.to_string(), answered);
         let (method, params) = match permission.get("method") {
             Some(method) => {
                 let mut params = permission["params"].clone();
@@ -424,6 +651,41 @@ fn append(path: &str, line: &Value) {
     // One write per line: the test polls this file and must never see half a frame.
     file.write_all(format!("{line}\n").as_bytes())
         .unwrap_or_else(|e| panic!("{path} is writable: {e}"));
+}
+
+/// The options `session/new` answers; v2 names their id `configId`, and
+/// names the effort option as Codex does.
+fn config_options(v2: bool) -> Value {
+    let mut options = json!([
+        select(
+            "model",
+            "Model",
+            "fake-smart",
+            &[("fake-fast", "Fast"), ("fake-smart", "Smart")]
+        ),
+        select(
+            "thought_level",
+            "Thinking",
+            "medium",
+            &[("low", "Low"), ("medium", "Medium"), ("high", "High")]
+        ),
+        select(
+            "mode",
+            "Mode",
+            "default",
+            &[("default", "Default"), ("auto", "Auto")]
+        ),
+    ]);
+    if v2 {
+        options[1]["id"] = json!("reasoning_effort");
+        for option in options.as_array_mut().into_iter().flatten() {
+            option["configId"] = option
+                .as_object_mut()
+                .and_then(|o| o.remove("id"))
+                .unwrap_or_default();
+        }
+    }
+    options
 }
 
 fn select(id: &str, name: &str, current: &str, options: &[(&str, &str)]) -> Value {

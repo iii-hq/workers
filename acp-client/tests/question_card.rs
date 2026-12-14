@@ -345,6 +345,7 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         args: &[],
         fallback: None,
         iii_cli_env: &[],
+        protocol: 1,
     }];
     let found = Scripted::new(json!({}));
     let (shell_path, worker, shell_dir) = (

@@ -64,6 +64,9 @@ pub struct AgentEntry {
     pub disabled: bool,
     /// Made from a row of the table of known agent CLIs, not written by the person.
     pub builtin: bool,
+    /// The ACP version wanted: its row's for a built-in, else 1. Not in the
+    /// fingerprint, so a conversation started on the other version resumes.
+    pub protocol: u8,
 }
 
 impl AgentEntry {
@@ -100,6 +103,8 @@ pub struct Settings {
     pub login_shell_path: bool,
     /// Installed agent CLIs of the built-in table become agents.
     pub auto_detect: bool,
+    /// An agent that wants ACP v2 is offered it; off, every agent speaks v1.
+    pub protocol_v2: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -189,6 +194,17 @@ pub fn parse(raw: &RawConfig) -> Settings {
             false
         }
     };
+    let protocol_v2 = match present(&raw.0, "protocol_v2") {
+        None => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "protocol_v2",
+                "Speak ACP v2 with the agents that know it must be true or false.",
+            ));
+            true
+        }
+    };
     Settings {
         agents,
         idle_timeout,
@@ -197,6 +213,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
         auto_allow,
         login_shell_path,
         auto_detect,
+        protocol_v2,
         issues,
     }
 }
@@ -373,7 +390,22 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         cwd,
         disabled,
         builtin: false,
+        protocol: wanted_protocol(o),
     })
+}
+
+/// A person's entry speaks ACP v1; the tests' fake agent may ask for v2.
+#[cfg(feature = "test-fixtures")]
+fn wanted_protocol(o: &Map<String, Value>) -> u8 {
+    match o.get("protocol").and_then(Value::as_u64) {
+        Some(2) => 2,
+        _ => 1,
+    }
+}
+
+#[cfg(not(feature = "test-fixtures"))]
+fn wanted_protocol(_: &Map<String, Value>) -> u8 {
+    1
 }
 
 /// How the raw entry `o`, enabled or not, runs Claude Code's ACP adapter, if
@@ -736,6 +768,37 @@ mod tests {
         let on = settings(json!({"auto_allow": true, "agents": {"k": agent}}));
         let off = settings(json!({"auto_allow": false, "agents": {"k": agent}}));
         assert_eq!(on.agents["k"].fingerprint(), off.agents["k"].fingerprint());
+    }
+
+    #[test]
+    fn protocol_v2_is_on_by_default_and_reads_true_and_false() {
+        let s = settings(json!({}));
+        assert_eq!((s.protocol_v2, s.issues), (true, vec![]));
+        assert!(settings(json!({"protocol_v2": null})).protocol_v2);
+        let s = settings(json!({"protocol_v2": false}));
+        assert_eq!((s.protocol_v2, s.issues), (false, vec![]));
+    }
+
+    #[test]
+    fn a_wrong_protocol_v2_is_an_issue_and_reads_as_on() {
+        let s = settings(json!({"protocol_v2": "no"}));
+        assert!(s.protocol_v2);
+        assert_eq!(
+            s.issues,
+            vec![issue(
+                "protocol_v2",
+                "Speak ACP v2 with the agents that know it must be true or false."
+            )]
+        );
+    }
+
+    #[test]
+    fn a_persons_entry_wants_v1_and_protocol_is_not_in_the_fingerprint() {
+        let s = settings(json!({"agents": {"k": {"command": "agy"}}}));
+        assert_eq!(s.agents["k"].protocol, 1);
+        let mut v2 = s.agents["k"].clone();
+        v2.protocol = 2;
+        assert_eq!(v2.fingerprint(), s.agents["k"].fingerprint());
     }
 
     #[test]

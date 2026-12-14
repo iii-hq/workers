@@ -100,6 +100,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
             { defaultValue: true },
           ),
+          toggle(
+            'protocol_v2',
+            'Speak ACP version 2 with Codex',
+            'On: the built-in Codex speaks version 2 of ACP, so a text message sent while it works joins the running turn and command output shows in the tool card. Every other agent, and an agent you add, speaks version 1 either way. Off: Codex speaks version 1 too. A change reaches agents started after it.',
+            { defaultValue: true },
+          ),
         ],
       },
       {
@@ -132,6 +138,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'turn_idle_timeout_s',
       'iii_cli',
       'auto_allow',
+      'protocol_v2',
       'auto_detect',
       'login_shell_path',
     ],

@@ -40,6 +40,7 @@ pub fn entry_schema() -> Value {
             "turn_idle_timeout_s": { "type": "integer" },
             "iii_cli": { "type": "boolean" },
             "auto_allow": { "type": "boolean" },
+            "protocol_v2": { "type": "boolean" },
             "login_shell_path": { "type": "boolean" },
             "auto_detect": { "type": "boolean" }
         }
