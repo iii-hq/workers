@@ -228,6 +228,9 @@ pub struct Sess {
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Held by a Try again (`permit.rs`): one at a time, so a second waits
+    /// for the first's outcome instead of reading one off the screen.
+    pub retrying: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// Messages sent into the running turn that Claude Code has not shown
     /// in its transcript yet, oldest first.
     pub steers: Vec<Steer>,
@@ -332,6 +335,7 @@ impl Sess {
             unsent: None,
             typed_entry: None,
             launching: Default::default(),
+            retrying: Default::default(),
             steers: Vec::new(),
             typing: Chain::new(),
             external: VecDeque::new(),

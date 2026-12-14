@@ -317,10 +317,24 @@ async fn answer(pane: &Pane) -> Result<(), String> {
         match &shown {
             None => return Ok(()),
             Some(AccountQuestion::Belongs { .. }) => {
-                choose(pane, "Copy to", |o| o.starts_with("Copy to"), DOWN).await?
+                choose(
+                    pane,
+                    "Copy to",
+                    |o| o.starts_with("Copy to"),
+                    DOWN,
+                    |_| true,
+                )
+                .await?
             }
             Some(AccountQuestion::Copy { .. }) => {
-                choose(pane, "Continue", |o| o.starts_with("Continue"), UP).await?
+                choose(
+                    pane,
+                    "Continue",
+                    |o| o.starts_with("Continue"),
+                    UP,
+                    |_| true,
+                )
+                .await?
             }
         }
         // Read the next step once Claude Code drew it: an Enter on a screen
@@ -348,16 +362,26 @@ fn selected(pane: &Pane) -> Option<String> {
 /// Moves the dialog's selection with `key` to the option `wanted` accepts
 /// (`option` names it in errors), then presses Enter. After each key it
 /// waits for Claude Code to draw the selection again, so no key goes out on
-/// a stale reading (one too many could wrap to "Exit Claude Code").
+/// a stale reading (one too many could wrap to "Exit Claude Code"). `same`
+/// reads the screen each key is chosen from: false (another dialog drawn
+/// meanwhile) sends nothing more.
 pub(crate) async fn choose(
     pane: &Pane,
     option: &str,
     wanted: impl Fn(&str) -> bool,
     key: &[u8],
+    same: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
     let write = |bytes: &[u8]| pane.write(bytes).map_err(|e| e.to_string());
     for _ in 0..6 {
-        let Some(before) = selected(pane) else {
+        let screen = pane.screen();
+        if !same(&screen) {
+            return Err("another dialog took its place".into());
+        }
+        let Some(before) = pane::open_dialog(&screen)
+            .as_deref()
+            .and_then(pane::selected_option)
+        else {
             return Err("the dialog's selection could not be read".into());
         };
         if wanted(&before) {

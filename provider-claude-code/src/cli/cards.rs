@@ -1450,6 +1450,42 @@ mod tests {
         assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
     }
 
+    // Prevents: a message answering a card opened while a launch waits for
+    // Claude Code's prompt queued behind that launch (the turn still runs,
+    // and a dialog refuses messages), so the card never got its answer
+    // (PR #2225 review).
+    #[tokio::test]
+    async fn a_message_during_a_launch_answers_its_card() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.mark_resumed();
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| {
+            let mut turn = Turn::new("t1", now_ms());
+            turn.untyped = true;
+            s.turn = Some(turn);
+            s.ready_wait = true;
+        });
+        let taken = w
+            .on_steer(json!({
+                "session_id": "c1", "turn_id": "t1", "user_entry_id": "e1",
+                "message": { "role": "user", "content": "Permission: Allow once" },
+            }))
+            .await;
+        assert_eq!(taken["accepted"], true, "{taken}");
+        for _ in 0..100 {
+            if !calls_to(&w, "harness::ask::answer").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let answered = calls_to(&w, "harness::ask::answer");
+        assert_eq!(answered.len(), 1, "{answered:?}");
+        assert_eq!(answered[0]["question_id"], "cc_p_r1");
+        assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
+    }
+
     // Prevents: a resumed worker leaving open for good a hook card whose
     // hook never came back (Claude Code exited with it), or withdrawing one
     // whose hook did come back or is about to (D116).

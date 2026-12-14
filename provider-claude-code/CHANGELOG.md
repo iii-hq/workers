@@ -104,8 +104,11 @@
     (`applied` with that detail on a harness that cannot withdraw an
     answered card). A Try again that gives the answer reports what it gave
     (`allowed`, `denied`). How a relay ended stays with the worker until
-    the harness takes the report: it is sent again (and by Try again),
-    never the keys. "The rule … is kept for this conversation" only when
+    the harness takes the report: it is sent again (off the terminal tick,
+    one report at a time per card, and by Try again), never the keys, and
+    newer failed relays do not push it out. A second Try again while one
+    runs waits and answers its outcome; each key of a terminal answer goes
+    from a screen that still shows its dialog. "The rule … is kept for this conversation" only when
     the ledger holds it; otherwise the notice says Claude Code asks again.
   - Risk marks: more MCP write verbs (confirm, save, share, submit, approve,
     deploy, run, execute, upsert, put, start, restart, transfer, release…),
@@ -159,10 +162,11 @@
     worker reads every page of open cards (`state: "open"`, 200 a page).
   - A terminal card goes (`answered_in_terminal`) when another dialog takes
     its dialog's place, and the new one gets a card of its own; none opens
-    for a dialog that closed while it was set up, nor while the harness
-    cannot list the cards. A terminal card opened while a launch waits for
-    Claude Code's prompt keeps the launch's turn (its message is still to
-    type); Stop on it ends that turn as cancelled, with nothing typed. A
+    for a dialog that closed while it was set up or while the cards were
+    listed, nor while the harness cannot list them. A terminal card opened
+    while a launch waits for Claude Code's prompt keeps the launch's turn
+    (its message is still to type), and a message sent then answers the
+    card; Stop on it ends that turn as cancelled, with nothing typed. A
     resumed worker that withdrew a stale terminal card attaches to the
     session, so its dialog gets a card again. No trust card opens for a
     turn the person stopped while the folder lookups ran.
