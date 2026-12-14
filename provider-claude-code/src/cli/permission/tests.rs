@@ -330,10 +330,19 @@ fn an_overwrite_in_a_substitution_is_destructive() {
         "printf '%s' \"$(printf x > report.txt)\"",
         "echo \"`date > stamp.txt`\"",
         "echo \"$(cd a && (make > out.log))\"",
+        // A command substitution inside arithmetic, or one that only looks
+        // like arithmetic.
+        "echo $(( $(printf 1 > one.txt) + 1 ))",
+        "echo \"$((ls) > out.txt)\"",
     ] {
         assert!(destructive_command(command), "{command}");
     }
     for command in [
+        // Prevents: arithmetic's comparison read as a redirect (PR #2225
+        // review).
+        "printf '%s\\n' \"$(( 5 > 3 ))\"",
+        "echo $((a>b))",
+        "echo $(( (1 + 2) > 3 ))",
         "echo \"$(echo 'a > b')\"",
         "echo \"$(date) > not a redirect\"",
         "echo '$(printf x > y)'",

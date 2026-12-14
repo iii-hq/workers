@@ -572,12 +572,20 @@ fn overwrites_file(command: &str) -> bool {
             '\'' if !double => subs[depth].1 = !single,
             '"' if !single => subs[depth].2 = !double,
             '$' if !single && chars.get(i + 1) == Some(&'(') => {
-                subs.push(('(', false, false));
-                i += 2;
+                if chars.get(i + 2) == Some(&'(') && arithmetic(&chars[i + 3..]) {
+                    // `$((…))`: its `>` compares; a `$(…)` inside still runs.
+                    subs.extend([('a', false, false), ('a', false, false)]);
+                    i += 3;
+                } else {
+                    subs.push(('(', false, false));
+                    i += 2;
+                }
                 continue;
             }
-            '(' if !single && !double && kind == '(' => subs.push(('(', false, false)),
-            ')' if !single && !double && kind == '(' => {
+            '(' if !single && !double && matches!(kind, '(' | 'a') => {
+                subs.push((kind, false, false));
+            }
+            ')' if !single && !double && matches!(kind, '(' | 'a') => {
                 subs.pop();
             }
             '`' if !single => {
@@ -587,7 +595,7 @@ fn overwrites_file(command: &str) -> bool {
                     subs.push(('`', false, false));
                 }
             }
-            '>' if !single && !double => {
+            '>' if !single && !double && kind != 'a' => {
                 let after = chars.get(i + 1).copied();
                 let before = i.checked_sub(1).map(|b| chars[b]);
                 if after == Some('>') {
@@ -622,6 +630,27 @@ fn overwrites_file(command: &str) -> bool {
             _ => {}
         }
         i += 1;
+    }
+    false
+}
+
+/// Whether what follows a `$((` is arithmetic: its parentheses close with
+/// `))`. A quote, a backtick or an escape in it reads as a command
+/// substitution (`$((ls) > f)` is one), whose redirects count.
+fn arithmetic(rest: &[char]) -> bool {
+    let mut depth = 2;
+    for (n, c) in rest.iter().enumerate() {
+        match c {
+            '\'' | '"' | '`' | '\\' => return false,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 1 {
+                    return rest.get(n + 1) == Some(&')');
+                }
+            }
+            _ => {}
+        }
     }
     false
 }

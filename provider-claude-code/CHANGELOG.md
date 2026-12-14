@@ -56,8 +56,8 @@
 - Permission review round:
   - A conversation rule re-arms only for the tool it was allowed for and
     exactly its entries: a request that needs more (a folder besides the
-    rule) or less asks. "Allow all edits" re-arms only inside the folders
-    it was approved in, symbolic links resolved.
+    rule) or less asks. "Allow all edits" re-arms for any edit tool, only
+    inside the folders it was approved in, symbolic links resolved.
   - A removed conversation rule stays "removing" until Claude Code is known
     not to hold it: a daemon that does not answer `claude agents`, or lists
     the session in a row the worker cannot read, is asked again at the next
@@ -123,7 +123,7 @@
     `git push -f`, `git reset --hard`, `git clean -f` are destructive, also
     behind the shell's own words (`do rm`, `then rm`), and so is output sent
     over a file (`>`, `>|`, `&>`, `2>`, also inside a quoted `$( )` or
-    backticks; not `>>`, `2>&1` or a device);
+    backticks; not `>>`, `2>&1`, a device or a `$(( ))` comparison);
     curl, wget, ssh, scp, rsync to a host, nc and git clone get `network`
     ("Reaches ‹host› on the internet."), code piped from the internet to a
     shell or an interpreter, also through `env`, `sudo`, another stage or

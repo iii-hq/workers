@@ -333,8 +333,8 @@ Conversation rules live in Claude Code's session only, so the worker keeps a
 ledger per conversation (`<state_dir>/rules/<sha256(session_id)>.json`, each rule with
 the tool it was allowed for): after a restart, a resume or a copy, a request
 from the same tool whose suggestions are exactly a ledger rule's entries is
-allowed again at once, with no card ("Allow all edits": an edit inside the
-folders it was approved in). `claude-code::permissions::list` answers the
+allowed again at once, with no card ("Allow all edits": an edit by any edit
+tool inside the folders it was approved in, even with no suggestions). `claude-code::permissions::list` answers the
 conversation's rules in four groups (this conversation, this project's
 `settings.local.json`, the team's `.claude/settings.json`, the global
 `settings.json`); `::remove` edits `settings.local.json` atomically (through a
