@@ -497,7 +497,7 @@ impl Worker {
         let turn_id = match self.ensure_claude(id, &want).await {
             Ok(_) => turn_id.to_string(),
             // The prompt goes in the turn the trust card's answer opened.
-            Err(EnsureError::NotTrusted) => match self.trust_then_start(id, &want).await {
+            Err(EnsureError::NotTrusted) => match self.trust_then_start(id, turn_id, &want).await {
                 Some(turn) => turn,
                 None => return,
             },
@@ -597,7 +597,12 @@ impl Worker {
     /// The folder is not trusted yet: asks the person on a card, trusts it
     /// the way the terminal would, and starts Claude Code. Answers the turn
     /// that types the prompt once Claude Code runs, if any.
-    async fn trust_then_start(self: &Arc<Self>, id: &str, want: &Want) -> Option<String> {
+    async fn trust_then_start(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        want: &Want,
+    ) -> Option<String> {
         let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
         let question = format!(
             "{}{}",
@@ -606,6 +611,12 @@ impl Worker {
         );
         let outside = self.outside_projects(&cwd).await;
         let trust = crate::cli::folder::trust_object(&cwd, outside, now_ms());
+        // Stopped (or replaced) during the lookups: the card is about a
+        // message nobody waits for, and with no turn it would open a wake.
+        if !self.turn_runs(id, turn_id) {
+            tracing::info!(session = %id, turn = %turn_id, "the turn stopped before its trust card opened; no card");
+            return None;
+        }
         let request = crate::cli::ask::trust_card(&trust);
         let answer = self
             .open_card(id, &question, request, crate::cli::hooks::Abort::default())
@@ -796,10 +807,7 @@ impl Worker {
             }
             let (me, sid, tid) = (self.clone(), id.to_string(), turn.id.clone());
             tokio::spawn(async move {
-                if let Ok(list) = me
-                    .call("harness::ask::list", json!({ "session_id": sid }), 10_000)
-                    .await
-                {
+                if let Ok(list) = me.open_asks(&sid).await {
                     for e in list["entries"].as_array().into_iter().flatten() {
                         if e["state"] == "open"
                             && e["turn_id"] == tid.as_str()
@@ -1167,7 +1175,8 @@ impl Worker {
         // harness can come second: its status is waited for, a while.
         let mut wait_ms = HARNESS_WAIT_MS;
         for (id, bg_id) in ids {
-            self.withdraw_stale_cards(&id).await;
+            // A terminal card withdrawn here leaves its dialog waiting.
+            let stale = self.withdraw_stale_cards(&id).await;
             {
                 let (me, id) = (self.clone(), id.clone());
                 tokio::spawn(async move { me.withdraw_orphan_hook_cards(&id).await });
@@ -1187,9 +1196,10 @@ impl Worker {
             else {
                 // Their turn ended: Claude Code runs them now or never.
                 self.with(&id, crate::cli::steer::turn_ended);
-                // A card may wait on a hook that does not ask again: the
-                // terminal card needs the session's screen (`permit.rs`).
-                if status["open_asks"].as_u64().unwrap_or(0) > 0
+                // A card may wait on a hook that does not ask again, or a
+                // dialog lost its terminal card above: the terminal card
+                // needs the session's screen (`permit.rs`).
+                if (stale || status["open_asks"].as_u64().unwrap_or(0) > 0)
                     && let Some(b) = &bg_id
                     && matches!(bg::find(&self.claude_config(&id), b).await, Ok(Some(_)))
                 {
@@ -1716,6 +1726,46 @@ mod tests {
         assert!(!report_moot(Some(Some("t1".into())), "t1"));
         assert!(report_moot(Some(Some("t2".into())), "t1"));
         assert!(report_moot(None, "t1"));
+    }
+
+    // Prevents: a trust card (and the wake it opens with no turn) for a
+    // message the person stopped while the folder lookups ran (PR #2225
+    // review).
+    #[tokio::test]
+    async fn no_trust_card_opens_for_a_stopped_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let w = crate::cli::worker::tests_support::worker(root.path());
+        crate::cli::worker::tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("c1".into(), crate::cli::sess::Sess::new("c1", "/w"));
+        for function in ["harness::folders::list", "harness::projects::list"] {
+            crate::cli::worker::tests_support::reply(&w, function, |_| json!({}));
+        }
+        w.with("c1", |s| {
+            let mut turn = Turn::new("t1", now_ms());
+            turn.stopping = true;
+            s.turn = Some(turn);
+        });
+        let started = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            w.trust_then_start("c1", "t1", &Want::default()),
+        )
+        .await
+        .expect("no card waits for an answer");
+        assert!(started.is_none());
+        let functions: Vec<String> = crate::cli::worker::tests_support::calls(&w)
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect();
+        assert!(
+            !functions.iter().any(|f| f == "harness::ask::open"),
+            "{functions:?}"
+        );
+        assert!(
+            !functions.iter().any(|f| f == "harness::send"),
+            "{functions:?}"
+        );
     }
 
     #[test]

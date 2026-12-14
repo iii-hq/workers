@@ -458,11 +458,22 @@ impl Worker {
                 }
             }
             let term = self.with(&id, |s| s.term_card.clone()).flatten();
-            if let Some((question, _)) = term {
-                if dialog.is_none() {
-                    self.with(&id, |s| s.term_card = None);
+            if let Some((question, about)) = term {
+                // Closed, or another dialog in its place (answered in the
+                // terminal, and the next one asks): the card's is gone, and
+                // the next tick times the new one.
+                let same = dialog
+                    .as_deref()
+                    .is_some_and(|d| pane::dialog_identity(d) == pane::dialog_identity(&about));
+                if !same {
+                    self.with(&id, |s| {
+                        if s.term_card.as_ref().is_some_and(|(q, _)| *q == question) {
+                            s.term_card = None;
+                        }
+                        s.dialog_since = None;
+                    });
                     if self.settle_terminal(&id, &question) {
-                        tracing::info!(%question, "the terminal dialog closed: terminal card withdrawn");
+                        tracing::info!(%question, replaced = dialog.is_some(), "the terminal dialog went: terminal card withdrawn");
                         self.withdraw_card(&id, &question, WITHDRAW_IN_TERMINAL, None);
                         self.wake_after_terminal(&id);
                     }
@@ -511,32 +522,36 @@ impl Worker {
             tracing::info!(session = %id, %question, %reason, "Claude Code waits on a dialog with no card: terminal card");
             // A hook's card an earlier worker opened, whose hook did not ask
             // again: nothing answers it now, and the terminal card replaces it.
-            if let Ok(list) = self
-                .call("harness::ask::list", json!({ "session_id": id }), 10_000)
-                .await
-            {
-                // A hook may have arrived during the call: its card is the
-                // one about this dialog, and no card is withdrawn.
-                let orphans = self
+            let listed = self.open_asks(&id).await;
+            // A hook may have arrived during the call (whether it answered or
+            // failed): its card is the one about this dialog, and no card is
+            // withdrawn. Without the list, an earlier card may still be about
+            // it: the next tick looks again.
+            let orphans = match &listed {
+                Ok(list) => self
                     .with(&id, |s| {
                         if s.hooks_in_flight > 0 || !s.asks.is_empty() {
                             return None;
                         }
-                        Some(crate::cli::cards::orphan_cards(&list))
+                        Some(crate::cli::cards::orphan_cards(list))
                     })
-                    .flatten();
-                let Some(orphans) = orphans else {
-                    self.with(&id, |s| {
-                        if s.term_card.as_ref().is_some_and(|(q, _)| *q == question) {
-                            s.term_card = None;
-                        }
-                    });
-                    continue;
-                };
-                for orphan in orphans {
-                    tracing::info!(question = %orphan, "withdrawing a card whose hook is gone");
-                    self.withdraw_card(&id, &orphan, WITHDRAW_HOOK_GONE, None);
+                    .flatten(),
+                Err(error) => {
+                    tracing::warn!(%error, session = %id, "the open cards could not be listed; the terminal card waits");
+                    None
                 }
+            };
+            let Some(orphans) = orphans else {
+                self.with(&id, |s| {
+                    if s.term_card.as_ref().is_some_and(|(q, _)| *q == question) {
+                        s.term_card = None;
+                    }
+                });
+                continue;
+            };
+            for orphan in orphans {
+                tracing::info!(question = %orphan, "withdrawing a card whose hook is gone");
+                self.withdraw_card(&id, &orphan, WITHDRAW_HOOK_GONE, None);
             }
             let request = terminal_card(reason, self.attach_of(&id).as_deref(), &dialog);
             let me = self.clone();
@@ -626,6 +641,19 @@ impl Worker {
                     tracing::info!(session = %id, "terminal card: stopping the turn");
                     if let Err(error) = pane.escape() {
                         tracing::warn!(%error, "pressing Escape for a terminal card failed");
+                    }
+                    // A launch that still owes the Chat's message (the card
+                    // opened while it waited for the prompt) types nothing.
+                    let owed = self
+                        .with(id, |s| {
+                            let turn = s.turn.as_mut().filter(|t| t.untyped && !t.stopping)?;
+                            turn.stopping = true;
+                            s.stopped_ms = now_ms();
+                            Some(())
+                        })
+                        .flatten();
+                    if owed.is_some() {
+                        self.end_turn(id, "cancelled", json!({}), false).await;
                     }
                 }
                 Some(_) => {
@@ -1299,8 +1327,13 @@ esac
             let w = worker(root);
             std::fs::write(root.join("held"), "Bash command").unwrap();
             attached(&w).await;
+            // A launch that still owes the Chat's message (`same`): Stop
+            // ends its turn, and nothing is typed.
             w.with("c1", |s| {
-                s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+                let mut turn = crate::cli::sess::Turn::new("t1", now_ms());
+                turn.untyped = same;
+                s.turn = Some(turn);
+                s.ready_wait = same;
             });
             let shown = pane::open_dialog(&w.pane("c1").unwrap().screen()).unwrap();
             let dialog = if same {
@@ -1309,6 +1342,10 @@ esac
                 "Edit file\nsrc/other.ts\nDo you want to make this edit?".to_string()
             };
             let request = terminal_card("dialog", None, &dialog);
+            // As the tick does: the card is held for its dialog.
+            w.with("c1", |s| {
+                s.term_card = Some(("cc_term_t".into(), dialog.clone()))
+            });
             let card = {
                 let w = w.clone();
                 tokio::spawn(async move {
@@ -1332,6 +1369,8 @@ esac
             if same {
                 assert!(escaped, "{:?}", calls(root));
                 assert!(notices.is_empty(), "{notices:?}");
+                let reports = crate::cli::worker::tests_support::turn_reports(&w);
+                assert_eq!(reports, [("t1".to_string(), "cancelled".to_string())]);
             } else {
                 assert!(!escaped, "{:?}", calls(root));
                 assert!(
@@ -1506,6 +1545,120 @@ esac
         assert_eq!(withdrawn[0]["question_id"], question.as_str());
         assert_eq!(withdrawn[0]["reason"], "answered_in_terminal");
         assert_eq!(w.with("c1", |s| s.term_card.clone()), Some(None));
+        w.stop();
+    }
+
+    /// Ticks until the terminal card of `w` opened; its question.
+    async fn terminal_card_opened(w: &Arc<Worker>) -> String {
+        w.terminal_tick().await;
+        tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 100)).await;
+        w.terminal_tick().await;
+        let question = w
+            .with("c1", |s| s.term_card.clone())
+            .flatten()
+            .map(|(q, _)| q)
+            .expect("a terminal card");
+        until("the card waits", || {
+            w.with("c1", |s| !s.asks.is_empty()) == Some(true)
+        })
+        .await;
+        question
+    }
+
+    // Prevents: a terminal card kept for a dialog answered in the terminal
+    // when the next dialog took its place before the tick looked: the card
+    // stayed about the old one, and the new one got none (PR #2225 review).
+    #[tokio::test]
+    async fn a_terminal_card_goes_when_another_dialog_takes_its_place() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        attached(&w).await;
+        w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+        });
+        let first = terminal_card_opened(&w).await;
+        // Another dialog, the same frame: another file.
+        std::fs::write(root.join("held"), "Overwrite file src/other.ts").unwrap();
+        w.pane("c1").unwrap().write(b"x").unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        w.terminal_tick().await;
+        let withdrawn: Vec<Value> = crate::cli::worker::tests_support::calls(&w)
+            .into_iter()
+            .filter(|(f, _)| f == "harness::ask::withdraw")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+        assert_eq!(withdrawn[0]["question_id"], first.as_str());
+        assert_eq!(withdrawn[0]["reason"], WITHDRAW_IN_TERMINAL);
+        // The new dialog gets a card of its own (in the turn that follows).
+        w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t2", now_ms()))
+        });
+        let second = terminal_card_opened(&w).await;
+        assert_ne!(first, second);
+        w.stop();
+    }
+
+    // Prevents: a terminal card opened beside an earlier worker's card for
+    // the same dialog when the harness could not list the cards, or when a
+    // hook arrived while the list failed (PR #2225 review).
+    #[tokio::test]
+    async fn no_terminal_card_opens_while_the_cards_cannot_be_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        attached(&w).await;
+        w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+        });
+        crate::cli::worker::tests_support::reply(
+            &w,
+            "harness::ask::list",
+            |_| json!({ "__error": "timeout" }),
+        );
+        w.terminal_tick().await;
+        tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 100)).await;
+        w.terminal_tick().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let functions: Vec<String> = crate::cli::worker::tests_support::calls(&w)
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect();
+        assert!(functions.iter().any(|f| f == "harness::ask::list"));
+        assert!(
+            !functions.iter().any(|f| f == "harness::ask::open"),
+            "{functions:?}"
+        );
+        assert_eq!(w.with("c1", |s| s.term_card.clone()), Some(None));
+        w.stop();
+    }
+
+    // Prevents: a resumed worker not attaching to a session whose only card
+    // (a terminal card) it withdrew as stale before the harness counted it:
+    // the dialog still waits, and with no screen no card ever opens for it
+    // again (PR #2225 review).
+    #[tokio::test]
+    async fn a_resumed_worker_watches_a_dialog_whose_card_it_withdrew() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        crate::cli::worker::tests_support::reply(
+            &w,
+            "harness::status",
+            |_| json!({ "status": "idle", "open_asks": 0 }),
+        );
+        crate::cli::worker::tests_support::reply(
+            &w,
+            "harness::ask::list",
+            |_| json!({ "entries": [{ "question_id": "cc_term_old", "state": "open" }] }),
+        );
+        assert!(w.pane("c1").is_none());
+        w.resume_turns().await;
+        assert!(w.pane("c1").is_some(), "{:?}", calls(root));
         w.stop();
     }
 

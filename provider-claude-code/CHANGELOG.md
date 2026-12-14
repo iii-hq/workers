@@ -128,7 +128,18 @@
     for; a prompt the Chat sent is expected for 30 s after its card ended
     the turn, not until the next prompt.
   - A message answers a card only when the harness lists no other open card
-    in the conversation or its sub-agents.
+    in the conversation or its sub-agents; when a list fails it answers
+    none, and a notice says the waiting questions could not be listed. The
+    worker reads every page of open cards (`state: "open"`, 200 a page).
+  - A terminal card goes (`answered_in_terminal`) when another dialog takes
+    its dialog's place, and the new one gets a card of its own; none opens
+    for a dialog that closed while it was set up, nor while the harness
+    cannot list the cards. A terminal card opened while a launch waits for
+    Claude Code's prompt keeps the launch's turn (its message is still to
+    type); Stop on it ends that turn as cancelled, with nothing typed. A
+    resumed worker that withdrew a stale terminal card attaches to the
+    session, so its dialog gets a card again. No trust card opens for a
+    turn the person stopped while the folder lookups ran.
 
 - **Background shells and monitors** (chat-harnesses H26): the harness declares
   `capabilities.background` and registers `claude-code::background::list`, `::read`,

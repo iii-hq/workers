@@ -26,6 +26,9 @@ pub const WITHDRAW_HOOK_GONE: &str = "hook_gone";
 /// the dialog and drops the hook within a second or two).
 pub const STOP_DROPS_HOOK_MS: u64 = 15_000;
 
+/// The most pages of 200 open cards [`Worker::open_asks`] reads.
+const OPEN_PAGES: usize = 20;
+
 /// How long a resumed worker gives a hook to come back for its card: the
 /// hook command tries again every second while the worker restarts.
 const HOOK_BACK_MS: u64 = if cfg!(test) { 100 } else { 5_000 };
@@ -58,6 +61,8 @@ fn stale_cards(list: &Value) -> Vec<String> {
 /// The notice for a message sent while several cards wait (the app answers
 /// by message only with one open).
 pub const SEVERAL_OPEN: &str = "Several questions are waiting, and a message cannot say which one it answers: it answered none. Answer each from its card, or in Claude Code's terminal.";
+/// The notice for a message sent while the waiting cards could not be listed.
+pub const UNLISTED_OPEN: &str = "The waiting questions could not be listed, so a message cannot say which one it answers: it answered none. Answer from the card, or in Claude Code's terminal.";
 
 /// The open hook cards (permission, questions) of `harness::ask::list`:
 /// with no hook in flight and a dialog waiting, none has a hook left.
@@ -92,21 +97,43 @@ impl Worker {
         self.call_void("harness::ask::withdraw", payload);
     }
 
+    /// Every open card of the conversation `id` (`harness::ask::list`, all
+    /// its pages), as `{"entries": [...]}`. An error when a page fails, or
+    /// when there are more than [`OPEN_PAGES`] pages: what was read is not
+    /// all there is.
+    pub async fn open_asks(&self, id: &str) -> anyhow::Result<Value> {
+        let mut entries = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..OPEN_PAGES {
+            let mut payload = json!({ "session_id": id, "state": "open", "limit": 200 });
+            if let Some(cursor) = &cursor {
+                payload["cursor"] = json!(cursor);
+            }
+            let page = self.call("harness::ask::list", payload, 10_000).await?;
+            entries.extend(page["entries"].as_array().cloned().unwrap_or_default());
+            match page["cursor"].as_str().filter(|c| !c.is_empty()) {
+                Some(next) if Some(next) != cursor.as_deref() => cursor = Some(next.to_string()),
+                _ => return Ok(json!({ "entries": entries })),
+            }
+        }
+        anyhow::bail!("conversation {id} has more open cards than the worker reads")
+    }
+
     /// Folder-trust and terminal cards an earlier worker left open: nothing
     /// waits for their answer any more (a hook's card is different: the hook
     /// asks again and the card is picked up). The next message asks about
     /// the folder again; a dialog still open gets a terminal card of its own.
-    pub async fn withdraw_stale_cards(&self, id: &str) {
-        let Ok(list) = self
-            .call("harness::ask::list", json!({ "session_id": id }), 10_000)
-            .await
-        else {
-            return;
+    /// True when it withdrew one (its dialog may still wait).
+    pub async fn withdraw_stale_cards(&self, id: &str) -> bool {
+        let Ok(list) = self.open_asks(id).await else {
+            return false;
         };
-        for question in stale_cards(&list) {
+        let stale = stale_cards(&list);
+        for question in &stale {
             tracing::info!(%question, "withdrawing a card an earlier worker left open");
-            self.withdraw_card(id, &question, WITHDRAW_HOOK_GONE, None);
+            self.withdraw_card(id, question, WITHDRAW_HOOK_GONE, None);
         }
+        !stale.is_empty()
     }
 
     /// At resume, once hooks had [`HOOK_BACK_MS`] to come back: the hook
@@ -125,10 +152,7 @@ impl Worker {
                 return;
             }
         }
-        let Ok(list) = self
-            .call("harness::ask::list", json!({ "session_id": id }), 10_000)
-            .await
-        else {
+        let Ok(list) = self.open_asks(id).await else {
             return;
         };
         // Read after the call: a hook that arrived meanwhile keeps its card.
@@ -151,8 +175,9 @@ impl Worker {
 
     /// The open cards of the conversation and its sub-agents: this worker's
     /// waiters and what `harness::ask::list` shows (a card no hook waits on
-    /// counts too: a message cannot say it is not about it).
-    async fn open_cards_in_tree(&self, id: &str) -> Vec<String> {
+    /// counts too: a message cannot say it is not about it). None when a
+    /// list failed: a card it would have shown may be the one meant.
+    async fn open_cards_in_tree(&self, id: &str) -> Option<Vec<String>> {
         let mut open: Vec<String> = self
             .with(id, |s| s.asks.iter().map(|(q, _)| q.clone()).collect())
             .unwrap_or_default();
@@ -165,15 +190,12 @@ impl Worker {
                 .map(|s| s.session_id.clone()),
         );
         for sid in ids {
-            let Ok(list) = self
-                .call(
-                    "harness::ask::list",
-                    json!({ "session_id": sid, "state": "open" }),
-                    10_000,
-                )
-                .await
-            else {
-                continue;
+            let list = match self.open_asks(&sid).await {
+                Ok(list) => list,
+                Err(error) => {
+                    tracing::warn!(%error, session = %sid, "the open cards could not be listed");
+                    return None;
+                }
             };
             for q in list["entries"]
                 .as_array()
@@ -187,7 +209,7 @@ impl Worker {
                 }
             }
         }
-        open
+        Some(open)
     }
 
     /// Registers `tx` for the answer to the card `question`, in place of an older waiter.
@@ -259,10 +281,7 @@ impl Worker {
     /// The card `question` when the harness still holds it open (the hook
     /// asks again after a worker restart).
     async fn card_still_open(&self, id: &str, question: &str) -> Option<Value> {
-        let list = self
-            .call("harness::ask::list", json!({ "session_id": id }), 10_000)
-            .await
-            .ok()?;
+        let list = self.open_asks(id).await.ok()?;
         list["entries"]
             .as_array()?
             .iter()
@@ -362,6 +381,12 @@ impl Worker {
             // closes the card as not delivered, with the hook still waiting.
             // Not before `turn_for_card`: a waiting card holds back its wake.
             self.await_card(id, question, &request, tx)?;
+            // A terminal card whose dialog closed during the waits above (the
+            // tick let go of it, and found no waiter to settle): no card.
+            if !self.terminal_card_wanted(id, question) {
+                self.take_waiter(id, question);
+                return None;
+            }
             let details = match self
                 .call(
                     "harness::ask::open",
@@ -384,6 +409,13 @@ impl Worker {
                     return rx.await.ok().flatten();
                 }
             };
+            // Its dialog closed while the card opened: the tick's withdraw
+            // may have reached the harness before the open did.
+            if !self.terminal_card_wanted(id, question) {
+                self.take_waiter(id, question);
+                self.withdraw_card(id, question, WITHDRAW_IN_TERMINAL, None);
+                return None;
+            }
             // After the stream's entries, so the card follows the call that asked.
             let chain = self.with(id, |s| s.chain.clone())?;
             let (me, sid, tid, q, r) = (
@@ -405,13 +437,20 @@ impl Worker {
         // message, and show the card answered once the conversation's turn
         // moves past the one that asked. So the asking turn ends here (Claude
         // Code waits in the hook) and the answer arrives as a turn of its own.
+        // Not while a launch waits for Claude Code's prompt (a terminal card
+        // for a dialog in the way): the turn still types the Chat's message
+        // once the dialog clears.
         if let Some(turn) = &asking_turn
             && self.with(id, |s| s.turn_id()).flatten().as_deref() == Some(turn.as_str())
+            && self.with(id, |s| s.ready_wait) == Some(false)
         {
             self.with(id, |s| {
+                // Only a message typed already is still to show in the
+                // transcript; one never typed is no prompt to wait for.
                 if let Some(t) = &s.turn
                     && !t.prompt_seen
                     && !t.slash
+                    && !t.untyped
                 {
                     s.prompt_owed = Some(now_ms());
                 }
@@ -449,6 +488,15 @@ impl Worker {
         }
     }
 
+    /// Whether the card `question` may open: any card but a terminal one,
+    /// and a terminal one while the tick still holds it for its dialog.
+    fn terminal_card_wanted(&self, id: &str, question: &str) -> bool {
+        !question.starts_with(TERM_PREFIX)
+            || self.with(id, |s| {
+                s.term_card.as_ref().is_some_and(|(q, _)| q == question)
+            }) == Some(true)
+    }
+
     /// Whether the person stopped a turn of this conversation in the last
     /// [`STOP_DROPS_HOOK_MS`].
     pub fn stopped_lately(&self, id: &str) -> bool {
@@ -482,13 +530,20 @@ impl Worker {
             return;
         }
         let in_tree = self.open_cards_in_tree(id).await;
-        let (question, request) = match open.as_slice() {
-            [one] if in_tree.len() <= 1 => one.clone(),
+        let (question, request) = match (open.as_slice(), &in_tree) {
+            ([one], Some(tree)) if tree.len() <= 1 => one.clone(),
             // A message does not say which card it answers: "Allow once"
-            // meant for one would land on another. Every card stays open.
-            _ => {
-                tracing::info!(session = %id, open = in_tree.len().max(open.len()), "a message cannot answer one of several cards; leaving them open");
-                self.notice(id, SEVERAL_OPEN).await;
+            // meant for one would land on another, also on one the harness
+            // could not list. Every card stays open.
+            (_, tree) => {
+                let notice = match tree {
+                    Some(tree) => {
+                        tracing::info!(session = %id, open = tree.len().max(open.len()), "a message cannot answer one of several cards; leaving them open");
+                        SEVERAL_OPEN
+                    }
+                    None => UNLISTED_OPEN,
+                };
+                self.notice(id, notice).await;
                 // Claude Code still waits in its hooks; the cards' answers go on.
                 self.end_turn(id, "completed", json!({}), true).await;
                 return;
@@ -1247,6 +1302,144 @@ mod tests {
         w.answer_by_message("c1", &message).await;
         assert_eq!(calls_to(&w, "harness::ask::answer").len(), 1);
         hook.abort();
+    }
+
+    // Prevents: a message answering this worker's one card while the
+    // harness could not list a sub-agent's cards: "Allow once" meant for a
+    // card it would have shown landing here (PR #2225 review).
+    #[tokio::test]
+    async fn a_message_answers_no_card_when_the_cards_cannot_be_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut child = Sess::new("c1_sub", &cwd);
+        child.parent = Some("c1".into());
+        w.world().sessions.insert("c1_sub".into(), child);
+        let hook = asked(&w, bash_event(&cwd, "r1")).await;
+        tests_support::reply(&w, "harness::ask::list", |p| {
+            if p["session_id"] == "c1_sub" {
+                json!({ "__error": "timeout" })
+            } else {
+                json!({ "entries": [{ "question_id": "cc_p_r1", "state": "open" }] })
+            }
+        });
+        w.with("c1", |s| s.turn = Some(Turn::new("t2", now_ms())));
+        let message = json!({ "role": "user", "content": "Permission: Allow once" });
+        w.answer_by_message("c1", &message).await;
+        assert!(calls_to(&w, "harness::ask::answer").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
+        assert!(
+            tests_support::notices(&w)
+                .iter()
+                .any(|n| n == UNLISTED_OPEN)
+        );
+        hook.abort();
+    }
+
+    // Prevents: an open card past the first page of `harness::ask::list`
+    // (100 entries, answered ones included) missed by the counts and the
+    // clean-ups (PR #2225 review).
+    #[tokio::test]
+    async fn the_open_cards_are_read_on_every_page() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        tests_support::reply(&w, "harness::ask::list", |p| match p["cursor"].as_str() {
+            None => {
+                json!({ "entries": [{ "question_id": "cc_p_a", "state": "open" }], "cursor": "c1/cc_p_a" })
+            }
+            Some(_) => json!({ "entries": [{ "question_id": "cc_term_b", "state": "open" }] }),
+        });
+        let open = w.open_asks("c1").await.unwrap();
+        let ids: Vec<&str> = open["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["question_id"].as_str())
+            .collect();
+        assert_eq!(ids, ["cc_p_a", "cc_term_b"]);
+        let asked = calls_to(&w, "harness::ask::list");
+        assert_eq!(asked[0]["state"], "open");
+        assert_eq!(asked[1]["cursor"], "c1/cc_p_a");
+        assert!(w.withdraw_stale_cards("c1").await);
+        let withdrawn = calls_to(&w, "harness::ask::withdraw");
+        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+        assert_eq!(withdrawn[0]["question_id"], "cc_term_b");
+        // A page that never ends is not all there is.
+        tests_support::reply(&w, "harness::ask::list", |p| {
+            let n = p["cursor"].as_str().map_or(0, |c| c.len());
+            json!({ "entries": [], "cursor": "x".repeat(n + 1) })
+        });
+        assert!(w.open_asks("c1").await.is_err());
+    }
+
+    // Prevents: a terminal card opened for a dialog that closed while its
+    // card was being set up (the tick let go of it and found no waiter to
+    // settle): the card stayed open with nothing behind it (PR #2225 review).
+    #[tokio::test]
+    async fn a_terminal_card_opens_only_while_its_dialog_waits() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let request = crate::cli::permit::terminal_card("dialog", None, "Do you want to proceed?");
+        let answer = w
+            .open_card("c1", "cc_term_gone", request, Abort::default())
+            .await;
+        assert!(answer.is_none());
+        assert!(calls_to(&w, "harness::ask::open").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(0));
+    }
+
+    // Prevents: a card opened while a launch waits for Claude Code's prompt
+    // (a terminal card for a dialog in the way) ending the turn whose
+    // message is not typed yet: the message was never sent, and a prompt
+    // typed in the terminal soon after taken for it (PR #2225 review).
+    #[tokio::test]
+    async fn a_card_during_a_launch_keeps_the_turn_that_types_the_message() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.with("c1", |s| {
+            let mut turn = Turn::new("t1", now_ms());
+            turn.untyped = true;
+            s.turn = Some(turn);
+            s.ready_wait = true;
+            s.term_card = Some(("cc_term_l".into(), "Do you want to proceed?".into()));
+        });
+        let card = {
+            let w = w.clone();
+            let request =
+                crate::cli::permit::terminal_card("dialog", None, "Do you want to proceed?");
+            tokio::spawn(async move {
+                w.open_card("c1", "cc_term_l", request, Abort::default())
+                    .await
+            })
+        };
+        for _ in 0..100 {
+            if !calls_to(&w, "harness::ask::open").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(calls_to(&w, "harness::ask::open").len(), 1);
+        assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
+        assert!(tests_support::turn_reports(&w).is_empty());
+        assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
+        card.abort();
+        // A hook card ends the turn, but a message never typed is owed
+        // nothing: a prompt typed in the terminal is the person's own.
+        w.with("c1", |s| {
+            s.ready_wait = false;
+            s.asks.clear();
+        });
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        for _ in 0..100 {
+            if w.with("c1", |s| s.turn.is_none()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.turn.is_none()), Some(true));
+        assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
     }
 
     // Prevents: a resumed worker leaving open for good a hook card whose
