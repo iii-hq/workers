@@ -41,6 +41,11 @@
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",
             "type": "boolean"
           },
+          "permissions": {
+            "default": false,
+            "description": "The permission rules its conversations use, listed and removed in `<id>::permissions::list|remove`, and a failed card relay retried in `<id>::permissions::retry-relay` (chat-harnesses H27–H29): the apps show the Permission rules screen when it is set. This harness keeps the flag and passes it on; iii's own loop has none.",
+            "type": "boolean"
+          },
           "profiles": {
             "default": false,
             "description": "Agent profiles and kits (iii-directory).",

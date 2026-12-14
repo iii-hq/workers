@@ -48,7 +48,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background } }] }. iii (this worker's own loop) comes first, \
+     switch_to, accounts, retry, steer, background, permissions } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -57,7 +57,9 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      after a failed turn; one with `steer` takes a message sent while its turn runs into that turn \
      (harness::send answers merged: true), else the message waits in the queue; one with \
      `background` lists the conversation's background shells and monitors in \
-     `<id>::background::list|read|stop|on-changed` (H26). `mark` names the \
+     `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes \
+     the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
+     card's relay in `<id>::permissions::retry-relay` (H27–H29). `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
@@ -246,6 +248,13 @@ pub struct HarnessCapabilities {
     /// own loop has none.
     #[serde(default)]
     pub background: bool,
+    /// The permission rules its conversations use, listed and removed in
+    /// `<id>::permissions::list|remove`, and a failed card relay retried in
+    /// `<id>::permissions::retry-relay` (chat-harnesses H27–H29): the apps
+    /// show the Permission rules screen when it is set. This harness keeps
+    /// the flag and passes it on; iii's own loop has none.
+    #[serde(default)]
+    pub permissions: bool,
 }
 
 /// One harness in the catalogue.
@@ -336,6 +345,7 @@ pub fn iii_entry() -> HarnessEntry {
             retry: true,
             steer: true,
             background: false,
+            permissions: false,
         },
     }
 }
@@ -1283,10 +1293,9 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
-        assert!(
-            LIST_DESC
-                .contains("stop, switch_from, switch_to, accounts, retry, steer, background }")
-        );
+        assert!(LIST_DESC.contains(
+            "stop, switch_from, switch_to, accounts, retry, steer, background, permissions }"
+        ));
     }
 
     // Prevents: a harness that runs Claude Code accounts or takes a retry
@@ -1368,6 +1377,26 @@ mod tests {
         assert_eq!(wire["harnesses"][1]["capabilities"]["background"], true);
         assert_eq!(wire["harnesses"][2]["capabilities"]["background"], false);
         assert!(LIST_DESC.contains("`<id>::background::list|read|stop|on-changed`"));
+    }
+
+    // Prevents: the Permission rules screen hidden for a harness that keeps
+    // its rules (permission-requests P75), or offered for one that doesn't.
+    #[test]
+    fn permissions_is_passed_on_from_the_description() {
+        let claude = json!({ "id": "claude-code", "name": "Claude Code", "worker":
+            "provider-claude-code", "state": "ready",
+            "capabilities": { "stop": true, "permissions": true } });
+        let list = catalogue(vec![
+            ("claude-code::harness::describe", claude),
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        assert!(!list.harnesses[0].capabilities.permissions);
+        assert!(list.harnesses[1].capabilities.permissions);
+        assert!(!list.harnesses[2].capabilities.permissions);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["permissions"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["permissions"], true);
+        assert!(LIST_DESC.contains("`<id>::permissions::list|remove`"));
     }
 
     #[test]
