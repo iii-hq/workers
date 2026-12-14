@@ -8,6 +8,16 @@ plan() {
     *) return 1;;
   esac
 }
+image_packages() {
+  local packages=(ca-certificates curl git jq build-essential pkg-config libcap-ng-dev libssl-dev clang cmake python3 util-linux iproute2 musl-tools libnss-resolve)
+  case "$1" in
+    live-folder) packages+=(fuse3 libfuse3-dev python3-dev python3-venv python3-setuptools python3-wheel cython3 python3-attr python3-outcome python3-sortedcontainers python3-sniffio python3-idna);;
+    exact-files) ;;
+    *) return 1;;
+  esac
+  printf '%s\n' "${packages[@]}"
+}
+if [[ ${1:-} == --package-plan ]]; then [[ $# == 2 ]]; image_packages "$2"; exit; fi
 if [[ ${1:-} == --plan ]]; then [[ $# == 3 ]]; plan "$2" "$3"; exit; fi
 [[ $# == 4 && $EUID == 0 && ${R7_DISPOSABLE_GITHUB_ACTIONS:-} == 1 && $1 == "$(uname -m)" && $4 =~ ^[a-f0-9]{40}$ ]]
 testname=$(plan "$1" "$2")
@@ -36,9 +46,31 @@ mount -o loop "$base/root.ext4" "$r"
 [[ $(findmnt -n -o FSROOT --mountpoint "$r") == / ]]
 mirror=https://archive.ubuntu.com/ubuntu
 [[ $1 != aarch64 ]] || mirror=https://ports.ubuntu.com/ubuntu-ports
-packages=ca-certificates,curl,git,jq,build-essential,pkg-config,libcap-ng-dev,libssl-dev,clang,cmake,python3,util-linux,iproute2,musl-tools,libnss-resolve
-if [[ $2 == live-folder ]]; then packages+=,fuse3,libfuse3-dev,python3-dev,python3-venv,python3-setuptools,python3-wheel,cython3,python3-attr,python3-outcome,python3-sortedcontainers,python3-sniffio,python3-idna; fi
-debootstrap --force-check-gpg --variant=minbase --components=main,universe --include="$packages" noble "$r" "$mirror"
+# debootstrap is not a full dependency solver. Its bootstrap transaction
+# installs only the minimal OS and CA roots. Let apt select a consistent
+# installation order (and providers for alternatives) for optional packages.
+# These diagnostics run before candidate checkout data enters the image.
+printf 'R7 image stage: authenticated minbase (%s)\n' "$1"
+if ! debootstrap --force-check-gpg --variant=minbase --components=main --include=ca-certificates noble "$r" "$mirror"; then
+  if [[ -f $r/debootstrap/debootstrap.log ]]; then
+    grep -E '^(dpkg: (error|warning)|E: |Errors were encountered while processing:)' "$r/debootstrap/debootstrap.log" | tail -15 >&2 || :
+  fi
+  exit 1
+fi
+# All APT input below comes from trusted constants and the signed base. No
+# daemons from package maintainer scripts should start on the disposable host.
+printf '#!/bin/sh\nexit 101\n' > "$r/usr/sbin/policy-rc.d"
+chmod 0755 "$r/usr/sbin/policy-rc.d"
+printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] %s noble main universe\n' "$mirror" > "$r/etc/apt/sources.list"
+package_plan=$(image_packages "$2")
+mapfile -t packages <<< "$package_plan"
+printf 'R7 image stage: resolve and configure %s packages (%s)\n' "${#packages[@]}" "$2"
+chroot "$r" /usr/bin/apt-get -o APT::Update::Error-Mode=any update
+chroot "$r" /usr/bin/apt-get install -y --no-install-recommends "${packages[@]}"
+chroot "$r" /usr/bin/apt-get check
+audit=$(chroot "$r" /usr/bin/dpkg --audit)
+if [[ -n $audit ]]; then printf '%s\n' 'R7 image has unconfigured packages' >&2; exit 1; fi
+printf 'R7 image stage: package database clean\n'
 if [[ $2 == live-folder ]]; then echo user_allow_other > "$r/etc/fuse.conf"; fi
 n=27000
 for u in r7deps r7build r7accept; do

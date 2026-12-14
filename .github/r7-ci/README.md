@@ -6,6 +6,10 @@ From the repository root, run `python3 -I -B -m unittest discover -s .github/scr
 
 The reviewed base supplies the provisioner. The event head supplies candidate sources, not provisioning policy. Both checkouts disable credential persistence. Treat candidate builds and test binaries as untrusted; privileged setup is not a role for candidate scripts. Neither PR output nor worker requests choose host paths or the qualification case.
 
+## Image bootstrap
+
+The root controller authenticates a Noble `minbase` with the Ubuntu archive keyring, then installs the fixed scenario package set via APT inside that new root. Package services are suppressed and both APT consistency and `dpkg --audit` must pass before the dependency or candidate units start. `qualify.sh --package-plan live-folder` (or `exact-files`) prints only the planned names and is safe to test offline. A package-phase failure is a provisioning failure: **no worker acceptance is established**. A bootstrap log's last suspected package is not itself a root-cause diagnosis.
+
 ## Trusted evidence and consumer interface
 
 The base builds `peer.c` with the distribution's static musl compiler as `r7deps` **before** the candidate build. The same isolated account prepares the two pinned Python release inputs for the live publisher, without dependency resolution or PEP 517 build isolation. It has no candidate checkout. Python modules are mounted read-only only in the acceptance namespace. The root controller does not run pip or import them. The separately confined `r7build` lists the one expected test; its whole unit must exit and its cgroup disappear before the acceptance runtime/project is created. `r7accept` runs the actual test once. The only candidate artifacts imported by the controller are the adapter, harness and jail launcher, never a candidate verifier or peer.
