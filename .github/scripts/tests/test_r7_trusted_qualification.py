@@ -31,6 +31,34 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(run.stdout, 'worker_vm::sealed_start::platform_tests::'
                                  'selected_managed_' + scenario.replace('-', '_') + '\n')
 
+    def test_image_package_sets_are_fixed_and_scenario_specific(self):
+        def plan(scenario):
+            return subprocess.run(['/bin/bash', str(DRIVER), '--package-plan', scenario],
+                                  env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
+        exact, live = plan('exact-files'), plan('live-folder')
+        self.assertEqual((exact.returncode, live.returncode), (0, 0))
+        common, full = exact.stdout.splitlines(), live.stdout.splitlines()
+        self.assertEqual(len(full), len(set(full)))
+        self.assertTrue(set(common) < set(full))
+        for package in ('musl-tools', 'libnss-resolve', 'python3', 'build-essential'):
+            self.assertIn(package, common)
+        for package in ('fuse3', 'libfuse3-dev', 'python3-venv'):
+            self.assertIn(package, full)
+            self.assertNotIn(package, common)
+        self.assertNotEqual(plan('unrecognized').returncode, 0)
+
+    def test_image_dependencies_are_resolved_after_authenticated_minbase(self):
+        driver = DRIVER.read_text()
+        bootstrap = next(line for line in driver.splitlines() if line.startswith('if ! debootstrap '))
+        self.assertIn('--force-check-gpg', bootstrap)
+        self.assertIn('--include=ca-certificates ', bootstrap)
+        self.assertNotIn('packages', bootstrap)
+        phases = ['if ! debootstrap ', 'signed-by=', '/usr/bin/apt-get -o',
+                  '/usr/bin/apt-get install -y --no-install-recommends', '/usr/bin/dpkg --audit',
+                  'for u in r7deps r7build r7accept']
+        positions = [driver.index(p) for p in phases]
+        self.assertEqual(positions, sorted(positions))
+
     def test_invalid_plans(self):
         self.assertTrue(DRIVER.is_file())
         for args in [(), ('x86_64',), ('aarch64', 'exact-files'), ('amd64', 'live-folder'),
