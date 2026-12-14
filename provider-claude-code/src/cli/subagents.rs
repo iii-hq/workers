@@ -482,7 +482,9 @@ impl Worker {
     /// finds `finished` once more. A new run that already ended (`finished`
     /// again), or lines written after the end, are only read: the Chat still
     /// gets them. A finished sub-agent whose transcript did not change costs
-    /// one look at its size.
+    /// one look at its size. One restored after it wrote while this worker
+    /// was away is looked at once although nothing is left to read: what was
+    /// written meanwhile is not replayed.
     async fn revive_if_resumed(
         self: &Arc<Self>,
         agent_id: &str,
@@ -493,7 +495,11 @@ impl Worker {
         let Ok(size) = std::fs::metadata(file).map(|m| m.len()) else {
             return;
         };
-        if self.with(cid, |c| c.offset != size) != Some(true) {
+        let due = self.with(cid, |c| {
+            let away = std::mem::take(&mut c.wrote_while_away);
+            away || c.offset != size
+        });
+        if due != Some(true) {
             return;
         }
         let Some(meta) = read_json(meta_file) else {
@@ -1423,6 +1429,36 @@ mod tests {
         );
         // The old folder's copy was never written again.
         assert_eq!(std::fs::metadata(agent_file(&slot)).unwrap().len(), old);
+    }
+
+    // Prevents: a sub-agent resumed while this worker was away (a deploy)
+    // shown as finished while it runs a quiet command: its restored read
+    // was at the end already, and only a grown transcript was looked at.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agent_resumed_while_the_worker_was_away_runs_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let folder = w.config.config_dir.clone();
+        lay_out(&folder);
+        main_conversation(&w);
+        record_calls(&w);
+        let cid = opened_and_finished(&w, &folder).await;
+        w.save_state();
+        w.flush_state().await;
+
+        write_meta(&folder, false);
+        append(&agent_file(&folder), &resumed("m1", 14, "Resume A4b."));
+        let again = worker(dir.path());
+        again.load_state().await;
+        record_calls(&again);
+        scan(&again).await;
+        assert_eq!(statuses(&again), ["working"]);
+        // What it wrote meanwhile is not replayed.
+        assert!(again.poll_session(&cid).await);
+        assert_eq!(messages(&again), []);
+        // Looked at once: a later scan finds nothing new.
+        scan(&again).await;
+        assert_eq!(statuses(&again), ["working"]);
     }
 
     #[test]

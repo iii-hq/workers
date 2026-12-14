@@ -209,6 +209,11 @@ impl Worker {
                     c.last_ts = child.last_ts.clone();
                 });
                 self.skip_to_end(&cid).await;
+                // Its newest line is newer than the one saved: resumed while
+                // the worker was away (`revive_if_resumed`).
+                self.with(&cid, |c| {
+                    c.wrote_while_away = c.done && c.last_ts > child.last_ts;
+                });
             }
             restored += 1;
         }

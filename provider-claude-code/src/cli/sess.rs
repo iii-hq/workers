@@ -249,9 +249,13 @@ pub struct Sess {
     pub file: Option<PathBuf>,
     pub seeded: bool,
     pub done: bool,
+    /// When it finished; 0 when it stopped without finishing.
     pub done_at: u64,
     pub title: Option<String>,
     pub ready: bool,
+    /// Finished, and restored after Claude Code wrote it while this worker
+    /// was away: the next scan looks at it although nothing is left to read.
+    pub wrote_while_away: bool,
     /// When the conversation's stored status was last read back, or set to
     /// `working` (`keep_child_working`).
     pub status_checked_at: u64,
@@ -316,6 +320,7 @@ impl Sess {
             done_at: 0,
             title: None,
             ready: false,
+            wrote_while_away: false,
             status_checked_at: 0,
             alive_checked_at: 0,
             copy_pending: false,
