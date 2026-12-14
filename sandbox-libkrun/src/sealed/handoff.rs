@@ -7,9 +7,11 @@
 //! Neither a directory fd nor CLOEXEC confines code running in the same process: never
 //! give the worker this channel, its manifest, or the host descriptors (including by fork).
 
+#[cfg(target_os = "linux")]
 use std::fs::File;
 use std::io::{self, Cursor};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixDatagram, UnixStream};
 #[cfg(target_os = "linux")]
@@ -17,6 +19,7 @@ use std::time::Duration;
 
 use super::manifest::MountSlot;
 use super::mounts::PinnedMountSet;
+#[cfg(target_os = "linux")]
 use crate::wire::SealMountKind;
 use nix::fcntl::{FcntlArg, fcntl};
 
@@ -103,11 +106,13 @@ pub(crate) fn send_mounts(socket: UnixDatagram, set: &PinnedMountSet) -> io::Res
 
 /// Validated pair for a trusted backend. Policy travels with the open object; never
 /// translate its guest name or its identity back to a host pathname.
+#[cfg(target_os = "linux")]
 pub(crate) struct ReceivedMount {
     file: File,
     slot: MountSlot,
 }
 
+#[cfg(target_os = "linux")]
 impl ReceivedMount {
     pub(crate) fn file(&self) -> &File {
         &self.file
@@ -117,6 +122,7 @@ impl ReceivedMount {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
     let stat = file.metadata()?;
     let access = fcntl(&file, FcntlArg::F_GETFL)?;
@@ -146,41 +152,34 @@ fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
 
 /// The type is chosen by the independently received boot plan. Do not decode a
 /// missing or failed filtered grant as an empty or ordinary file grant.
+#[cfg(target_os = "linux")]
 pub(crate) enum ReceivedGrants {
     Files(Vec<ReceivedMount>),
-    #[cfg(target_os = "linux")]
     Filtered(filtered::ReadView),
 }
 
 /// Blocking, bounded operation for trusted boot (not an async executor thread). Caller
 /// must abort the start on error. Consumes the socket even if the packet is malformed.
+#[cfg(target_os = "linux")]
 pub(crate) fn receive_mounts(socket: UnixDatagram) -> io::Result<Vec<ReceivedMount>> {
-    #[cfg(target_os = "linux")]
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut data = vec![0; MAX_BYTES];
+    let (len, files) = packet::receive(&socket, &mut data)?;
+    if len < HEADER
+        || &data[..4] != MAGIC
+        || usize::from(data[4]) != files.len()
+        || files.len() > MAX_MOUNTS
     {
-        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut data = vec![0; MAX_BYTES];
-        let (len, files) = packet::receive(&socket, &mut data)?;
-        if len < HEADER
-            || &data[..4] != MAGIC
-            || usize::from(data[4]) != files.len()
-            || files.len() > MAX_MOUNTS
-        {
-            return Err(invalid("invalid mount handoff header or descriptor count"));
-        }
-        let slots: Vec<MountSlot> = serde_json::from_slice(&data[HEADER..len])
-            .map_err(|_| invalid("invalid mount manifest"))?;
-        if slots.len() != files.len() {
-            return Err(invalid("manifest slot count mismatch"));
-        }
-        files
-            .into_iter()
-            .zip(slots)
-            .map(|(file, slot)| validate(file, slot))
-            .collect()
+        return Err(invalid("invalid mount handoff header or descriptor count"));
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = socket;
-        Err(unsupported())
+    let slots: Vec<MountSlot> = serde_json::from_slice(&data[HEADER..len])
+        .map_err(|_| invalid("invalid mount manifest"))?;
+    if slots.len() != files.len() {
+        return Err(invalid("manifest slot count mismatch"));
     }
+    files
+        .into_iter()
+        .zip(slots)
+        .map(|(file, slot)| validate(file, slot))
+        .collect()
 }

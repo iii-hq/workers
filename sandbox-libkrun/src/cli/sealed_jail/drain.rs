@@ -42,23 +42,46 @@ fn record(run: &SealRun) -> io::Result<Vec<u8>> {
     serde_json::to_writer(&mut data, run)?;
     Ok(data)
 }
-fn check(file: &File, expected: &[u8]) -> io::Result<()> {
+fn state(file: &File, expected: &[u8]) -> io::Result<u8> {
     if file.metadata()?.len() != expected.len() as u64 {
         return Err(unsupported("wrong filtered drain witness"));
     }
     let mut got = vec![0; expected.len()];
     file.read_exact_at(&mut got, 0)?;
-    if got != expected {
+    if got[1..] != expected[1..] {
         return Err(unsupported(
             "filtered jail teardown unconfirmed for this run",
         ));
     }
-    Ok(())
+    Ok(got[0])
+}
+
+// Negative outcomes are diagnostic only. No value other than COMPLETE can
+// confirm a drain, including unknown bytes or a record for a different run.
+const COMPLETE: u8 = 1;
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub(super) enum Failure {
+    LauncherWait = 2,
+    Unmount,
+    HelperWait,
+    MonitorJoin,
+}
+impl Failure {
+    fn code(byte: u8) -> &'static str {
+        match byte {
+            b if b == Self::LauncherWait as u8 => "sealed-stop/launcher-wait",
+            b if b == Self::Unmount as u8 => "sealed-stop/filtered-unmount",
+            b if b == Self::HelperWait as u8 => "sealed-stop/filtered-helper-wait",
+            b if b == Self::MonitorJoin as u8 => "sealed-stop/filtered-monitor-join",
+            _ => "sealed-stop/filtered-witness",
+        }
+    }
 }
 #[must_use]
 pub(crate) struct FilteredDrain {
     file: File,
-    complete: Vec<u8>,
+    expected: Vec<u8>,
 }
 impl FilteredDrain {
     // Only the manager arms/checks this ticket, never the boot owner. A new
@@ -68,13 +91,16 @@ impl FilteredDrain {
             &File::open(scratch)?,
             OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_EXCL,
         )?;
-        let mut complete = record(run)?;
-        file.write_all_at(&complete, 0)?;
-        complete[0] = 1;
-        Ok(Self { file, complete })
+        let expected = record(run)?;
+        file.write_all_at(&expected, 0)?;
+        Ok(Self { file, expected })
     }
-    pub(crate) fn confirm(&self) -> io::Result<()> {
-        check(&self.file, &self.complete)
+    pub(crate) fn confirm(&self) -> Result<(), &'static str> {
+        match state(&self.file, &self.expected) {
+            Ok(COMPLETE) => Ok(()),
+            Ok(byte) => Err(Failure::code(byte)),
+            Err(_) => Err("sealed-stop/filtered-witness"),
+        }
     }
 }
 pub(super) struct Pending(File);
@@ -85,18 +111,22 @@ impl Pending {
                 "manager did not arm the filtered jail drain witness: {e}"
             ))
         })?;
-        check(&f, &record(run)?)?;
+        if state(&f, &record(run)?)? != 0 {
+            return Err(unsupported("filtered drain already consumed"));
+        }
         Ok(Self(f))
     }
-    pub fn drained(self) -> io::Result<()> {
-        self.0.write_all_at(&[1], 0)
+    pub fn finish(self, proof: Result<(), Failure>) -> io::Result<()> {
+        let byte = proof.map_or_else(|e| e as u8, |()| COMPLETE);
+        self.0.write_all_at(&[byte], 0)?;
+        proof.map_err(|e| io::Error::other(Failure::code(e as u8)))
     }
 }
 // Only an inert re-exec of the manager test uses this; production completion is
 // exclusively issued by the trusted jail installer after its real unmount.
 #[cfg(test)]
 pub(crate) fn inert_completion(scratch: &Path, run: &SealRun) -> io::Result<()> {
-    Pending::take(&File::open(scratch)?, run)?.drained()
+    Pending::take(&File::open(scratch)?, run)?.finish(Ok(()))
 }
 
 #[cfg(test)]
@@ -123,7 +153,7 @@ mod tests {
         assert!(Pending::take(&dir, &run).is_err());
         std::fs::rename(d.path().join(NAME), d.path().join("retired")).unwrap();
         let new = FilteredDrain::arm(d.path(), &run).unwrap();
-        Pending::take(&dir, &run).unwrap().drained().unwrap();
+        Pending::take(&dir, &run).unwrap().finish(Ok(())).unwrap();
         assert!(new.confirm().is_ok());
         assert!(guard.confirm().is_err());
     }

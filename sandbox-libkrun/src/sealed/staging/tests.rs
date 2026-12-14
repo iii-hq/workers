@@ -2,7 +2,7 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -312,39 +312,17 @@ fn a_cancelled_copy_returns_before_writing_the_next_chunk() {
     assert!(output.is_empty());
 }
 
-#[test]
-fn unbuilt_source_uses_only_the_provisioned_local_cache() {
-    // Never change the test runner's HOME and never consult an operator cache.
-    const CHILD: &str = "SEALED_STAGING_CACHE_FIXTURE";
-    if std::env::var_os(CHILD).is_none() {
-        let home = tempfile::tempdir().unwrap();
-        let name = concat!(
-            module_path!(),
-            "::unbuilt_source_uses_only_the_provisioned_local_cache"
-        );
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .env_clear()
-            .env("HOME", home.path())
-            .env("XDG_CACHE_HOME", home.path().join("xdg"))
-            .env("XDG_CONFIG_HOME", home.path().join("xdg"))
-            .env("XDG_DATA_HOME", home.path().join("xdg"))
-            .env(CHILD, "1")
-            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+#[tokio::test]
+async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
+    // Do not change HOME or depend on the runner's cache, umask, or other tests.
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("service-home");
+    super::linux::directory(&home).unwrap();
     let (src, run) = dirs(&home);
+    let unbuilt = async |req: &WorkerStartSealedRequest, run: &Path| {
+        let home = home.clone();
+        super::linux::prepare(req, &src, None, run, SealBoundary::Vm, move || Some(home)).await
+    };
     let reference = "docker.io/library/fixture:local";
     let yaml = format!(
         "{}runtime:\n  base_image: {}\n",
@@ -356,23 +334,44 @@ fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     fs::write(src.join("vendor/content"), b"vendored source").unwrap();
     let req = request();
     assert!(matches!(
-        rt.block_on(prepare(&req, &src, None, &run, SealBoundary::Vm)),
+        unbuilt(&req, &run).await,
         Err(SandboxError::BoundaryUnavailable(_))
     ));
     assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
     let cache = home.join(".iii/cache");
     let slug = crate::cli::worker_manager::oci::rootfs_slug_for_image(reference);
-    fs::create_dir_all(cache.join(&slug)).unwrap();
-    fs::write(
-        cache.join(format!("{slug}.digest")),
-        format!("sha256:{}\n", "a".repeat(64)),
-    )
-    .unwrap();
-    let (file, _) = image(&home, &[]);
-    fs::rename(file, cache.join(format!("{slug}.erofs"))).unwrap();
-    let workload = rt
-        .block_on(prepare(&req, &src, None, &run, SealBoundary::Vm))
+    for dir in [home.join(".iii"), cache.clone(), cache.join(&slug)] {
+        super::linux::directory(&dir).unwrap();
+    }
+    let sidecar = cache.join(format!("{slug}.digest"));
+    let digest = format!("sha256:{}\n", "a".repeat(64));
+    super::snapshot::private_file(&sidecar)
+        .unwrap()
+        .write_all(digest.as_bytes())
         .unwrap();
+    let (file, build) = image(&home, &[]);
+    fs::rename(file, cache.join(format!("{slug}.erofs"))).unwrap();
+
+    // Even a complete warm cache is not trusted with a group-writable witness.
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o660)).unwrap();
+    assert!(matches!(
+        unbuilt(&req, &run).await,
+        Err(SandboxError::BoundaryUnavailable(_))
+    ));
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600)).unwrap();
+    let workload = unbuilt(&req, &run).await.unwrap();
+    let Lower::Erofs(lower) = &workload.lower else {
+        panic!("wrong lower")
+    };
+    assert!(lower.starts_with(&run));
+    assert_eq!(
+        format!(
+            "sha256:{}",
+            hex::encode(Sha256::digest(fs::read(lower).unwrap()))
+        ),
+        build.build_id
+    );
     assert_eq!(
         fs::read(workload.workspace.unwrap().join("vendor/content")).unwrap(),
         b"vendored source"
@@ -393,9 +392,7 @@ fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     };
     let bundle_run = home.join("bundle-run");
     super::linux::directory(&bundle_run).unwrap();
-    let bundle = rt
-        .block_on(prepare(&bundle, &src, None, &bundle_run, SealBoundary::Vm))
-        .unwrap();
+    let bundle = unbuilt(&bundle, &bundle_run).await.unwrap();
     exercise_source_copy(&bundle, &home);
     let command = workload.argv.join(" ");
     assert!(command.contains("setup-fixture") && command.contains("install-fixture"));

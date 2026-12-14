@@ -15,6 +15,7 @@ pub(crate) mod control;
 pub(crate) mod handoff;
 pub(crate) mod manifest;
 pub(crate) mod mounts;
+#[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 pub(crate) mod staging;
 pub(crate) mod supervisor;

@@ -143,18 +143,29 @@ async fn loss_or_cancellation_at_release_never_publishes() {
             let g = enrolled(&f, NonZeroU64::MIN);
             let gate = f.listener("gate");
             let mut start = launch(&g.manager, &g.req, &gate);
-            let mut peer = tokio::select! { p = at_gate(&gate, &[2]) => p, r = &mut start => panic!("start before release: {r:?}") };
+            let mut peer = gate_while(&gate, &[2], &mut start, SandboxError::code).await;
             let vm = booted("notes", g.manager.slot(&vm_id("notes")).unwrap()).unwrap();
             let mut ended = vm.ended.subscribe();
-            if cancel { start.abort(); } else { g.interrupt.shutdown(Shutdown::Both).unwrap(); let _ = peer.write_u8(b'R').await; }
+            if cancel {
+                start.abort();
+            } else {
+                g.interrupt.shutdown(Shutdown::Both).unwrap();
+                let _ = peer.write_u8(b'R').await;
+            }
             g.draining.await.unwrap();
             assert!(!vm.sealed.as_ref().unwrap().ready());
             assert!(ended.borrow().is_none());
             g.drained.send(true).unwrap();
-            if cancel { assert!(start.await.unwrap_err().is_cancelled()); } else { assert!(start.await.unwrap().is_err()); }
+            if cancel {
+                assert!(start.await.unwrap_err().is_cancelled());
+            } else {
+                assert!(start.await.unwrap().is_err());
+            }
             ended.wait_for(Option::is_some).await.unwrap();
             assert!(vm.reaped.load(Ordering::SeqCst));
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }
 
@@ -207,7 +218,7 @@ async fn private_fhr1_receipts_require_the_exact_live_run_and_two_confirmed_exit
                 if case == Case::MissingUnmount { cmd.env("PRIVATE_TEST_WITHHOLD_DRAIN", "1"); }
                 Ok(cmd)
             }).await });
-            let mut peer = tokio::select! {p = at_gate(&gate, &[2]) => p, r = &mut service => panic!("early manager return: {r:?}")};
+            let mut peer = gate_while(&gate, &[2], &mut service, io::Error::kind).await;
             assert!(matches!(delivery.try_read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
             peer.write_u8(b'R').await.unwrap();
             let started: WorkerStartSealedResponse = response(&mut delivery).await.unwrap();

@@ -1,0 +1,72 @@
+//! Only the trusted pre-VM helper writes these bytes. An absent or unexpected
+//! byte identifies an unconfirmed operation, never a successfully installed VM.
+use super::{VmStage, attempting};
+use std::io;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+const CHECKPOINTS: &[(u8, VmStage)] = &[
+    (b'V', VmStage::ChildFrame),
+    (b'N', VmStage::DescriptorInventory),
+    (b'U', VmStage::NamespaceCreation),
+    (b'M', VmStage::IdentityMaps),
+    (b'T', VmStage::PrivateMountTree),
+    (b'K', VmStage::KvmBind),
+    (b'D', VmStage::ExportBinds),
+    (b'C', VmStage::ReadOnlyBootstrap),
+    (b'L', VmStage::PrivilegeDrop),
+    (b'S', VmStage::ConfinedExports),
+    (b'F', VmStage::Seccomp),
+    (b'H', VmStage::FilteredRoot),
+    (b'B', VmStage::VmmBuild),
+];
+
+pub(super) async fn checkpoints(mut status: impl AsyncRead + Unpin) -> io::Result<()> {
+    for &(expected, stage) in CHECKPOINTS {
+        attempting(stage);
+        if status.read_u8().await? != expected {
+            return Err(io::Error::other("invalid private VMM checkpoint"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::sealed_vm::observe_install;
+    use crate::sealed::control::{self, StartupFailure};
+    use iii_network::seal::SealRun;
+
+    #[tokio::test]
+    async fn incomplete_or_invalid_progress_returns_only_the_expected_stage() {
+        // A fixed child transcript, not a real process or a filter installation.
+        let transcript = b"VNUMTKDCLSFHB";
+        checkpoints(transcript.as_slice()).await.unwrap();
+        for (n, &(_, stage)) in CHECKPOINTS.iter().enumerate() {
+            let prefix = &transcript[..n];
+            for tail in [b"".as_slice(), b"private fixture text"] {
+                let input = [prefix, tail].concat();
+                let run = SealRun {
+                    vm_id: "fixture".into(),
+                    instance: 1,
+                    seal_id: "a".repeat(32),
+                };
+                let (boot, manager) = tokio::io::duplex(128);
+                let install = control::install_and_wait(boot, run.clone(), |_| async {
+                    observe_install(async {
+                        checkpoints(input.as_slice())
+                            .await
+                            .map_err(|_| StartupFailure::Preparation)?;
+                        panic!("incomplete transcript accepted")
+                    })
+                    .await
+                    .map_err(Into::into)
+                });
+                let (result, reply) = tokio::join!(install, control::await_install(manager, run));
+                let expected = || Some(control::Error::Startup(StartupFailure::VmStage(stage)));
+                assert_eq!(result.err(), expected());
+                assert_eq!(reply.err(), expected());
+            }
+        }
+    }
+}

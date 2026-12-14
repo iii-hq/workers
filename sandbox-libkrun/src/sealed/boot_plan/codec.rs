@@ -6,6 +6,7 @@
 
 use std::io::{self, Cursor};
 
+#[cfg(any(target_os = "linux", test))]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::BootPlan;
@@ -28,6 +29,7 @@ impl BootPlan {
         Ok(frame)
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) async fn read_frame(mut input: impl AsyncRead + Unpin) -> io::Result<Self> {
         let len = input.read_u32().await? as usize;
         if !(1..=LIMIT).contains(&len) {

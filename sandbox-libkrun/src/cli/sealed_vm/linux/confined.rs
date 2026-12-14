@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     ptr,
@@ -171,6 +171,7 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
 }
 
 pub(super) fn enter(cfg: Config) -> io::Result<()> {
+    progress(b'V')?;
     unprivileged()?;
     if !iii_filesystem::init::has_init() || LIBKRUNFW_BYTES.is_empty() {
         return Err(unsupported("missing sealed VM boot assets"));
@@ -256,6 +257,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
                 | libc::CLONE_NEWCGROUP,
         )
     })?;
+    progress(b'U')?;
     fs::write("/proc/self/setgroups", "deny")?;
     fs::write("/proc/self/uid_map", format!("0 {uid} 1"))?;
     fs::write("/proc/self/gid_map", format!("0 {gid} 1"))?;
@@ -282,8 +284,10 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     ] {
         fs::create_dir_all(dir)?;
     }
+    progress(b'T')?;
     bind(&fdpath(kvm.as_raw_fd()), "dev/kvm", false, false, true)?;
     drop(kvm);
+    progress(b'K')?;
     // This mount contains just this process's fd magic links, not host procfs
     // or /proc/<other pid>. Only fds opened *inside* the confined mounts can
     // be directory fds when the VMM starts.
@@ -295,6 +299,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     for (i, (fd, ro)) in cfg.files.iter().enumerate() {
         bind(&fdpath(*fd), &format!("exports/{i}"), false, *ro, false)?;
     }
+    progress(b'D')?;
     fs::write("firmware.so", LIBKRUNFW_BYTES)?;
     fs::write("boot/init.krun", iii_filesystem::init::INIT_BYTES)?;
     fs::set_permissions("boot/init.krun", fs::Permissions::from_mode(0o555))?;
@@ -324,6 +329,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     limit(libc::RLIMIT_NOFILE, 2048)?;
     // No paths from the workload are consulted below. In particular even a
     // compromised backend reopening its own /proc/self/fd sees sealed mounts.
+    progress(b'L')?;
     let root = PassthroughFs::from_directory(File::open("/boot")?, GrantMode::ReadOnly)?;
     let mut exports: Vec<super::grants::Export> = Vec::new();
     if cfg.workspace.is_some() {
@@ -351,12 +357,16 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     }
     progress(b'S')?;
     filter::install(cfg.filtered.map(|slot| slot.fd))?;
+    progress(b'F')?;
     if let Some(slot) = cfg.filtered {
         // SAFETY: this exec owns the unique, checked, retained view descriptor.
         let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(slot.fd) };
         exports.push(super::grants::filtered_export(socket)?);
     }
     progress(b'H')?;
+    // Keep the SDK's stdio on /dev/null, even during build. Only the trusted
+    // launcher writes the final byte; close this private pipe before enter().
+    let mut build_status = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     check(unsafe { libc::dup2(2, 0) })?;
     check(unsafe { libc::dup2(2, 1) })?;
     // SAFETY: this fresh exec exclusively owns the validated connected fd.
@@ -405,10 +415,12 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     for (tag, fs) in exports {
         builder = builder.fs(|f| f.tag(&tag).custom(fs));
     }
-    builder
+    let vm = builder
         .build()
-        .map_err(|_| io::Error::other("sealed VM build failed"))?
-        .enter()
+        .map_err(|_| io::Error::other("sealed VM build failed"))?;
+    build_status.write_all(b"B")?;
+    drop(build_status);
+    vm.enter()
         .map(|never| match never {})
         .map_err(|_| io::Error::other("sealed VM enter failed"))
 }

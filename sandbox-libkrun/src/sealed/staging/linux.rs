@@ -71,6 +71,7 @@ pub(super) async fn prepare(
     image: Option<&Path>,
     scratch: &Path,
     boundary: SealBoundary,
+    service_home: impl FnOnce() -> Option<PathBuf> + Send + 'static,
 ) -> Result<Workload> {
     if req.build.is_some() != image.is_some() {
         return Err(SandboxError::BuildMismatch(
@@ -146,8 +147,10 @@ pub(super) async fn prepare(
         let (lower, image_env) = artifact::lower(
             image.as_deref(),
             req.build.as_ref(),
-            &kind,
-            project.base_image.as_deref(),
+            || {
+                let home = service_home().ok_or_else(unsupported)?;
+                artifact::cached(&home, &kind, project.base_image.as_deref())
+            },
             &stage,
             boundary,
             &stop,

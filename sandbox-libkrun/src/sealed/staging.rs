@@ -31,7 +31,15 @@ pub(crate) async fn prepare(
 ) -> Result<Workload, SandboxError> {
     #[cfg(target_os = "linux")]
     {
-        linux::prepare(request, source_dir, admitted_build, scratch, selected).await
+        linux::prepare(
+            request,
+            source_dir,
+            admitted_build,
+            scratch,
+            selected,
+            dirs::home_dir,
+        )
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     {

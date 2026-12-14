@@ -12,6 +12,8 @@ use iii_filesystem::GrantMode;
 use std::cell::Cell;
 use std::os::fd::AsFd;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(super) mod fixture;
 mod index;
 mod ledger;
 use index::Witness;
@@ -134,7 +136,7 @@ impl SealedWriteReservation<'_> {
     /// Consume the *same* state's attempt; callers cannot substitute a key or generation.
     /// Only use a command constructed by trusted boot code from the original mount FDs.
     /// The response means spawn, NOT sealed readiness. The independent waiter owns release.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn launch(
         self,
         cmd: Command,

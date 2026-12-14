@@ -30,10 +30,50 @@ const FRAME_LIMIT: usize = 32 * 1024;
 const HISTORY: usize = 32;
 const START_LIMIT: Duration = Duration::from_secs(30);
 
-/// Coarse, trusted boot observations. Never serialize an underlying I/O or guest error.
+/// Last trusted operation attempted, never a claim of readiness. The names are
+/// private wire/log identifiers; no guest strings, paths, errno text or fd values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VmStage {
+    BootAssets,
+    BootIdentity,
+    KvmAccess,
+    CgroupDelegation,
+    Image,
+    GrantPlan,
+    GuestEnvironment,
+    SealedNetwork,
+    StagedObjects,
+    MachineConfig,
+    CgroupLimits,
+    ChildExecEnrollment,
+    Pidfd,
+    CgroupMembership,
+    SetupPipe,
+    ChildFrame,
+    DescriptorInventory,
+    NamespaceCreation,
+    IdentityMaps,
+    PrivateMountTree,
+    KvmBind,
+    ExportBinds,
+    ReadOnlyBootstrap,
+    PrivilegeDrop,
+    ConfinedExports,
+    Seccomp,
+    FilteredRoot,
+    VmmBuild,
+    GuestInstallGate,
+}
+
+/// Never serialize an underlying I/O or guest error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StartupFailure {
+    #[error("sealed VM installation unconfirmed: {0:?}")]
+    VmStage(VmStage),
+    #[error("selected sealed jail could not satisfy the requested configuration")]
+    JailUnsupported,
     #[error("sealed backend preparation failed before installation was confirmed")]
     Preparation,
     #[error(

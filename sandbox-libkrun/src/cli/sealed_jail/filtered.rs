@@ -1,6 +1,6 @@
 //! Serve only the device created by our matching private launcher, using the
 //! connected data lane from FRV1. The helper is outside the guest PID namespace.
-use super::{frame, owner::Stop, unsupported};
+use super::{drain::Failure, frame, owner::Stop, unsupported};
 use crate::cli::jail_boot;
 use std::{
     fs::File,
@@ -103,17 +103,17 @@ impl Helper {
         stop.attach_pid(fd(ctl, frame::INIT_PID)?)?;
         Ok(owner)
     }
-    pub fn finish(mut self, ctl: &UnixStream) -> io::Result<()> {
+    pub fn finish(mut self, ctl: &UnixStream) -> Result<(), Failure> {
         // A sent this only after waitpid and a non-lazy unmount that uncovered
         // the very same private underlay. Neither HUP nor a clock proves drain.
-        if !matches!(jail_boot::recv_ctl(ctl.as_raw_fd())?, Some((tag,None)) if tag == frame::UNMOUNTED)
+        if !matches!(jail_boot::recv_ctl(ctl.as_raw_fd()), Ok(Some((tag, None))) if tag == frame::UNMOUNTED)
         {
-            return Err(io::Error::other("filtered jail unmount unconfirmed"));
+            return Err(Failure::Unmount);
         }
-        if !self.child.wait()?.success() {
-            return Err(io::Error::other("filtered jail helper failed"));
+        if !self.child.wait().is_ok_and(|s| s.success()) {
+            return Err(Failure::HelperWait);
         }
-        self.join()
+        self.join().map_err(|_| Failure::MonitorJoin)
     }
     fn join(&mut self) -> io::Result<()> {
         if let Some(t) = self.monitor.take() {
@@ -216,5 +216,65 @@ assert r.size(3) == 5 and r.read(3,1,2) == b'ew'
         assert!(helper.try_wait().unwrap().is_none());
         helper.kill().unwrap();
         helper.wait().unwrap();
+    }
+
+    #[test]
+    fn cancelled_owner_still_requires_exact_launcher_message_and_helper_reap() {
+        use super::super::{
+            drain::{FilteredDrain, Pending},
+            owner::{Guard, Owner},
+        };
+        use std::{io::Write, os::unix::fs::PermissionsExt};
+        for (message, exe, expected) in [
+            (frame::UNMOUNTED, "/bin/true", Ok(())),
+            (
+                &b"ready"[..],
+                "/bin/true",
+                Err("sealed-stop/filtered-unmount"),
+            ),
+            (
+                frame::UNMOUNTED,
+                "/bin/false",
+                Err("sealed-stop/filtered-helper-wait"),
+            ),
+        ] {
+            let dir = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let run = crate::wire::SealRun {
+                vm_id: "idle".into(),
+                instance: 1.try_into().unwrap(),
+                seal_id: "a".repeat(32).try_into().unwrap(),
+            };
+            let witness = FilteredDrain::arm(dir.path(), &run).unwrap();
+            let pending = Pending::take(&File::open(dir.path()).unwrap(), &run).unwrap();
+            let mut init = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+            let stop = Stop::default();
+            stop.attach(&init).unwrap();
+            let (sender, done) = tokio::sync::oneshot::channel();
+            let owner = Owner {
+                guard: Guard(stop),
+                gate: None,
+                done,
+            };
+            let (ctl, peer) = jail_boot::seqpacket_pair().unwrap();
+            let helper = Helper {
+                child: Command::new(exe).spawn().unwrap(),
+                monitor: None,
+            };
+            let waiter = thread::spawn(move || {
+                let result = pending.finish(helper.finish(&UnixStream::from(ctl)));
+                // Lifeline cancellation drops the receiver. Proof must not depend on delivery.
+                assert!(sender.send(result).is_err());
+            });
+            drop(owner);
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(init.wait().unwrap().signal(), Some(libc::SIGKILL));
+            assert!(witness.confirm().is_err());
+            UnixStream::from(peer).write_all(message).unwrap();
+            waiter.join().unwrap();
+            assert_eq!(witness.confirm(), expected);
+        }
     }
 }

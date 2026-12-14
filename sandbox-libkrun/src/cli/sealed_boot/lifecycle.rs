@@ -26,7 +26,16 @@ where
     use control::Error::Installation;
     let (released, mut owner) =
         control::install_and_release(control, expected, |journal| async move {
-            let mut installed = install(journal).await?;
+            let installation = install(journal);
+            let mut installed = match selected {
+                SealBoundary::Vm => super::super::sealed_vm::observe_install(installation).await,
+                SealBoundary::Jail => installation.await.map_err(|failure| match failure {
+                    control::StartupFailure::Unsupported => {
+                        control::StartupFailure::JailUnsupported
+                    }
+                    other => other,
+                }),
+            }?;
             let boundary = installed.boundary();
             if boundary != selected {
                 return Err(Installation);

@@ -59,19 +59,18 @@ fn digest(s: &str) -> bool {
 // This is the adapter's own provisioned cache, not a user-supplied image
 // pathname. A completed pull's sidecar must vouch for the selected variant.
 // No pull, executable, extractor or fallback to another tag/kind on a miss.
-fn cached(kind: &str, base: Option<&str>) -> Result<File> {
+pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File> {
     let reference = oci::base_image_ref(kind, base);
     if reference.parse::<oci_client::Reference>().is_err() {
         return Err(unsupported());
     }
-    let home = dirs::home_dir().ok_or_else(unsupported)?;
     let cache = home.join(".iii/cache");
     let uid = super::linux::effective_uid();
     let trusted = |f: &File| {
         f.metadata()
             .is_ok_and(|m| m.uid() == uid && m.mode() & 0o022 == 0)
     };
-    for dir in [&home, &home.join(".iii"), &cache] {
+    for dir in [home, &home.join(".iii"), &cache] {
         if !pin(dir, true).is_ok_and(|d| trusted(&d)) {
             return Err(unsupported());
         }
@@ -158,12 +157,10 @@ impl Package {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn lower(
     image: Option<&Path>,
     build: Option<&WorkerBuildRef>,
-    kind: &str,
-    base: Option<&str>,
+    cached_base: impl FnOnce() -> Result<File>,
     stage: &Path,
     boundary: SealBoundary,
     stop: &AtomicBool,
@@ -175,7 +172,7 @@ pub(super) fn lower(
         (Some(p), Some(b)) if digest(b.build_id.trim()) => {
             readable(&pin(p, false).map_err(|_| mismatch())?).map_err(|_| mismatch())?
         }
-        (None, None) => cached(kind, base)?,
+        (None, None) => cached_base()?,
         _ => return Err(mismatch()),
     };
     let len = input.metadata().map_err(io_error)?.len();

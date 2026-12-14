@@ -295,6 +295,7 @@ async fn selected_managed_live_folder() -> Result<()> {
             _ => anyhow::bail!("no live evidence lane for this architecture"),
         };
         ensure!(receipt.boundary == boundary && run.vm_id == vm_id(&req.state_key) && run.seal_id == req.seal.seal_id, "wrong start receipt");
+        eprintln!("live-folder: verified exact-instance ready receipt");
         let (mut socket, _) = allow.accept().await?;
         let challenge = uuid::Uuid::new_v4();
         socket.write_all(challenge.as_bytes()).await?;
@@ -311,9 +312,11 @@ async fn selected_managed_live_folder() -> Result<()> {
         ensure!(&reply == february.as_bytes(), "missing post-creation witness");
         ensure!(fs::read(notes.join("fevereiro.csv"))? == february.as_bytes());
         ensure!(matches!(fs::metadata(notes.join("from-guest.csv")), Err(e) if e.kind() == io::ErrorKind::NotFound));
+        eprintln!("live-folder: same-instance read and read-only checks passed; requesting exact-instance stop");
         send_frame(&mut admin, &WorkerStopRequest {auth: token, vm_id: run.vm_id.clone(), instance: run.instance.get(), grace_ms: 0}).await?;
         let stopped: crate::wire::WorkerStatus = read_frame(&mut delivery).await.context("no stop/reap receipt")?;
         ensure!(stopped.vm_id == run.vm_id && stopped.instance == run.instance.get() && matches!(stopped.state, State::Stopped) && (stopped.exit_code.is_some() || stopped.signal.is_some()), "exact instance stop unconfirmed");
+        eprintln!("live-folder: verified exact-instance stopped receipt");
         let end = socket.read(&mut [0]).await;
         ensure!(matches!(end, Ok(0)) || matches!(end, Err(e) if e.kind() == io::ErrorKind::ConnectionReset), "workload connection survived stop");
         ensure!(fs::read(&marker)? == protected.as_bytes());

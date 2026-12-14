@@ -2,8 +2,11 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 use super::*;
+#[cfg(target_os = "linux")]
 use crate::sealed::mounts::{MountAuthority, ProjectMountRoot};
-use crate::wire::{SealMount, SealMountKind, scoped_auth_token};
+use crate::wire::scoped_auth_token;
+#[cfg(target_os = "linux")]
+use crate::wire::{SealMount, SealMountKind};
 
 fn manager(root: &Path) -> WorkerVms {
     WorkerVms::new(
@@ -13,12 +16,15 @@ fn manager(root: &Path) -> WorkerVms {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn root() -> (tempfile::TempDir, PathBuf) {
-    let t = tempfile::tempdir().unwrap();
+    let t = fixture::area();
+    fixture::directory(t.path().join("control"));
     let root = t.path().canonicalize().unwrap();
     (t, root)
 }
 
+#[cfg(target_os = "linux")]
 fn admit(root: &Path, paths: &[PathBuf]) -> PinnedMountSet {
     let project = ProjectMountRoot::open(root).unwrap();
     let mounts: Vec<_> = paths
@@ -43,6 +49,7 @@ fn build(vms: &WorkerVms, auth: &str, key: &str, path: &Path) -> Result<Arc<Mark
         .map(|(_, m)| m)
 }
 
+#[cfg(target_os = "linux")]
 fn reserve<'a>(
     vms: &'a WorkerVms,
     root: &Path,
@@ -55,7 +62,8 @@ fn reserve<'a>(
 
 #[test]
 fn ordinary_project_and_scoped_build_rules_do_not_depend_on_overlap_support() {
-    let (_t, root) = root();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
     let vms = manager(&root);
     let a = root.join("one");
     let b = root.join("two");
@@ -77,6 +85,8 @@ fn independent_process_can_claim_a_disjoint_seal_and_build_but_not_overlap() {
     // process's locks, slots, token source, FDs, or Drop guards. Fixtures only.
     const FIXTURE: &str = "III_TEST_MOUNT_LEDGER_PRIVATE_FIXTURE";
     if let Some(p) = std::env::var_os(FIXTURE) {
+        // This exact-test subprocess creates the build output itself, like a private manager.
+        nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
         let root = PathBuf::from(p);
         let vms = manager(&root);
         let two = reserve(&vms, &root, "second", &root.join("b")).unwrap();
@@ -90,7 +100,7 @@ fn independent_process_can_claim_a_disjoint_seal_and_build_but_not_overlap() {
     }
     let (_t, root) = root();
     for dir in ["a", "b/sub", "d"] {
-        std::fs::create_dir_all(root.join(dir)).unwrap();
+        fixture::directory(root.join(dir));
     }
     let vms = manager(&root);
     let held = reserve(&vms, &root, "first", &root.join("a")).unwrap();
@@ -113,14 +123,16 @@ fn persisted_record_and_detached_writer_are_separate_positive_claims() {
     let output = root.join("build/out");
     let moved = root.join("moved");
     let free = root.join("free");
-    std::fs::create_dir(&free).unwrap();
+    for p in [&free, &output, &moved] {
+        fixture::directory(p);
+    }
     let auth = scoped_auth_token("project", "builder");
     let writer = build(&a, &auth, "builder", &output).unwrap();
     let detached = Arc::clone(&writer);
     drop(writer); // the request future vanished; the blocking writer owns its clone
     drop(build(&a, &auth, "builder", &moved).unwrap()); // same key moved its persisted record
     let disjoint = reserve(&b, &root, "seal", &free).unwrap();
-    std::fs::create_dir(output.join("child")).unwrap();
+    fixture::directory(output.join("child"));
     for p in [&output, &root.join("build"), &output.join("child"), &moved] {
         assert!(reserve(&b, &root, "other", p).is_err());
     }
@@ -140,7 +152,7 @@ fn failed_or_cancelled_start_releases_only_its_pending_batch() {
     let vms = manager(&root);
     let labels = [root.join("a"), root.join("b")];
     for p in &labels {
-        std::fs::create_dir(p).unwrap();
+        fixture::directory(p);
     }
     let pins = admit(&root, &labels);
     let request = || vms.reserve_sealed_writes("project", "key", &pins, &labels);
@@ -168,7 +180,7 @@ fn failed_or_cancelled_start_releases_only_its_pending_batch() {
     assert!(reservation.launch(Command::new("unused"), vec![]).is_err());
     drop(request().unwrap()); // cancelled before launch
     std::fs::rename(&labels[0], root.join("moved")).unwrap();
-    std::fs::create_dir(&labels[0]).unwrap();
+    fixture::directory(&labels[0]);
     assert!(request().is_err());
     drop(reserve(&vms, &root, "key", &labels[1]).unwrap());
 }
@@ -183,7 +195,7 @@ fn ambiguous_or_replaced_reap_never_releases_or_rebinds_the_key() {
         let a = root.join("a");
         let b = root.join("b");
         for p in [&a, &b] {
-            std::fs::create_dir(p).unwrap();
+            fixture::directory(p);
         }
         let SealedWriteReservation { pending, marker } = reserve(&vms, &root, "k", &a).unwrap();
         let waiter = marker.spawned();
@@ -223,6 +235,7 @@ async fn cancelled_build_keeps_the_actual_child_claim_until_wait() {
     let (_t, root) = root();
     let vms = manager(&root);
     let output = root.join("output");
+    fixture::directory(&output);
     let marker = build(&vms, "project", "builder", &output).unwrap();
     let mut child = Command::new("/bin/cat")
         .stdin(Stdio::piped())
@@ -247,9 +260,16 @@ fn unknown_topologies_and_records_remain_exclusions() {
     let vms = manager(&root);
     let a = root.join("a");
     let b = root.join("b");
-    std::fs::create_dir(&a).unwrap();
-    std::fs::create_dir(&b).unwrap();
+    fixture::directory(&a);
+    fixture::directory(&b);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(reserve(&vms, &root, "shared", &a).is_err());
+    fixture::directory(a.join("private"));
+    assert!(reserve(&vms, &root, "shared-ancestor", &a.join("private")).is_err());
+    std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(a.join("one"), b"fixture").unwrap();
+    std::fs::set_permissions(a.join("one"), std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::hard_link(a.join("one"), b.join("two")).unwrap();
     assert!(reserve(&vms, &root, "a", &a).is_err());
     assert!(reserve(&vms, &root, "file", &b.join("two")).is_err());

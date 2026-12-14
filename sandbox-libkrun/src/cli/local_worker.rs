@@ -102,6 +102,7 @@ static BUILD_COPY: LazyLock<String> =
 /// Guest-only fragment for copying a private local snapshot into the image's
 /// writable workspace. The caller sets SRC, WS and IIISTATE; no live share,
 /// watcher or mount privilege is required by this fragment.
+#[cfg(target_os = "linux")]
 pub(crate) fn sealed_local_copy(built: bool) -> (&'static str, &'static str) {
     if built {
         (&RUN_CLEANUP, &RUN_COPY)

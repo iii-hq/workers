@@ -337,15 +337,21 @@ fn run(
         .ok_or_else(|| io::Error::other("duplicate jail install"))?
         .send(Ok(gate))
         .map_err(|_| io::Error::other("jail owner cancelled"))?;
-    let status = running.child.wait()?;
+    let status = running.child.wait();
     match (helper, drain) {
         (Some(helper), Some(drain)) => {
-            helper.finish(&ctl)?;
-            drain.drained()?;
+            // PID 1 can have been intentionally killed. Its exit code is not
+            // an unmount receipt; only the reaped launcher's message is.
+            let proof = status
+                .as_ref()
+                .map_err(|_| super::drain::Failure::LauncherWait)
+                .and_then(|_| helper.finish(&ctl));
+            drain.finish(proof)?;
         }
         (None, None) => (),
         _ => return Err(io::Error::other("incomplete filtered jail lifetime")),
     }
+    let status = status?;
     if status.success() {
         Ok(())
     } else {

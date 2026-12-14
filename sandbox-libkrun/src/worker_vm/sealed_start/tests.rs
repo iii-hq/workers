@@ -8,6 +8,7 @@
 use super::*;
 use crate::sealed::control;
 use crate::wire::{SealMount, SealMountKind, WorkerSeal, scoped_auth_token};
+use crate::worker_vm::mount_claims::fixture;
 use std::os::fd::{FromRawFd, OwnedFd};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
@@ -122,7 +123,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = fixture::area();
         let root = tmp.path().canonicalize().unwrap();
         std::fs::create_dir(root.join("src")).unwrap();
         for file in ["a", "b"] {
@@ -232,12 +233,14 @@ async fn unverified_live_directory_never_reaches_selection_or_spawn() {
 // and looks up this artifact; only platform selection and the boot executable are fakes.
 fn isolated(name: &str) -> bool {
     if std::env::var("PRIVATE_MANAGER_CASE").as_deref() == Ok(name) {
+        // Only this exact case runs in the fresh child; never change libtest's shared umask.
+        nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
         return true;
     }
-    let home = tempfile::tempdir().unwrap();
+    let home = fixture::area();
     let cache = home.path().join(".iii/cache");
     let slug = oci::rootfs_slug_for_image("docker.io/iiidev/python:latest");
-    std::fs::create_dir_all(cache.join(&slug)).unwrap();
+    fixture::directory(cache.join(&slug));
     std::fs::write(
         cache.join(format!("{slug}.digest")),
         format!("sha256:{}\n", "a".repeat(64)),
@@ -248,6 +251,14 @@ fn isolated(name: &str) -> bool {
         &cache.join(format!("{slug}.erofs")),
     )
     .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for suffix in ["digest", "erofs"] {
+        std::fs::set_permissions(
+            cache.join(format!("{slug}.{suffix}")),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env_clear()
         .env("HOME", home.path())
@@ -311,6 +322,24 @@ async fn at_gate(listener: &UnixListener, modes: &[u8]) -> UnixStream {
     assert_eq!(peer.read_u8().await.unwrap(), b'G');
     peer
 }
+// A completed start cannot subsequently connect. Report only the stable category, not
+// the request, filesystem labels, or arbitrary backend error text.
+async fn gate_while<T, E, K: std::fmt::Debug>(
+    listener: &UnixListener,
+    modes: &[u8],
+    task: &mut tokio::task::JoinHandle<Result<T, E>>,
+    category: impl FnOnce(&E) -> K,
+) -> UnixStream {
+    tokio::select! {
+        result = task => match result {
+            Ok(Err(e)) => panic!("inert start failed before gate: {:?}", category(&e)),
+            Ok(Ok(_)) => panic!("inert start returned success before gate"),
+            Err(e) => panic!("inert start task ended before gate (panic: {})", e.is_panic()),
+        },
+        peer = at_gate(listener, modes) => peer,
+    }
+}
+
 fn query(req: &WorkerStartSealedRequest, run: &SealRun) -> WorkerSealEventsRequest {
     WorkerSealEventsRequest {
         auth: req.auth.clone(),
@@ -349,7 +378,7 @@ async fn reserved_boot_to_notices_disjoint_writes_and_scoped_empty_or_read_only(
         ] {
             let req = f.req(key, grant, scoped);
             let mut start = launch(&vms, &req, &listener);
-            let mut peer = tokio::select! { peer = at_gate(&listener, modes) => peer, result = &mut start => panic!("start returned before gate: {result:?}") };
+            let mut peer = gate_while(&listener, modes, &mut start, SandboxError::code).await;
             let id = vm_id(key);
             let instance = vms.slot(&id).unwrap().instance().try_into().unwrap();
             let run = SealRun {
@@ -358,7 +387,10 @@ async fn reserved_boot_to_notices_disjoint_writes_and_scoped_empty_or_read_only(
                 seal_id: req.seal.seal_id.clone(),
             };
             assert!(!start.is_finished());
-            assert!(matches!(vms.slot(&run.vm_id).unwrap().status(&run.vm_id).state, State::Preparing));
+            assert!(matches!(
+                vms.slot(&run.vm_id).unwrap().status(&run.vm_id).state,
+                State::Preparing
+            ));
             assert!(vms.seal_events(query(&req, &run)).await.is_err());
             assert!(launch(&vms, &req, &listener).await.unwrap().is_err());
             assert!(
@@ -418,8 +450,8 @@ async fn failure_and_cancellation_reap_before_reuse_and_replay_is_rejected() {
         let vms = f.manager();
         let listener = f.listener("gate");
         let req = f.req("k", None, true);
-        let failed = launch(&vms, &req, &listener);
-        let mut peer = at_gate(&listener, &[]).await;
+        let mut failed = launch(&vms, &req, &listener);
+        let mut peer = gate_while(&listener, &[], &mut failed, SandboxError::code).await;
         peer.write_u8(b'F').await.unwrap();
         let error = failed.await.unwrap().unwrap_err();
         assert!(
@@ -427,15 +459,15 @@ async fn failure_and_cancellation_reap_before_reuse_and_replay_is_rejected() {
             if reason == &control::StartupFailure::ReleaseUnconfirmed.to_string()),
             "{error}"
         );
-        let cancelled = launch(&vms, &req, &listener);
-        let _pending = at_gate(&listener, &[]).await;
+        let mut cancelled = launch(&vms, &req, &listener);
+        let _pending = gate_while(&listener, &[], &mut cancelled, SandboxError::code).await;
         let vm = booted("k", vms.slot(&vm_id("k")).unwrap()).unwrap();
         let mut ended = vm.ended.subscribe();
         cancelled.abort();
         assert!(cancelled.await.unwrap_err().is_cancelled());
         ended.wait_for(Option::is_some).await.unwrap();
-        let started = launch(&vms, &req, &listener);
-        let mut peer = at_gate(&listener, &[]).await;
+        let mut started = launch(&vms, &req, &listener);
+        let mut peer = gate_while(&listener, &[], &mut started, SandboxError::code).await;
         peer.write_u8(b'R').await.unwrap();
         let old = started.await.unwrap().unwrap().run;
         let vm = booted("k", vms.slot(&old.vm_id).unwrap()).unwrap();
@@ -458,8 +490,8 @@ async fn failure_and_cancellation_reap_before_reuse_and_replay_is_rejected() {
         drop(vms);
         let restarted = f.manager();
         assert!(restarted.seal_events(query(&req, &old)).await.is_err());
-        let started = launch(&restarted, &req, &listener);
-        let mut peer = at_gate(&listener, &[]).await;
+        let mut started = launch(&restarted, &req, &listener);
+        let mut peer = gate_while(&listener, &[], &mut started, SandboxError::code).await;
         peer.write_u8(b'R').await.unwrap();
         let new = started.await.unwrap().unwrap().run;
         assert!(new.instance > old.instance);

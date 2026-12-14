@@ -5,6 +5,36 @@ use crate::sealed::{boot_plan::BootPlan, handoff::ReceivedGrants, runtime::Insta
 use iii_network::seal::SealJournal;
 use std::{io, sync::Arc};
 
+#[cfg(target_os = "linux")]
+use crate::sealed::control::{StartupFailure, VmStage};
+
+// Scoped to one polled install future, not a process/thread-global last error.
+// Preflight also runs outside installation; feature selection records nothing.
+#[cfg(target_os = "linux")]
+tokio::task_local! { static STAGE: std::cell::Cell<Option<VmStage>>; }
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+fn attempting(stage: VmStage) {
+    let _ = STAGE.try_with(|slot| slot.set(Some(stage)));
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn observe_install<T>(
+    install: impl Future<Output = Result<T, StartupFailure>>,
+) -> Result<T, StartupFailure> {
+    STAGE
+        .scope(std::cell::Cell::new(None), async {
+            install.await.map_err(|failure| {
+                STAGE.with(|slot| slot.get().map(StartupFailure::VmStage).unwrap_or(failure))
+            })
+        })
+        .await
+}
+
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",

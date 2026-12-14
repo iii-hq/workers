@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     net::unix::pipe::{Receiver, Sender},
     sync::oneshot,
     time::timeout,
@@ -36,13 +36,15 @@ mod filter;
 #[cfg(test)]
 mod grant_tests;
 mod grants;
-use super::unsupported;
+use super::{VmStage, attempting, unsupported};
+mod startup;
 use crate::sealed::cgroup;
 use grants::{FilteredFd, GrantPlan};
 const DEADLINE: Duration = Duration::from_secs(45);
 const MAX_FILES: usize = 64;
 
 pub(super) fn prerequisites() -> io::Result<()> {
+    attempting(VmStage::BootAssets);
     if !iii_filesystem::init::has_init() {
         return Err(unsupported(
             "sealed VM requires the same-build embedded iii-init with iii.seal",
@@ -53,7 +55,9 @@ pub(super) fn prerequisites() -> io::Result<()> {
             "sealed VM requires embedded verified libkrunfw",
         ));
     }
+    attempting(VmStage::BootIdentity);
     confined::unprivileged()?;
+    attempting(VmStage::KvmAccess);
     let dev = std::fs::metadata("/dev/kvm").map_err(|_| unsupported("missing KVM device"))?;
     use std::os::unix::fs::MetadataExt;
     if dev.mode() & libc::S_IFMT != libc::S_IFCHR || dev.rdev() != libc::makedev(10, 232) {
@@ -72,6 +76,7 @@ pub(super) fn prerequisites() -> io::Result<()> {
             "KVM device is not accessible to the boot identity",
         ));
     }
+    attempting(VmStage::CgroupDelegation);
     cgroup::delegated()?;
     Ok(())
 }
@@ -264,6 +269,7 @@ pub(super) async fn install(
     received: ReceivedGrants,
     journal: Arc<SealJournal>,
 ) -> io::Result<Box<dyn InstalledBackend>> {
+    attempting(VmStage::Image);
     let run = (&plan.run).try_into().map_err(io::Error::other)?;
     journal.snapshot(&run, 0)?;
     let work = plan.workload;
@@ -272,12 +278,14 @@ pub(super) async fn install(
             "sealed VM requires an admitted EROFS block image",
         ));
     };
+    attempting(VmStage::GrantPlan);
     let GrantPlan {
         mut specs,
         files,
         filtered,
         mut keep,
     } = GrantPlan::prepare(plan.filtered_guest_path.as_deref(), received)?;
+    attempting(VmStage::GuestEnvironment);
     let (exe, args) = work
         .argv
         .split_first()
@@ -299,6 +307,7 @@ pub(super) async fn install(
     // A system NSS resolver is blocking and not cancellable. Do not make
     // runtime shutdown wait on it. This one-shot process owns a single lookup
     // thread, started before any grants/cgroups/VMM are handed off to a child.
+    attempting(VmStage::SealedNetwork);
     let (reply, lookup) = oneshot::channel();
     std::thread::Builder::new()
         .name("sealed-resolver".into())
@@ -331,6 +340,7 @@ pub(super) async fn install(
     let (host_env, guest_env) = UnixStream::pair()?;
     host_env.set_nonblocking(true)?;
     let mut env = tokio::net::UnixStream::from_std(host_env)?;
+    attempting(VmStage::StagedObjects);
     let root = pin(
         &File::open("/")?,
         work.scratch.strip_prefix("/").map_err(io::Error::other)?,
@@ -354,6 +364,7 @@ pub(super) async fn install(
     if workspace.is_some() {
         specs.insert(0, MountSpec::source_snapshot());
     }
+    attempting(VmStage::MachineConfig);
     let cfg = Config {
         id: run.seal_id,
         parent: std::process::id() as i32,
@@ -381,6 +392,7 @@ pub(super) async fn install(
     if frame.len() > CFG_MAX {
         return Err(io::Error::other("private VMM frame too large"));
     }
+    attempting(VmStage::CgroupLimits);
     let group = Arc::new(cgroup::Group::create(cfg.mib, cfg.cpus.into())?);
     let enrollment = group.enrollment()?;
     let mut cmd = Command::new("/proc/self/exe");
@@ -419,11 +431,13 @@ pub(super) async fn install(
         });
     }
     let interrupt = host_gate.try_clone()?;
+    attempting(VmStage::ChildExecEnrollment);
     let mut child = cmd.spawn()?;
     drop(cmd);
     let pid = child.id();
     // The waiter doesn't own the child until pidfd_open succeeds, so its pid
     // cannot be reclaimed in between. Reap synchronously on this error path.
+    attempting(VmStage::Pidfd);
     let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
     if raw < 0 {
         let e = io::Error::last_os_error();
@@ -492,13 +506,15 @@ pub(super) async fn install(
         gate: None,
         interrupt,
     };
+    attempting(VmStage::CgroupMembership);
     enrolled?;
+    attempting(VmStage::SetupPipe);
     let mut input = Sender::from_owned_fd(
         input
             .ok_or_else(|| io::Error::other("missing VMM setup pipe"))?
             .into(),
     )?;
-    let mut status = Receiver::from_owned_fd(
+    let status = Receiver::from_owned_fd(
         status
             .ok_or_else(|| io::Error::other("missing VMM hardening pipe"))?
             .into(),
@@ -507,32 +523,10 @@ pub(super) async fn install(
         input.write_u32(frame.len() as u32).await?;
         input.write_all(&frame).await?;
         drop(input);
-        for (expected, stage) in [
-            (
-                b'N',
-                "private VMM exec, pinned KVM device and descriptor inventory",
-            ),
-            (
-                b'M',
-                "Linux private user/network/mount namespace and uid/gid maps",
-            ),
-            (
-                b'C',
-                "confined read-only bootstrap, pinned disk, KVM and export mounts",
-            ),
-            (
-                b'S',
-                "verified capability drop, resource limits and confined export setup",
-            ),
-            (b'H', "x86-64 VMM seccomp TSYNC filter"),
-        ] {
-            if status.read_u8().await.ok() != Some(expected) {
-                return Err(unsupported(stage));
-            }
-        }
-        Ok::<_, io::Error>(())
+        startup::checkpoints(status).await
     })
     .await??;
+    attempting(VmStage::GuestInstallGate);
     let install =
         tokio::task::spawn_blocking(move || HostGate::install(host_gate, &cfg.id, &specs));
     let (_, gate) = timeout(DEADLINE, async {
