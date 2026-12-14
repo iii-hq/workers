@@ -30,10 +30,12 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
 base=/opt/r7-qualification
 if [[ $0 == "$src/qualify.sh" ]]; then
   mkdir -m 0755 "$base"
-  for f in qualify.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c python-requirements.txt; do install -m 0555 "$src/$f" "$base/$f"; done
+  for f in qualify.sh diagnostics.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c python-requirements.txt; do install -m 0555 "$src/$f" "$base/$f"; done
   exec /bin/bash "$base/qualify.sh" "$@"
 fi
 [[ $0 == "$base/qualify.sh" ]]
+# This copy belongs to the trusted base, not to the candidate or any unit.
+source "$base/diagnostics.sh"
 apt-get update -qq
 apt-get install -y --no-install-recommends debootstrap acl apparmor-utils e2fsprogs ubuntu-keyring
 r=$base/root
@@ -71,7 +73,10 @@ chroot "$r" /usr/bin/apt-get check
 audit=$(chroot "$r" /usr/bin/dpkg --audit)
 if [[ -n $audit ]]; then printf '%s\n' 'R7 image has unconfigured packages' >&2; exit 1; fi
 printf 'R7 image stage: package database clean\n'
+stage=publisher-config
+trap 'rc=$?; if (( rc != 0 )); then printf "R7 controller failed: phase=%s; status=%d\n" "$stage" "$rc" >&2; fi; exit "$rc"' EXIT
 if [[ $2 == live-folder ]]; then echo user_allow_other > "$r/etc/fuse.conf"; fi
+stage=identity-setup
 n=27000
 for u in r7deps r7build r7accept; do
   if id "$u" >/dev/null 2>&1; then exit 1; fi
@@ -83,6 +88,7 @@ for u in r7deps r7build r7accept; do
   chroot "$r" /usr/sbin/groupadd --gid "$(id -g "$u")" "$u"
   chroot "$r" /usr/sbin/useradd --no-create-home --uid "$(id -u "$u")" --gid "$(id -g "$u")" --shell /usr/sbin/nologin "$u"
 done
+stage=prepare-paths
 install -d -m 0700 -o r7deps -g r7deps "$base/deps"
 install -d -m 0700 -o r7build -g r7build "$base/work" "$base/out"
 mkdir -p "$r"/{work,out,source,infra/site,deps,run/r7,run/systemd/resolve,iii-note-project,iii-note-state,usr/local/libexec/iii,usr/local/lib/python3.12/dist-packages}
@@ -90,6 +96,7 @@ for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c
 find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/fusermount3" -exec chmod a-s {} +
 # Only the host resolver's dedicated NSS socket, not a private-address HTTP
 # exception, the system bus, or the runner's general /run.
+stage=resolver-setup
 resolver=/run/systemd/resolve/io.systemd.Resolve
 [[ -S $resolver ]]
 sed -i 's/^hosts:.*/hosts: files resolve/' "$r/etc/nsswitch.conf"
@@ -106,16 +113,24 @@ common=(--quiet --wait --collect --service-type=exec -p "RootDirectory=$r" -p Mo
 # spell out their IPv4/IPv6 expansions when mixing them with other CIDRs.
 build=( -p "BindReadOnlyPaths=$resolver:$resolver" -p 'IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/64 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7' -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p RestrictNamespaces=yes -p PrivateDevices=yes -p ProtectSystem=strict -p ProtectControlGroups=yes -p RestrictSUIDSGID=yes -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' )
 prep=(-p RuntimeMaxSec=10min -p User=r7deps -p Group=r7deps -p "BindPaths=$base/deps:/deps" -p ReadWritePaths=/deps)
-systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-peer -p PrivateNetwork=yes /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin /bin/bash /infra/deps.sh peer
+stage=peer
+r7_unit peer systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-peer -p PrivateNetwork=yes /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin /bin/bash /infra/deps.sh peer
+stage=peer-retirement
 unit_gone r7-peer
 install -m 0555 "$base/deps/peer" "$r/infra/peer"
 if [[ $2 == live-folder ]]; then
-  systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-deps /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin /bin/bash /infra/deps.sh live-folder
+  stage=deps
+  r7_unit deps systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-deps /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin /bin/bash /infra/deps.sh live-folder
+  stage=deps-retirement
   unit_gone r7-deps
 fi
-systemd-run "${common[@]}" "${build[@]}" --unit=r7-build -p RuntimeMaxSec=40min -p User=r7build -p Group=r7build -p "BindReadOnlyPaths=$3/.git:/source" -p "BindPaths=$base/work:/work $base/out:/out" -p 'ReadWritePaths=/work /out' /usr/bin/env -i HOME=/work PATH=/usr/bin:/bin /bin/bash /infra/build.sh "$1" "$4" "$testname"
+stage=build
+r7_unit build systemd-run "${common[@]}" "${build[@]}" --unit=r7-build -p RuntimeMaxSec=40min -p User=r7build -p Group=r7build -p "BindReadOnlyPaths=$3/.git:/source" -p "BindPaths=$base/work:/work $base/out:/out" -p 'ReadWritePaths=/work /out' /usr/bin/env -i HOME=/work PATH=/usr/bin:/bin /bin/bash /infra/build.sh "$1" "$4" "$testname"
+stage=build-retirement
 unit_gone r7-build
+stage=artifact-import
 /usr/bin/python3 -IS "$base/transfer.py"
+stage=device-setup
 devices=(/dev/net/tun)
 [[ $1 != x86_64 ]] || devices+=(/dev/kvm)
 if [[ $2 == live-folder ]]; then
@@ -125,11 +140,15 @@ fi
 for dev in "${devices[@]}"; do
   [[ -c $dev ]]; setfacl -m u:r7accept:rw "$dev"; common+=(-p "BindPaths=$dev")
 done
+stage=profile-setup
 if [[ $(cat /sys/module/apparmor/parameters/enabled) == Y ]]; then
   for path in /usr/local/libexec/iii/iii-jail /infra/adapter; do
     printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile r7-%s %s%s flags=(unconfined) {\n userns,\n}\n' "${path##*/}" "$r" "$path" > "$base/profile"; apparmor_parser -a "$base/profile"
   done
 fi
-systemd-run "${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=180s /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$2" "$testname" "$(id -u r7accept)" "$(id -g r7accept)"
+stage=accept
+r7_unit accept systemd-run "${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=180s /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$2" "$testname" "$(id -u r7accept)" "$(id -g r7accept)"
+stage=accept-retirement
 unit_gone r7-accept
+stage=image-unmount
 umount "$r"

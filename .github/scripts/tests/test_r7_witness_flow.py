@@ -53,6 +53,7 @@ class Flow(unittest.TestCase):
         deadline = time.monotonic() + 5
         exact = scenario == 'exact-files'
         failures = []
+        self.phases = []
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp)
             project = os.open(root, os.O_DIRECTORY)
@@ -108,10 +109,11 @@ class Flow(unittest.TestCase):
                  patch.object(w, 'check_publisher', return_value=123), \
                  patch.object(os, 'uname', return_value=SimpleNamespace(machine='x86_64')):
                 try:
-                    w.verify(scenario, left, (tmp, project) if exact else None, deadline)
+                    w.verify(scenario, left, (tmp, project) if exact else None, deadline, mark=self.phases.append)
                 finally:
                     left.close()
                     worker.join(5)
+            self.assertEqual(self.phases, list(range(71, 77)))
             self.assertFalse(worker.is_alive())
             if failures:
                 raise failures[0]
@@ -125,6 +127,7 @@ class Flow(unittest.TestCase):
     def test_echo_without_host_write_is_not_evidence(self):
         with self.assertRaisesRegex(ValueError, 'unexpected witness length|witness bytes changed'):
             self.flow('exact-files', omit_write=True)
+        self.assertEqual(self.phases, [71, 72, 73, 74])
 
 
 if __name__ == '__main__':
