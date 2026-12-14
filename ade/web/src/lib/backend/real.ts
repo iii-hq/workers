@@ -13,6 +13,10 @@
  */
 
 import { errorCode } from '@iii-dev/console-ui/format'
+import type {
+  Checklist,
+  ChecklistItem,
+} from '@/components/chat/checklist/checklist'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
@@ -600,6 +604,39 @@ async function realContextUsage(
   return { total, usable, free, ...(autocompact ? { autocompact } : {}) }
 }
 
+const CHECKLIST_STATUSES = new Set(['pending', 'in_progress', 'completed'])
+const nonEmpty = (v: unknown): v is string =>
+  typeof v === 'string' && v.length > 0
+
+/**
+ * `harness::status` → `todo`: the agent's execution list. Read defensively,
+ * keeping only well-formed steps; `null` when there is no list or no step
+ * survives.
+ */
+async function realChecklist(sessionId: string): Promise<Checklist | null> {
+  const client = await getIiiClient()
+  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const todo = status?.todo
+  if (!todo || !Array.isArray(todo.items)) return null
+  const items: ChecklistItem[] = []
+  for (const raw of todo.items as unknown[]) {
+    if (!raw || typeof raw !== 'object') continue
+    const { label, status, group, detail } = raw as Record<string, unknown>
+    if (!nonEmpty(label) || !CHECKLIST_STATUSES.has(status as string)) continue
+    items.push({
+      label,
+      status: status as ChecklistItem['status'],
+      ...(nonEmpty(group) ? { group } : {}),
+      ...(nonEmpty(detail) ? { detail } : {}),
+    })
+  }
+  if (items.length === 0) return null
+  return {
+    items,
+    updatedAt: typeof todo.updated_at_ms === 'number' ? todo.updated_at_ms : 0,
+  }
+}
+
 /** `harness::unqueue` — pull a still-parked message back out of the queue.
  *  `false` when it was no longer parked (it already went to the agent). */
 async function realRemoveQueued(
@@ -1093,6 +1130,7 @@ export const realBackend: ChatBackend = {
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
   contextUsage: realContextUsage,
+  checklist: realChecklist,
   removeQueued: realRemoveQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,

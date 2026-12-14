@@ -76,6 +76,7 @@ import type {
 } from '@/types/chat'
 import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
+import { withChecklistMarkers } from './checklist/checklist'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
@@ -535,7 +536,7 @@ export function resolveRegistrations(
 }
 
 export function MessageList({
-  messages,
+  messages: rawMessages,
   transcriptHydrated = true,
   isThinking,
   thinkingDetail,
@@ -598,6 +599,12 @@ export function MessageList({
   const reducedMotionRef = useRef(reducedMotion)
   reducedMotionRef.current = reducedMotion
 
+  // Every reader below sees the one list: todo calls folded into their
+  // notices (the checklist strip above the composer shows the list itself).
+  const messages = useMemo(
+    () => withChecklistMarkers(rawMessages),
+    [rawMessages],
+  )
   const fcallsByAssistant = useMemo(
     () => functionCallsByAssistant(messages),
     [messages],

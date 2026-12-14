@@ -1,3 +1,4 @@
+import type { Checklist } from '@/components/chat/checklist/checklist'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ModelId } from '@/types/chat'
 import type { HarnessFileBlock, HarnessImageBlock } from './harness-send'
@@ -387,6 +388,12 @@ export interface ChatBackend {
    * against the model's window.
    */
   contextUsage?(sessionId: string): Promise<ContextUsageReport | null>
+  /**
+   * The agent's execution list for the session (`harness::status` → `todo`,
+   * written by `harness::todo`). `null` when the session has none, or its
+   * harness keeps no list.
+   */
+  checklist?(sessionId: string): Promise<Checklist | null>
   /**
    * Remove a still-parked message from the server-side queue by its entry id
    * (`harness::unqueue`). Lets the composer pull a queued message back for

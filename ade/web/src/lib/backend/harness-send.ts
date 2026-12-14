@@ -246,6 +246,20 @@ export interface HarnessStatusReport {
     /** Phase 3 (contract C): read it with `parseSnapshotAutocompact`. */
     autocompact?: unknown
   }
+  /** The agent's execution list (`harness::todo`); absent without one. */
+  todo?: HarnessTodoList
+}
+
+export interface HarnessTodoItem {
+  label: string
+  status: 'pending' | 'in_progress' | 'completed'
+  group?: string
+  detail?: string
+}
+
+export interface HarnessTodoList {
+  items: HarnessTodoItem[]
+  updated_at_ms: number
 }
 
 export interface HarnessStopResponse {
