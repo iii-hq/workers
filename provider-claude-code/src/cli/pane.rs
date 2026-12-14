@@ -255,10 +255,12 @@ pub fn open_dialog(screen: &str) -> Option<String> {
 }
 
 /// Whether `screen` still shows `dialog` (as [`open_dialog`] or
-/// [`permission_dialog`] read it): the same dialog, or, while something
-/// else takes its footer's row (a hint such as "ctrl+d again to cancel",
-/// for as long as Claude Code shows it), every other line of it, last on
-/// the screen. A dialog that went, or another one, is not.
+/// [`permission_dialog`] read it): the same dialog, or, while its footer's
+/// row is cleared or holds a line that is no dialog's footer (a hint such
+/// as "ctrl+d again to cancel", for as long as Claude Code shows it), every
+/// other line of it, last on the screen (Claude Code draws nothing under
+/// a dialog). A dialog that went, or another one (another footer under the
+/// same lines too), is not.
 pub fn still_shows(screen: &str, dialog: &str) -> bool {
     if open_dialog(screen).is_some_and(|d| dialog_identity(&d) == dialog_identity(dialog)) {
         return true;
@@ -276,11 +278,10 @@ pub fn still_shows(screen: &str, dialog: &str) -> bool {
         return false;
     }
     let above = &shown[..shown.len() - below.len()];
-    // The footer's row holds another line, or none.
     above.ends_with(body)
-        || above
-            .split_last()
-            .is_some_and(|(_, rest)| rest.ends_with(body))
+        || above.split_last().is_some_and(|(row, rest)| {
+            rest.ends_with(body) && (*row == wanted[footer] || !DIALOG_FOOTER.is_match(row))
+        })
 }
 
 /// The questions Claude Code asks before it continues a session another
@@ -425,12 +426,15 @@ pub fn dialog_identity(dialog: &str) -> String {
     identity_lines(dialog).join("\n")
 }
 
-/// The lines of [`dialog_identity`].
+/// The lines of [`dialog_identity`]. A line's leading `●` (`⏺`) goes too:
+/// Claude Code blinks the one of "● Calling …" while a dialog waits, and a
+/// dialog with no frame is read with the lines above it.
 fn identity_lines(text: &str) -> Vec<String> {
     static OPTION: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^❯?\s*(\d+\.\s.*)$").unwrap());
     text.lines()
         .map(str::trim)
+        .map(|l| l.strip_prefix(['●', '⏺']).map_or(l, str::trim_start))
         .map(|l| match OPTION.captures(l) {
             Some(option) => option[1].to_string(),
             None => l.to_string(),
@@ -832,6 +836,9 @@ mod tests {
         assert!(!still_shows(&other, &dialog));
         let partial = hint.replace(" Do you want to proceed?\n", "");
         assert!(!still_shows(&partial, &dialog));
+        // The same lines under another footer: another dialog, not a hint.
+        let refooted = READ_ALL.replace(FOOTER, " enter to confirm · esc to cancel");
+        assert!(!still_shows(&refooted, &dialog));
     }
 
     // Prevents: Escape for a card's dialog pressed on another that ends the
@@ -861,10 +868,20 @@ mod tests {
         );
         assert!(lit.starts_with("Bash command\n"), "{lit}");
         assert_eq!(dialog_identity(&lit), dialog_identity(&dark));
-        // A dialog with no frame: a rule the conversation draws (indented)
-        // is none, and its last lines are read, as before.
-        let picker = "● Done.\n  ────────────────────────────\n  More text.\nSelect model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit";
-        assert!(open_dialog(picker).unwrap().starts_with("● Done.\n"));
+        // A dialog with no frame is read with its last lines: the rule the
+        // conversation draws (indented) is none, and the blinking `●` above
+        // it does not make it another dialog.
+        let picker = |bullet: &str| {
+            format!(
+                "{bullet} Calling Demo Notes…\n  ────────────────────────────\n  More text.\nSelect model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit"
+            )
+        };
+        let (lit, dark) = (
+            open_dialog(&picker("●")).unwrap(),
+            open_dialog(&picker(" ")).unwrap(),
+        );
+        assert!(lit.contains("More text."), "{lit}");
+        assert_eq!(dialog_identity(&lit), dialog_identity(&dark));
     }
 
     // Prevents: Claude Code's overwrite prompt (a Write to a file that

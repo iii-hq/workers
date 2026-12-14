@@ -875,18 +875,21 @@ impl Worker {
             };
             // Escape only for the dialog the card is about, read whole:
             // another one (drawn since) gets nothing pressed. A hint in place
-            // of its footer hides it for a while.
+            // of its footer, or a redraw caught halfway, hides it a while.
+            // What it did is said untagged: a notice tagged with the card is
+            // hidden by an app that shows the card's relay state instead, and
+            // a terminal card has none.
+            let asking = pane::dialog_identity(dialog);
             let until = now_ms() + DRAW_MS;
             let shown = loop {
-                let screen = pane.screen();
-                let shown = pane::open_dialog(&screen).map(|d| pane::dialog_identity(&d));
-                if shown.is_some() || !pane::still_shows(&screen, dialog) || now_ms() >= until {
+                let shown = pane::open_dialog(&pane.screen()).map(|d| pane::dialog_identity(&d));
+                if shown.as_deref() == Some(asking.as_str()) || now_ms() >= until {
                     break shown;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             };
             match shown {
-                Some(shown) if shown == pane::dialog_identity(dialog) => {
+                Some(shown) if shown == asking => {
                     tracing::info!(session = %id, "terminal card: stopping the turn");
                     // A launch that still owes the Chat's message (the card
                     // opened while it waited for the prompt) types nothing:
@@ -908,30 +911,20 @@ impl Worker {
                     }
                     if let Err(error) = pressed {
                         tracing::warn!(%error, "pressing Escape for a terminal card failed");
-                        let attach = self.attach_of(id);
-                        self.notice_about(
-                            id,
-                            &format!(
-                                "Claude Code's terminal did not take Stop, so its dialog may still wait. Answer it there: {}",
-                                attach.as_deref().unwrap_or("claude attach")
-                            ),
-                            Some(question),
-                        )
-                        .await;
+                        let line = format!(
+                            "Claude Code's terminal did not take Stop, so its dialog may still wait. Answer it there: {}",
+                            self.attach_of(id).as_deref().unwrap_or("claude attach")
+                        );
+                        self.notice(id, &line).await;
                     }
                 }
                 Some(_) => {
                     tracing::info!(session = %id, "terminal card: another dialog shows; nothing pressed");
-                    let attach = self.attach_of(id);
-                    self.notice_about(
-                        id,
-                        &format!(
-                            "Claude Code shows another dialog in its terminal now, so Stop pressed nothing. Answer it there: {}",
-                            attach.as_deref().unwrap_or("claude attach")
-                        ),
-                        Some(question),
-                    )
-                    .await;
+                    let line = format!(
+                        "Claude Code shows another dialog in its terminal now, so Stop pressed nothing. Answer it there: {}",
+                        self.attach_of(id).as_deref().unwrap_or("claude attach")
+                    );
+                    self.notice(id, &line).await;
                 }
                 None => {
                     // Answered in the terminal before Stop came, or still
@@ -946,7 +939,7 @@ impl Worker {
                             self.attach_of(id).as_deref().unwrap_or("claude attach")
                         )
                     };
-                    self.notice_about(id, &line, Some(question)).await;
+                    self.notice(id, &line).await;
                 }
             }
         }
@@ -1035,9 +1028,10 @@ mod tests {
     /// A worker whose `claude attach` draws a permission dialog about the
     /// tool named in `held` (none without it) in a raw terminal, with two
     /// options ("three": three, as for a command), and follows the keys:
-    /// `b` blinks the `●` above the dialog's frame, `d` draws a hint in
-    /// place of its footer and `c` blanks the screen (a redraw caught
-    /// halfway), each until the next key; `x` draws what `held` names.
+    /// `b` blinks the `●` above the dialog's frame; `d` draws a hint in
+    /// place of its footer, `c` blanks the screen and `t` tears a row (a
+    /// redraw caught halfway), each until the next key; `x` draws what
+    /// `held` names.
     fn worker(root: &Path) -> Arc<Worker> {
         let script = format!(
             r#"#!/bin/bash
@@ -1080,6 +1074,8 @@ attach)
       printf '\033[%s;1H\033[2K ctrl+d again to cancel' $((n+8)); continue
     elif [ "$k" = c ]; then
       printf '\033[2J'; continue
+    elif [ "$k" = t ]; then
+      printf '\033[4;1H\033[2K torn row'; continue
     elif [ "$k" = x ]; then
       tool=$(cat '{root}/held')
       if [ -e '{root}/three' ]; then n=3; else n=2; fi
@@ -2427,11 +2423,13 @@ esac
     }
 
     // Prevents: a Stop pressed on the terminal card while Claude Code
-    // showed a hint in place of its dialog's footer doing nothing, and one
-    // whose dialog was answered in the terminal just before saying nothing.
+    // showed a hint in place of its dialog's footer, or a redraw torn
+    // halfway, doing nothing; and one whose dialog was answered in the
+    // terminal just before saying nothing the person sees (a notice tagged
+    // with the card is hidden by apps that show its relay state).
     #[tokio::test]
     async fn a_stop_waits_for_its_dialog_drawn_whole_and_says_when_it_went() {
-        for closed in [false, true] {
+        for case in ["hint", "torn", "closed"] {
             let root = tempfile::tempdir().unwrap();
             let root = root.path();
             let w = worker(root);
@@ -2458,19 +2456,28 @@ esac
                 w.with("c1", |s| !s.asks.is_empty()) == Some(true)
             })
             .await;
-            if closed {
-                pane.write(b"\r").unwrap();
-                drawn(&w, "? for shortcuts").await;
-            } else {
-                pane.write(b"d").unwrap();
-                drawn(&w, "ctrl+d again").await;
+            match case {
+                "hint" => {
+                    pane.write(b"d").unwrap();
+                    drawn(&w, "ctrl+d again").await;
+                }
+                "torn" => {
+                    pane.write(b"t").unwrap();
+                    drawn(&w, "torn row").await;
+                    // Read as another dialog for now.
+                    assert!(pane::open_dialog(&pane.screen()).is_some());
+                }
+                _ => {
+                    pane.write(b"\r").unwrap();
+                    drawn(&w, "? for shortcuts").await;
+                }
             }
             w.on_answer(json!({
                 "session_id": "c1", "question_id": "cc_term_t",
                 "answers": [{ "header": "Terminal", "choice": TERM_STOP }], "dismissed": false,
             }))
             .await;
-            if !closed {
+            if case != "closed" {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 pane.write(b"r").unwrap();
             }
@@ -2478,15 +2485,22 @@ esac
             tokio::time::sleep(Duration::from_millis(600)).await;
             let escaped = calls(root).iter().any(|c| c == "escape");
             let notices = crate::cli::worker::tests_support::notices(&w);
-            if closed {
+            if case == "closed" {
                 assert!(!escaped, "{:?}", calls(root));
                 assert!(
                     notices.iter().any(|n| n.contains("closed before Stop")),
                     "{notices:?}"
                 );
+                let tagged = crate::cli::worker::tests_support::calls(&w)
+                    .into_iter()
+                    .filter(|(f, p)| {
+                        f == "session::append" && !p["custom"]["data"]["question_id"].is_null()
+                    })
+                    .count();
+                assert_eq!(tagged, 0, "a notice the apps hide");
             } else {
-                assert!(escaped, "{:?}", calls(root));
-                assert!(notices.is_empty(), "{notices:?}");
+                assert!(escaped, "{case}: {:?}", calls(root));
+                assert!(notices.is_empty(), "{case}: {notices:?}");
             }
             w.stop();
         }
