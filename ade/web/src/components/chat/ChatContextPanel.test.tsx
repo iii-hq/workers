@@ -516,6 +516,29 @@ describe('ChatContextPanel', () => {
       expect(kept.indexOf('project')).toBeLessThan(kept.indexOf('tracking'))
     })
 
+    it("places a worker's section by its order among the panel's own", async () => {
+      const dispose = registerExtContextSection({
+        id: 'flow-runs',
+        title: 'Flow runs',
+        // Between Links (400) and Attachments (500).
+        order: 450,
+        scope: 'flow',
+        path: 'flow/ui.js',
+        render: () => <p>runs</p>,
+      })
+      try {
+        const view = await render(withLinks)
+        expect(labels(view)).toEqual([
+          'Links',
+          'Flow runs',
+          'Tracking',
+          'Project',
+        ])
+      } finally {
+        dispose()
+      }
+    })
+
     it("shows a worker's section with its summary, folded or empty", async () => {
       let report: (summary: ContextSectionSummary) => void = () => {}
       let open: boolean | undefined

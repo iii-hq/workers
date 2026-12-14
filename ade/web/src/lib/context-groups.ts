@@ -198,7 +198,9 @@ export function useContextSections(): ContextSectionInfo[] {
       ).map(({ id, index }) => ({
         id,
         label: GROUP_LABELS[id],
-        rank: (index + 1) * 100,
+        // Checklists came later and takes 0: the sections after it keep
+        // the ranks a worker's `order` is placed against.
+        rank: index * 100,
       })),
       ...workers.map((section) => ({
         id: section.id,
