@@ -211,10 +211,10 @@ impl RabbitMQAdapter {
     /// failed jobs are dead-lettered per subscription (`RetryHandler`), so a
     /// topic with subscribers covers each subscription's DLQ; the bare
     /// `iii.<topic>.dlq` is only the answer for a topic with none here.
-    async fn dlq_targets(&self, topic: &str) -> Vec<(String, bool)> {
+    async fn dlq_targets(&self, topic: &str) -> Vec<(String, bool, Option<String>)> {
         let (bare, is_fn_queue) = self.resolve_dlq_name_for_topic(topic).await;
         if is_fn_queue {
-            return vec![(bare, true)];
+            return vec![(bare, true, None)];
         }
         let names = RabbitNames::new(topic);
         let mut ids: Vec<String> = self
@@ -227,10 +227,10 @@ impl RabbitMQAdapter {
             .collect();
         ids.sort();
         if ids.is_empty() {
-            return vec![(bare, false)];
+            return vec![(bare, false, None)];
         }
         ids.iter()
-            .map(|id| (names.subscriber_dlq(id), false))
+            .map(|id| (names.subscriber_dlq(id), false, Some(id.clone())))
             .collect()
     }
 
@@ -445,11 +445,11 @@ impl RabbitMQAdapter {
         on_found: F,
     ) -> anyhow::Result<bool>
     where
-        F: FnOnce(&Delivery, bool, &str) -> Fut,
+        F: FnOnce(&Delivery, bool, &str, Option<&str>) -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<()>>,
     {
         let channel = self.operation_channel("DLQ message lookup").await?;
-        for (dlq_name, is_fn_queue) in self.dlq_targets(topic).await {
+        for (dlq_name, is_fn_queue, sub_id) in self.dlq_targets(topic).await {
             let queue_info = channel
                 .queue_declare(
                     &dlq_name,
@@ -489,7 +489,13 @@ impl RabbitMQAdapter {
 
                 if is_target {
                     let queue_name = topic.strip_prefix("__fn_queue::").unwrap_or(topic);
-                    on_found(&delivery.delivery, is_fn_queue, queue_name).await?;
+                    on_found(
+                        &delivery.delivery,
+                        is_fn_queue,
+                        queue_name,
+                        sub_id.as_deref(),
+                    )
+                    .await?;
 
                     delivery
                         .delivery
@@ -835,8 +841,23 @@ impl QueueAdapter for RabbitMQAdapter {
         let channel = self.operation_channel("DLQ redrive").await?;
         let mut count: u64 = 0;
 
-        for (dlq_name, is_fn_queue) in self.dlq_targets(topic).await {
-            loop {
+        for (dlq_name, is_fn_queue, sub_id) in self.dlq_targets(topic).await {
+            // Bounded by the depth now: a job that fails again lands back in
+            // this DLQ and must not keep the redrive running.
+            let mut remaining = channel
+                .queue_declare(
+                    &dlq_name,
+                    lapin::options::QueueDeclareOptions {
+                        passive: true,
+                        ..Default::default()
+                    },
+                    lapin::types::FieldTable::default(),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to get DLQ info: {}", e))?
+                .message_count();
+            while remaining > 0 {
+                remaining -= 1;
                 let get_result = channel
                     .basic_get(&dlq_name, BasicGetOptions { no_ack: false })
                     .await
@@ -904,7 +925,7 @@ impl QueueAdapter for RabbitMQAdapter {
                             redriven.attempts_made = 0;
 
                             self.publisher
-                                .publish(topic, &redriven)
+                                .redrive(topic, &redriven, sub_id.as_deref())
                                 .await
                                 .map_err(|e| anyhow::anyhow!("Failed to republish: {}", e))?;
                             Ok(())
@@ -944,69 +965,74 @@ impl QueueAdapter for RabbitMQAdapter {
         let channel = Arc::clone(&self.channel);
         let topic_owned = topic.to_string();
 
-        self.find_dlq_message(topic, message_id, |delivery, is_fn_queue, queue_name| {
-            let delivery_data = delivery.data.clone();
-            let delivery_props = delivery.properties.clone();
-            let queue_name = queue_name.to_string();
+        self.find_dlq_message(
+            topic,
+            message_id,
+            |delivery, is_fn_queue, queue_name, sub_id| {
+                let sub_id = sub_id.map(str::to_string);
+                let delivery_data = delivery.data.clone();
+                let delivery_props = delivery.properties.clone();
+                let queue_name = queue_name.to_string();
 
-            async move {
-                if is_fn_queue {
-                    // Function queue: republish raw data to the function queue exchange
-                    let names = FnQueueNames::new(&queue_name);
+                async move {
+                    if is_fn_queue {
+                        // Function queue: republish raw data to the function queue exchange
+                        let names = FnQueueNames::new(&queue_name);
 
-                    // Preserve original headers, reset attempt counter
-                    let mut headers = delivery_props.headers().clone().unwrap_or_default();
-                    headers.insert("x-attempt".into(), lapin::types::AMQPValue::LongUInt(0));
+                        // Preserve original headers, reset attempt counter
+                        let mut headers = delivery_props.headers().clone().unwrap_or_default();
+                        headers.insert("x-attempt".into(), lapin::types::AMQPValue::LongUInt(0));
 
-                    let properties = lapin::BasicProperties::default()
-                        .with_content_type("application/json".into())
-                        .with_delivery_mode(2)
-                        .with_headers(headers);
+                        let properties = lapin::BasicProperties::default()
+                            .with_content_type("application/json".into())
+                            .with_delivery_mode(2)
+                            .with_headers(headers);
 
-                    // Copy message_id if present
-                    let properties = if let Some(mid) = delivery_props.message_id() {
-                        properties.with_message_id(mid.clone())
+                        // Copy message_id if present
+                        let properties = if let Some(mid) = delivery_props.message_id() {
+                            properties.with_message_id(mid.clone())
+                        } else {
+                            properties
+                        };
+
+                        channel
+                            .basic_publish(
+                                &names.exchange(),
+                                &queue_name,
+                                BasicPublishOptions::default(),
+                                &delivery_data,
+                                properties,
+                            )
+                            .await
+                            .map_err(|e| {
+                                anyhow::anyhow!("Failed to republish to function queue: {}", e)
+                            })?
+                            .await
+                            .map_err(|e| anyhow::anyhow!("Failed to confirm republish: {}", e))?;
                     } else {
-                        properties
-                    };
+                        // Topic queue: parse job, reset attempts, republish via Publisher
+                        let dlq_payload: Value = serde_json::from_slice(&delivery_data)
+                            .map_err(|e| anyhow::anyhow!("Failed to parse DLQ message: {}", e))?;
 
-                    channel
-                        .basic_publish(
-                            &names.exchange(),
-                            &queue_name,
-                            BasicPublishOptions::default(),
-                            &delivery_data,
-                            properties,
-                        )
-                        .await
-                        .map_err(|e| {
-                            anyhow::anyhow!("Failed to republish to function queue: {}", e)
-                        })?
-                        .await
-                        .map_err(|e| anyhow::anyhow!("Failed to confirm republish: {}", e))?;
-                } else {
-                    // Topic queue: parse job, reset attempts, republish via Publisher
-                    let dlq_payload: Value = serde_json::from_slice(&delivery_data)
-                        .map_err(|e| anyhow::anyhow!("Failed to parse DLQ message: {}", e))?;
+                        let job_value = dlq_payload
+                            .get("job")
+                            .ok_or_else(|| anyhow::anyhow!("DLQ message missing 'job' field"))?;
 
-                    let job_value = dlq_payload
-                        .get("job")
-                        .ok_or_else(|| anyhow::anyhow!("DLQ message missing 'job' field"))?;
+                        let mut job: Job = serde_json::from_value(job_value.clone())
+                            .map_err(|e| anyhow::anyhow!("Failed to parse job: {}", e))?;
 
-                    let mut job: Job = serde_json::from_value(job_value.clone())
-                        .map_err(|e| anyhow::anyhow!("Failed to parse job: {}", e))?;
+                        job.attempts_made = 0;
 
-                    job.attempts_made = 0;
+                        publisher
+                            .redrive(&topic_owned, &job, sub_id.as_deref())
+                            .await
+                            .map_err(|e| anyhow::anyhow!("Failed to republish message: {}", e))?;
+                    }
 
-                    publisher
-                        .publish(&topic_owned, &job)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("Failed to republish message: {}", e))?;
+                    Ok(())
                 }
-
-                Ok(())
-            }
-        })
+            },
+        )
         .await
     }
 
@@ -1015,7 +1041,7 @@ impl QueueAdapter for RabbitMQAdapter {
         self.find_dlq_message(
             topic,
             message_id,
-            |_delivery, _is_fn_queue, _queue_name| async { Ok(()) },
+            |_delivery, _is_fn_queue, _queue_name, _sub_id| async { Ok(()) },
         )
         .await
     }
@@ -1024,7 +1050,7 @@ impl QueueAdapter for RabbitMQAdapter {
         // Function queues use FnQueueNames (e.g., __fn_queue::orders -> ::dlq.queue),
         // while topic-based queues use RabbitNames (e.g., user.created -> .dlq).
         let mut total = 0;
-        for (dlq_name, _is_fn_queue) in self.dlq_targets(topic).await {
+        for (dlq_name, _is_fn_queue, _) in self.dlq_targets(topic).await {
             let channel = self.operation_channel("DLQ count").await?;
             let queue = channel
                 .queue_declare(
@@ -1048,9 +1074,9 @@ impl QueueAdapter for RabbitMQAdapter {
     /// object per entry instead of a dedicated type.
     async fn dlq_peek(&self, topic: &str, offset: u64, limit: u64) -> anyhow::Result<Vec<Value>> {
         let mut all = Vec::new();
-        for (dlq_name, is_fn_queue) in self.dlq_targets(topic).await {
+        for (dlq_name, is_fn_queue, _) in self.dlq_targets(topic).await {
             all.extend(
-                self.peek_dlq(&dlq_name, is_fn_queue, offset + limit)
+                self.peek_dlq(&dlq_name, is_fn_queue, offset.saturating_add(limit))
                     .await?,
             );
         }

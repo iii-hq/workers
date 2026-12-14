@@ -784,3 +784,68 @@ async fn failing_topic_job_backs_off_then_shows_in_stats_and_dlq() {
     adapter.unsubscribe(&topic, "sub-1", Duration::ZERO).await;
     adapter.shutdown().await;
 }
+
+#[derive(Default)]
+struct SplitInvoker {
+    ok_calls: Mutex<u32>,
+}
+
+#[async_trait]
+impl Invoker for SplitInvoker {
+    async fn call(&self, subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
+        if subscriber == "ok-fn" {
+            *self.ok_calls.lock().await += 1;
+            Ok(None)
+        } else {
+            Err("boom".to_string())
+        }
+    }
+}
+
+/// Redriving one subscription's DLQ puts the job back on that subscription
+/// only: the healthy subscriber of the topic does not run it again.
+#[tokio::test]
+#[serial]
+async fn redrive_goes_to_the_failing_subscription_only() {
+    let container = docker::start_rabbitmq()
+        .await
+        .expect("Docker and a healthy RabbitMQ container are required for this E2E test");
+    let invoker = Arc::new(SplitInvoker::default());
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        invoker.clone(),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+
+    let topic = format!("e2e-rmq-redrive-{}", Uuid::new_v4());
+    let fast: SubscriberQueueConfig =
+        serde_json::from_value(json!({"backoff_delay_ms": 10})).unwrap();
+    adapter
+        .subscribe(&topic, "good", Subscriber::new("ok-fn"), Some(fast.clone()))
+        .await;
+    adapter
+        .subscribe(&topic, "bad", Subscriber::new("fail-fn"), Some(fast))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    wait_until(
+        || {
+            let adapter = &adapter;
+            let topic = topic.clone();
+            async move { adapter.dlq_count(&topic).await.unwrap_or(0) == 1 }
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+
+    assert_eq!(adapter.redrive_dlq(&topic).await.unwrap(), 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        *invoker.ok_calls.lock().await,
+        1,
+        "healthy subscriber ran the job once"
+    );
+
+    adapter.shutdown().await;
+}

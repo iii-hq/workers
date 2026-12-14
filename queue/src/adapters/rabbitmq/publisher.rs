@@ -90,6 +90,26 @@ impl Publisher {
         }
     }
 
+    /// Put a dead-lettered job back for a redrive: onto its own subscription's
+    /// queue when the DLQ belongs to one, so the topic's other subscribers do
+    /// not get it again; fanned out otherwise.
+    pub async fn redrive(
+        &self,
+        topic: &str,
+        job: &Job,
+        subscription_id: Option<&str>,
+    ) -> Result<()> {
+        match subscription_id {
+            Some(id) => {
+                let queue = RabbitNames::new(topic).subscriber_queue(id);
+                let headers = self.build_headers(job);
+                self.publish_to_exchange("", &queue, job, Some(headers))
+                    .await
+            }
+            None => self.publish(topic, job).await,
+        }
+    }
+
     pub async fn publish_to_dlq(
         &self,
         topic: &str,
