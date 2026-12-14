@@ -656,8 +656,10 @@ fn is_foreign_harness_control(function_id: &str) -> bool {
 }
 
 /// An agent's send to a conversation another harness runs, refused: that
-/// harness's agent works with its own permissions. `requested` is the send's
-/// `harness`, `stored` the target session's stored one.
+/// harness's agent works with its own permissions (H18). The refusal points at
+/// the one way in, a sub-agent there (`harness::spawn { harness }`, H32).
+/// `requested` is the send's `harness`, `stored` the target session's stored
+/// one.
 pub(crate) fn agent_send_refusal_for(
     requested: Option<&str>,
     stored: Option<&str>,
@@ -667,7 +669,11 @@ pub(crate) fn agent_send_refusal_for(
         .filter(foreign)
         .or(stored.filter(foreign))
         .map(|h| {
-            format!("An agent cannot send to a conversation that runs in another harness ({h}).")
+            format!(
+                "An agent cannot send to a conversation that runs in another harness ({h}). \
+                 To give an agent there a task, call harness::spawn with \"harness\":\"{h}\" \
+                 (and the session_id of a child you started there to give it another)."
+            )
         })
 }
 

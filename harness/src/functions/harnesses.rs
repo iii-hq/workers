@@ -1012,6 +1012,14 @@ pub struct ForeignTarget {
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
+    /// The harness declares `effort`: a turn's `thinking_level` reaches its
+    /// effort control.
+    pub effort: bool,
+    /// The harness declares `permissions`: its agent's permission questions
+    /// reach the person as Chat cards and the Needs-you index. Only such a
+    /// harness runs an agent's sub-agent (`harness::spawn { harness }`,
+    /// chat-harnesses H32).
+    pub permissions: bool,
 }
 
 /// Where a send runs.
@@ -1061,6 +1069,8 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
                 steer: entry.capabilities.steer,
+                effort: entry.capabilities.effort,
+                permissions: entry.capabilities.permissions,
             },
         );
     }
@@ -1876,6 +1886,8 @@ mod tests {
                 retry: false,
                 compact: false,
                 steer: false,
+                effort: false,
+                permissions: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());

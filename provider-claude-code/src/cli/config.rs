@@ -162,6 +162,11 @@ impl Config {
     pub fn settings_file(&self) -> PathBuf {
         self.state_dir.join("claude-settings.json")
     }
+    /// The settings of a conversation an iii agent started as its
+    /// sub-agent (`delegated.rs`).
+    pub fn delegated_settings_file(&self) -> PathBuf {
+        self.state_dir.join("claude-settings-delegated.json")
+    }
     pub fn attach_dir(&self) -> PathBuf {
         self.state_dir.join("attachments")
     }

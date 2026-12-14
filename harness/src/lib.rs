@@ -28,6 +28,7 @@ pub mod context_items;
 pub mod context_snapshot;
 pub mod contract;
 pub mod deferred;
+pub mod delegation;
 pub mod deletion_events;
 pub mod deps;
 pub mod description;

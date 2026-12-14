@@ -3,11 +3,14 @@
 //! before the child is seeded. Its source is a private event the harness emits
 //! at the child's end, observed per report; the deliver hop's report gate
 //! ([`gate`]) rebuilds the report from the child's record. Agents can neither
-//! call nor observe it.
+//! call nor observe it. A child another harness runs (chat-harnesses H32)
+//! reports the same way from its foreign turn record, with its final reply
+//! read from the transcript its worker wrote.
 
 use crate::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope, ReserveOutcome, SourceSpec};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::ext_turn::ExtTurnRecord;
 use crate::functions::observer_deliver::{self, DeliverResult, WAKE_TEXT_MAX, truncate_chars};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{ParentLink, TurnRecord, TurnStatus};
@@ -100,6 +103,121 @@ pub(crate) fn ended(record: &TurnRecord, terminal: bool) -> Option<ChildEnded> {
     })
 }
 
+/// The event a foreign child's end emits (chat-harnesses H32); `None` for an
+/// end that is not for good, or a conversation no agent started.
+pub(crate) fn foreign_ended(record: &ExtTurnRecord, terminal: bool) -> Option<ChildEnded> {
+    let parent = record.parent_session_id.as_deref().filter(|_| terminal)?;
+    Some(ChildEnded {
+        session_id: record.session_id.clone(),
+        parent_session_id: parent.to_string(),
+        turn_id: record.turn_id.clone(),
+        ended_at: record.ended_at?,
+    })
+}
+
+/// A child's last turn as its report reads it: iii's record, or the record
+/// of a turn another harness ran (chat-harnesses H32).
+pub(crate) enum ChildTurn {
+    Iii(Box<TurnRecord>),
+    Foreign(Box<ExtTurnRecord>),
+}
+
+impl ChildTurn {
+    fn turn_id(&self) -> &str {
+        match self {
+            ChildTurn::Iii(r) => &r.turn_id,
+            ChildTurn::Foreign(r) => &r.turn_id,
+        }
+    }
+
+    /// The turn's terminal write: the `ended_at` its report event carries.
+    fn ended_at(&self) -> Option<i64> {
+        match self {
+            ChildTurn::Iii(r) => Some(r.updated_at),
+            ChildTurn::Foreign(r) => r.ended_at,
+        }
+    }
+
+    /// Ended, and nothing continues it.
+    fn ended_for_good(&self) -> bool {
+        match self {
+            ChildTurn::Iii(r) => r.status.is_terminal() && !r.continues,
+            ChildTurn::Foreign(r) => r.status.is_terminal(),
+        }
+    }
+
+    fn report_parent(&self) -> Option<&str> {
+        match self {
+            ChildTurn::Iii(r) => report_parent(r),
+            ChildTurn::Foreign(r) => r.parent_session_id.as_deref(),
+        }
+    }
+
+    fn started_at(&self) -> i64 {
+        match self {
+            ChildTurn::Iii(r) => r.created_at,
+            ChildTurn::Foreign(r) => r.started_at,
+        }
+    }
+
+    fn event(&self) -> Option<ChildEnded> {
+        match self {
+            ChildTurn::Iii(r) => ended(r, true),
+            ChildTurn::Foreign(r) => foreign_ended(r, true),
+        }
+    }
+
+    /// How it ended. A foreign turn's reply is read from its transcript; a
+    /// failed read is an error, so the delivery retries.
+    async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
+        match self {
+            ChildTurn::Iii(r) => Ok(Ending::of(r)),
+            ChildTurn::Foreign(r) => Ok(Ending::foreign(r, foreign_reply(deps, r).await?)),
+        }
+    }
+}
+
+/// The last assistant text a foreign turn's worker wrote after the message
+/// the turn started with: its final reply. `None` when it wrote none.
+async fn foreign_reply(
+    deps: &Deps,
+    record: &ExtTurnRecord,
+) -> Result<Option<String>, HarnessError> {
+    let session = deps.session().await;
+    let after = match record.user_entry_id.as_deref() {
+        Some(entry_id) => {
+            session
+                .messages_after(&record.session_id, entry_id, false)
+                .await?
+        }
+        None => None,
+    };
+    // The opening message left the path (a fork): the whole path, bounded by
+    // the turn's start instead.
+    let (entries, since) = match after {
+        Some(entries) => (entries, None),
+        None => (
+            session.messages(&record.session_id, false).await?,
+            Some(record.started_at),
+        ),
+    };
+    Ok(last_reply(&entries, since))
+}
+
+/// The last assistant message with text in `entries`, not older than `since`.
+fn last_reply(
+    entries: &[crate::clients::session::LoadedEntry],
+    since: Option<i64>,
+) -> Option<String> {
+    entries.iter().rev().find_map(|entry| match &entry.message {
+        Some(AgentMessage::Assistant(m)) if since.is_none_or(|t| m.timestamp >= t) => {
+            let text = crate::types::content::ContentBlock::join_text(&m.content);
+            (!text.trim().is_empty()).then_some(text)
+        }
+        _ => None,
+    })
+}
+
 /// How a child's turn ended, read from its final record.
 pub struct Ending {
     turn_id: String,
@@ -108,6 +226,9 @@ pub struct Ending {
     error: Option<String>,
     reply: Option<String>,
     shortened: bool,
+    /// Another harness ran it: its full reply is in its transcript, not in
+    /// `harness::status`.
+    foreign: bool,
 }
 
 impl Ending {
@@ -116,22 +237,49 @@ impl Ending {
             Value::String(s) => s.clone(),
             other => serde_json::to_string(other).unwrap_or_default(),
         });
+        Self::from_parts(
+            &record.turn_id,
+            record.status,
+            record.stop_reason.clone(),
+            record.result_error.as_deref(),
+            full,
+            false,
+        )
+    }
+
+    /// A turn another harness ran (chat-harnesses H32), with the final reply
+    /// its worker wrote.
+    pub(crate) fn foreign(record: &ExtTurnRecord, reply: Option<String>) -> Self {
+        let error = record
+            .result_error
+            .as_deref()
+            .or(record.reason.as_deref())
+            .filter(|_| record.status == TurnStatus::Failed);
+        Self::from_parts(&record.turn_id, record.status, None, error, reply, true)
+    }
+
+    fn from_parts(
+        turn_id: &str,
+        status: TurnStatus,
+        stop_reason: Option<String>,
+        error: Option<&str>,
+        full: Option<String>,
+        foreign: bool,
+    ) -> Self {
         Self {
-            turn_id: record.turn_id.clone(),
-            status: match record.status {
+            turn_id: turn_id.to_string(),
+            status: match status {
                 TurnStatus::Completed => "completed",
                 TurnStatus::Failed => "failed",
                 _ => "cancelled",
             },
-            stop_reason: record.stop_reason.clone(),
-            error: record
-                .result_error
-                .as_ref()
-                .map(|e| truncate_chars(&e.replace('\n', " "), ERROR_MAX)),
+            stop_reason,
+            error: error.map(|e| truncate_chars(&e.replace('\n', " "), ERROR_MAX)),
             shortened: full
                 .as_ref()
                 .is_some_and(|r| r.chars().nth(WAKE_TEXT_MAX).is_some()),
             reply: full.map(|r| truncate_chars(&r, WAKE_TEXT_MAX)),
+            foreign,
         }
     }
 
@@ -175,7 +323,11 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
     if e.failure() && mode(b) == Some(Mode::Failures) {
         out.push_str("\nIf a wake of yours watches its work, read that destination now: its result is there, or it ended without writing it.");
     }
-    if e.shortened {
+    if e.shortened && e.foreign {
+        out.push_str(&format!(
+            "\n[shortened: this shows only the first {WAKE_TEXT_MAX} characters of the reply. Before answering anything about it, read it in full in the child's transcript with session::messages {{\"session_id\":\"{child}\"}}.]"
+        ));
+    } else if e.shortened {
         out.push_str(&format!(
             "\n[shortened: this shows only the first {WAKE_TEXT_MAX} characters of the reply. Before answering anything about it, read it in full with harness::status {{\"session_id\":\"{child}\",\"verbose\":true}}.]"
         ));
@@ -314,6 +466,16 @@ pub(crate) fn on_completed(
     tokio::spawn(emit(deps.clone(), event).with_context(Context::current()));
 }
 
+/// [`on_completed`] for a turn another harness ran (chat-harnesses H32): at
+/// its terminal write, which holds the child's lock.
+pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal: bool) {
+    use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    let Some(event) = foreign_ended(record, terminal) else {
+        return;
+    };
+    tokio::spawn(emit(deps.clone(), event).with_context(Context::current()));
+}
+
 /// The report event, stamped for the parent: the deliver hop admits a call made for its owner.
 async fn emit(deps: Deps, event: ChildEnded) {
     if !deps.iii.is_observed(SOURCE_ID) {
@@ -379,7 +541,7 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     if b.created_at > end.ended_at {
         return Err(stop("armed after this ending"));
     }
-    let record = match read_turn(deps, child).await {
+    let record = match read_child(deps, child, Some(&end.turn_id)).await {
         Ok(Some(record)) => record,
         Ok(None) => return Err(stop("no record of the child")),
         Err(error) => {
@@ -390,32 +552,42 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
         }
     };
     // Nothing from the payload reaches the text: it must point at the child's final ending.
-    let final_end = record.turn_id == end.turn_id
-        && record.updated_at == end.ended_at
-        && record.status.is_terminal()
-        && !record.continues
-        && report_parent(&record) == Some(owner);
+    let final_end = record.turn_id() == end.turn_id
+        && record.ended_at() == Some(end.ended_at)
+        && record.ended_for_good()
+        && record.report_parent() == Some(owner);
     if !final_end {
         return Err(stop("not the child's final ending"));
     }
-    // A child parked on a wake of its own has not ended for good.
-    match deps.bindings().await.list_for_owner(child).await {
-        Ok(owned)
-            if owned
-                .iter()
-                .any(|w| crate::bindings::parks_turn(w, record.created_at, &record.took_wakes)) =>
-        {
-            return Err(stop("the child waits on a wake"));
+    // A child parked on a wake of its own has not ended for good. Only iii's
+    // loop parks a turn on a wake.
+    if let ChildTurn::Iii(record) = &record {
+        match deps.bindings().await.list_for_owner(child).await {
+            Ok(owned)
+                if owned.iter().any(|w| {
+                    crate::bindings::parks_turn(w, record.created_at, &record.took_wakes)
+                }) =>
+            {
+                return Err(stop("the child waits on a wake"));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                return Err(DeliverResult::stopped(
+                    "store",
+                    format!("child wake read failed: {error}"),
+                ));
+            }
         }
-        Ok(_) => {}
+    }
+    let ending = match record.ending(deps).await {
+        Ok(ending) => ending,
         Err(error) => {
             return Err(DeliverResult::stopped(
                 "store",
-                format!("child wake read failed: {error}"),
+                format!("child transcript read failed: {error}"),
             ));
         }
-    }
-    let ending = Ending::of(&record);
+    };
     let mut found = reports_for(deps, owner, child, end.ended_at).await;
     for delay in RETRY_DELAYS_S {
         let Err(error) = &found else { break };
@@ -490,8 +662,9 @@ pub(crate) async fn catch_up(deps: &Deps, binding_id: &str) -> Option<DeliverRes
         return None;
     }
     let child = child_of(&b)?.to_string();
-    match read_turn(deps, &child).await {
-        Ok(Some(record)) if record.status.is_terminal() => {}
+    match read_child(deps, &child, None).await {
+        Ok(Some(record)) if record.ended_at().is_some() && record.ended_for_good() => {}
+        Ok(Some(ChildTurn::Iii(record))) if record.status.is_terminal() => {}
         Ok(_) => return None,
         Err(error) => return store(error),
     }
@@ -500,16 +673,16 @@ pub(crate) async fn catch_up(deps: &Deps, binding_id: &str) -> Option<DeliverRes
     // `exchange_finished` write is not required: a lost one must not lose the report.
     let read = {
         let _guard = deps.locks.guard(&child).await;
-        read_turn(deps, &child).await
+        read_child(deps, &child, None).await
     };
     let record = match read {
         Ok(record) => record?,
         Err(error) => return store(error),
     };
-    if !record.status.is_terminal() || record.continues || record.updated_at < b.created_at {
+    if !record.ended_for_good() || record.ended_at()? < b.created_at {
         return None;
     }
-    let event = json!(ended(&record, true)?);
+    let event = json!(record.event()?);
     let metadata = Some(json!({ "__binding": b.id }));
     Some(
         match observer_deliver::handle(deps, event, metadata, None).await {
@@ -696,6 +869,51 @@ async fn read_turn(deps: &Deps, session_id: &str) -> Result<Option<TurnRecord>, 
         record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
     }
     record
+}
+
+/// A foreign session's turn record, read again after a transient failure.
+async fn read_ext(deps: &Deps, session_id: &str) -> Result<Option<ExtTurnRecord>, HarnessError> {
+    let mut record = crate::functions::ext_turn::get_record(deps, session_id).await;
+    for delay in [1, 2] {
+        let Err(error) = &record else { break };
+        tracing::warn!(session_id, %error, "foreign turn read failed; retrying");
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        record = crate::functions::ext_turn::get_record(deps, session_id).await;
+    }
+    record
+}
+
+/// A child's last turn: the one numbered `turn_id` when given, else the newer
+/// of its iii and foreign records (a chat switched between harnesses keeps
+/// both). An iii child whose record matches costs no second read.
+pub(crate) async fn read_child(
+    deps: &Deps,
+    child: &str,
+    turn_id: Option<&str>,
+) -> Result<Option<ChildTurn>, HarnessError> {
+    let iii = read_turn(deps, child).await?;
+    if let (Some(want), Some(record)) = (turn_id, iii.as_ref())
+        && record.turn_id == want
+    {
+        return Ok(iii.map(|r| ChildTurn::Iii(Box::new(r))));
+    }
+    let foreign = read_ext(deps, child).await?;
+    Ok(match (iii, foreign) {
+        (Some(iii), Some(foreign)) => {
+            let foreign_wins = match turn_id {
+                Some(want) => foreign.turn_id == want,
+                None => foreign.started_at >= iii.created_at,
+            };
+            if foreign_wins {
+                Some(ChildTurn::Foreign(Box::new(foreign)))
+            } else {
+                Some(ChildTurn::Iii(Box::new(iii)))
+            }
+        }
+        (Some(iii), None) => Some(ChildTurn::Iii(Box::new(iii))),
+        (None, Some(foreign)) => Some(ChildTurn::Foreign(Box::new(foreign))),
+        (None, None) => None,
+    })
 }
 
 /// A deleted child sends no completion when it was parked: release whoever waits on it.
@@ -947,7 +1165,15 @@ pub struct OriginReport {
 
 /// [`OriginReport`] of report `b` from the child's final record.
 pub fn origin_report(b: &Binding, record: &TurnRecord) -> OriginReport {
-    let ending = Ending::of(record);
+    origin_report_of(
+        b,
+        &record.session_id,
+        &Ending::of(record),
+        record.updated_at.saturating_sub(record.created_at),
+    )
+}
+
+fn origin_report_of(b: &Binding, child: &str, ending: &Ending, duration_ms: i64) -> OriginReport {
     let name = b
         .source
         .as_ref()
@@ -961,10 +1187,10 @@ pub fn origin_report(b: &Binding, record: &TurnRecord) -> OriginReport {
         .and_then(|reply| reply.lines().map(str::trim).find(|line| !line.is_empty()))
         .map(|line| truncate_chars(line, FIRST_LINE_MAX));
     OriginReport {
-        child_session_id: record.session_id.clone(),
+        child_session_id: child.to_string(),
         name,
         status: if ending.failure() { "failed" } else { "done" }.into(),
-        duration_ms: record.updated_at.saturating_sub(record.created_at).max(0),
+        duration_ms: duration_ms.max(0),
         error: ending.error.clone(),
         reply_first_line,
         stop_reason: ending.stop_reason.clone(),
@@ -976,8 +1202,15 @@ pub fn origin_report(b: &Binding, record: &TurnRecord) -> OriginReport {
 pub(crate) async fn read_origin_report(deps: &Deps, b: &Binding) -> Option<Value> {
     mode(b)?;
     let child = child_of(b)?;
-    let record = read_turn(deps, child).await.ok()??;
-    serde_json::to_value(origin_report(b, &record)).ok()
+    let report = match read_child(deps, child, None).await.ok()?? {
+        ChildTurn::Iii(record) => origin_report(b, &record),
+        record @ ChildTurn::Foreign(_) => {
+            let ending = record.ending(deps).await.ok()?;
+            let duration = record.ended_at()?.saturating_sub(record.started_at());
+            origin_report_of(b, child, &ending, duration)
+        }
+    };
+    serde_json::to_value(report).ok()
 }
 
 /// What a report on `child` for `owner` observes: the report event of that child for that owner.

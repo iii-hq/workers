@@ -4,6 +4,25 @@
 
 ### Added
 
+- An agent's sub-agent in another harness (tech-specs/2026-12-chat-harnesses H32).
+  `harness::spawn` takes `harness`, an id of `harness::harnesses::list`: from an agent's turn,
+  `"harness": "claude-code"` starts the child as a Claude Code conversation, with an iii child's
+  linkage (taken from the turn, never from the arguments), depth and fan-out guards, answer and
+  report: its end wakes the parent with `[notification] child <name> finished: …` and the last
+  reply its agent wrote (`failures` mode and a silent cancel as for iii children). Its turns go
+  through `<ns>::harness::turn` with `parent_session_id` (kept on the turn record), the named
+  `model`/`provider` (checked against `harness::harnesses::models`), `thinking_level` only for a
+  harness that declares `effort`, and the caller's folder as `cwd` (or `options.filesystem_root`
+  inside it). Only a harness that declares `permissions` runs one; options that configure an iii
+  agent are refused by name, and a direct `harness::spawn` call that names `harness` is refused.
+  The agent re-tasks only its own sub-agent (a spawn with its `session_id`, queued behind a
+  running turn, never steered), and never while a card waits on the person. New
+  `harness/rejected` codes: `iii_only_options`, `outside_caller_root`, `unknown_model`,
+  `not_a_delegated_child`, `child_waits_on_person`, `delegation_outside_turn`, and
+  `unsupported_by_harness` with `what` `delegation` or `thinking_level`. The parent's Stop and a
+  session-tree delete cancel a foreign child's turn. H18 stands: an agent's `harness::send` to a
+  foreign session is still `agent_send_unsupported`, and its message now points at
+  `harness::spawn` with `harness`. The default prompt says how to hand a task to Claude Code.
 - Permission cards v2, relay states and the Needs-you index (tech-specs/2026-12-chat-harnesses
   H27–H30; the ide project permission-requests). `harness::ask::open`'s request may carry one
   `permission`, `trust` or `terminal` object (at most 16 KiB as JSON), kept as given in the

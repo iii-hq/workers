@@ -275,6 +275,10 @@ pub struct Sess {
     /// deleted: Claude Code keeps their files, and a scan must not open
     /// them again.
     pub deleted_children: Vec<String>,
+    /// An iii agent started this conversation as its sub-agent
+    /// (`delegated.rs`): it never runs with more permission than the
+    /// person's own conversations.
+    pub delegated: bool,
     // Sub-agents only.
     pub parent: Option<String>,
     pub agent_id: Option<String>,
@@ -362,6 +366,7 @@ impl Sess {
             floor: None,
             children: Vec::new(),
             deleted_children: Vec::new(),
+            delegated: false,
             parent: None,
             agent_id: None,
             file: None,
@@ -431,6 +436,9 @@ pub struct SavedSession {
     pub children: Vec<SavedChild>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_children: Vec<String>,
+    /// An iii agent's sub-agent (`delegated.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delegated: bool,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,

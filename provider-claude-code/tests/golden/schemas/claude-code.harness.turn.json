@@ -60,6 +60,14 @@
           "null"
         ]
       },
+      "parent_session_id": {
+        "default": null,
+        "description": "The iii session whose agent started this conversation as its sub-agent (`harness::spawn { harness: \"claude-code\" }`); on every turn of it. Such a conversation never starts in `bypassPermissions`, and a turn is never typed as the answer to its open card: only the person answers its cards (`delegated.rs`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "provider": {
         "default": null,
         "type": [

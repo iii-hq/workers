@@ -277,6 +277,13 @@ pub struct TurnRequest {
     /// The Claude Code account the harness resolved for the turn.
     #[serde(default)]
     pub account: Option<SessAccount>,
+    /// The iii session whose agent started this conversation as its
+    /// sub-agent (`harness::spawn { harness: "claude-code" }`); on every
+    /// turn of it. Such a conversation never starts in `bypassPermissions`,
+    /// and a turn is never typed as the answer to its open card: only the
+    /// person answers its cards (`delegated.rs`).
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 /// Whether the worker took the turn.

@@ -62,18 +62,24 @@ impl Worker {
     // -----------------------------------------------------------------------
     // The background session
 
-    fn launch_flags(&self, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
-        let mut flags = vec![
-            "--settings".to_string(),
-            self.config.settings_file().to_string_lossy().into_owned(),
-        ];
+    fn launch_flags(
+        &self,
+        id: &str,
+        target: &crate::cli::config::Config,
+        cwd: &Path,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Vec<String> {
+        // `--settings <file>` first, `harness.claude_args` last (`delegated.rs`).
+        let mut permission = self.permission_flags(id, target, cwd);
+        let mut flags: Vec<String> = permission.drain(..2).collect();
         if let Some(model) = model {
             flags.extend(["--model".to_string(), model.to_string()]);
         }
         if let Some(effort) = effort {
             flags.extend(["--effort".to_string(), effort.to_string()]);
         }
-        flags.extend(self.config.claude_args.iter().cloned());
+        flags.extend(permission);
         flags
     }
 
@@ -223,7 +229,7 @@ impl Worker {
         let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
-        let flags = self.launch_flags(model.as_deref(), effort.as_deref());
+        let flags = self.launch_flags(id, &target, cwd_path, model.as_deref(), effort.as_deref());
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
         let launched_at = now_ms();
@@ -380,7 +386,15 @@ impl Worker {
                 moved
             })
             .unwrap_or(false);
-        if created || moved {
+        // An agent's sub-agent (`delegated.rs`).
+        let delegated = match self.delegated_turn(&session_id, &payload) {
+            Ok(marked) => marked,
+            Err(why) => {
+                tracing::info!(turn = %turn_id, "turn refused: {why}");
+                return json!({ "accepted": false });
+            }
+        };
+        if created || moved || delegated {
             self.save_state();
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();

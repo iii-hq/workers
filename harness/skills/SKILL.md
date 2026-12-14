@@ -95,6 +95,11 @@ Consumer-facing:
   session with the child's final reply; called directly (outside a turn), it
   wakes the session named in `parent_session_id` the same way, with no policy
   from it (the response's `report` says whether a report will come).
+  With `harness` (an id of `harness::harnesses::list` that declares
+  `permissions`, such as `claude-code`), an agent's turn starts the child in
+  that harness: linked, counted and reported back like an iii child, its
+  permission questions answered by the person (chat-harnesses H32); a direct
+  call that names `harness` is refused (`delegation_outside_turn`).
 - `harness::observe` / `harness::unobserve` — the agent's observe tools,
   intercepted by the turn loop for the calling session (see Agent observers).
   Called directly (outside a turn) they need `session_id`, the session to act

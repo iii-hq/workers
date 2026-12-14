@@ -183,6 +183,7 @@ impl Worker {
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
+            s.delegated = saved.delegated;
             s.steers = saved.steers;
             s.background = saved.background;
             s.background.restore(now_ms());
@@ -332,6 +333,7 @@ impl Worker {
                 config_dir: s.config_dir.clone(),
                 children,
                 deleted_children: s.deleted_children.clone(),
+                delegated: s.delegated,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
             });
@@ -669,6 +671,13 @@ impl Worker {
                     &exe,
                     socket.as_deref(),
                     proxy_env.as_ref(),
+                )
+            })
+            // An agent's sub-agents start on their own copy (`delegated.rs`).
+            .and_then(|()| {
+                crate::cli::delegated::write_settings(
+                    &config.settings_file(),
+                    &config.delegated_settings_file(),
                 )
             });
         // Without its settings file a new session would start on stale ones
