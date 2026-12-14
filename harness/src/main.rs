@@ -196,9 +196,10 @@ async fn main() -> Result<()> {
     // its revision counts on past the last run's.
     harness::needs_you::restore_revision(&deps).await;
     // Pushes through push-client::send, when an engine has it, for every
-    // change from here on (the boot's rebuild included: items from before
-    // this boot come back as silent updates, not second alerts).
-    harness::needs_you::push::attach(&deps);
+    // change from here on, from what the notifications showed before this
+    // boot (kept in state): the boot's rebuild alerts only for what was
+    // never shown, and a tree answered meanwhile gets its clear.
+    harness::needs_you::push::attach(&deps).await;
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;
