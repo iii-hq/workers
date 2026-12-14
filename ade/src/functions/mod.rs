@@ -114,7 +114,12 @@ fn register_status(iii: &Arc<IIIClient>, port: PortCell, engine_url: &str) {
             let port = port.clone();
             let engine_url = engine_url.clone();
             async move {
-                let http_port = *port.read().await;
+                // The bound port, not the configured one: a busy
+                // `http_port` falls back to a later free port.
+                let http_port = match server::bound_port() {
+                    Some(bound) => bound,
+                    None => *port.read().await,
+                };
                 Ok::<_, Error>(StatusOutput {
                     http_port,
                     // The host is pinned at boot; the port follows rebinds.
