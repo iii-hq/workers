@@ -48,6 +48,25 @@
 
 ### Fixed
 
+- A permission dialog with no card (claude-artifacts' `read_all_comments`,
+  whose hook answer Claude Code 2.1.346 does not take) keeps its terminal
+  card while it waits. The dialog was read as the screen's last 16 lines,
+  which took in the blinking "● Calling …" above its frame: every blink made
+  it another dialog, so the card opened only when a few looks in a row
+  caught the same blink (minutes apart), was withdrawn as `replaced` a
+  second later, and each withdrawal opened an "Answered in the terminal."
+  turn that ran until the next card. A dialog now reads from its own frame
+  (the rule from the terminal's first column nearest above its footer, not
+  a line of `─` inside it nor a `▔` rule further up) and is timed by its
+  identity, which leaves out a line's leading `●` (a dialog with no frame
+  is read with the lines above it). Its card goes only when two looks in a
+  row find it closed or replaced: a hint Claude Code draws in place of its
+  footer ("ctrl+d again to cancel"), however long it shows, closes nothing,
+  for a terminal card, a hook card's watch on the terminal, or a failed
+  relay (another footer under the same lines is another dialog). A terminal
+  card's Stop waits for its dialog drawn whole (a hint or a redraw torn
+  halfway may hide it a moment), and says so in a notice the apps show
+  when it pressed nothing.
 - A card the person answers by message (an app on a harness with no
   `ask::answer`) is answered only when it is the conversation's one open
   card: with several, the message answers none and a notice says to answer

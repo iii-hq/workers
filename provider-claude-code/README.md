@@ -334,8 +334,11 @@ failed relay whose dialog went with a Stop is withdrawn `turn_stopped`. An
 answer given in Claude Code's terminal instead withdraws the card
 (`answered_in_terminal`); a dialog Claude Code waits on with no card opens a
 `cc_term_` card after 3 s ("Done", "Stop the turn"; Stop presses Escape only
-on that same dialog), withdrawn (`answered_in_terminal`) when the dialog
-closes or another takes its place. Notices about a card carry
+on that same dialog, drawn whole), withdrawn (`answered_in_terminal`) when
+two looks in a row, a second apart, find the dialog closed or another in its
+place. A dialog reads from its frame down (the blinking "● Calling …" above
+it is no part of it), and a hint Claude Code draws in place of its footer
+("ctrl+d again to cancel") closes nothing. Notices about a card carry
 `data.question_id`.
 
 Conversation rules live in Claude Code's session only, so the worker keeps a
