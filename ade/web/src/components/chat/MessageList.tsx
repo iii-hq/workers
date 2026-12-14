@@ -605,9 +605,12 @@ export function MessageList({
     () => withChecklistMarkers(rawMessages),
     [rawMessages],
   )
+  // Read from the raw transcript: a checklist notice is a system row, which
+  // this attribution takes for a turn boundary, and the calls after it would
+  // leave the reply they follow.
   const fcallsByAssistant = useMemo(
-    () => functionCallsByAssistant(messages),
-    [messages],
+    () => functionCallsByAssistant(rawMessages),
+    [rawMessages],
   )
   // A turn names its agent and model once, on its first reply.
   const headerIds = useMemo(
