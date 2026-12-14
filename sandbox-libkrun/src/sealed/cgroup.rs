@@ -97,6 +97,13 @@ impl Group {
             .map_err(|e| unsupported(format!("sealed requires delegated cgroup.kill: {e}")))?;
         Ok(group)
     }
+    /// Pin this generation's kill endpoint before a launcher can become live.
+    /// A successful write requests termination; only `retire` confirms removal.
+    pub(crate) fn cancellation_endpoint(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .open(self.path.join("cgroup.kill"))
+    }
     pub fn enrollment(&self) -> io::Result<File> {
         OpenOptions::new()
             .write(true)

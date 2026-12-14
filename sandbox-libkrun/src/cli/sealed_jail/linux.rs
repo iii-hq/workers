@@ -229,6 +229,7 @@ fn run(
     let group = Group::create(w.memory_mib, w.vcpus, || {
         super::drain::LeafOwner::claim(&scratch, &plan.run, SealBoundary::Jail)
     })?;
+    stop.arm_leaf(group.cancellation_endpoint()?)?;
     let enroll = group.enrollment()?;
     let (ctl, child_ctl) = jail_boot::seqpacket_pair().map_err(io::Error::other)?;
     let ctl = UnixStream::from(ctl);
