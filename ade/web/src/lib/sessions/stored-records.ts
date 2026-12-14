@@ -74,39 +74,43 @@ const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
  * payload}`), and the harness runs it as it would the wrapper. The harness
  * now records such a call as `agent_call`; transcripts written before keep
  * the raw form. The arguments are an envelope when their keys are some of
- * `description`, `payload` and `namespace`, `payload` among them: the
- * harness dispatched that payload (a JSON object string parsed) and never
- * routed the `namespace`. `null` for any other arguments, a real function's
- * own ones included.
+ * `description`, `payload` and `namespace`, `payload` among them, and the
+ * payload is an object or JSON text holding one object and nothing else:
+ * what the harness dispatched (it never routed the `namespace`). The harness
+ * refused any other payload, so that call shows as written. `null` for any
+ * other arguments, a real function's own ones included.
+ *
+ * The transcript does not say which exposure a turn ran in. In native
+ * exposure a function whose own arguments are exactly `{payload}` or
+ * `{description, payload}`, `payload` an object, reads as an envelope too:
+ * its card puts the description in the header and shows the payload alone as
+ * the input. The ADE itself always sends `agent_call`; native turns come only
+ * from other callers' sends and spawns.
  */
 export function directCallEnvelope(
   args: unknown,
-): { description?: string; payload: unknown } | null {
+): { description?: string; payload: Record<string, unknown> } | null {
   const fields = recordOf(args)
-  if (
-    !fields ||
-    !('payload' in fields) ||
-    Object.keys(fields).some((key) => !ENVELOPE_KEYS.has(key))
-  ) {
+  if (!fields || Object.keys(fields).some((key) => !ENVELOPE_KEYS.has(key))) {
     return null
   }
+  // No `payload` reads as none: such arguments were the target's own.
+  const payload = payloadObject(fields.payload)
+  if (!payload) return null
   const description =
     typeof fields.description === 'string' && fields.description.trim()
       ? fields.description.trim()
       : undefined
-  return {
-    ...(description ? { description } : {}),
-    payload: payloadOf(fields.payload),
-  }
+  return { ...(description ? { description } : {}), payload }
 }
 
-/** A payload sent as JSON text: the object it holds, or the text as sent. */
-function payloadOf(payload: unknown): unknown {
-  if (typeof payload !== 'string') return payload
+/** The object a payload is, or the one its JSON text holds whole. */
+function payloadObject(payload: unknown): Record<string, unknown> | null {
+  if (typeof payload !== 'string') return recordOf(payload)
   try {
-    return recordOf(JSON.parse(payload)) ?? payload
+    return recordOf(JSON.parse(payload))
   } catch {
-    return payload
+    return null
   }
 }
 

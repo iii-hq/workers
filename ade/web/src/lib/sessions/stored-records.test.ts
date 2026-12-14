@@ -267,12 +267,27 @@ describe('directCallEnvelope', () => {
     ).toEqual({ payload: {} })
   })
 
-  it('keeps a payload that holds no JSON object as it was sent', () => {
-    for (const payload of ['not json', '{"key":"a"}},"rest":1}', '[1]', 7]) {
-      expect(directCallEnvelope({ description: 'd', payload })).toEqual({
-        description: 'd',
-        payload,
-      })
+  it('reads JSON text with whitespace around its one object', () => {
+    expect(directCallEnvelope({ payload: ' {"key":"a"}\n\t' })).toEqual({
+      payload: { key: 'a' },
+    })
+  })
+
+  // The harness refused these calls: they show as the model wrote them.
+  it('leaves a call whose payload is no object the harness ran', () => {
+    for (const payload of [
+      'not json',
+      '{"key":"a"}},"rest":1}',
+      '{"key":"a"} trailing',
+      '[1]',
+      '"text"',
+      '',
+      null,
+      7,
+      true,
+      ['a'],
+    ]) {
+      expect(directCallEnvelope({ description: 'd', payload })).toBeNull()
     }
   })
 

@@ -858,6 +858,24 @@ describe('entrySegments', () => {
     expect((call as FunctionCallMessage).description).toBeUndefined()
   })
 
+  // The harness refused the call (its payload text is no single object), so
+  // the card shows what the model wrote, as the refusal quotes it.
+  it('shows a direct call the harness refused as written', () => {
+    const args = { description: 'Reading', payload: '{"paths":["a"]}} x' }
+    const [call] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'coder::read-file',
+          arguments: args,
+        },
+      ]),
+    )
+    expect(call).toMatchObject({ functionId: 'coder::read-file', input: args })
+    expect((call as FunctionCallMessage).description).toBeUndefined()
+  })
+
   it('reads the bank of each recalled memory from the hook annotations', () => {
     const item = {
       ...assistantItem('e-a', [{ type: 'text', text: 'hi' }]),
