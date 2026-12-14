@@ -143,11 +143,22 @@ fn sha8(text: &str) -> String {
     hex(&Sha256::digest(text.as_bytes()))[..8].to_string()
 }
 
+/// The ledger at `path`, empty when there is none. One that cannot be read
+/// or parsed is an error, never an empty one: written back, or read for the
+/// gate, it would drop the rules it holds.
+pub fn read_ledger(path: &Path) -> std::io::Result<Ledger> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ledger::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`read_ledger`], empty on an error: for what only shows or re-arms
+/// rules (an unreadable ledger then shows none, and every call asks).
 pub fn load(path: &Path) -> Ledger {
-    std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    read_ledger(path).unwrap_or_default()
 }
 
 /// Writes `bytes` to `path` through a temporary file in the same folder,
@@ -735,6 +746,14 @@ impl Worker {
         (path, ledger)
     }
 
+    /// [`Self::session_ledger`] for what writes it or gates with it: an
+    /// error when it cannot be read ([`read_ledger`]).
+    fn ledger_of(&self, id: &str) -> std::io::Result<(PathBuf, Ledger)> {
+        let path = session_file(&self.config.state_dir, id);
+        let ledger = read_ledger(&path)?;
+        Ok((path, ledger))
+    }
+
     /// Before a card: the active conversation rule allowed for this tool
     /// with exactly this request's suggestions, or the "all edits" rule for
     /// an edit of `file` inside its folders (D13's re-arm), as the entries
@@ -767,7 +786,13 @@ impl Worker {
             return Vec::new();
         };
         let _lock = rules_lock();
-        let (path, mut ledger) = self.session_ledger(&owner);
+        let (path, mut ledger) = match self.ledger_of(&owner) {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::warn!(%error, "the permission rules could not be read; no undo goes");
+                return Vec::new();
+            }
+        };
         let before = ledger.clone();
         let mut out = take_undo(&mut ledger);
         if ledger != before
@@ -826,11 +851,21 @@ impl Worker {
                 return Err(error);
             }
         };
+        let saved = removing.clone();
         removing.retain(|claude, _| !known.contains(claude));
         for (id, claude) in sessions {
-            let rules: Vec<Value> = self
-                .session_ledger(&id)
-                .1
+            let ledger = match self.ledger_of(&id) {
+                Ok((_, ledger)) => ledger,
+                Err(error) => {
+                    // What the file said of it stays: the gate asks from it.
+                    tracing::warn!(%error, session = %id, "the permission rules could not be read; the gate keeps what it had");
+                    if let Some(kept) = saved.get(&claude) {
+                        removing.insert(claude, kept.clone());
+                    }
+                    continue;
+                }
+            };
+            let rules: Vec<Value> = ledger
                 .rules
                 .iter()
                 .filter(|r| r.scope == "session" && r.state == REMOVING)
@@ -880,7 +915,14 @@ impl Worker {
             return None;
         }
         let owner = self.rules_owner(id)?;
-        let (_, ledger) = self.session_ledger(&owner);
+        let ledger = match self.ledger_of(&owner) {
+            Ok((_, ledger)) => ledger,
+            Err(error) => {
+                // Asks for what the gate's file says was removed.
+                tracing::warn!(%error, session = %owner, "the permission rules could not be read; the gate asks from its file");
+                return self.gate_saved(event).flatten();
+            }
+        };
         let removing: Vec<&Rule> = ledger
             .rules
             .iter()
@@ -950,28 +992,32 @@ impl Worker {
             let cwd = self.with(&owner, |s| s.cwd.clone()).unwrap_or_default();
             let path = project_file(&self.config.state_dir, &cwd);
             let _lock = rules_lock();
-            let mut ledger = load(&path);
-            for update in updates {
-                for text in rule_texts(update) {
-                    ledger.rules.retain(|r| r.text != text);
-                    ledger.rules.push(Rule {
-                        id: format!("p_{}", random_hex(4)),
-                        scope: "project".into(),
-                        update: update.clone(),
-                        updates: Vec::new(),
-                        text,
-                        plain: String::new(),
-                        by: by.map(str::to_string),
-                        at_ms: now,
-                        question_id: question.to_string(),
-                        state: ACTIVE.into(),
-                        undo_sent: false,
-                        tool: tool.to_string(),
-                        dirs: Vec::new(),
-                    });
+            match read_ledger(&path) {
+                Ok(mut ledger) => {
+                    for update in updates {
+                        for text in rule_texts(update) {
+                            ledger.rules.retain(|r| r.text != text);
+                            ledger.rules.push(Rule {
+                                id: format!("p_{}", random_hex(4)),
+                                scope: "project".into(),
+                                update: update.clone(),
+                                updates: Vec::new(),
+                                text,
+                                plain: String::new(),
+                                by: by.map(str::to_string),
+                                at_ms: now,
+                                question_id: question.to_string(),
+                                state: ACTIVE.into(),
+                                undo_sent: false,
+                                tool: tool.to_string(),
+                                dirs: Vec::new(),
+                            });
+                        }
+                    }
+                    save(&path, &ledger)
                 }
+                Err(error) => Err(error),
             }
-            save(&path, &ledger)
         } else {
             let dirs = if updates.iter().any(accepts_edits) {
                 let mut place = self.place(id);
@@ -994,30 +1040,34 @@ impl Worker {
                 Vec::new()
             };
             let _lock = rules_lock();
-            let (path, mut ledger) = self.session_ledger(&owner);
-            record(
-                &mut ledger,
-                Rule {
-                    id: format!("r_{}", random_hex(4)),
-                    scope: "session".into(),
-                    update: updates.first().cloned().unwrap_or_default(),
-                    updates: if updates.len() > 1 {
-                        updates.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    text: text.clone(),
-                    plain: plain.clone(),
-                    by: by.map(str::to_string),
-                    at_ms: now,
-                    question_id: question.to_string(),
-                    state: ACTIVE.into(),
-                    undo_sent: false,
-                    tool: tool.to_string(),
-                    dirs,
-                },
-            );
-            save(&path, &ledger)
+            match self.ledger_of(&owner) {
+                Ok((path, mut ledger)) => {
+                    record(
+                        &mut ledger,
+                        Rule {
+                            id: format!("r_{}", random_hex(4)),
+                            scope: "session".into(),
+                            update: updates.first().cloned().unwrap_or_default(),
+                            updates: if updates.len() > 1 {
+                                updates.clone()
+                            } else {
+                                Vec::new()
+                            },
+                            text: text.clone(),
+                            plain: plain.clone(),
+                            by: by.map(str::to_string),
+                            at_ms: now,
+                            question_id: question.to_string(),
+                            state: ACTIVE.into(),
+                            undo_sent: false,
+                            tool: tool.to_string(),
+                            dirs,
+                        },
+                    );
+                    save(&path, &ledger)
+                }
+                Err(error) => Err(error),
+            }
         };
         if let Err(error) = saved {
             tracing::warn!(%error, "saving the permission rules failed");
@@ -1220,7 +1270,9 @@ impl Worker {
         // wait, a new session), and the gate asks for every call it covers.
         {
             let _lock = rules_lock();
-            let (path, mut ledger) = self.session_ledger(&owner);
+            let (path, mut ledger) = self
+                .ledger_of(&owner)
+                .map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
             let Some(rule) = ledger.rules.iter_mut().find(|r| r.id == id) else {
                 return Err(RemoveError::NotFound.into_error(id));
             };
@@ -1241,7 +1293,9 @@ impl Worker {
         let state = if running == Some(false) {
             // Read again after the wait: a rule recorded meanwhile stays.
             let _lock = rules_lock();
-            let (path, mut ledger) = self.session_ledger(&owner);
+            let (path, mut ledger) = self
+                .ledger_of(&owner)
+                .map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
             ledger.rules.retain(|r| r.id != id);
             save(&path, &ledger).map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
             "removed"
@@ -1286,7 +1340,10 @@ impl Worker {
                 .collect()
         };
         for id in ids {
-            let (path, ledger) = self.session_ledger(&id);
+            // Unreadable: nothing is known to drop (the gate keeps asking).
+            let Ok((path, ledger)) = self.ledger_of(&id) else {
+                continue;
+            };
             if !ledger.rules.iter().any(|r| r.state == REMOVING) {
                 continue;
             }
@@ -1345,10 +1402,16 @@ impl Worker {
             }
             {
                 let _lock = rules_lock();
-                let mut ledger = load(&path);
-                ledger.rules.retain(|r| r.state != REMOVING);
-                if let Err(error) = save(&path, &ledger) {
-                    tracing::warn!(%error, "saving the permission rules failed");
+                match read_ledger(&path) {
+                    Ok(mut ledger) => {
+                        ledger.rules.retain(|r| r.state != REMOVING);
+                        if let Err(error) = save(&path, &ledger) {
+                            tracing::warn!(%error, "saving the permission rules failed");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "the permission rules could not be read; kept as they are");
+                    }
                 }
             }
             let _ = self.write_gate_file();

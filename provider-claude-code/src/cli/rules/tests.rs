@@ -1459,6 +1459,19 @@ async fn a_copy_on_its_way_does_not_take_a_session_the_gate_file_names() {
     let saved =
         json!({ "u9": [{ "text": "Bash(make *)", "entries": [bash_rule("make *", "session")] }] });
     std::fs::write(&file, saved.to_string()).unwrap();
+    // Prevents: any other hook (a prompt) adopting it for the copy, whose
+    // ledger the gate then read (PR #2225 review).
+    let prompt = json!({
+        "hook_event_name": "UserPromptSubmit", "session_id": "u9", "cwd": cwd, "prompt": "hi",
+    });
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        w.on_hook(prompt, crate::cli::hooks::Abort::default()),
+    )
+    .await
+    .unwrap();
+    assert!(answered.is_none(), "{answered:?}");
+    assert_eq!(w.with("c2", |s| s.copy_pending), Some(true));
     let event = json!({
         "hook_event_name": "PreToolUse", "session_id": "u9", "cwd": cwd,
         "tool_name": "Bash", "tool_input": { "command": "make all" },
@@ -1473,4 +1486,50 @@ async fn a_copy_on_its_way_does_not_take_a_session_the_gate_file_names() {
         w.with("c2", |s| (s.copy_pending, s.claude_session_id.clone())),
         Some((true, None))
     );
+}
+
+// Prevents: a ledger that cannot be read taken for an empty one: the gate
+// let a removed rule allow, its entry left the gate's file, and a write
+// replaced the rules it holds (PR #2225 review).
+#[tokio::test]
+async fn a_ledger_that_cannot_be_read_keeps_what_it_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    w.with("c1", |s| {
+        s.claude_session_id = Some("u1".into());
+        s.bg = None;
+    });
+    let id = load(&path).rules[0].id.clone();
+    w.write_gate_file().unwrap();
+    let broken = "{ \"rules\": [";
+    std::fs::write(&path, broken).unwrap();
+    let event = json!({
+        "hook_event_name": "PreToolUse", "session_id": "u1", "cwd": "/",
+        "tool_name": "Bash", "tool_input": { "command": "make all" },
+    });
+    let asked = w.gate("c1", &event).expect("an ask from the gate's file");
+    assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
+    w.write_gate_file().unwrap();
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(gate_file(&w.config.hook_socket())).unwrap())
+            .unwrap();
+    assert_eq!(file["u1"][0]["text"], "Bash(make *)");
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![bash_rule("npm test *", "session")],
+            "Bash(npm test *)",
+        ),
+        None,
+        "cc_p_2",
+        "Bash",
+    );
+    let error = w.permissions_remove("c1", &id).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Remote { code, .. } if code == "invocation_failed"),
+        "{error:?}"
+    );
+    w.rules_tick().await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
 }

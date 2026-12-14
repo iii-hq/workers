@@ -641,17 +641,16 @@ impl Worker {
         let gate = event[crate::cli::hooks::GATE] == true;
         let claude = event["session_id"].as_str()?;
         // A session no conversation has (its state lost) that the gate's
-        // file names: answered from the file. It is not a copy on its way,
-        // whose id nothing has named yet.
-        if gate
-            && !self
-                .world()
-                .sessions
-                .values()
-                .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
+        // file names is not a copy on its way, whose id nothing has named
+        // yet: no hook adopts it, and the gate answers from the file.
+        if !self
+            .world()
+            .sessions
+            .values()
+            .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
             && let Some(answer) = self.gate_saved(&event)
         {
-            return answer;
+            return answer.filter(|_| gate);
         }
         let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
         if gate {
