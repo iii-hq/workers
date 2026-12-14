@@ -290,12 +290,18 @@ edits" (never `plan` or `bypassPermissions`); with edits and more it reads
 echoes the `addRules` ones with `localSettings` (`.claude/settings.local.json`).
 A card with a danger mark (code downloaded and run, words other people wrote)
 or a shell command that deletes offers no Always choice: only Allow once and
-Deny (`always: none`), whatever Claude Code suggests. Bash marks: `rm` however it is written, `find -delete` and git's force push,
-hard reset and forced clean are `destructive`; curl, wget, ssh, scp, rsync to
-a host, nc and git clone get `network`, and code piped from the internet to a
-shell gets `network` "Runs code downloaded from the internet.". Every text
-the card shows from the tool's input or the terminal (and every notice) has
-no control, bidi or zero-width character; inside or outside the project is
+Deny (`always: none`), whatever Claude Code suggests. Bash marks: `rm` however
+it is written (also after the shell's `do`, `then`, `if`…), `find -delete`,
+git's force push, hard reset and forced clean, and output sent over a file
+(`>`, `>|`, `&>`, `2>`; not `>>`, `2>&1` or `/dev/…`) are `destructive`; curl,
+wget, ssh, scp, rsync to a host, nc and git clone get `network`, and code
+piped from the internet to a shell or an interpreter (through `env`, `sudo`
+and the like too) gets `network` "Runs code downloaded from the internet.".
+An MCP tool whose name starts with a read verb (`read_comment`,
+`get_release`) does not count words such as comment or release as writes.
+Every text the card shows from the tool's input or the terminal (and every
+notice) has no control, bidi or other invisible character
+(Default_Ignorable_Code_Point); inside or outside the project is
 decided on resolved paths (a path that cannot be resolved is outside); the
 whole object stays within 12 KiB. The generic question has the same labels,
 so any app can answer; the object is also merged into the transcript card.
@@ -341,9 +347,15 @@ the PreToolUse gate every tool call passes (`hook --gate`) answers
 also approves common file commands), so Claude Code asks again; any other
 call gets an empty answer (about 1.5 ms with the release build). While the
 worker does not answer (a restart), the hook command asks the same from the
-removed rules the worker keeps beside its socket (`hook.removing.json`). A folder Claude Code does not
-trust yet opens a trust card (v2: what the folder sets up, a fresh clone,
-outside your projects).
+removed rules the worker keeps beside its socket (`hook.removing.json`).
+
+A folder Claude Code does not trust yet opens a trust card (v2: what the
+folder sets up, a fresh clone, outside your projects). The MCP server names
+it lists are clipped (64 characters each, about 600 in all, then "and N
+more"), and they, the clone's remote and the folder's display name are
+sanitized like any card text; "outside your projects" compares resolved
+folders (`..` and symbolic links), a folder that cannot be resolved being
+outside.
 
 Background sessions start in Claude Code's auto mode, whose classifier does
 not run on an API key: actions are refused there with no PermissionRequest.

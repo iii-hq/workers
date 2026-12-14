@@ -26,8 +26,10 @@
   `.claude/settings.local.json` atomically, failing with `rule_changed` when
   the file changed since the list. `harness.permissions.others_content_patterns`
   configures which MCP tools read other people's words.
-- **Trust card v2**: the folder's `found` (hooks, MCP servers, CLAUDE.md),
-  `fresh_clone` and `outside_projects` (harness folders and Chat projects);
+- **Trust card v2**: the folder's `found` (hooks, MCP servers, CLAUDE.md;
+  server names clipped and sanitized, "and N more" past about 600
+  characters), `fresh_clone` (its remote sanitized) and `outside_projects`
+  (harness folders and Chat projects, compared as resolved folders);
   "Trust folder" (v1 "Trust" still taken).
 
 ### Fixed
@@ -105,10 +107,18 @@
     deploy, run, execute, upsert, put, start, restart, transfer, release…),
     camelCase tool names and server names matched; `rm` however it is
     written (`/bin/rm`, `\rm`, `sudo`, `$( )`, backticks), `find -delete`,
-    `git push -f`, `git reset --hard`, `git clean -f` are destructive;
+    `git push -f`, `git reset --hard`, `git clean -f` are destructive, also
+    behind the shell's own words (`do rm`, `then rm`), and so is output sent
+    over a file (`>`, `>|`, `&>`, `2>`; not `>>`, `2>&1` or a device);
     curl, wget, ssh, scp, rsync to a host, nc and git clone get `network`
     ("Reaches ‹host› on the internet."), code piped from the internet to a
-    shell gets `network` "Runs code downloaded from the internet.".
+    shell or an interpreter, also through `env`, `sudo` or another stage,
+    gets `network` "Runs code downloaded from the internet." (`curl … ||
+    bash x` does not). An MCP tool named with a read verb first
+    (`read_comment`, `get_release`) is a read: comment, reply, post,
+    release, share, run, set, merge, deploy and archive are things there,
+    and a read of other people's words gets `others_content` even when the
+    tool also changes something.
   - Only Claude Code's "accept edits" mode is forwarded by an Always choice
     (never `plan` or `bypassPermissions`); a choice that also allows the
     call's rule or a folder reads "Always allow this and all edits in this
@@ -117,7 +127,11 @@
     downloaded and run, words other people wrote) or a shell command that
     deletes leaves only Allow once and Deny (`always: none`).
   - One sanitizer for every card text built from tool input or the
-    terminal, and for notices: no control, bidi or zero-width character.
+    terminal, and for notices: no control, bidi or other invisible
+    character (Unicode's default-ignorable ones: the Arabic letter mark,
+    the word joiner, soft hyphens, tag characters…). An edit that inserts
+    into empty text removes no line; a Write whose shown first lines were
+    cut short is `truncated`.
   - Inside or outside the project is decided on resolved paths (symbolic
     links, `..`); a path that cannot be resolved is outside. A file rule
     Claude Code suggests outside the project (`Read(//<folder>/**)`, which

@@ -634,11 +634,33 @@ pub fn describe_call(name: &str, input: &Value, ctx: &LabelCtx) -> Option<String
 // ---------------------------------------------------------------------------
 // Card text built from tool input
 
-/// Whether `c` reorders or hides text: the bidi embeddings, overrides and
-/// isolates (U+202A–U+202E, U+2066–U+2069) and the zero-width characters
-/// (U+200B–U+200F, U+FEFF).
+/// Whether `c` reorders or hides text: the bidi controls (U+061C,
+/// U+200E–U+200F, U+202A–U+202E, U+2066–U+2069) and every other character
+/// Unicode lets a renderer draw as nothing (Default_Ignorable_Code_Point:
+/// the soft hyphen, the zero-width characters, the word joiner and the
+/// invisible operators, fillers, variation selectors, the tag characters
+/// U+E0000–U+E0FFF that can carry hidden ASCII, U+FEFF).
 fn hides_text(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}')
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 /// Text from a tool's input (or a terminal) as a card or a notice shows it:
@@ -1673,6 +1695,11 @@ mod tests {
         let input = serde_json::json!({ "command": "echo \u{202E}hi" });
         let line = plain("Bash", &input, &LabelCtx::default(), "acme", false);
         assert_eq!(line, "Run echo hi in acme");
+        // The Arabic letter mark, the word joiner, a soft hyphen, the
+        // invisible operators and the tag characters that can carry hidden
+        // ASCII (PR #2225 review).
+        let hidden = "r\u{00AD}m\u{061C} -\u{2060}rf\u{2062} x\u{E0041}\u{E0042}\u{FE0F}";
+        assert_eq!(sanitize(hidden, false), "rm -rf x");
     }
 
     #[test]

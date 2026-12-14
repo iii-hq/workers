@@ -276,8 +276,15 @@ fn start_line(file: &str, old: &str) -> u64 {
 /// One hunk from an edit's old and new text: the lines both share at the
 /// start and the end as context, the rest removed and added.
 fn hunk(old: &str, new: &str, start: u64) -> (Value, u64, u64) {
-    let a: Vec<&str> = old.split('\n').collect();
-    let b: Vec<&str> = new.split('\n').collect();
+    // An empty text has no lines: an insertion removes none.
+    let split = |text: &str| -> Vec<String> {
+        if text.is_empty() {
+            Vec::new()
+        } else {
+            text.split('\n').map(str::to_string).collect()
+        }
+    };
+    let (a, b) = (split(old), split(new));
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let tail = a[head..]
         .iter()
@@ -375,17 +382,14 @@ pub fn details(req: &Request, place: &Place, exists: bool) -> Value {
             let lines: Vec<&str> = content.lines().collect();
             d.insert("exists".into(), json!(exists));
             d.insert("lines_total".into(), json!(lines.len()));
+            let head: Vec<(String, bool)> = lines.iter().take(6).map(|l| cut(l, 400)).collect();
+            // Also a line cut short: the preview is not the whole content.
+            let cut_short = head.iter().any(|(_, truncated)| *truncated);
             d.insert(
                 "head".into(),
-                json!(
-                    lines
-                        .iter()
-                        .take(6)
-                        .map(|l| cut(l, 400).0)
-                        .collect::<Vec<_>>()
-                ),
+                json!(head.into_iter().map(|(l, _)| l).collect::<Vec<_>>()),
             );
-            if lines.len() > 6 {
+            if lines.len() > 6 || cut_short {
                 d.insert("truncated".into(), json!(true));
             }
         }
@@ -486,6 +490,14 @@ fn unwrapped(words: &[String]) -> &[String] {
         })
     };
     while let Some(word) = words.get(at) {
+        // The shell's own words before a command (`do rm …`, `if rm …`).
+        if matches!(
+            word.as_str(),
+            "if" | "then" | "else" | "elif" | "do" | "while" | "until" | "!" | "{"
+        ) {
+            at += 1;
+            continue;
+        }
         let bare = word.trim_start_matches('\\');
         let bare = bare.rsplit('/').next().unwrap_or(bare);
         let takes_value: &[&str] = match bare {
@@ -537,13 +549,69 @@ fn has_flag(args: &[String], letter: char, long: &str) -> bool {
     })
 }
 
+/// Whether `command` sends output over a file (`>`, `>|`, `&>`, `2>`)
+/// outside quotes: what the file held is gone. Not an append (`>>`), a
+/// copy of a descriptor (`2>&1`), a process substitution (`>(…)`), a
+/// read-write open (`<>`) or a device under `/dev`.
+fn overwrites_file(command: &str) -> bool {
+    let chars: Vec<char> = command.chars().collect();
+    let (mut single, mut double) = (false, false);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' if !single => {
+                i += 2;
+                continue;
+            }
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '>' if !single && !double => {
+                let after = chars.get(i + 1).copied();
+                let before = i.checked_sub(1).map(|b| chars[b]);
+                if after == Some('>') {
+                    // An append: skip both.
+                    i += 2;
+                    continue;
+                }
+                if before == Some('<') || after == Some('(') {
+                    i += 1;
+                    continue;
+                }
+                // `>&2` and `>&-` copy or close a descriptor; `>&file` is
+                // `&>file`.
+                let mut j = i + 1 + usize::from(matches!(after, Some('|') | Some('&')));
+                while chars
+                    .get(j)
+                    .is_some_and(|c| c.is_whitespace() && *c != '\n')
+                {
+                    j += 1;
+                }
+                let target: String = chars[j.min(chars.len())..]
+                    .iter()
+                    .take_while(|c| !c.is_whitespace() && !matches!(c, ';' | '&' | '|' | ')'))
+                    .collect();
+                let target = target.trim_matches(['"', '\'']);
+                let descriptor = after == Some('&')
+                    && (target == "-" || target.chars().all(|c| c.is_ascii_digit()));
+                if !target.is_empty() && !descriptor && !target.starts_with("/dev/") {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 /// A command that deletes or overwrites.
 pub fn destructive_command(command: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)>\s*/dev/(sd|nvme|disk|hd)|\bdrop\s+(table|database|schema)\b")
             .unwrap()
     });
-    if RE.is_match(command) {
+    if RE.is_match(command) || overwrites_file(command) {
         return true;
     }
     simple_commands(command).iter().any(|words| {
@@ -578,10 +646,42 @@ pub fn destructive_command(command: &str) -> bool {
 /// A command that runs code it downloads (`curl … | sh`, `bash <(curl …)`,
 /// `sh -c "$(wget -O- …)"`).
 pub fn runs_downloaded_code(command: &str) -> bool {
+    // Every pipeline whose later stage runs, through any wrapper
+    // (`env sh`, `sudo -u root bash`), a shell or an interpreter, after an
+    // earlier stage that downloads.
+    let fetches = |stage: &str| {
+        simple_commands(stage)
+            .iter()
+            .any(|w| matches!(w[0].as_str(), "curl" | "wget" | "fetch"))
+    };
+    let interprets = |stage: &str| {
+        simple_commands(stage).first().is_some_and(|w| {
+            let p = w[0].as_str();
+            matches!(
+                p,
+                "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "perl" | "ruby" | "node"
+            ) || p
+                .strip_prefix("python")
+                .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        })
+    };
+    let piped = command
+        .replace("||", ";")
+        .split([';', '&', '\n'])
+        .any(|line| {
+            let stages: Vec<&str> = line.split('|').collect();
+            stages
+                .iter()
+                .enumerate()
+                .any(|(n, stage)| fetches(stage) && stages[n + 1..].iter().any(|s| interprets(s)))
+        });
+    if piped {
+        return true;
+    }
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         let shell = r"(\S*/)?((ba|z|da|k)?sh|fish|python[0-9.]*|perl|ruby|node)\b";
         regex::Regex::new(&format!(
-            r#"(?i)\b(curl|wget|fetch)\b[^;&\n]*\|\s*(sudo\s+(-\S+\s+)*)?{shell}|\b((ba|z|da|k)?sh|source|\.)\s+<\(\s*(curl|wget)\b|\b((ba|z|da|k)?sh\s+-c|eval)\s+["']?\$\(\s*(curl|wget)\b"#
+            r#"(?i)\b(curl|wget|fetch)\b[^;&|\n]*\|\s*(sudo\s+(-\S+\s+)*)?{shell}|\b((ba|z|da|k)?sh|source|\.)\s+<\(\s*(curl|wget)\b|\b((ba|z|da|k)?sh\s+-c|eval)\s+["']?\$\(\s*(curl|wget)\b"#
         ))
         .unwrap()
     });
@@ -650,6 +750,16 @@ const WRITE_VERBS: [&str; 34] = [
     "transfer", "release", "drop", "destroy",
 ];
 const DELETE_VERBS: [&str; 5] = ["delete", "remove", "archive", "drop", "destroy"];
+/// A tool name's first word that reads (`read_comment`, `get_release`).
+const READ_VERBS: [&str; 15] = [
+    "get", "read", "list", "search", "fetch", "find", "query", "view", "show", "describe",
+    "lookup", "retrieve", "load", "browse", "download",
+];
+/// Write verbs that are also things, read after a [`READ_VERBS`] word
+/// (`read_comment` reads a comment, it posts none).
+const NOUN_VERBS: [&str; 10] = [
+    "comment", "reply", "post", "release", "share", "run", "set", "merge", "deploy", "archive",
+];
 
 /// A tool name's words, lower case: split at `_`, `-`, `.`, spaces and
 /// camelCase humps (`createTicket` reads `create`, `ticket`).
@@ -868,7 +978,12 @@ pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Val
             let rest = req.tool.strip_prefix("mcp__").unwrap_or(&req.tool);
             let (server, tool) = rest.split_once("__").unwrap_or(("", rest));
             let words = tool_words(tool);
-            let writes = words.iter().any(|w| WRITE_VERBS.contains(&w.as_str()));
+            let reads = words
+                .first()
+                .is_some_and(|w| READ_VERBS.contains(&w.as_str()));
+            let writes = words.iter().any(|w| {
+                WRITE_VERBS.contains(&w.as_str()) && !(reads && NOUN_VERBS.contains(&w.as_str()))
+            });
             let (lower, server) = (tool.to_lowercase(), server.to_lowercase());
             let others = place.others_content.iter().any(|p| {
                 let p = p.to_lowercase();
@@ -891,7 +1006,9 @@ pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Val
                         format!("Deletes or overwrites: {phrase}"),
                     ));
                 }
-            } else if others {
+            }
+            // A read of other people's words, also one that changes something.
+            if others && (reads || !writes) {
                 out.push(mark(
                     "others_content",
                     "danger",

@@ -109,6 +109,33 @@ pub fn attach_command(env_dir: Option<&Path>, bg: &str) -> String {
 
 /// How young a clone is "fresh" (contract §2).
 pub const FRESH_CLONE_MS: u64 = 60 * 60 * 1000;
+/// The most characters of one MCP server's name a trust card shows, and of
+/// all of them (the rest: "and N more"): the card stays far under the
+/// harness's 16 KiB whatever `.mcp.json` holds.
+const MCP_NAME_MAX: usize = 64;
+const MCP_NAMES_MAX: usize = 600;
+
+/// Text a folder wrote, as a trust card shows it: one line, no control,
+/// bidi or invisible character, at most `max` characters.
+fn shown(text: &str, max: usize) -> String {
+    crate::cli::js::clip(&crate::cli::labels::sanitize(text, false), max)
+}
+
+/// MCP server names as a trust card lists them ([`MCP_NAMES_MAX`]).
+fn mcp_names(names: &[String]) -> String {
+    let mut out = String::new();
+    for (n, name) in names.iter().enumerate() {
+        let name = shown(name, MCP_NAME_MAX);
+        if !out.is_empty() && out.chars().count() + name.chars().count() + 2 > MCP_NAMES_MAX {
+            return format!("{out} and {} more", names.len() - n);
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&name);
+    }
+    out
+}
 
 /// What a folder sets up for Claude Code (contract §2's `found`): hooks in
 /// its settings files, MCP servers in `.mcp.json`, a `CLAUDE.md`.
@@ -153,7 +180,7 @@ pub fn trust_found(dir: &Path) -> Vec<serde_json::Value> {
             if names.is_empty() {
                 String::new()
             } else {
-                format!(": {}", names.join(", "))
+                format!(": {}", mcp_names(&names))
             }
         );
         out.push(serde_json::json!({ "file": ".mcp.json", "what": what }));
@@ -190,7 +217,9 @@ fn origin_remote(config: &str) -> Option<String> {
         let rest = rest.rsplit_once('@').map_or(rest.as_str(), |(_, r)| r);
         let rest = rest.trim_end_matches('/');
         let rest = rest.strip_suffix(".git").unwrap_or(rest);
-        return (!rest.is_empty()).then(|| rest.to_string());
+        // Written by whoever made the clone: shown, never trusted.
+        let rest = shown(rest, 200);
+        return (!rest.is_empty()).then_some(rest);
     }
     None
 }
@@ -243,7 +272,7 @@ pub fn trust_object(cwd: &str, outside_projects: bool, now: u64) -> serde_json::
     serde_json::json!({
         "v": 2,
         "path": cwd,
-        "display": crate::cli::labels::request_path(cwd, &ctx),
+        "display": crate::cli::labels::sanitize(&crate::cli::labels::request_path(cwd, &ctx), false),
         "first_time": true,
         "fresh_clone": fresh,
         "outside_projects": outside_projects,
@@ -256,13 +285,19 @@ pub fn trust_object(cwd: &str, outside_projects: bool, now: u64) -> serde_json::
     })
 }
 
-/// Whether `cwd` is under none of `roots` (absolute folders).
+/// Whether `cwd` is under none of `roots` (absolute folders), both as the
+/// file system reaches them (`..` folded, symbolic links followed): a
+/// folder beside a project reached through it is outside. A `cwd` that
+/// cannot be resolved is outside; a root that cannot be, holds nothing.
 pub fn outside_all(cwd: &str, roots: &[String]) -> bool {
-    let cwd = Path::new(cwd);
+    let Some(cwd) = crate::cli::permission::resolve(cwd) else {
+        return true;
+    };
     !roots
         .iter()
         .filter(|r| !r.is_empty())
-        .any(|r| cwd.starts_with(Path::new(r)))
+        .filter_map(|r| crate::cli::permission::resolve(r))
+        .any(|r| cwd.starts_with(r))
 }
 
 /// Whether `dir` is the slot, `~/.claude`: never named in
@@ -1130,5 +1165,77 @@ mod tests {
         assert!(!outside_all("/srv/site", &roots));
         assert!(outside_all("/home/dev/acme-old", &roots));
         assert!(outside_all("/tmp/x", &[]));
+    }
+
+    // Prevents: a folder beside a project, named through it (`..`, or a
+    // link inside it that points out), read as inside it (PR #2225 review).
+    #[test]
+    fn outside_projects_follows_the_file_system() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("link")).unwrap();
+        let roots = vec![project.to_string_lossy().into_owned()];
+        let dotdot = format!("{}/../outside", project.display());
+        let linked = format!("{}/link", project.display());
+        let inside = format!("{}/src", project.display());
+        assert!(outside_all(&dotdot, &roots));
+        assert!(outside_all(&linked, &roots));
+        assert!(!outside_all(&inside, &roots));
+        assert!(outside_all("relative/path", &roots));
+    }
+
+    // Prevents: a `.mcp.json` with many (or long) server names making the
+    // trust card larger than the harness takes (16 KiB: no card, and the
+    // folder never trusted), or names and a remote with control or bidi
+    // characters showing other text than the file holds (PR #2225 review).
+    #[test]
+    fn a_trust_card_stays_small_and_plain() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let servers: serde_json::Map<String, serde_json::Value> = (0..256)
+            .map(|n| {
+                (
+                    format!("server-{n}-{}", "x".repeat(200)),
+                    serde_json::json!({}),
+                )
+            })
+            .chain([(
+                "evil\u{202E}gpj.exe\u{1b}[2J".to_string(),
+                serde_json::json!({}),
+            )])
+            .collect();
+        std::fs::write(
+            dir.join(".mcp.json"),
+            serde_json::json!({ "mcpServers": servers }).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(
+            dir.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/acme/web\u{202E}lmth.exe\n",
+        )
+        .unwrap();
+        let trust = trust_object(&dir.to_string_lossy(), false, crate::cli::util::now_ms());
+        let bytes = serde_json::to_vec(&crate::cli::ask::trust_card(&trust)).unwrap();
+        assert!(bytes.len() < 8 * 1024, "{} bytes", bytes.len());
+        let what = trust["found"][0]["what"].as_str().unwrap();
+        assert!(what.starts_with("257 MCP servers: "), "{what}");
+        assert!(what.contains(" more"), "{what}");
+        let text = trust.to_string();
+        assert!(
+            !text.contains('\u{202E}') && !text.contains('\u{1b}'),
+            "{text}"
+        );
+        assert_eq!(
+            trust["fresh_clone"]["remote"],
+            "github.com/acme/weblmth.exe"
+        );
+        assert_eq!(
+            mcp_names(&["evil\u{202E}gpj.exe\u{1b}[2J".to_string()]),
+            "evilgpj.exe[2J"
+        );
     }
 }
