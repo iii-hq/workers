@@ -3,8 +3,15 @@
 //! Claude Code keeps a session's sub-agents in
 //! `<project>/<session>/subagents/agent-<id>.jsonl`, with a `.meta.json`
 //! beside each (`agentType`, `description`, `finished`).
+//!
+//! A finished sub-agent can run again: a message the main agent sends to its
+//! id (SendMessage) resumes it in the same transcript. Claude Code then writes
+//! its `.meta.json` again without `finished` (and with it once the new run
+//! ends), and writes the message into the transcript as a meta line from the
+//! coordinator. Its child conversation reads `working` again and is followed
+//! as before (`revive_if_resumed`), and shows the message.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -51,6 +58,38 @@ fn status_check_due(c: &mut Sess, now: u64) -> bool {
     true
 }
 
+/// Marks a finished sub-agent as running again: Claude Code resumed it.
+/// False when it was not finished (another scan revived it first).
+fn revive(c: &mut Sess, now: u64) -> bool {
+    if !c.done {
+        return false;
+    }
+    c.done = false;
+    c.done_at = 0;
+    // `working` is written now: nothing to read back yet.
+    c.status_checked_at = now;
+    true
+}
+
+/// What the main agent sent a sub-agent (SendMessage), without the line
+/// Claude Code puts before it ("The coordinator sent a message while you were
+/// working:").
+fn main_agent_message(text: &str) -> &str {
+    match text.split_once('\n') {
+        Some((first, rest)) if first.starts_with("The coordinator ") && first.ends_with(':') => {
+            rest.trim()
+        }
+        _ => text,
+    }
+}
+
+/// Whether a line of a sub-agent's transcript is a message the main agent
+/// sent it (SendMessage): Claude Code writes it as a meta line whose origin is
+/// the coordinator.
+fn from_main_agent(entry: &Value) -> bool {
+    entry["origin"]["kind"] == "coordinator"
+}
+
 /// Whether a running sub-agent's conversation, as `session::get` answers it,
 /// needs `working` written again. A conversation that is gone (`null`) gets
 /// nothing.
@@ -65,6 +104,37 @@ impl Worker {
         let file = self.jsonl_path(id)?;
         let claude = self.with(id, |s| s.claude_session_id.clone()).flatten()?;
         Some(file.parent()?.join(claude).join("subagents"))
+    }
+
+    /// The transcript of the sub-agent `cid` beside its main conversation's,
+    /// in the folder that one's Claude Code runs in now. A conversation moved
+    /// to another account's folder (`move_folder`) has its transcript and its
+    /// `subagents/` copied there, and Claude Code writes only there from then
+    /// on: a child that kept the file it was opened on would read the old
+    /// copy, which no longer changes. So the child follows (its file and its
+    /// folder) once its transcript is there. `None` until then, and for a
+    /// conversation that is not a sub-agent's: `jsonl_path` reads its own file.
+    pub(crate) fn subagent_transcript(&self, cid: &str) -> Option<PathBuf> {
+        let (parent, agent, file) = self
+            .with(cid, |c| {
+                Some((c.parent.clone()?, c.agent_id.clone()?, c.file.clone()))
+            })
+            .flatten()?;
+        let now = self
+            .subagents_dir(&parent)?
+            .join(format!("agent-{agent}.jsonl"));
+        if !now.exists() {
+            return None;
+        }
+        if file.as_ref() != Some(&now) {
+            let folder = self.with(&parent, |p| p.config_dir.clone()).flatten();
+            self.with(cid, |c| {
+                c.file = Some(now.clone());
+                c.config_dir = folder;
+            });
+            tracing::debug!(child = %cid, file = %now.display(), "the sub-agent's transcript is read in its main conversation's folder");
+        }
+        Some(now)
     }
 
     /// A child conversation for the sub-agent `agent_id` of `parent`.
@@ -184,10 +254,18 @@ impl Worker {
                         .map(|(_, c)| c.clone())
                 })
                 .flatten();
-            if let Some(cid) = &existing
-                && self.with(cid, |c| c.done).unwrap_or(true)
-            {
-                continue;
+            if let Some(cid) = &existing {
+                match self.with(cid, |c| c.done) {
+                    Some(false) => {}
+                    Some(true) => {
+                        let file = dir.join(format!("agent-{agent_id}.jsonl"));
+                        self.revive_if_resumed(&agent_id, cid, &file, &entry.path())
+                            .await;
+                        continue;
+                    }
+                    // Deleted meanwhile.
+                    None => continue,
+                }
             }
             let Some(meta) = read_json(&entry.path()) else {
                 continue;
@@ -313,6 +391,56 @@ impl Worker {
         }
     }
 
+    /// A finished sub-agent whose transcript `file` changed since it was last
+    /// read. The main agent may have sent it a message (SendMessage), which
+    /// resumes it in the same transcript: Claude Code then writes its
+    /// `.meta.json` (`meta_file`) again without `finished`. Its conversation
+    /// reads `working` again, and it is followed as a running one until a scan
+    /// finds `finished` once more. A new run that already ended (`finished`
+    /// again), or lines written after the end, are only read: the Chat still
+    /// gets them. A finished sub-agent whose transcript did not change costs
+    /// one look at its size.
+    async fn revive_if_resumed(
+        self: &Arc<Self>,
+        agent_id: &str,
+        cid: &str,
+        file: &Path,
+        meta_file: &Path,
+    ) {
+        let Ok(size) = std::fs::metadata(file).map(|m| m.len()) else {
+            return;
+        };
+        if self.with(cid, |c| c.offset != size) != Some(true) {
+            return;
+        }
+        let Some(meta) = read_json(meta_file) else {
+            return;
+        };
+        if meta["finished"] == true {
+            self.poll_session(cid).await;
+            return;
+        }
+        if self.with(cid, |c| revive(c, now_ms())) != Some(true) {
+            return;
+        }
+        tracing::info!(agent = %agent_id, child = %cid, "sub-agent resumed");
+        self.write(
+            "session::set-status",
+            json!({ "session_id": cid, "status": "working" }),
+        )
+        .await;
+        // Finished again while `working` was written: its `done` may have
+        // landed first, so it goes last.
+        if self.with(cid, |c| c.done) == Some(true) {
+            self.write(
+                "session::set-status",
+                json!({ "session_id": cid, "status": "done" }),
+            )
+            .await;
+        }
+        self.save_state();
+    }
+
     /// A sub-agent that writes lines runs: its conversation reads `working`.
     /// Something else may have written another status over it meanwhile (the
     /// harness's lost-turn repair once ended every live sub-agent as `error`,
@@ -364,7 +492,7 @@ impl Worker {
         if entry["type"] == "assistant" {
             return self.on_assistant(cid, entry).await;
         }
-        if entry["type"] != "user" || entry["isMeta"] == true {
+        if entry["type"] != "user" || (entry["isMeta"] == true && !from_main_agent(entry)) {
             return;
         }
         let content = &entry["message"]["content"];
@@ -374,7 +502,13 @@ impl Worker {
         {
             return self.on_tool_results(cid, content).await;
         }
-        let text = user_text(content).trim().to_string();
+        let text = user_text(content);
+        let text = if from_main_agent(entry) {
+            main_agent_message(text.trim())
+        } else {
+            text.trim()
+        }
+        .to_string();
         static NOTES: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
                 r"^<(system-reminder|command-|local-command|task-notification|bash-|user-memory)",
@@ -468,6 +602,8 @@ mod tests {
     use iii_sdk::{IIIClient, InitOptions, register_worker};
 
     use crate::cli::config::Config;
+    use crate::cli::worker::slug_for;
+    use crate::cli::worker::tests_support::{calls as recorded, record_calls, worker};
 
     fn child(ready: bool, done: bool) -> Sess {
         let mut c = Sess::new("c1", "/tmp");
@@ -691,5 +827,313 @@ mod tests {
         assert_eq!(calls(&chat), vec![get(), set("working"), set("done")]);
         assert_eq!(chat.lock().unwrap().status, "done");
         chat.lock().unwrap().finish_on_working = None;
+    }
+
+    // Sessions start their write chain on the runtime.
+    #[tokio::test]
+    async fn only_a_finished_sub_agent_is_revived() {
+        let mut c = child(true, true);
+        c.done_at = 5;
+        assert!(revive(&mut c, 1_000));
+        assert!(!c.done);
+        assert_eq!(c.done_at, 0);
+        // `working` was just written: not read back at once.
+        assert_eq!(c.status_checked_at, 1_000);
+        // Another scan revived it first: nothing to write again.
+        assert!(!revive(&mut c, 2_000));
+        assert_eq!(c.status_checked_at, 1_000);
+    }
+
+    #[test]
+    fn the_main_agents_message_is_shown_without_claude_codes_lead_in() {
+        assert_eq!(
+            main_agent_message(
+                "The coordinator sent a message while you were working:\nResume A4b.\nItems 1-9."
+            ),
+            "Resume A4b.\nItems 1-9."
+        );
+        // Any other first line stays.
+        assert_eq!(main_agent_message("Resume A4b:\nnow"), "Resume A4b:\nnow");
+        assert_eq!(main_agent_message("Resume A4b."), "Resume A4b.");
+        let line = |origin: Value| json!({ "type": "user", "isMeta": true, "origin": origin });
+        assert!(from_main_agent(&line(json!({ "kind": "coordinator" }))));
+        assert!(!from_main_agent(&line(Value::Null)));
+        assert!(!from_main_agent(&line(json!({ "kind": "human" }))));
+    }
+
+    // Fixture folders: a Claude Code folder with the main conversation `u1`
+    // of `CWD` and the files of its sub-agent `a1`, as Claude Code lays them out.
+
+    const CWD: &str = "/home/dev/app";
+
+    fn project(config_dir: &Path) -> PathBuf {
+        config_dir.join("projects").join(slug_for(CWD))
+    }
+
+    fn agent_file(config_dir: &Path) -> PathBuf {
+        project(config_dir).join("u1/subagents/agent-a1.jsonl")
+    }
+
+    /// Claude Code's `.meta.json` for `a1`: written again without `finished`
+    /// when the main agent resumes it, with it when a run ends.
+    fn write_meta(config_dir: &Path, finished: bool) {
+        let mut meta = json!({ "agentType": "general-purpose", "description": "Android parity" });
+        if finished {
+            meta["finished"] = json!(true);
+        }
+        std::fs::write(
+            project(config_dir).join("u1/subagents/agent-a1.meta.json"),
+            meta.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn append(file: &Path, entries: &[Value]) {
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .unwrap();
+        for entry in entries {
+            std::io::Write::write_all(&mut out, format!("{entry}\n").as_bytes()).unwrap();
+        }
+    }
+
+    /// A prompt line of the sub-agent's transcript.
+    fn prompt(uuid: &str, second: u32, text: &str) -> Value {
+        json!({ "type": "user", "uuid": uuid, "timestamp": format!("2026-12-14T10:00:{second:02}Z"),
+            "message": { "role": "user", "content": text } })
+    }
+
+    /// The lines Claude Code writes when the main agent resumes the sub-agent
+    /// with SendMessage: its message as a meta line from the coordinator, then
+    /// a meta line of its own (never shown).
+    fn resumed(uuid: &str, second: u32, text: &str) -> [Value; 2] {
+        let ts = format!("2026-12-14T11:00:{second:02}Z");
+        [
+            json!({ "type": "user", "isMeta": true, "uuid": uuid, "timestamp": ts, "origin": { "kind": "coordinator" },
+                "message": { "role": "user", "content": format!("The coordinator sent a message while you were working:\n{text}") } }),
+            json!({ "type": "user", "isMeta": true, "uuid": format!("{uuid}-r"), "timestamp": ts,
+                "message": { "role": "user", "content": "<system-reminder>\nreport through SubagentHandback\n</system-reminder>" } }),
+        ]
+    }
+
+    /// `config_dir` with the main conversation's transcript and a running `a1`.
+    fn lay_out(config_dir: &Path) {
+        std::fs::create_dir_all(project(config_dir).join("u1/subagents")).unwrap();
+        std::fs::write(project(config_dir).join("u1.jsonl"), "{}\n").unwrap();
+        append(
+            &agent_file(config_dir),
+            &[prompt("p0", 0, "Port the fixes to Android")],
+        );
+        write_meta(config_dir, false);
+    }
+
+    fn main_conversation(w: &Worker) {
+        let mut s = Sess::new("main", CWD);
+        s.claude_session_id = Some("u1".into());
+        s.started = true;
+        w.world().sessions.insert("main".into(), s);
+    }
+
+    async fn scan(w: &Arc<Worker>) {
+        w.with("main", |s| s.last_child_scan = 0);
+        w.scan_children("main").await;
+    }
+
+    fn the_child(w: &Worker) -> String {
+        w.with("main", |s| s.children[0].1.clone()).unwrap()
+    }
+
+    /// The statuses written since [`record_calls`].
+    fn statuses(w: &Worker) -> Vec<String> {
+        recorded(w)
+            .into_iter()
+            .filter(|(function, _)| function == "session::set-status")
+            .map(|(_, payload)| payload["status"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// The user messages appended since [`record_calls`], as (entry id, text).
+    fn messages(w: &Worker) -> Vec<(String, String)> {
+        recorded(w)
+            .into_iter()
+            .filter(|(function, payload)| {
+                function == "session::append" && payload["message"]["role"] == "user"
+            })
+            .map(|(_, payload)| {
+                (
+                    payload["entry_id"].as_str().unwrap_or_default().to_string(),
+                    payload["message"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// `a1` opened as a child conversation, its prompt read, then finished.
+    async fn opened_and_finished(w: &Arc<Worker>, config_dir: &Path) -> String {
+        scan(w).await;
+        let cid = the_child(w);
+        assert!(w.poll_session(&cid).await);
+        assert_eq!(
+            messages(w),
+            [(
+                "e_spawn_a1".to_string(),
+                "Port the fixes to Android".to_string()
+            )]
+        );
+        write_meta(config_dir, true);
+        scan(w).await;
+        assert_eq!(statuses(w), ["working", "done"]);
+        assert_eq!(w.with(&cid, |c| c.done), Some(true));
+        cid
+    }
+
+    // Prevents: a sub-agent the main agent resumed after it finished
+    // (SendMessage to its id) shown as finished while it runs, its new lines
+    // never read: a finished child was never looked at again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_finished_sub_agent_resumed_by_the_main_agent_runs_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let folder = w.config.config_dir.clone();
+        lay_out(&folder);
+        main_conversation(&w);
+        record_calls(&w);
+        let cid = opened_and_finished(&w, &folder).await;
+
+        // Nothing changed: no status written, nothing read.
+        record_calls(&w);
+        scan(&w).await;
+        assert_eq!(recorded(&w), vec![]);
+
+        // The main agent resumes it: Claude Code drops `finished` and writes on.
+        write_meta(&folder, false);
+        append(
+            &agent_file(&folder),
+            &resumed("m1", 1, "Resume A4b, items 1-9."),
+        );
+        scan(&w).await;
+        assert_eq!(statuses(&w), ["working"]);
+        assert_eq!(w.with(&cid, |c| c.done), Some(false));
+        assert_eq!(w.known_child("main", "a1"), Some(cid.clone()));
+        // Followed as a running one again: the main agent's message shows.
+        assert!(w.poll_session(&cid).await);
+        assert_eq!(
+            messages(&w),
+            [("cc_u_m1".to_string(), "Resume A4b, items 1-9.".to_string())]
+        );
+
+        // Its new run ends: finished again.
+        record_calls(&w);
+        write_meta(&folder, true);
+        scan(&w).await;
+        assert_eq!(statuses(&w), ["done"]);
+        assert_eq!(w.with(&cid, |c| c.done), Some(true));
+    }
+
+    // A new run that ended before a scan looked: its lines still reach the
+    // Chat, and it stays finished.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resumed_run_that_ended_between_two_scans_is_read_and_stays_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let folder = w.config.config_dir.clone();
+        lay_out(&folder);
+        main_conversation(&w);
+        record_calls(&w);
+        let cid = opened_and_finished(&w, &folder).await;
+
+        record_calls(&w);
+        append(&agent_file(&folder), &resumed("m1", 1, "One more check."));
+        scan(&w).await;
+        assert_eq!(statuses(&w), Vec::<String>::new());
+        assert_eq!(
+            messages(&w),
+            [("cc_u_m1".to_string(), "One more check.".to_string())]
+        );
+        assert_eq!(w.with(&cid, |c| c.done), Some(true));
+        // Read once.
+        record_calls(&w);
+        scan(&w).await;
+        assert_eq!(recorded(&w), vec![]);
+    }
+
+    // Prevents: sub-agents read in the folder their main conversation left
+    // (moved to its account's folder), whose copy no longer changes; and,
+    // after a restart, one the main agent resumed there left finished.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sub_agents_are_followed_in_the_folder_their_conversation_moved_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let slot = w.config.config_dir.clone();
+        lay_out(&slot);
+        main_conversation(&w);
+        record_calls(&w);
+        scan(&w).await;
+        let cid = the_child(&w);
+        assert!(w.poll_session(&cid).await);
+        assert!(w.jsonl_path(&cid).unwrap().starts_with(&slot));
+
+        // The conversation moves to the account's folder (H25): its
+        // transcript and `subagents/` are copied there.
+        let work = dir.path().join("accounts/work");
+        let from = w.claude_config("main");
+        w.move_folder("main", &from, Some(&work)).await.unwrap();
+        assert!(agent_file(&work).is_file());
+
+        // Claude Code writes the running sub-agent's lines there only.
+        record_calls(&w);
+        append(
+            &agent_file(&work),
+            &[prompt("p1", 1, "A note from the main agent")],
+        );
+        assert!(w.poll_session(&cid).await);
+        assert_eq!(
+            messages(&w),
+            [(
+                "cc_u_p1".to_string(),
+                "A note from the main agent".to_string()
+            )]
+        );
+        assert_eq!(w.jsonl_path(&cid), Some(agent_file(&work)));
+        assert_eq!(w.claude_config(&cid).config_dir_env, Some(work.clone()));
+        let old = std::fs::metadata(agent_file(&slot)).unwrap().len();
+
+        // It finishes there; the worker restarts.
+        write_meta(&work, true);
+        scan(&w).await;
+        assert_eq!(w.with(&cid, |c| c.done), Some(true));
+        w.save_state();
+        w.flush_state().await;
+        let again = worker(dir.path());
+        again.load_state().await;
+        assert_eq!(again.with(&cid, |c| c.done), Some(true));
+        assert_eq!(again.jsonl_path(&cid), Some(agent_file(&work)));
+
+        // Resumed by the main agent: its transcript there grows.
+        record_calls(&again);
+        scan(&again).await;
+        assert_eq!(recorded(&again), vec![]);
+        write_meta(&work, false);
+        append(
+            &agent_file(&work),
+            &resumed("m2", 2, "Resume after the restart."),
+        );
+        scan(&again).await;
+        assert_eq!(statuses(&again), ["working"]);
+        assert!(again.poll_session(&cid).await);
+        assert_eq!(
+            messages(&again),
+            [(
+                "cc_u_m2".to_string(),
+                "Resume after the restart.".to_string()
+            )]
+        );
+        // The old folder's copy was never written again.
+        assert_eq!(std::fs::metadata(agent_file(&slot)).unwrap().len(), old);
     }
 }

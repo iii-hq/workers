@@ -47,6 +47,19 @@
 
 ### Fixed
 
+- **A sub-agent the main agent resumes shows as running again.** A message the main
+  agent sends to a finished sub-agent (SendMessage to its id) resumes it in the same
+  transcript, but its child conversation stayed `done`: a finished child was never looked
+  at again, so the Chat showed it as finished while it worked, and its new lines (the
+  message, its replies) never reached it. Now a finished sub-agent whose transcript grows
+  is looked at again: when Claude Code wrote its `.meta.json` again without `finished`,
+  its conversation reads `working` again and is followed until it finishes once more; a
+  new run that already ended is read and stays finished. The main agent's message, which
+  Claude Code writes as a meta line from the coordinator, now shows in the child
+  conversation. And a conversation moved to its account's folder (H25) no longer leaves
+  its sub-agents behind: each child read the transcript it was opened on, in the old
+  folder, whose copy no longer changes; it now follows the main conversation to the folder
+  Claude Code writes in.
 - **A permission answered in the Chat no longer leaves the turn waiting on Claude Code's
   terminal** (chat-harnesses H19). Claude Code 2.1.346 does not take the hook's answer for
   a tool that asks the person each time, such as claude-artifacts' `read_all_comments`

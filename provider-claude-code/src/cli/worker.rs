@@ -140,6 +140,9 @@ impl Worker {
 
     /// The transcript Claude Code writes for a conversation (or a sub-agent).
     pub fn jsonl_path(&self, id: &str) -> Option<PathBuf> {
+        if let Some(file) = self.subagent_transcript(id) {
+            return Some(file);
+        }
         let (file, cwd, claude) = self.with(id, |s| {
             (s.file.clone(), s.cwd.clone(), s.claude_session_id.clone())
         })?;
