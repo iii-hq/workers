@@ -213,6 +213,15 @@ describe('withChecklistMarkers', () => {
     expect(out[0]).toMatchObject({ content: 'Checklist started · 2 steps' })
   })
 
+  it('knows an unloaded call failed from the flag its result kept', () => {
+    const lost = { unloaded: true, failed: true }
+    expect(
+      withChecklistMarkers([user('u'), todo('t1', undefined, lost)]),
+    ).toEqual([user('u')])
+    const done: Checklist = { items: [{ label: 'x', status: 'completed' }] }
+    expect(checklistShown(done, [todo('t1', undefined, lost)])).toBe(false)
+  })
+
   it('says started again when every earlier call failed', () => {
     const failed = { output: { error: { message: 'bad' } } }
     const out = withChecklistMarkers([

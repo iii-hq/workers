@@ -70,6 +70,12 @@ export function checklistProgress(list: Checklist): {
   }
 }
 
+/** A call that set nothing. An unloaded row has no output to read, only the
+ *  error flag its elided result kept. */
+function failedCall(call: FunctionCallMessage): boolean {
+  return call.failed === true || isErrorOutput(call.output)
+}
+
 /** A row the person wrote: not a wake, an observer's or spawn task, a
  *  validation nudge or a console command (the variants `Message.tsx` draws
  *  apart from a typed message). */
@@ -95,7 +101,7 @@ export function checklistShown(
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i] as Message
     if (isPersonMessage(m)) return false
-    if (isTodoCall(m) && !isErrorOutput(m.output)) return true
+    if (isTodoCall(m) && !failedCall(m)) return true
   }
   return false
 }
@@ -125,7 +131,7 @@ export function withChecklistMarkers(messages: Message[]): Message[] {
   let markerAt = -1
   const closeSegment = () => {
     if (markerAt < 0) return
-    const valid = calls.filter((c) => !isErrorOutput(c.output))
+    const valid = calls.filter((c) => !failedCall(c))
     if (valid.length === 0) {
       out.splice(markerAt, 1)
     } else {
