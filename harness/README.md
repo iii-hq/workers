@@ -1975,7 +1975,7 @@ summary, risk, subagent?, quick? }`:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
-| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two complete `harness::ask::answer` calls, `allow_once` and `deny` labels) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
+| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by` before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |

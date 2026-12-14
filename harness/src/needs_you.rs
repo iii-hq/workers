@@ -40,7 +40,9 @@ pub const LIST_DESC: &str = "Internal: what waits on a person across every sessi
      harness, for the apps' Needs-you counts, rows and notifications: open question cards \
      (permission, question, trust, terminal), answers a worker's agent did not take \
      (relay_failed) and calls approval-gate holds (approval). Filter by root_session_id or \
-     session_id; items are ordered by since_ms. harness::on-needs-you says when to read it again.";
+     session_id; items are ordered by since_ms. A permission item's quick holds two \
+     harness::ask::answer call templates: the caller adds by before it calls. \
+     harness::on-needs-you says when to read it again.";
 
 /// The id prefix of an ask's item; a `relay_failed` item shares it.
 const ASK_PREFIX: &str = "ny_q_";
@@ -103,7 +105,9 @@ pub struct Subagent {
     pub name: String,
 }
 
-/// A complete call a notification action runs (the app adds `by`).
+/// A call a notification action runs, as a template: the client adds
+/// `by` (who answered, from which channel) to `payload` before it calls;
+/// the harness never answers for anyone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct QuickCall {
     pub function_id: String,

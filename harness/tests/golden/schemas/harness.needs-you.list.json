@@ -160,7 +160,7 @@
         "type": "object"
       },
       "QuickCall": {
-        "description": "A complete call a notification action runs (the app adds `by`).",
+        "description": "A call a notification action runs, as a template: the client adds `by` (who answered, from which channel) to `payload` before it calls; the harness never answers for anyone.",
         "properties": {
           "function_id": {
             "type": "string"

@@ -28,7 +28,8 @@
   (`relay_failed`) and approval-gate's held calls (`approval`), rebuilt at start and reconciled
   with `approval::list-pending` on every engine worker change and every minute (a gate that is
   gone holds nothing). A permission item is high risk when its provider says so or a D19 high
-  mark is present; `quick` answers only a normal-risk card with one question. Item ids are
+  mark is present; `quick` answers only a normal-risk card with one question (two
+  `harness::ask::answer` call templates: the client adds `by`). Item ids are
   `ny_q_<n>_<session>.<question>` and `ny_a_<n>_<session>.<call>`; the revision's high-water
   mark is kept in state (`harness_needs_you`), so a restart counts on past it. Agents can call
   none of the new functions.
