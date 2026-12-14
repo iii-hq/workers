@@ -44,6 +44,22 @@ class StageDiagnostics(unittest.TestCase):
         self.assertEqual(ok.stdout.splitlines(), ['R7 unit start: build', 'R7 unit completed: build', 'after'])
         self.assertEqual(ok.stderr, '')
 
+    def test_candidate_reports_have_distinct_fixed_failure_labels_only_for_accept(self):
+        labels = set()
+        for status in range(90, 114):
+            with self.subTest(status=status):
+                r = self.unit('accept', status)
+                self.assertEqual(r.returncode, status)
+                self.assertEqual(r.stdout.splitlines(), ['R7 unit start: accept'])
+                match = re.fullmatch(r'R7 unit failed: accept; phase=(reported-[a-z-]+); status='
+                                     + str(status) + r'\n', r.stderr)
+                self.assertIsNotNone(match)
+                labels.add(match.group(1))
+        self.assertEqual(len(labels), 24)
+        self.assertIn('reported-unclassified', labels)
+        self.assertIn('phase=unclassified;', self.unit('build', 90).stderr)
+        self.assertIn('phase=unclassified;', self.unit('accept', 114).stderr)
+
     def test_all_inner_stage_codes_used_by_the_wrappers_have_names(self):
         names = (INFRA / 'diagnostics.sh').read_text()
         for role, path in [('build', 'build.sh'), ('accept', 'accept.sh'), ('deps', 'deps.sh')]:

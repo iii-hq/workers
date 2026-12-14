@@ -22,6 +22,20 @@ r7_failure_label() {
     accept:76) echo cleanup-witness;; accept:77) echo harness-completion;;
     accept:78) echo ready-frame-header;; accept:79) echo ready-frame-body;;
     accept:80) echo ready-receipt-identity;; accept:81) echo ready-cgroup-witness;;
+    # Private start-failed codes 1-24 are translated by the base to statuses 90-113.
+    # These labels name candidate reports, not independently observed failure locations.
+    accept:90) echo reported-manager-request;; accept:91) echo reported-authorization;;
+    accept:92) echo reported-source-admission;; accept:93) echo reported-file-grant;;
+    accept:94) echo reported-folder-enrollment;; accept:95) echo reported-boundary-selection;;
+    accept:96) echo reported-generation-reservation;; accept:97) echo reported-build-admission;;
+    accept:98) echo reported-staging;; accept:99) echo reported-private-handoff;;
+    accept:100) echo reported-process-spawn;; accept:101) echo reported-backend-install;;
+    accept:102) echo reported-release;; accept:103) echo reported-manager-transport;;
+    accept:104) echo reported-receipt-mismatch;; accept:105) echo reported-boot-assets;;
+    accept:106) echo reported-cgroup-placement;; accept:107) echo reported-namespace-setup;;
+    accept:108) echo reported-private-mounts;; accept:109) echo reported-network-setup;;
+    accept:110) echo reported-vmm-setup;; accept:111) echo reported-guest-install;;
+    accept:112) echo reported-lifeline-loss;; accept:113) echo reported-unclassified;;
     *) echo unclassified;;
   esac
 }
