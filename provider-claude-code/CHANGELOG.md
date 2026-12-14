@@ -72,7 +72,9 @@
     worker is away (or answers the gate in no less than 3 s, or does not
     know the Claude session), the gate answers the same from the removed
     rules the worker keeps beside its socket (`hook.removing.json`; a
-    remove fails until that file holds the rule). The rule's
+    remove fails until that file holds the rule, and a file the worker
+    cannot read is left as it is). A copy on its way never takes the id
+    of a session that file names. The rule's
     `removeRules` and `removeDirectories` go with every allow until then (a
     mode's reversal once, and only once the ledger records it). An idle
     restart whose stop is not confirmed attaches to the session again. The idle restart never stops a session the

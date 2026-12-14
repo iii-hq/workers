@@ -350,7 +350,8 @@ call gets an empty answer (about 1.5 ms with the release build). While the
 worker does not answer within 3 s (a restart), or does not know the Claude
 session, the gate asks the same from the removed rules the worker keeps
 beside its socket (`hook.removing.json`); a remove fails until that file
-holds the rule, and removing again retries it.
+holds the rule (a file the worker cannot read is left as it is), and
+removing again retries it.
 
 A folder Claude Code does not trust yet opens a trust card (v2: what the
 folder sets up, a fresh clone, outside your projects). The MCP server names

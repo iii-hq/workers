@@ -282,8 +282,10 @@ fn post(socket: &Path, input: &str, wait: Option<Duration>) -> Try {
     if stream.write_all(line.as_bytes()).is_err() {
         return Try::Dropped;
     }
+    // The answer's line, not the end of the stream: a worker slow to close
+    // it does not hold the gate past its deadline.
     let mut out = String::new();
-    let _ = stream.read_to_string(&mut out);
+    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut out);
     match out.strip_suffix('\n') {
         Some(answer) => Try::Answer(answer.to_string()),
         None => Try::Dropped,
@@ -356,6 +358,33 @@ fn gate_offline(file: &Path, event: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: an answer given, then its connection left open, held until
+    // the worker closed it (the gate past its hook's timeout) (PR #2225
+    // review).
+    #[test]
+    fn the_answer_is_read_without_waiting_for_the_connection_to_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hook.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let hold = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&conn), &mut line).unwrap();
+            conn.write_all(b"{\"ok\":1}\n").unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(conn);
+        });
+        let started = Instant::now();
+        let answer = post(&socket, r#"{"n":1}"#, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(matches!(answer, Try::Answer(ref a) if a == r#"{"ok":1}"#));
+        hold.join().unwrap();
+    }
 
     // Prevents: a worker that takes the gate's event and does not answer
     // holding the gate past its hook's timeout (Claude Code then goes on

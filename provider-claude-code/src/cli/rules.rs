@@ -806,11 +806,26 @@ impl Worker {
         // From the ledgers' read to the file's write: a snapshot read before
         // a removal is never written after it.
         let _lock = rules_lock();
-        let mut removing = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+        // A file that cannot be read is not an empty one: replacing it would
+        // drop the removed rules it keeps for other sessions.
+        let mut removing = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(Value::Object(saved)) => saved,
+                _ => {
+                    let error = std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "the file holds no removed rules it can read",
+                    );
+                    tracing::warn!(%error, "the gate's removed rules are left as they are");
+                    return Err(error);
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(error) => {
+                tracing::warn!(%error, "the gate's removed rules could not be read; left as they are");
+                return Err(error);
+            }
+        };
         removing.retain(|claude, _| !known.contains(claude));
         for (id, claude) in sessions {
             let rules: Vec<Value> = self
@@ -845,11 +860,14 @@ impl Worker {
         written
     }
 
-    /// The gate for a Claude session this worker does not know: what
-    /// [`gate_file`] says of it, as while the worker is away.
-    pub fn gate_unknown(&self, event: &Value) -> Option<Value> {
+    /// The gate for a Claude session no conversation has: what
+    /// [`gate_file`] says of it, as while the worker is away, when the file
+    /// names it (Some: the answer); None when it does not.
+    pub fn gate_saved(&self, event: &Value) -> Option<Option<Value>> {
         let bytes = std::fs::read(gate_file(&self.config.hook_socket())).ok()?;
-        gate_offline(&serde_json::from_slice(&bytes).ok()?, event)
+        let saved: Value = serde_json::from_slice(&bytes).ok()?;
+        saved.get(event["session_id"].as_str()?)?;
+        Some(gate_offline(&saved, event))
     }
 
     /// The PreToolUse gate (`hook --gate`): Claude Code asks for a call a

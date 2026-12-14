@@ -1363,6 +1363,13 @@ async fn a_modes_undo_not_recorded_is_not_sent() {
     save(&path, &ledger).unwrap();
     let dir = path.parent().unwrap().to_path_buf();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // A runner that writes past a folder's mode (root) cannot fail the save.
+    if std::fs::File::create_new(dir.join(".probe")).is_ok() {
+        let _ = std::fs::remove_file(dir.join(".probe"));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("skipped: this runner writes into a read-only folder");
+        return;
+    }
     let undo = w.undo_entries("c1");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(undo.iter().all(|e| e["type"] != "setMode"), "{undo:?}");
@@ -1407,4 +1414,63 @@ async fn a_restart_not_confirmed_keeps_the_terminal() {
     assert!(w.pane("c1").is_some_and(|p| p.alive()));
     assert_eq!(load(&path).rules[0].state, REMOVING);
     w.set_pane("c1", None);
+}
+
+// Prevents: a gate's file the worker cannot read taken for an empty one and
+// replaced, dropping the removed rules it keeps for other sessions, with
+// the remove answered as done (PR #2225 review).
+#[tokio::test]
+async fn a_gate_file_that_cannot_be_read_is_never_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    w.with("c1", |s| {
+        s.claude_session_id = Some("u1".into());
+        s.bg = None;
+    });
+    let mut ledger = load(&path);
+    ledger.rules[0].state = ACTIVE.into();
+    save(&path, &ledger).unwrap();
+    let id = ledger.rules[0].id.clone();
+    let file = gate_file(&w.config.hook_socket());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{ \"u9\": [").unwrap();
+    let error = w.permissions_remove("c1", &id).await.unwrap_err();
+    assert!(error.to_string().contains("gate"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"u9\": [");
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+    std::fs::remove_file(&file).unwrap();
+    let answer = w.permissions_remove("c1", &id).await.unwrap();
+    assert_eq!(answer["state"], "removed");
+}
+
+// Prevents: a copy on its way taking the id of a session the gate's file
+// names (the worker lost it), so the gate read the copy's ledger and a
+// removed rule allowed (PR #2225 review).
+#[tokio::test]
+async fn a_copy_on_its_way_does_not_take_a_session_the_gate_file_names() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, _path) = removing(root.path());
+    let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+    let mut copy = Sess::new("c2", &cwd);
+    copy.copy_pending = true;
+    w.world().sessions.insert("c2".into(), copy);
+    let file = gate_file(&w.config.hook_socket());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let saved =
+        json!({ "u9": [{ "text": "Bash(make *)", "entries": [bash_rule("make *", "session")] }] });
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let event = json!({
+        "hook_event_name": "PreToolUse", "session_id": "u9", "cwd": cwd,
+        "tool_name": "Bash", "tool_input": { "command": "make all" },
+        crate::cli::hooks::GATE: true,
+    });
+    let asked = w
+        .on_hook(event, crate::cli::hooks::Abort::default())
+        .await
+        .expect("an ask");
+    assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
+    assert_eq!(
+        w.with("c2", |s| (s.copy_pending, s.claude_session_id.clone())),
+        Some((true, None))
+    );
 }
