@@ -928,7 +928,12 @@ impl Worker {
                 }
             }
         }
-        Ok(json!({ "groups": groups, "mode": mode, "directories": directories }))
+        // D115: every text the rules screen shows (rule texts and their
+        // plain readings, titles, subtitles, folders) goes out without
+        // controls, bidi or zero-width characters; ids carry no free text.
+        let mut out = json!({ "groups": groups, "mode": mode, "directories": directories });
+        crate::cli::labels::sanitize_value(&mut out, false);
+        Ok(out)
     }
 
     /// `claude-code::permissions::remove`.

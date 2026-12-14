@@ -845,3 +845,31 @@ fn a_file_outside_the_project_reads_from_home() {
         "/srv/settings.json"
     );
 }
+
+// Prevents: a rule written with a bidi override or a zero-width character
+// reading on the rules screen as something other than what Claude Code runs
+// (D115); its id still removes it.
+#[tokio::test]
+async fn rule_texts_on_the_list_carry_no_hidden_characters() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    std::fs::write(
+        local_settings(root.path()),
+        "{\"permissions\":{\"allow\":[\"Bash(echo \u{202E}txt.exe\u{200B})\"]}}",
+    )
+    .unwrap();
+    let list = w.permissions_list("c1").unwrap();
+    let rule = &list["groups"][1]["rules"][0];
+    let text = rule["text"].as_str().unwrap();
+    assert_eq!(text, "Bash(echo txt.exe)");
+    for field in ["text", "plain"] {
+        let value = rule[field].as_str().unwrap();
+        assert!(
+            !value.contains(['\u{202E}', '\u{200B}']),
+            "{field}: {value:?}"
+        );
+    }
+    let id = rule["id"].as_str().unwrap().to_string();
+    let answer = w.permissions_remove("c1", &id).await.unwrap();
+    assert_eq!(answer["removed"], true);
+}
