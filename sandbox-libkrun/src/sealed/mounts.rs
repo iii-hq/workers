@@ -100,6 +100,11 @@ impl<'a> BootFileGrants<'a> {
         Ok(Self { mounts, authority })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn declarations(&self) -> (&'a [SealMount], MountAuthority) {
+        (self.mounts, self.authority)
+    }
+
     pub(crate) fn pin(self, root: &ProjectMountRoot, state: &[File]) -> Result<PinnedMountSet> {
         PinnedMountSet::admit(root, self.mounts, self.authority, state)
     }

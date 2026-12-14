@@ -5,6 +5,7 @@
 //! state HOME, executable, provider, and one project root. No daemon listener.
 
 use super::{HANDSHAKE, frame};
+use crate::sealed::start_failure::{StartCode, StartRefusal};
 use crate::wire::{SealBoundary, State, WorkerStartSealedRequest, WorkerStopRequest};
 use crate::worker_vm::WorkerVms;
 use crate::{sandbox_daemon::SandboxError, sealed::handoff::BootEndpoints};
@@ -55,7 +56,7 @@ async fn read_stop(s: &mut Socket) -> io::Result<Stop> {
     s.read_exact(&mut body).await?;
     serde_json::from_slice(&body).map_err(|_| io::ErrorKind::InvalidData.into())
 }
-async fn receipt(s: &mut Socket, value: &impl Serialize) -> io::Result<()> {
+fn packet(value: &impl Serialize) -> io::Result<Vec<u8>> {
     let body = serde_json::to_vec(value)?;
     if !(1..=4096).contains(&body.len()) {
         return Err(io::ErrorKind::InvalidData.into());
@@ -63,6 +64,10 @@ async fn receipt(s: &mut Socket, value: &impl Serialize) -> io::Result<()> {
     let mut packet = b"FHR1".to_vec();
     packet.extend_from_slice(&(body.len() as u32).to_be_bytes());
     packet.extend(body);
+    Ok(packet)
+}
+async fn receipt(s: &mut Socket, value: &impl Serialize) -> io::Result<()> {
+    let packet = packet(value)?;
     timeout(HANDSHAKE, s.write_all(&packet))
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
@@ -139,12 +144,19 @@ impl WorkerVms {
     ) -> io::Result<()> {
         let (process, start) = self.tracked_start(req, select, command);
         let _owner = process.stop_on_session_loss();
+        let mut refusal = None;
         let result = async {
             let started = tokio::select! {
                 biased;
                 _ = more_input(&parent) => return Err(lost()),
                 _ = output.readable() => return Err(lost()),
-                r = timeout(6 * HANDSHAKE, start) => r.map_err(|_| io::ErrorKind::TimedOut)?.map_err(io::Error::other)?,
+                r = timeout(6 * HANDSHAKE, start) => r.map_err(|_| {
+                    refusal = Some(StartCode::Unclassified);
+                    io::ErrorKind::TimedOut
+                })?.map_err(|err| {
+                    refusal = Some(process.start_hint());
+                    io::Error::other(err)
+                })?,
             };
             if !process.ready() { return Err(lost()); }
             let stop = tokio::select! {
@@ -179,11 +191,50 @@ impl WorkerVms {
             // Losing a response requests cancellation, never generation release.
             // Keep this runtime alive until the independent owner reports its result.
             process.stop();
-            process.wait().await.map_err(io::Error::other)?;
+            after_wait(
+                async { process.wait().await.map_err(io::Error::other) },
+                refusal,
+                parent,
+                output,
+            )
+            .await?;
         }
         result
     }
 }
+
+async fn after_wait(
+    wait: impl std::future::Future<Output = io::Result<()>>,
+    refusal: Option<StartCode>,
+    parent: Socket,
+    output: Socket,
+) -> io::Result<()> {
+    let cleanup = wait.await;
+    if let Some(code) = refusal {
+        // Check the nonblocking descriptors themselves: reactor readiness may be
+        // stale after waiting. EOF, errors or any input invalidate the lifeline.
+        let quiet = |s: &Socket| {
+            matches!(
+                nix::unistd::read(s, &mut [0]),
+                Err(nix::errno::Errno::EAGAIN)
+            )
+        };
+        if quiet(&parent)
+            && quiet(&output)
+            && let (Ok(bytes), Ok(mut stream)) = (
+                packet(&StartRefusal::StartFailed { code }),
+                output.into_std(),
+            )
+        {
+            // One nonblocking attempt. A partial frame is transport failure.
+            let _ = io::Write::write(&mut stream, &bytes);
+        }
+    }
+    cleanup
+}
+
+#[cfg(test)]
+mod start_failure_tests;
 
 // Ignore cached/spurious Tokio readiness after a complete stop frame. EOF, a
 // read error, or any further byte before the receipt invalidates the exchange.

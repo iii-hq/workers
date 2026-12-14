@@ -191,6 +191,35 @@ fn manager_control_wrong_project_fd_is_rejected() {
 }
 
 #[tokio::test]
+async fn source_pin_and_file_pin_failures_have_distinct_hints() {
+    use crate::sealed::start_failure::StartCode;
+    for extra_root in [true, false] {
+        let f = Fixture::new();
+        let other = mount_claims::fixture::area();
+        let mut roots = vec![f.root.clone()];
+        if extra_root {
+            roots.push(other.path().into());
+        }
+        let manager = WorkerVms::new(f.root.join("manager"), Some(TOKEN.into()), roots);
+        let (p, start) = manager.tracked_start(
+            f.req("notes", Some(("absent", true)), false),
+            || Ok(SealBoundary::Jail),
+            |_| panic!("pin refusal must precede spawn"),
+        );
+        assert!(start.await.is_err());
+        assert_eq!(
+            p.start_hint(),
+            if extra_root {
+                StartCode::SourceAdmission
+            } else {
+                StartCode::FileGrant
+            }
+        );
+        p.wait().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
@@ -212,9 +241,8 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
             BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
             &f.root.join("src"),
             Some(SealBoundary::Vm),
-            mounts,
-            MountAuthority::Project,
             !mounts.is_empty(),
+            &Process::new().0,
         )
     };
     assert!(admit(&manager).is_err());

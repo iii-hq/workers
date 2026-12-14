@@ -5,6 +5,9 @@ use super::*;
 use crate::sealed::supervisor::StopAndReap;
 use tokio::sync::oneshot;
 
+#[cfg(target_os = "linux")]
+mod start_hint;
+
 enum Phase {
     Starting,
     Ready(Arc<Supervisor>),
@@ -16,6 +19,8 @@ enum Phase {
 pub(super) type Completion = Option<Result<(), &'static str>>;
 
 pub(crate) struct Process {
+    #[cfg(target_os = "linux")]
+    start_hint: std::sync::atomic::AtomicU8,
     #[cfg(target_os = "linux")]
     provider: std::sync::OnceLock<std::sync::Weak<folder::Health>>,
     #[cfg(target_os = "linux")]
@@ -71,6 +76,10 @@ impl Process {
         (
             Arc::new(Self {
                 #[cfg(target_os = "linux")]
+                start_hint: std::sync::atomic::AtomicU8::new(
+                    crate::sealed::start_failure::StartCode::Unclassified as u8,
+                ),
+                #[cfg(target_os = "linux")]
                 exact_owner: Default::default(),
                 #[cfg(target_os = "linux")]
                 exact_failure: Default::default(),
@@ -105,9 +114,18 @@ impl Process {
             .set(Arc::downgrade(health))
             .map_err(|_| closed())
     }
+    pub(super) fn interrupted_start(&self) -> SandboxError {
+        #[cfg(target_os = "linux")]
+        self.mark_start(if self.provider_live() {
+            crate::sealed::start_failure::StartCode::Unclassified
+        } else {
+            crate::sealed::start_failure::StartCode::LifelineLoss
+        });
+        closed()
+    }
     pub(super) fn check_start(&self) -> Result<(), SandboxError> {
         if *self.stop.borrow() || !self.provider_live() {
-            return Err(closed());
+            return Err(self.interrupted_start());
         }
         Ok(())
     }
@@ -169,7 +187,7 @@ impl Process {
     pub(super) fn publish(&self, supervisor: Supervisor) -> Result<(), SandboxError> {
         let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
         if !matches!(*phase, Phase::Starting) || !self.provider_live() {
-            return Err(closed());
+            return Err(self.interrupted_start());
         }
         *phase = Phase::Ready(Arc::new(supervisor));
         Ok(())

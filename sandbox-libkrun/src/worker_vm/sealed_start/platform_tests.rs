@@ -3,18 +3,20 @@
 
 //! Candidate drivers for the base-owned R7 verifier. No standalone evidence mode.
 mod evidence;
+mod forwarding;
 use super::*;
 use crate::cli::erofs::{tree::*, write_erofs};
 use crate::wire::SealDestination;
 use anyhow::{Context, Result, ensure};
 use evidence::*;
+use forwarding::*;
 use serde_json::json;
 use std::fs;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream as AsyncStream;
-use tokio::time::timeout;
+use tokio::time::{Instant as Clock, timeout_at};
 
 const GATEWAY: &str = "100.96.0.1";
 
@@ -154,7 +156,10 @@ async fn drive(exact: bool) -> Result<()> {
             .stdout(OwnedFd::from(output))
             .kill_on_drop(true)
             .spawn()?;
-    let session = timeout(Duration::from_secs(90), async {
+    let start = Clock::now();
+    let deadline = start + Duration::from_secs(105);
+    let mut pending = None;
+    let session = timeout_at(start + Duration::from_secs(90), async {
         if let Some(fd) = pin {
             send_frame(&mut admin,&json!({"mode":"private-exact-manager-v1"})).await?;
             handoff::packet::send(&admin,b"P",&[fd.as_raw_fd()])?;
@@ -176,11 +181,8 @@ async fn drive(exact: bool) -> Result<()> {
             transmit(&mut ctrl,json!({"stage":"placement","name":name})).await?;
         }
         expect(&mut ctrl,json!({"stage":"start"})).await?;
-        send_frame(&mut admin,&req).await?;
-        let r:WorkerStartSealedResponse=read_frame(&mut delivery).await?;
-        let run=r.run;
-        ensure!(r.boundary == if cfg!(target_arch="x86_64"){SealBoundary::Vm}else{SealBoundary::Jail} && run.vm_id==vm_id(&req.state_key) && run.seal_id==req.seal.seal_id);
-        transmit(&mut ctrl,json!({"stage":"started","boundary":r.boundary,"run":run})).await?;
+        let r = forward_start(&mut ctrl, &mut admin, &mut delivery, &req, &mut pending).await?;
+        let run = r.run;
         expect(&mut ctrl,json!({"stage":"stop","vm_id":run.vm_id,"instance":run.instance})).await?;
         send_frame(&mut admin,&WorkerStopRequest{auth:token,vm_id:run.vm_id.clone(),instance:run.instance.get(),grace_ms:0}).await?;
         let s:crate::wire::WorkerStatus=read_frame(&mut delivery).await?;
@@ -189,13 +191,22 @@ async fn drive(exact: bool) -> Result<()> {
     }).await;
     drop(admin);
     drop(delivery);
-    match timeout(Duration::from_secs(15), manager.wait()).await {
-        Ok(status) => ensure!(status?.success(), "manager teardown failed"),
-        Err(_) => {
-            manager.kill().await?;
-            anyhow::bail!("manager teardown timed out")
+    let cleanup = async {
+        let graceful =
+            (Clock::now() + Duration::from_secs(15)).min(deadline - Duration::from_secs(2));
+        if let Ok(status) = timeout_at(graceful, manager.wait()).await {
+            return normal_exit(status?);
         }
-    }
-    transmit(&mut ctrl, session??).await?;
-    expect(&mut ctrl, json!({"stage":"verified"})).await
+        manager.start_kill()?;
+        manager.wait().await?;
+        anyhow::bail!("manager teardown timed out")
+    };
+    finish(
+        &mut ctrl,
+        deadline,
+        pending,
+        cleanup,
+        session.map_err(anyhow::Error::from).and_then(|r| r),
+    )
+    .await
 }

@@ -259,8 +259,16 @@ impl WorkerVms {
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
         #[cfg(target_os = "linux")]
         let mut waiter = waiter;
+        macro_rules! attempting {
+            ($code:ident) => {
+                #[cfg(target_os = "linux")]
+                process.mark_start(crate::sealed::start_failure::StartCode::$code);
+            };
+        }
         process.check_start()?;
+        attempting!(Authorization);
         self.authorize(&req.auth, Some(&req.state_key))?;
+        attempting!(ManagerRequest);
         req.validate().map_err(SandboxError::InvalidRequest)?;
         let leased = !self.is_project_token(&req.auth);
         let authority = if leased {
@@ -284,26 +292,31 @@ impl WorkerVms {
         // A read lease reserves the key, never a host write footprint. All other
         // mount profiles must pass the unchanged file-grant checks.
         let files = if folder.is_some() { &[][..] } else { mounts };
+        attempting!(FileGrant);
         let grants = BootFileGrants::check(files, authority).map_err(|e| match e {
             MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
             _ => SandboxError::BoundaryUnavailable(e.to_string()),
         })?;
+        attempting!(SourceAdmission);
         let source = Source::of(&req.source);
         if source.executable.is_some() && req.build.is_none() {
             return Err(SandboxError::SourceRejected(BINARY_NEEDS_A_BUILD.into()));
         }
         let dir = self.admit_source(source.host_path)?;
+        attempting!(BuildAdmission);
         if req.build.is_some() && !crate::cli::overlay::overlay_active() {
             return Err(boot_error(LEGACY_NO_BUILD));
         }
         let mut selector = Some(select);
         let selected = if folder.is_none() {
+            attempting!(BoundarySelection);
             Some(selector.take().unwrap()()?)
         } else {
             None
         };
+        attempting!(SourceAdmission);
         let (source_fd, pins) =
-            self.pin_grants(grants, &dir, selected, files, authority, !mounts.is_empty())?;
+            self.pin_grants(grants, &dir, selected, !mounts.is_empty(), &process)?;
         let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
         let evidence = match &pins {
             Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),
@@ -312,6 +325,7 @@ impl WorkerVms {
             #[cfg(target_os = "linux")]
             Pins::Released => unreachable!(),
         };
+        attempting!(GenerationReservation);
         let reservation = self.reserve_sealed_generation(
             &req.auth,
             &req.state_key,
@@ -343,6 +357,7 @@ impl WorkerVms {
             process.check_start()?;
             #[cfg(target_os = "linux")]
             if let Some(m) = folder {
+                attempting!(FolderEnrollment);
                 grants.folder = Some(
                     self.verify_read_folder(run.clone(), m, &mut admission_uncertain, &process)
                         .await?,
@@ -352,13 +367,17 @@ impl WorkerVms {
             }
             let selected = match selected {
                 Some(b) => b,
-                None => selector.take().unwrap()()?,
+                None => {
+                    attempting!(BoundarySelection);
+                    selector.take().unwrap()()?
+                }
             };
             process.check_start()?;
             let image = req
                 .build
                 .as_ref()
                 .map(|build| {
+                    attempting!(BuildAdmission);
                     self.admit_build_for(
                         &req.auth,
                         &req.state_key,
@@ -367,6 +386,7 @@ impl WorkerVms {
                     )
                 })
                 .transpose()?;
+            attempting!(Staging);
             let path = self
                 .base
                 .canonicalize()
@@ -411,6 +431,7 @@ impl WorkerVms {
                 filtered_guest_path: grants.guest_path(),
                 mediated_files: Vec::new(),
             };
+            attempting!(PrivateHandoff);
             #[cfg(target_os = "linux")]
             let exact_channels = if let Pins::Exact(eligible) = &grants.pins {
                 plan.mediated_files = eligible
@@ -455,6 +476,7 @@ impl WorkerVms {
             parent.control.set_nonblocking(true).map_err(boot_error)?;
             let io = tokio::net::UnixStream::from_std(parent.control).map_err(boot_error)?;
             process.check_start()?;
+            attempting!(ProcessSpawn);
             let spawned = reservation.spawn_sealed(cmd, process.clone())?;
             Ok::<_, SandboxError>((spawned, selected, io, input))
         }
@@ -491,6 +513,13 @@ impl WorkerVms {
         let (stdin, teardown) =
             process::supervise_child(spawned, marker, waiter, grants, RemoveOnDrop(scratch));
         let deadline = Instant::now() + START_LIMIT;
+        // No single cause until the handshake produces a typed failure.
+        attempting!(Unclassified);
+        let supervisor_error = |e| {
+            #[cfg(target_os = "linux")]
+            process.record_supervisor_error(&e);
+            boot_error(e)
+        };
         let ready = Supervisor::start(
             io,
             run.clone(),
@@ -504,21 +533,27 @@ impl WorkerVms {
                 async {
                     crate::cli::worker_manager::libkrun::feed_env_stdin(stdin, &input)
                         .await
+                        .inspect_err(|_| {
+                            attempting!(PrivateHandoff);
+                        })
                         .map_err(boot_error)
                 },
-                async { ready.await.map_err(boot_error) }
+                async { ready.await.map_err(supervisor_error) }
             )?;
             let receipt = supervisor
                 .confirm(&run, selected)
                 .await
-                .map_err(boot_error)?;
+                .map_err(supervisor_error)?;
             process.publish(supervisor)?;
             Ok(receipt)
         };
         let result = tokio::select! {
             biased;
-            _ = process.cancelled() => Err(closed()),
-            result = timeout_at(deadline, handshake) => result.map_err(|_| boot_error("sealed readiness timed out")).and_then(|r| r),
+            _ = process.cancelled() => Err(process.interrupted_start()),
+            result = timeout_at(deadline, handshake) => result.map_err(|_| {
+                attempting!(Unclassified);
+                boot_error("sealed readiness timed out")
+            }).and_then(|r| r),
         };
         if result.is_err() {
             process.stop();
@@ -535,9 +570,8 @@ impl WorkerVms {
         grants: BootFileGrants<'_>,
         source: &Path,
         selected: Option<SealBoundary>,
-        files: &[crate::wire::SealMount],
-        authority: MountAuthority,
         has_mounts: bool,
+        _process: &Process,
     ) -> Result<(PinnedSource, Pins), SandboxError> {
         let denied = |e: MountError| SandboxError::SourceRejected(e.to_string());
         let roots =
@@ -548,7 +582,12 @@ impl WorkerVms {
         let source = roots.pin_source(source, &state).map_err(denied)?;
         let root = roots.selected();
         #[cfg(not(target_os = "linux"))]
-        let _ = (selected, files, authority); // No mediated exact-file lane here.
+        let _ = selected; // No mediated exact-file lane here.
+        #[cfg(target_os = "linux")]
+        let (files, authority) = {
+            _process.mark_start(crate::sealed::start_failure::StartCode::FileGrant);
+            grants.declarations()
+        };
         #[cfg(target_os = "linux")]
         if selected == Some(SealBoundary::Vm) && !files.is_empty() {
             let placement = self

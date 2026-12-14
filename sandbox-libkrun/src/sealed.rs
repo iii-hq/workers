@@ -20,4 +20,6 @@ pub(crate) mod mounts;
 #[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 pub(crate) mod staging;
+#[cfg(target_os = "linux")]
+pub(crate) mod start_failure;
 pub(crate) mod supervisor;
