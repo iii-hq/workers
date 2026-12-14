@@ -234,12 +234,9 @@ impl AccountSigner {
     /// sub-agents), and its account.
     fn conversation(&self, headers: &Headers) -> Option<(String, Option<SessAccount>)> {
         let claude = headers.get("x-claude-code-session-id")?;
-        self.worker
-            .world()
-            .sessions
-            .values()
-            .find(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude.as_str()))
-            .map(|s| (s.session_id.clone(), s.account.clone()))
+        let id = self.worker.conversation_of_claude(claude, None)?;
+        let account = self.worker.with(&id, |s| s.account.clone())?;
+        Some((id, account))
     }
 
     fn fail(&self, id: &str, failure: Failure) {

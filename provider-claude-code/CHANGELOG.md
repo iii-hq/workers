@@ -47,6 +47,39 @@
 
 ### Fixed
 
+- **A permission answered in the Chat no longer leaves the turn waiting on Claude Code's
+  terminal** (chat-harnesses H19). Claude Code 2.1.346 does not take the hook's answer for
+  a tool that asks the person each time, such as claude-artifacts' `read_all_comments`
+  (it reads what other people wrote): its dialog stayed open and the turn hung. When the
+  same dialog about that tool is still open a moment after the answer, with no other card
+  waiting, the worker chooses the person's answer there ("Yes", or "No" for a denial,
+  never "don't ask again"), waiting for each redraw, and says so in the Chat; a denial's
+  words go to the conversation as the person's next message, since a "No" in the terminal
+  stops Claude Code. When it cannot, the Chat says how to answer in the terminal. A
+  cancelled card is never answered there. Permission dialogs ("… · esc to cancel") now
+  count as open dialogs, so nothing is typed into them.
+- **A conversation moved to another account's folder no longer hangs** (chat-harnesses
+  H25). Claude Code 2.1.346 does not continue a session another account started: resumed
+  in a folder signed in as another account, it holds the first message and asks "This
+  session belongs to another account" (Exit Claude Code, Change login, Copy to `<account>`
+  and continue), then "Copy this session to `<account>`?" (Continue, Go Back). The worker
+  took the question's `❯` for the prompt and typed the message into it, whose Enter chose
+  "Exit Claude Code" and left its terminal client in the agents list; it counted the session
+  as busy (`blocked`), so a turn never moved it back; and the turn waited for good. Now the
+  worker answers the question when the session runs in the folder of the conversation's
+  account (copy, continue; each key waits for Claude Code to draw the selection again), says
+  so in the Chat, and follows the copy, which Claude Code writes under a new Claude session
+  id: the first hook, stream request or listing that names an unknown id for it is the
+  copy's, so its cards and live text reach the Chat from the start. The message waiting in
+  Claude Code then runs. A session held by the question is not busy, so a turn that wants
+  another folder (the account that started it, say) stops it and moves it there; a turn held
+  by a question that is not the worker's to answer, or that it could not answer, fails and
+  stops the session, so the held message never runs ahead of the next one. A slash command's
+  watch leaves the question alone. Nothing is typed while a dialog shows at the bottom of the
+  terminal: one the Chat cannot answer fails the turn with its text and the `claude attach`
+  command to answer it. A turn whose prompt Claude Code has not shown asks the daemon every
+  30 s, after a minute, whether its session still runs, and ends as "Claude Code exited."
+  when it does not.
 - A model's context window (`context_window` in `claude-code::harness::models`,
   the size the Chat's meter reads) is where Claude Code auto-compacts that model,
   resolved as Claude Code 2.1.346 does: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the

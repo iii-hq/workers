@@ -47,14 +47,7 @@ pub fn tap(worker: Arc<Worker>) -> Tap {
         let agent = get("x-claude-code-agent-id");
         let auxiliary = get("x-claude-code-auxiliary-type");
         let class = get("x-claude-code-request-class");
-        let session = claude.and_then(|c| {
-            worker
-                .world()
-                .sessions
-                .values()
-                .find(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(c))
-                .map(|s| s.session_id.clone())
-        });
+        let session = claude.and_then(|c| worker.conversation_of_claude(c, None));
         if worker.config.debug {
             tracing::info!(
                 session =

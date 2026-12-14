@@ -372,13 +372,7 @@ impl Worker {
             self.wait_resumed().await;
         }
         let claude = event["session_id"].as_str()?;
-        let id = {
-            let w = self.world();
-            w.sessions
-                .values()
-                .find(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
-                .map(|s| s.session_id.clone())?
-        };
+        let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
         self.with(&id, |s| s.last_activity = now_ms());
         let tool = event["tool_name"].as_str();
         match (hook, tool) {
@@ -475,6 +469,21 @@ impl Worker {
         } else {
             crate::cli::ask::permission_choice(&card_answer_json(&answer))
         };
+        if !answer.cancelled {
+            // Claude Code may not take it from the hook (`permit.rs`).
+            let (me, id, question, tool, label, choice) = (
+                self.clone(),
+                id.to_string(),
+                question.clone(),
+                tool.to_string(),
+                label.clone(),
+                choice.clone(),
+            );
+            tokio::spawn(async move {
+                me.relay_permission(&id, &question, &tool, &label, choice)
+                    .await
+            });
+        }
         let decision = match choice {
             crate::cli::ask::PermissionChoice::Allow => json!({ "behavior": "allow" }),
             crate::cli::ask::PermissionChoice::Deny { message } => json!({

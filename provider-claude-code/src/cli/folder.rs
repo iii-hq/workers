@@ -37,6 +37,11 @@
 //! (working, or waiting on the person) is never stopped, for a move or for
 //! another model: the turn types into it as it is, and the change waits for
 //! a turn that finds it idle.
+//!
+//! A session another account started asks, once resumed in the new folder,
+//! whether to copy it to the account signed in there (`owner.rs`): the
+//! worker answers for the person, who chose that account, and follows the
+//! copy. A session held by that question started nothing, so it is not busy.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -205,6 +205,166 @@ pub fn shows_dialog(screen: &str) -> bool {
     DIALOG.is_match(screen) || screen_of(screen).is_some()
 }
 
+/// The dialog drawn at the bottom of the terminal, as text, when one waits
+/// for a choice: Claude Code ends its select dialogs with a footer such as
+/// "enter to confirm · esc to exit" (a permission dialog: "… · esc to
+/// cancel"). Only the bottom counts, so a message above that quotes such
+/// words is no dialog. The body is what follows the `▔` rule Claude Code
+/// draws over it (else the last lines).
+pub fn open_dialog(screen: &str) -> Option<String> {
+    static FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)enter to (confirm|select)|\besc to (exit|cancel)\b").unwrap()
+    });
+    static RULE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
+    let lines: Vec<&str> = screen
+        .split('\n')
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let footer = lines.iter().rev().take(3).any(|l| FOOTER.is_match(l));
+    if !footer {
+        return None;
+    }
+    let top = lines
+        .iter()
+        .rposition(|l| RULE.is_match(l))
+        .map(|i| i + 1)
+        .unwrap_or_else(|| lines.len().saturating_sub(16));
+    Some(
+        lines[top..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// The questions Claude Code asks before it continues a session another
+/// account started (2.1.346), as a folder of another account resumes it
+/// (`folder.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountQuestion {
+    /// "This session belongs to another account": Exit Claude Code, Change
+    /// login, or Copy to `<account>` and continue (Exit chosen at first).
+    Belongs { account: Option<String> },
+    /// "Copy this session to `<account>`?": Continue, or Go Back (chosen at
+    /// first).
+    Copy { account: Option<String> },
+}
+
+impl AccountQuestion {
+    /// The account the copy goes to, as Claude Code names it (an email).
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::Belongs { account } | Self::Copy { account } => account.as_deref(),
+        }
+    }
+}
+
+/// [`AccountQuestion`] at the bottom of the terminal, if one shows.
+pub fn account_question(screen: &str) -> Option<AccountQuestion> {
+    static BELONGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)this\s+session\s+belongs\s+to\s+another\s+account").unwrap()
+    });
+    static COPY_TO: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)copy\s+to\s+(\S+)\s+and\s+continue").unwrap()
+    });
+    static COPY_THIS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)copy\s+this\s+session\s+to\s+(\S+?)\s*\?").unwrap()
+    });
+    let dialog = open_dialog(screen)?;
+    if let Some(c) = COPY_THIS.captures(&dialog) {
+        return Some(AccountQuestion::Copy {
+            account: Some(c[1].to_string()),
+        });
+    }
+    if BELONGS.is_match(&dialog) {
+        return Some(AccountQuestion::Belongs {
+            account: COPY_TO.captures(&dialog).map(|c| c[1].to_string()),
+        });
+    }
+    None
+}
+
+/// The option the dialog's `❯` points at, as drawn after it, without its
+/// number ("1. Yes" is "Yes"; options laid out on one line end at a wide
+/// gap).
+pub fn selected_option(dialog: &str) -> Option<String> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\d+\.\s+").unwrap());
+    let line = dialog.lines().rev().find(|l| l.contains('❯'))?;
+    let after = line.split_once('❯')?.1.trim_start();
+    let option = after.split("  ").next().unwrap_or(after).trim();
+    let option = NUMBER.replace(option, "");
+    (!option.is_empty()).then(|| option.to_string())
+}
+
+/// The permission dialog Claude Code draws at the bottom of the terminal
+/// ("Do you want to proceed?", then "1. Yes" … "No"), as text from its
+/// header down: the one it shows when no hook answered, or when it does not
+/// take the hook's answer (a tool that asks the person each time, such as
+/// claude-artifacts' `read_all_comments`, 2.1.346).
+pub fn permission_dialog(screen: &str) -> Option<String> {
+    static ASK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^do you want to (proceed|make this edit|create|allow|run)\b")
+            .unwrap()
+    });
+    static YES: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(❯\s*)?1\.\s+Yes\b").unwrap());
+    static NO: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(❯\s*)?\d\.\s+No\b").unwrap());
+    static RULE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*─{20,}").unwrap());
+    open_dialog(screen)?;
+    let lines: Vec<&str> = screen
+        .split('\n')
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let ask = lines.iter().rposition(|l| ASK.is_match(l.trim()))?;
+    let options = &lines[ask..];
+    if !options.iter().any(|l| YES.is_match(l.trim()))
+        || !options.iter().any(|l| NO.is_match(l.trim()))
+    {
+        return None;
+    }
+    let top = lines[..ask]
+        .iter()
+        .rposition(|l| RULE.is_match(l))
+        .map(|i| i + 1)
+        .unwrap_or_else(|| ask.saturating_sub(20));
+    Some(
+        lines[top..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Whether the permission dialog `dialog` asks about the tool `tool`:
+/// Claude Code names an MCP tool by its words ("Read All Comments" for
+/// `mcp__claude-artifacts__read_all_comments`), a built-in one by its kind.
+pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
+    fn letters(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    let short = tool.rsplit("__").next().unwrap_or(tool);
+    let word = match short {
+        "Write" => "create",
+        "WebFetch" => "fetch",
+        "MultiEdit" => "edit",
+        "NotebookEdit" => "notebook",
+        other => other,
+    };
+    let word = letters(word);
+    !word.is_empty() && letters(dialog).contains(&word)
+}
+
 /// Claude Code waits at its prompt: no work, no dialog.
 pub fn idle_screen(screen: &str) -> bool {
     static BUSY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -326,5 +486,128 @@ mod tests {
         assert!(!shows_dialog(
             "⏺ Reading 3 files…\n✻ Working… (esc to interrupt)\n❯ "
         ));
+    }
+
+    /// Claude Code 2.1.346 resuming, in sergio's folder, a session another
+    /// account started, after a message was typed (as drawn on the VPS).
+    const BELONGS: &str = "⏺ Done.\n\n❯ Quero que recarregue a skill\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n This session belongs to another account\n\n Started as    another account\n Logged in as  sergio@filho.org\n\n ❯ Exit Claude Code\n   Change login\n   Copy to sergio@filho.org and continue\n\n enter to confirm · esc to exit\n";
+    const COPY: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n Copy this session to sergio@filho.org?\n Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.\n\n   Continue\n ❯ Go Back\n\n enter to confirm · esc to cancel\n";
+
+    // Prevents: the prompt's `❯` in the account question taken for the
+    // prompt, and the message's Enter choosing "Exit Claude Code" (the Easy
+    // Ponto conversation on the VPS, 2026-12-13).
+    #[test]
+    fn the_account_question_is_a_dialog_not_the_prompt() {
+        assert!(shows_prompt(BELONGS));
+        assert!(open_dialog(BELONGS).is_some());
+        assert_eq!(
+            account_question(BELONGS),
+            Some(AccountQuestion::Belongs {
+                account: Some("sergio@filho.org".into())
+            })
+        );
+        let dialog = open_dialog(BELONGS).unwrap();
+        assert!(dialog.starts_with("This session belongs"), "{dialog}");
+        assert_eq!(
+            selected_option(&dialog).as_deref(),
+            Some("Exit Claude Code")
+        );
+        assert_eq!(
+            account_question(COPY),
+            Some(AccountQuestion::Copy {
+                account: Some("sergio@filho.org".into())
+            })
+        );
+        assert_eq!(
+            selected_option(&open_dialog(COPY).unwrap()).as_deref(),
+            Some("Go Back")
+        );
+        assert_eq!(
+            selected_option("  Continue   ❯ Go Back").as_deref(),
+            Some("Go Back")
+        );
+    }
+
+    #[test]
+    fn only_a_dialog_at_the_bottom_is_open() {
+        // The prompt, idle or working.
+        assert_eq!(
+            open_dialog("──\n❯ \n──\n⏵⏵ auto mode on (shift+tab to cycle) · ← for agents"),
+            None
+        );
+        assert_eq!(open_dialog("✻ Working… (esc to interrupt)\n❯ "), None);
+        // A message that quotes a dialog's footer, above the prompt.
+        assert_eq!(
+            open_dialog(
+                "⏺ It says \"enter to confirm · esc to exit\".\n──\n❯ \n──\n? for shortcuts"
+            ),
+            None
+        );
+        assert_eq!(
+            account_question("⏺ This session belongs to another account, it said.\n❯ "),
+            None
+        );
+        // A picker.
+        assert!(
+            open_dialog("Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit")
+                .is_some()
+        );
+        // A permission dialog: nothing is typed into it either.
+        assert!(open_dialog(READ_ALL).is_some());
+    }
+
+    /// Claude Code 2.1.346 asking to run an MCP tool that asks the person
+    /// each time, as drawn on the VPS (demo arguments).
+    const READ_ALL: &str = "● Calling Claude Artifacts…
+────────────────────────────────────────────────────────────────────────────────
+ Tool use
+ Claude Artifacts — Read All Comments Tool: (MCP)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ slug: \"0000-demo\"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ About the Claude Artifacts — Read All Comments Tool:
+ │ Read the comment threads that read_comments held back. The user is asked before each read.
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+─────────────────────────────────────────────────────────── demo ─";
+
+    // Prevents: an answer Claude Code did not take from the hook left its
+    // permission dialog open for good (the Easy Ponto conversation's
+    // read_all_comments, 2026-12-13), and a dialog read as some other one.
+    #[test]
+    fn a_permission_dialog_is_read_with_its_tool_and_options() {
+        let dialog = permission_dialog(READ_ALL).expect("a permission dialog");
+        assert!(dialog.starts_with("Tool use\n"), "{dialog}");
+        assert!(dialog_names_tool(
+            &dialog,
+            "mcp__claude-artifacts__read_all_comments"
+        ));
+        assert!(!dialog_names_tool(
+            &dialog,
+            "mcp__claude-artifacts__read_comments_x"
+        ));
+        assert!(!dialog_names_tool(&dialog, "Bash"));
+        assert_eq!(
+            selected_option(&open_dialog(READ_ALL).unwrap()).as_deref(),
+            Some("Yes")
+        );
+        let bash = "────────────────────────────────────────\n Bash command\n   npm test\n   Run the tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /home/dev/app\n   3. No, and tell Claude what to do differently (esc)\n\n esc to cancel";
+        let dialog = permission_dialog(bash).expect("a permission dialog");
+        assert!(dialog_names_tool(&dialog, "Bash"));
+        assert!(!dialog_names_tool(&dialog, "WebFetch"));
+        // Not a permission dialog: the prompt, a picker, the account question.
+        assert_eq!(
+            permission_dialog("⏺ Do you want to proceed?\n──\n❯ \n──\n? for shortcuts"),
+            None
+        );
+        assert_eq!(
+            permission_dialog(
+                "Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit"
+            ),
+            None
+        );
+        assert_eq!(permission_dialog(BELONGS), None);
     }
 }
