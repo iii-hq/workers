@@ -981,7 +981,7 @@ fn temporary_files_are_the_owners_only() {
 // with the same id answered `rule_changed` (PR #2225 review): the folder is
 // opened before anything changes, and the file stays as it was.
 #[test]
-fn a_folder_that_cannot_be_synced_fails_the_write_before_it() {
+fn a_folder_that_cannot_be_opened_fails_the_write_before_it() {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("locked");
@@ -1077,20 +1077,42 @@ async fn a_rule_is_not_armed_again_while_its_remove_waits() {
     let path = session_file(&w.config.state_dir, "c1");
     let id = load(&path).rules[0].id.clone();
     w.with("c1", |s| s.bg = Some("ab12cd34".into()));
-    let w = with_claude(&w, root.path(), "sleep 1; echo '[]'");
+    let w = with_claude(&w, root.path(), &held_listing(root.path(), ""));
     let suggestions = vec![bash_rule("make *", "localSettings")];
     assert!(w.rearm_rule("c1", &suggestions, "Bash", None).is_some());
     let remove = {
         let (w, id) = (w.clone(), id.clone());
         tokio::spawn(async move { w.permissions_remove("c1", &id).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // The daemon is being asked, and answers once the test lets it.
+    asked(root.path()).await;
     assert_eq!(load(&path).rules[0].state, REMOVING);
     assert!(w.rearm_rule("c1", &suggestions, "Bash", None).is_none());
     let event = json!({ "tool_name": "Bash", "tool_input": { "command": "make all" }, "cwd": "/" });
     assert!(w.gate("c1", &event).is_some());
+    std::fs::write(root.path().join("release"), "").unwrap();
     assert_eq!(remove.await.unwrap().unwrap()["state"], "removed");
     assert!(load(&path).rules.is_empty());
+}
+
+/// [`listing`], with `agents` held until `<root>/release` exists, having
+/// made `<root>/entered`.
+fn held_listing(root: &Path, row: &str) -> String {
+    format!(
+        "if [ \"$1\" = agents ]; then touch '{entered}'; while [ ! -e '{release}' ]; do sleep 0.05; done; fi\n{}",
+        listing(root, row),
+        entered = root.join("entered").display(),
+        release = root.join("release").display(),
+    )
+}
+
+/// Waits until the fake daemon is being asked (`held_listing`).
+async fn asked(root: &Path) {
+    let end = now_ms() + 10_000;
+    while !root.join("entered").exists() {
+        assert!(now_ms() < end, "the daemon was never asked");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 /// A `claude` that logs its first argument to `<root>/log` and lists
@@ -1159,19 +1181,18 @@ async fn the_idle_restart_never_stops_a_busy_session() {
     // Idle for the daemon, but a turn started while it was asked.
     let root = tempfile::tempdir().unwrap();
     let (w, path) = removing(root.path());
-    let body = format!(
-        "sleep 1\n{}",
-        listing(root.path(), "\"pid\":7,\"status\":\"idle\"")
-    );
+    let body = held_listing(root.path(), "\"pid\":7,\"status\":\"idle\"");
     let w = with_claude(&w, root.path(), &body);
     let tick = {
         let w = w.clone();
         tokio::spawn(async move { w.rules_tick().await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // Past the first idle look: the daemon is being asked.
+    asked(root.path()).await;
     w.with("c1", |s| {
         s.turn = Some(crate::cli::sess::Turn::new("t9", now_ms()))
     });
+    std::fs::write(root.path().join("release"), "").unwrap();
     tick.await.unwrap();
     assert!(!logged(root.path()).iter().any(|c| c == "stop"));
     assert_eq!(load(&path).rules[0].state, REMOVING);
@@ -1243,12 +1264,147 @@ async fn the_gate_file_follows_the_removing_rules() {
     let (w, path) = removing(root.path());
     let file = gate_file(&w.config.hook_socket());
     w.with("c1", |s| s.claude_session_id = Some("u1".into()));
-    w.write_gate_file();
+    w.write_gate_file().unwrap();
     let removing: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(removing["u1"][0]["text"], "Bash(make *)");
     let event = json!({ "session_id": "u1", "tool_name": "Bash", "tool_input": { "command": "make all" }, "cwd": "/" });
     assert!(gate_offline(&removing, &event).is_some());
     std::fs::remove_file(&path).unwrap();
-    w.write_gate_file();
+    w.write_gate_file().unwrap();
     assert!(!file.exists());
+}
+
+// Prevents: the gate letting a removed rule allow in a Claude session the
+// worker does not know (its state lost in a restart: no conversation, so
+// no answer), and the worker's next write dropping that session from the
+// gate's file (PR #2225 review).
+#[tokio::test]
+async fn the_gate_answers_from_its_file_for_a_session_it_does_not_know() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, _path) = removing(root.path());
+    w.with("c1", |s| s.claude_session_id = Some("u1".into()));
+    let file = gate_file(&w.config.hook_socket());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let lost =
+        json!({ "u9": [{ "text": "Bash(make *)", "entries": [bash_rule("make *", "session")] }] });
+    std::fs::write(&file, lost.to_string()).unwrap();
+    w.write_gate_file().unwrap();
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept["u9"], lost["u9"]);
+    assert_eq!(kept["u1"][0]["text"], "Bash(make *)");
+    let event = |command: &str| {
+        json!({
+            "hook_event_name": "PreToolUse", "session_id": "u9", "cwd": "/",
+            "tool_name": "Bash", "tool_input": { "command": command },
+            crate::cli::hooks::GATE: true,
+        })
+    };
+    let asked = w
+        .on_hook(event("make all"), crate::cli::hooks::Abort::default())
+        .await
+        .expect("an ask");
+    assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
+    assert!(
+        w.on_hook(event("npm test"), crate::cli::hooks::Abort::default())
+            .await
+            .is_none()
+    );
+}
+
+// Prevents: a remove answered as done while the gate's file could not say
+// so (the worker away, the rule would allow again), and no way to write it
+// again (PR #2225 review).
+#[tokio::test]
+async fn a_remove_the_gates_file_does_not_hold_fails_and_can_be_retried() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    w.with("c1", |s| {
+        s.claude_session_id = Some("u1".into());
+        s.bg = None;
+    });
+    let mut ledger = load(&path);
+    ledger.rules[0].state = ACTIVE.into();
+    save(&path, &ledger).unwrap();
+    let id = ledger.rules[0].id.clone();
+    // A folder where the file goes: it cannot be written.
+    let file = gate_file(&w.config.hook_socket());
+    std::fs::create_dir_all(&file).unwrap();
+    let error = w.permissions_remove("c1", &id).await.unwrap_err();
+    assert!(error.to_string().contains("gate"), "{error}");
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+    std::fs::remove_dir(&file).unwrap();
+    let answer = w.permissions_remove("c1", &id).await.unwrap();
+    assert_eq!(answer["state"], "removed");
+}
+
+// Prevents: a mode's reversal sent with every allow when the ledger cannot
+// record that it went (it would reset a mode chosen since); the rule and
+// folder removals still go (PR #2225 review).
+#[tokio::test]
+async fn a_modes_undo_not_recorded_is_not_sent() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let mode = json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" });
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![mode, bash_rule("make *", "session")],
+            "accept edits",
+        ),
+        None,
+        "cc_p_1",
+        "Write",
+    );
+    let path = session_file(&w.config.state_dir, "c1");
+    let mut ledger = load(&path);
+    ledger.rules[0].state = REMOVING.into();
+    save(&path, &ledger).unwrap();
+    let dir = path.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let undo = w.undo_entries("c1");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(undo.iter().all(|e| e["type"] != "setMode"), "{undo:?}");
+    assert!(undo.iter().any(|e| e["type"] == "removeRules"), "{undo:?}");
+    assert!(!load(&path).rules[0].undo_sent);
+}
+
+// Prevents: a session whose stop for the idle restart failed (or was not
+// confirmed) left with no terminal attached: its dialogs no longer reach
+// the Chat (PR #2225 review).
+#[tokio::test]
+async fn a_restart_not_confirmed_keeps_the_terminal() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    let body = format!(
+        "case \"$1\" in attach) echo attach >> '{log}'; printf '\\342\\235\\257 \\n'; sleep 5; exit 0 ;; stop) echo stop >> '{log}'; exit 1 ;; esac\n{}",
+        listing(root.path(), "\"pid\":7,\"status\":\"idle\""),
+        log = root.path().join("log").display(),
+    );
+    let w = with_claude(&w, root.path(), &body);
+    w.attach("c1", "ab12cd34").await.unwrap();
+    let pane = w.pane("c1").unwrap();
+    let end = now_ms() + 5_000;
+    while !crate::cli::pane::idle_screen(&pane.screen()) {
+        assert!(now_ms() < end, "{}", pane.screen());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    w.rules_tick().await;
+    let end = now_ms() + 5_000;
+    while logged(root.path())
+        .iter()
+        .filter(|c| *c == "attach")
+        .count()
+        < 2
+        && now_ms() < end
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let log = logged(root.path());
+    assert!(log.iter().any(|c| c == "stop"), "{log:?}");
+    assert_eq!(log.iter().filter(|c| *c == "attach").count(), 2, "{log:?}");
+    assert!(w.pane("c1").is_some_and(|p| p.alive()));
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+    w.set_pane("c1", None);
 }

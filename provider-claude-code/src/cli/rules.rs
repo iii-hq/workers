@@ -769,28 +769,49 @@ impl Worker {
         let _lock = rules_lock();
         let (path, mut ledger) = self.session_ledger(&owner);
         let before = ledger.clone();
-        let out = take_undo(&mut ledger);
+        let mut out = take_undo(&mut ledger);
         if ledger != before
             && let Err(error) = save(&path, &ledger)
         {
             tracing::warn!(%error, "saving the permission rules failed");
+            // A mode's reversal goes once: unrecorded, the next allow would
+            // send it again over a mode chosen since. The rest repeats safely.
+            out.retain(|e| e["type"] != "setMode");
         }
         out
     }
 
     /// Writes [`gate_file`] from the ledgers: the removing rules of every
     /// conversation with a Claude session; no file when there are none, and
-    /// none written when it holds that already.
-    pub fn write_gate_file(&self) {
-        let sessions: Vec<(String, String)> = {
+    /// none written when it holds that already. A Claude session this
+    /// worker does not know (its state lost in a restart) keeps what the
+    /// file said of it: the gate has nothing else to ask from.
+    pub fn write_gate_file(&self) -> std::io::Result<()> {
+        let (sessions, known): (Vec<(String, String)>, Vec<String>) = {
             let w = self.world();
-            w.sessions
+            let sessions = w
+                .sessions
                 .values()
                 .filter(|s| s.parent.is_none())
                 .filter_map(|s| Some((s.session_id.clone(), s.claude_session_id.clone()?)))
-                .collect()
+                .collect();
+            let known = w
+                .sessions
+                .values()
+                .filter_map(|s| s.claude_session_id.clone())
+                .collect();
+            (sessions, known)
         };
-        let mut removing = serde_json::Map::new();
+        let path = gate_file(&self.config.hook_socket());
+        // From the ledgers' read to the file's write: a snapshot read before
+        // a removal is never written after it.
+        let _lock = rules_lock();
+        let mut removing = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        removing.retain(|claude, _| !known.contains(claude));
         for (id, claude) in sessions {
             let rules: Vec<Value> = self
                 .session_ledger(&id)
@@ -804,7 +825,6 @@ impl Worker {
                 removing.insert(claude, Value::Array(rules));
             }
         }
-        let path = gate_file(&self.config.hook_socket());
         let written = if removing.is_empty() {
             match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -819,9 +839,17 @@ impl Worker {
                 Err(e) => Err(e.into()),
             }
         };
-        if let Err(error) = written {
+        if let Err(error) = &written {
             tracing::warn!(%error, "writing the gate's removed rules failed");
         }
+        written
+    }
+
+    /// The gate for a Claude session this worker does not know: what
+    /// [`gate_file`] says of it, as while the worker is away.
+    pub fn gate_unknown(&self, event: &Value) -> Option<Value> {
+        let bytes = std::fs::read(gate_file(&self.config.hook_socket())).ok()?;
+        gate_offline(&serde_json::from_slice(&bytes).ok()?, event)
     }
 
     /// The PreToolUse gate (`hook --gate`): Claude Code asks for a call a
@@ -1183,7 +1211,11 @@ impl Worker {
                 save(&path, &ledger).map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
             }
         }
-        self.write_gate_file();
+        // Not protected while the worker is away until the gate's file says
+        // so: the error is the answer, and removing again writes it again.
+        self.write_gate_file().map_err(|e| {
+            RemoveError::Io(format!("the gate's file could not be written: {e}")).into_error(id)
+        })?;
         // Claude Code not running: the rule went with its session, and no
         // session since armed it. Not known (the daemon did not answer, or
         // listed the session in a row it could not read): it may still hold it.
@@ -1198,7 +1230,7 @@ impl Worker {
         } else {
             REMOVING
         };
-        self.write_gate_file();
+        let _ = self.write_gate_file();
         tracing::info!(session = %owner, rule = %id, %state, "removing a conversation permission rule");
         Ok(json!({ "removed": true, "state": state }))
     }
@@ -1226,7 +1258,7 @@ impl Worker {
     /// rules: the next turn resumes the session without them.
     pub async fn rules_tick(self: &Arc<Self>) {
         // What the gate asks while the worker is away follows the ledgers.
-        self.write_gate_file();
+        let _ = self.write_gate_file();
         let ids: Vec<String> = {
             let w = self.world();
             w.sessions
@@ -1268,12 +1300,21 @@ impl Worker {
                             continue;
                         }
                         tracing::info!(session = %id, bg = %bg_id, "restarting Claude Code without the removed permission rules");
+                        let attached = self.pane(&id).is_some();
                         self.set_pane(&id, None);
-                        if let Err(error) = bg::stop(&config, &bg_id).await {
-                            tracing::warn!(%error, "stopping the session to drop its removed rules failed");
-                            continue;
-                        }
-                        if !matches!(bg::find_strict(&config, &bg_id).await, Ok(None)) {
+                        let stopped = match bg::stop(&config, &bg_id).await {
+                            Ok(_) => matches!(bg::find_strict(&config, &bg_id).await, Ok(None)),
+                            Err(error) => {
+                                tracing::warn!(%error, "stopping the session to drop its removed rules failed");
+                                false
+                            }
+                        };
+                        if !stopped {
+                            // It may still run: its dialogs keep reaching the
+                            // Chat (the terminal card watches the screen).
+                            if attached && let Err(error) = self.attach(&id, &bg_id).await {
+                                tracing::warn!(%error, session = %id, "attaching again after a stop not confirmed failed");
+                            }
                             continue;
                         }
                     }
@@ -1292,7 +1333,7 @@ impl Worker {
                     tracing::warn!(%error, "saving the permission rules failed");
                 }
             }
-            self.write_gate_file();
+            let _ = self.write_gate_file();
         }
     }
 

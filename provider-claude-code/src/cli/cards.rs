@@ -640,7 +640,15 @@ impl Worker {
         // is all they need. The other hooks wait for the resume below.
         let gate = event[crate::cli::hooks::GATE] == true;
         let claude = event["session_id"].as_str()?;
-        let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
+        let Some(id) = self.conversation_of_claude(claude, event["cwd"].as_str()) else {
+            // A session this worker does not know (its state lost): no answer
+            // from the ledgers, so what the gate's file says of it.
+            return if gate {
+                self.gate_unknown(&event)
+            } else {
+                None
+            };
+        };
         if gate {
             return self.gate(&id, &event);
         }

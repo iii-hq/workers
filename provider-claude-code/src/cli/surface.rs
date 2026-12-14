@@ -108,7 +108,9 @@ pub const PERMISSIONS_REMOVE_DESC: &str = "Internal: removes a permission rule t
      (every other key kept; state removed). A conversation rule reads removing until Claude \
      Code's session restarts without it at its next idle point (state removing), or is removed \
      at once when Claude Code is not running. Errors: not_removable (team or global rules), \
-     rule_changed (the file changed since the list: read it again), not_found.";
+     rule_changed (the rule the id names is no longer in its place: read the list again), \
+     not_found; an error that names the gate's file leaves a conversation rule removing \
+     (removing it again retries).";
 
 pub const PERMISSIONS_RETRY_RELAY_ID: &str = "claude-code::permissions::retry-relay";
 pub const PERMISSIONS_RETRY_RELAY_DESC: &str = "Internal: gives a permission card's answer to \

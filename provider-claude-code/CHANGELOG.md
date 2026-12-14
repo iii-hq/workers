@@ -24,7 +24,7 @@
   after a restart, a resume or a copy; a removed one is undone with the next
   allow and a restart at idle. Project rules are removed from
   `.claude/settings.local.json` atomically, failing with `rule_changed` when
-  the file changed since the list. `harness.permissions.others_content_patterns`
+  the rule the id names is no longer in its place there. `harness.permissions.others_content_patterns`
   configures which MCP tools read other people's words.
 - **Trust card v2**: the folder's `found` (hooks, MCP servers, CLAUDE.md;
   server names clipped and sanitized, "and N more" past about 600
@@ -69,10 +69,13 @@
     removed rule would still allow (a removed "accept edits": every edit and
     every shell command, the mode also approving common file commands), so
     Claude Code asks again; every other call gets no answer. While the
-    worker is away, the hook command answers the same from the removed rules
-    the worker keeps beside its socket (`hook.removing.json`). The rule's
+    worker is away (or answers the gate in no less than 3 s, or does not
+    know the Claude session), the gate answers the same from the removed
+    rules the worker keeps beside its socket (`hook.removing.json`; a
+    remove fails until that file holds the rule). The rule's
     `removeRules` and `removeDirectories` go with every allow until then (a
-    mode's reversal once). The idle restart never stops a session the
+    mode's reversal once, and only once the ledger records it). An idle
+    restart whose stop is not confirmed attaches to the session again. The idle restart never stops a session the
     daemon lists working or blocked, or one whose turn started meanwhile,
     and a finished background shell no longer keeps it from coming; it runs
     on a loop of its own, so a slow daemon does not hold up turns' liveness.
@@ -80,8 +83,9 @@
     ids no longer share one), read and written under one lock (a card's
     rule and a removal made at once both stay); a settings file someone
     else changed while the worker wrote it is read again; temporary files
-    are the owner's only from their creation; a folder that cannot be synced
-    fails a write before the file is replaced. Removing a deny or an ask
+    are the owner's only from their creation; a folder that cannot be
+    opened fails a write before the file is replaced (a failed sync after
+    the rename is logged). Removing a deny or an ask
     keeps the who and when of an allow with the same text.
   - An Always chosen in the Chat that Claude Code took only in its terminal
     (the worker's "Yes" allows once) is kept: a project rule is written into
