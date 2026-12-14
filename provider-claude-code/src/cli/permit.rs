@@ -347,6 +347,14 @@ impl Worker {
         };
         match expected {
             Some(expected) if expected == identity => {}
+            // A first relay's dialog was replaced: what the terminal shows,
+            // never the answer it did not see taken.
+            Some(_) if retry.is_err() => {
+                return (
+                    Relayed::Applied(terminal_outcome(&pane.screen()).to_string()),
+                    None,
+                );
+            }
             Some(_) => return (taken(), None),
             None => {
                 return (
@@ -843,7 +851,14 @@ impl Worker {
                             Some(turn.id.clone())
                         })
                         .flatten();
-                    if let Err(error) = pane.escape() {
+                    let pressed = pane.escape();
+                    // Ended first: a slow notice never holds the turn past
+                    // the launch's deadline.
+                    if let Some(turn) = owed {
+                        self.end_turn_of(id, Some(&turn), "cancelled", json!({}), false)
+                            .await;
+                    }
+                    if let Err(error) = pressed {
                         tracing::warn!(%error, "pressing Escape for a terminal card failed");
                         let attach = self.attach_of(id);
                         self.notice_about(
@@ -855,10 +870,6 @@ impl Worker {
                             Some(question),
                         )
                         .await;
-                    }
-                    if let Some(turn) = owed {
-                        self.end_turn_of(id, Some(&turn), "cancelled", json!({}), false)
-                            .await;
                     }
                 }
                 Some(_) => {
@@ -2287,7 +2298,9 @@ esac
                 earlier,
             )
             .await;
-        assert_eq!(outcome, Relayed::Applied("allowed".into()));
+        // What the terminal shows, never the answer it did not see taken.
+        assert_eq!(outcome, Relayed::Applied(CLOSED_IN_TERMINAL.into()));
+        assert!(chose(root).is_empty(), "{:?}", calls(root));
         let outcome = w
             .relay_permission(
                 "c1",
