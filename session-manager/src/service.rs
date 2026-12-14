@@ -480,24 +480,20 @@ impl SessionService {
 
     /// The full entries of `wanted` (summaries off a path), in that order:
     /// the readers walk the path over summaries and read only the page
-    /// they return. An entry the path named but the store no longer has (a
-    /// delete raced this read) is a storage error, as a broken path is.
+    /// they return. `None` when an entry the path named is gone (a delete
+    /// raced this read): the reader then chooses its page again, from
+    /// summaries that no longer hold it.
     async fn read_page(
         &self,
         session_id: &str,
         wanted: &[&EntrySummary],
-    ) -> Result<Vec<SessionEntry>, SessionError> {
+    ) -> Result<Option<Vec<SessionEntry>>, SessionError> {
         if wanted.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let ids: Vec<String> = wanted.iter().map(|e| e.id.clone()).collect();
         let entries = self.store.get_entries(session_id, &ids).await?;
-        if entries.len() != ids.len() {
-            return Err(SessionError::Storage(format!(
-                "session {session_id} lost entries while a page of it was read"
-            )));
-        }
-        Ok(entries)
+        Ok((entries.len() == ids.len()).then_some(entries))
     }
 
     /// Declare right after taking the session lock in every method that
@@ -1415,7 +1411,22 @@ impl SessionService {
 
     pub async fn messages(&self, req: MessagesRequest) -> ServiceResult<MessagesResponse> {
         self.meta_or_not_found(&req.session_id).await?;
+        for _ in 1..PAGE_ATTEMPTS {
+            if let Some(response) = self.messages_attempt(&req).await? {
+                return Ok((response, vec![]));
+            }
+        }
+        match self.messages_attempt(&req).await? {
+            Some(response) => Ok((response, vec![])),
+            None => Err(page_raced(&req.session_id)),
+        }
+    }
 
+    /// One [`Self::messages`] read; `None` when a delete raced its page.
+    async fn messages_attempt(
+        &self,
+        req: &MessagesRequest,
+    ) -> Result<Option<MessagesResponse>, SessionError> {
         let summaries = self.store.list_entry_summaries(&req.session_id).await?;
         let by_id: HashMap<&str, &EntrySummary> =
             summaries.iter().map(|e| (e.id.as_str(), e)).collect();
@@ -1434,13 +1445,10 @@ impl SessionService {
         };
 
         let Some(leaf) = leaf else {
-            return Ok((
-                MessagesResponse {
-                    messages: vec![],
-                    next_cursor: None,
-                },
-                vec![],
-            ));
+            return Ok(Some(MessagesResponse {
+                messages: vec![],
+                next_cursor: None,
+            }));
         };
 
         let path = active_path(&by_id, &leaf)?;
@@ -1501,9 +1509,12 @@ impl SessionService {
 
         let limit = self.clamp_limit(req.limit).await;
         let end = (start + limit).min(filtered.len());
-        let page = self
+        let Some(page) = self
             .read_page(&req.session_id, &filtered[start..end])
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         let next_cursor = if end < filtered.len() {
             page.last().map(|e| {
                 encode_cursor(&MessagesCursor {
@@ -1559,13 +1570,10 @@ impl SessionService {
             })
             .collect();
 
-        Ok((
-            MessagesResponse {
-                messages: items,
-                next_cursor,
-            },
-            vec![],
-        ))
+        Ok(Some(MessagesResponse {
+            messages: items,
+            next_cursor,
+        }))
     }
 
     pub async fn get_message(
@@ -1654,8 +1662,14 @@ impl SessionService {
             let page_start = blocks.get(start).map_or(0, |b| b.start);
             let page_end = blocks.get(end.wrapping_sub(1)).map_or(0, |b| b.end);
             let page = if start < end {
-                self.read_page(&req.session_id, &path[page_start..page_end])
+                match self
+                    .read_page(&req.session_id, &path[page_start..page_end])
                     .await?
+                {
+                    Some(page) => page,
+                    None if attempt < ATTEMPTS => continue,
+                    None => return Err(page_raced(&req.session_id)),
+                }
             } else {
                 Vec::new()
             };
@@ -1695,6 +1709,21 @@ impl SessionService {
         req: MessagesRangeRequest,
     ) -> Result<MessagesRangeResponse, SessionError> {
         self.meta_or_not_found(&req.session_id).await?;
+        for _ in 1..PAGE_ATTEMPTS {
+            if let Some(response) = self.messages_range_attempt(&req).await? {
+                return Ok(response);
+            }
+        }
+        self.messages_range_attempt(&req)
+            .await?
+            .ok_or_else(|| page_raced(&req.session_id))
+    }
+
+    /// One [`Self::messages_range`] read; `None` when a delete raced its page.
+    async fn messages_range_attempt(
+        &self,
+        req: &MessagesRangeRequest,
+    ) -> Result<Option<MessagesRangeResponse>, SessionError> {
         let summaries = self.store.list_entry_summaries(&req.session_id).await?;
         let by_id: HashMap<&str, &EntrySummary> =
             summaries.iter().map(|e| (e.id.as_str(), e)).collect();
@@ -1765,9 +1794,10 @@ impl SessionService {
         let end = (start + limit).min(selected.len());
         let elide_images = !req.include_image_data.unwrap_or(true);
         let wanted: Vec<&EntrySummary> = selected[start..end].iter().map(|&i| path[i]).collect();
-        let messages: Vec<TailItem> = self
-            .read_page(&req.session_id, &wanted)
-            .await?
+        let Some(page) = self.read_page(&req.session_id, &wanted).await? else {
+            return Ok(None);
+        };
+        let messages: Vec<TailItem> = page
             .iter()
             .map(|entry| tail_item(entry, false, elide_images))
             .collect();
@@ -1780,10 +1810,10 @@ impl SessionService {
         } else {
             None
         };
-        Ok(MessagesRangeResponse {
+        Ok(Some(MessagesRangeResponse {
             messages,
             next_cursor,
-        })
+        }))
     }
 
     // -----------------------------------------------------------------
@@ -2165,6 +2195,17 @@ impl SessionService {
     }
 }
 
+/// How many times a transcript reader chooses its page again when a delete
+/// races the read of its entries.
+const PAGE_ATTEMPTS: usize = 3;
+
+/// The error of a reader whose every page read raced a delete.
+fn page_raced(session_id: &str) -> SessionError {
+    SessionError::Storage(format!(
+        "session {session_id} kept losing entries while a page of it was read"
+    ))
+}
+
 /// What [`active_path`] walks: an entry, or its [`EntrySummary`].
 trait PathNode {
     fn node_id(&self) -> &str;
@@ -2459,12 +2500,14 @@ mod tests {
     use super::*;
     use crate::types::JsonMap;
 
-    /// An [`FsStore`](crate::store::FsStore) that applies `update` right
-    /// before its first `get_entries`: an update landing between the
-    /// summaries a reader paged by and the bodies it reads.
+    /// An [`FsStore`](crate::store::FsStore) that applies `update`, or
+    /// deletes the transcript of the session in `clear`, right before its
+    /// first `get_entries`: a write landing between the summaries a reader
+    /// paged by and the bodies it reads.
     struct UpdateBeforeRead {
         inner: Arc<crate::store::FsStore>,
         update: Mutex<Option<(String, SessionEntry)>>,
+        clear: Mutex<Option<String>>,
     }
 
     #[async_trait::async_trait]
@@ -2477,6 +2520,11 @@ mod tests {
             let pending = self.update.lock().unwrap().take();
             if let Some((session, entry)) = pending {
                 self.inner.put_entry(&session, &entry).await?;
+            }
+            let clear = self.clear.lock().unwrap().take();
+            if let Some(session) = clear {
+                self.inner.delete_active_leaf(&session).await?;
+                self.inner.delete_entries(&session).await?;
             }
             self.inner.get_entries(session_id, entry_ids).await
         }
@@ -2579,6 +2627,61 @@ mod tests {
         }
     }
 
+    /// A delete landing between the summaries and the body read makes the
+    /// readers choose their page again, from the now empty transcript,
+    /// rather than fail with a storage error.
+    #[tokio::test]
+    async fn readers_choose_their_page_again_when_a_delete_races_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inner = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let store = Arc::new(UpdateBeforeRead {
+            inner: inner.clone(),
+            update: Mutex::new(None),
+            clear: Mutex::new(None),
+        });
+        let service = SessionService::new(store.clone(), &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("race".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let sid = created.session_id;
+        let request = || serde_json::json!({ "session_id": sid });
+        for reader in ["messages", "messages_tail"] {
+            let entry: SessionEntry = serde_json::from_value(serde_json::json!({
+                "kind": "message", "id": "e_u", "parent_id": null, "timestamp": 1,
+                "message": { "role": "user", "timestamp": 1,
+                    "content": [{ "type": "text", "text": "hi" }] }
+            }))
+            .expect("entry");
+            inner.put_entry(&sid, &entry).await.expect("put");
+            inner.set_active_leaf(&sid, "e_u").await.expect("leaf");
+            *store.clear.lock().unwrap() = Some(sid.clone());
+            let count = match reader {
+                "messages" => {
+                    let (page, _) = service
+                        .messages(serde_json::from_value(request()).unwrap())
+                        .await
+                        .expect("messages");
+                    page.messages.len()
+                }
+                _ => service
+                    .messages_tail(serde_json::from_value(request()).unwrap())
+                    .await
+                    .expect("messages_tail")
+                    .messages
+                    .len(),
+            };
+            assert_eq!(count, 0, "{reader} read the deleted entry");
+            assert!(store.clear.lock().unwrap().is_none(), "the delete ran");
+        }
+    }
+
     /// An update that takes an assistant message's function calls away
     /// between the summaries and the body read must not leave it collapsed
     /// inside the activity run it no longer belongs to.
@@ -2589,6 +2692,7 @@ mod tests {
         let store = Arc::new(UpdateBeforeRead {
             inner: inner.clone(),
             update: Mutex::new(None),
+            clear: Mutex::new(None),
         });
         let service = SessionService::new(store.clone(), &WorkerConfig::default());
         let (created, _) = service
