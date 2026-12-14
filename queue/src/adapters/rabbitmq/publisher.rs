@@ -69,15 +69,22 @@ impl Publisher {
         topic: &str,
         job: &Job,
         subscription_id: Option<&str>,
+        delay_ms: u64,
     ) -> Result<()> {
         if let Some(id) = subscription_id {
-            // Per-subscription queue: publish directly to the subscription's
-            // queue (default exchange) to avoid re-fanning out to all subscribers.
+            // Per-subscription retry queue: the message waits out `delay_ms`
+            // there, then dead-letters onto the subscription's own queue
+            // without re-fanning out to all subscribers.
             let names = RabbitNames::new(topic);
-            let queue_name = names.subscriber_queue(id);
             let headers = self.build_headers(job);
-            self.publish_to_exchange("", &queue_name, job, Some(headers))
-                .await
+            self.publish_to_exchange_after(
+                "",
+                &names.subscriber_retry(id),
+                job,
+                Some(headers),
+                Some(delay_ms),
+            )
+            .await
         } else {
             self.publish(topic, job).await
         }
@@ -131,6 +138,18 @@ impl Publisher {
         job: &Job,
         headers: Option<FieldTable>,
     ) -> Result<()> {
+        self.publish_to_exchange_after(exchange, routing_key, job, headers, None)
+            .await
+    }
+
+    async fn publish_to_exchange_after(
+        &self,
+        exchange: &str,
+        routing_key: &str,
+        job: &Job,
+        headers: Option<FieldTable>,
+        expiration_ms: Option<u64>,
+    ) -> Result<()> {
         let payload = serde_json::to_vec(job)?;
 
         let mut properties = lapin::BasicProperties::default()
@@ -142,6 +161,9 @@ impl Publisher {
         // queues. No-op on queues without `x-max-priority`.
         if let Some(p) = job.priority {
             properties = properties.with_priority(p);
+        }
+        if let Some(ms) = expiration_ms {
+            properties = properties.with_expiration(ms.to_string().into());
         }
 
         self.channel

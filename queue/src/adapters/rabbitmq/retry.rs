@@ -58,6 +58,7 @@ impl RetryHandler {
         job: &mut Job,
         error: &str,
         subscription_id: Option<&str>,
+        backoff_ms: u64,
     ) -> Result<()> {
         job.increment_attempts();
 
@@ -73,7 +74,12 @@ impl RetryHandler {
                 "Job exhausted retries, moved to DLQ"
             );
         } else {
-            self.publisher.requeue(topic, job, subscription_id).await?;
+            // `backoff_ms * 2^(attempts - 1)`: the first retry waits one base.
+            let delay_ms =
+                backoff_ms.saturating_mul(2u64.saturating_pow(job.attempts_made.saturating_sub(1)));
+            self.publisher
+                .requeue(topic, job, subscription_id, delay_ms)
+                .await?;
 
             tracing::debug!(
                 job_id = %job.id,

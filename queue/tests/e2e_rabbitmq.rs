@@ -709,3 +709,78 @@ async fn a_dropped_connection_is_noticed_and_publish_fails_clearly_connect_or_sk
     );
     adapter.shutdown().await;
 }
+
+/// Fails every delivery and stamps when each one arrived.
+#[derive(Default)]
+struct FailingInvoker {
+    arrivals: Mutex<Vec<Instant>>,
+}
+
+#[async_trait]
+impl Invoker for FailingInvoker {
+    async fn call(&self, _subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
+        self.arrivals.lock().await.push(Instant::now());
+        Err("boom".to_string())
+    }
+}
+
+/// A topic subscriber that fails every attempt, with a 300 ms base backoff:
+/// the attempts are spaced 300 ms then 600 ms apart (exponential), and once
+/// they are spent `topic_stats`, `dlq_count` and `dlq_messages` see the
+/// dead-lettered job. Both defects were found on iii cloud, which runs the
+/// queue on RabbitMQ: the retries ran back to back and the DLQ and stats
+/// calls answered zeros.
+#[tokio::test]
+#[serial]
+async fn failing_topic_job_backs_off_then_shows_in_stats_and_dlq() {
+    let container = docker::start_rabbitmq()
+        .await
+        .expect("Docker and a healthy RabbitMQ container are required for this E2E test");
+
+    let invoker = Arc::new(FailingInvoker::default());
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        invoker.clone(),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+
+    let topic = format!("e2e-rmq-dlq-{}", Uuid::new_v4());
+    let config: SubscriberQueueConfig =
+        serde_json::from_value(json!({"max_retries": 3, "backoff_delay_ms": 300})).unwrap();
+    adapter
+        .subscribe(&topic, "sub-1", Subscriber::new("fail-fn"), Some(config))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+
+    wait_until(
+        || {
+            let adapter = &adapter;
+            let topic = topic.clone();
+            async move { adapter.dlq_count(&topic).await.unwrap_or(0) == 1 }
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+
+    let arrivals = invoker.arrivals.lock().await.clone();
+    assert_eq!(arrivals.len(), 3, "three attempts");
+    let gaps: Vec<u128> = arrivals
+        .windows(2)
+        .map(|w| (w[1] - w[0]).as_millis())
+        .collect();
+    assert!(
+        gaps[0] >= 280 && gaps[1] >= 580,
+        "attempts must back off 300 ms then 600 ms, got {gaps:?}"
+    );
+
+    let stats = adapter.topic_stats(&topic).await.unwrap();
+    assert_eq!((stats.depth, stats.dlq_depth), (0, 1));
+    let dead = adapter.dlq_messages(&topic, 10).await.unwrap();
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0]["payload"], json!({"n": 1}));
+
+    adapter.unsubscribe(&topic, "sub-1", Duration::ZERO).await;
+    adapter.shutdown().await;
+}
