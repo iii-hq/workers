@@ -280,3 +280,16 @@ fn boot_lane_refuses_entire_mixed_batch_without_a_policy_lease() {
     let grants = BootFileGrants::check(&mislabeled, MountAuthority::Scoped).unwrap();
     assert_eq!(grants.pin(&p.root, &[]).err(), Some(MountError::WrongKind));
 }
+
+#[test]
+fn anchored_open_accepts_the_file_but_never_a_link_in_its_path() {
+    use std::os::unix::fs::symlink;
+    let p = Project::new();
+    symlink("data", p.root.label.join("via-dir")).unwrap();
+    symlink("item", p.root.label.join("data/via-file")).unwrap();
+    let open = |rel: &str| open_relative(&p.root.dir, Path::new(rel), OFlag::O_RDONLY, true);
+    assert!(open("data/item").unwrap().metadata().unwrap().is_file());
+    for rel in ["via-dir/item", "data/via-file"] {
+        assert_eq!(open(rel).unwrap_err(), Errno::ELOOP);
+    }
+}

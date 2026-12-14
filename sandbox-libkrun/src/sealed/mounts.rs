@@ -246,10 +246,11 @@ fn dir_flags() -> OFlag {
 // Resolve the *entire* relative path in the kernel. No canonicalize/open pair, no
 // fall back to following links when the host lacks the required primitive.
 fn open_relative(dir: &File, rel: &Path, flags: OFlag, same_fs: bool) -> nix::Result<File> {
-    let flags = flags | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
+    let flags = flags | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
     #[cfg(target_os = "linux")]
     {
         use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+        let flags = flags | OFlag::O_NOFOLLOW;
         let mut resolve = ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS;
         if same_fs {
             resolve |= ResolveFlag::RESOLVE_NO_XDEV;
@@ -258,6 +259,8 @@ fn open_relative(dir: &File, rel: &Path, flags: OFlag, same_fs: bool) -> nix::Re
     }
     #[cfg(target_os = "macos")]
     {
+        // Darwin rejects O_NOFOLLOW_ANY combined with O_NOFOLLOW (EINVAL).
+        // ANY alone covers intermediate components as well as the final leaf.
         let flags = flags | OFlag::from_bits_retain(libc::O_NOFOLLOW_ANY);
         let fd = openat(dir, rel, flags, Mode::empty())?;
         if same_fs && fstat(dir)?.st_dev != fstat(&fd)?.st_dev {

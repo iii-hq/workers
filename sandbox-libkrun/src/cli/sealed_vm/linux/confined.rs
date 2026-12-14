@@ -43,13 +43,15 @@ fn mount(
         )
     })
 }
-fn bind(source: &str, dest: &str, directory: bool, ro: bool, device: bool) -> io::Result<()> {
+fn attach(source: &str, dest: &str, directory: bool) -> io::Result<()> {
     if directory {
         fs::create_dir_all(dest)?;
     } else {
         File::create_new(dest)?;
     }
-    mount(Some(&c(source)?), dest, None, libc::MS_BIND, None)?;
+    mount(Some(&c(source)?), dest, None, libc::MS_BIND, None)
+}
+fn restrict(dest: &str, ro: bool, device: bool) -> io::Result<()> {
     let flags = libc::MS_BIND
         | libc::MS_REMOUNT
         | libc::MS_NOEXEC
@@ -58,6 +60,33 @@ fn bind(source: &str, dest: &str, directory: bool, ro: bool, device: bool) -> io
         | if ro { libc::MS_RDONLY } else { 0 };
     mount(None, dest, None, flags, None)
 }
+fn bind_data(source: &str, dest: &str, directory: bool, ro: bool) -> io::Result<()> {
+    attach(source, dest, directory)?;
+    restrict(dest, ro, false)
+}
+
+fn kvm_pin() -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open("/dev/kvm")?;
+    let st = file.metadata()?;
+    if st.mode() & libc::S_IFMT != libc::S_IFCHR || st.rdev() != libc::makedev(10, 232) {
+        return Err(unsupported("unexpected KVM device identity"));
+    }
+    Ok(file)
+}
+
+fn require_same_object(original: &File, local: &File) -> io::Result<()> {
+    let (a, b) = (original.metadata()?, local.metadata()?);
+    if (a.dev(), a.ino(), a.rdev(), a.mode() & libc::S_IFMT)
+        != (b.dev(), b.ino(), b.rdev(), b.mode() & libc::S_IFMT)
+    {
+        return Err(unsupported("private mount source identity changed"));
+    }
+    Ok(())
+}
+
 fn fdpath(fd: RawFd) -> String {
     format!("/proc/self/fd/{fd}")
 }
@@ -232,14 +261,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
             return Err(unsupported("invalid sealed file grant descriptor"));
         }
     }
-    let kvm = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open("/dev/kvm")?;
-    let st = kvm.metadata()?;
-    if st.mode() & libc::S_IFMT != libc::S_IFCHR || st.rdev() != libc::makedev(10, 232) {
-        return Err(unsupported("unexpected KVM device identity"));
-    }
+    let original_kvm = kvm_pin()?;
     let last = fs::read_to_string("/proc/sys/kernel/cap_last_cap")?
         .trim()
         .parse()
@@ -285,19 +307,30 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     progress(b'T')?;
-    bind(&fdpath(kvm.as_raw_fd()), "dev/kvm", false, false, true)?;
-    drop(kvm);
+    // An fd opened before CLONE_NEWNS still names a mount in the old tree. Only
+    // this fixed bootstrap device has a name here: never re-resolve grant paths.
+    let kvm = kvm_pin()?;
+    require_same_object(&original_kvm, &kvm)?;
+    drop(original_kvm);
+    progress(b'P')?;
+    attach(&fdpath(kvm.as_raw_fd()), "dev/kvm", false)?;
     progress(b'K')?;
+    restrict("dev/kvm", false, true)?;
+    drop(kvm);
+    progress(b'A')?;
     // This mount contains just this process's fd magic links, not host procfs
     // or /proc/<other pid>. Only fds opened *inside* the confined mounts can
     // be directory fds when the VMM starts.
-    bind("/proc/self/fd", "proc/self/fd", true, true, false)?;
-    bind(&fdpath(cfg.lower), "lower", false, true, false)?;
+    bind_data("/proc/self/fd", "proc/self/fd", true, true)?;
+    progress(b'Q')?;
+    bind_data(&fdpath(cfg.lower), "lower", false, true)?;
+    progress(b'I')?;
     if let Some(fd) = cfg.workspace {
-        bind(&fdpath(fd), "exports/workspace", true, true, false)?;
+        bind_data(&fdpath(fd), "exports/workspace", true, true)?;
     }
+    progress(b'W')?;
     for (i, (fd, ro)) in cfg.files.iter().enumerate() {
-        bind(&fdpath(*fd), &format!("exports/{i}"), false, *ro, false)?;
+        bind_data(&fdpath(*fd), &format!("exports/{i}"), false, *ro)?;
     }
     progress(b'D')?;
     fs::write("firmware.so", LIBKRUNFW_BYTES)?;
@@ -423,4 +456,20 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     vm.enter()
         .map(|never| match never {})
         .map_err(|_| io::Error::other("sealed VM enter failed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn namespace_local_source_must_match_the_still_open_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("object");
+        let original = File::create_new(&path).unwrap();
+        require_same_object(&original, &File::open(&path).unwrap()).unwrap();
+        fs::rename(&path, dir.path().join("old")).unwrap();
+        let replacement = File::create_new(path).unwrap();
+        assert!(require_same_object(&original, &replacement).is_err());
+    }
 }

@@ -10,7 +10,12 @@ const CHECKPOINTS: &[(u8, VmStage)] = &[
     (b'U', VmStage::NamespaceCreation),
     (b'M', VmStage::IdentityMaps),
     (b'T', VmStage::PrivateMountTree),
+    (b'P', VmStage::KvmLocalPin),
     (b'K', VmStage::KvmBind),
+    (b'A', VmStage::KvmMountFlags),
+    (b'Q', VmStage::ProcFdBind),
+    (b'I', VmStage::LowerBind),
+    (b'W', VmStage::WorkspaceBind),
     (b'D', VmStage::ExportBinds),
     (b'C', VmStage::ReadOnlyBootstrap),
     (b'L', VmStage::PrivilegeDrop),
@@ -40,7 +45,7 @@ mod tests {
     #[tokio::test]
     async fn incomplete_or_invalid_progress_returns_only_the_expected_stage() {
         // A fixed child transcript, not a real process or a filter installation.
-        let transcript = b"VNUMTKDCLSFHB";
+        let transcript = b"VNUMTPKAQIWDCLSFHB";
         checkpoints(transcript.as_slice()).await.unwrap();
         for (n, &(_, stage)) in CHECKPOINTS.iter().enumerate() {
             let prefix = &transcript[..n];
