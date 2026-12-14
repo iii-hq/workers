@@ -153,12 +153,7 @@ impl Stage {
             self.root.as_raw_fd(),
         ]
     }
-    pub fn enter_guest(&self, args: &super::Args) -> io::Result<File> {
-        // A keeps its own original namespace and root while PID 1 pivots.
-        step(sys::check(
-            unsafe { libc::unshare(libc::CLONE_NEWNS) },
-            "private guest mount namespace",
-        ))?;
+    pub fn prepare_dirs(args: &super::Args) -> io::Result<()> {
         for fd in [Some(args.scratch), Some(args.lower), args.workspace]
             .into_iter()
             .flatten()
@@ -169,6 +164,15 @@ impl Stage {
                 "pin guest staging directory",
             ))?;
         }
+        Ok(())
+    }
+    pub fn enter_guest(&self, args: &super::Args) -> io::Result<File> {
+        // A retains its staging namespace for the non-lazy unmount.
+        step(sys::check(
+            unsafe { libc::unshare(libc::CLONE_NEWNS) },
+            "private guest mount namespace",
+        ))?;
+        Self::prepare_dirs(args)?;
         let root = local_dir(self.root.as_raw_fd())?;
         verify_root(&root)?;
         if mnt(&root)? == mnt(&self.root)? {
@@ -213,6 +217,26 @@ pub(super) fn verify_bind(source: &File, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn files_only_prepares_local_directory_pins_without_mounts() {
+        let d = tempfile::tempdir().unwrap();
+        let scratch = File::open(d.path()).unwrap();
+        let lower = File::open(d.path()).unwrap();
+        let args = format!("0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3000 3001 3002 {} {} -", lower.as_raw_fd(), scratch.as_raw_fd()).split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let args = super::super::Args::parse(&args).unwrap();
+        assert!(!args.filtered && args.grants.is_empty());
+        Stage::prepare_dirs(&args).unwrap();
+        for pin in [&scratch, &lower] {
+            assert_ne!(
+                unsafe { libc::fcntl(pin.as_raw_fd(), libc::F_GETFL) } & libc::O_PATH,
+                0
+            );
+            assert_eq!(
+                identity(pin).unwrap(),
+                identity(&File::open(d.path()).unwrap()).unwrap()
+            );
+        }
+    }
     #[test]
     fn ordinary_directory_is_not_a_filtered_mount() {
         let d = tempfile::tempdir().unwrap();

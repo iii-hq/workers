@@ -27,6 +27,32 @@ const LINUX_O_WRONLY: u32 = 0o1;
 const LINUX_O_RDWR: u32 = 0o2;
 const LINUX_O_TRUNC: u32 = 0o1000;
 
+#[test]
+fn exact_file_handle_quota() {
+    use iii_filesystem::{ExactFileFs, GrantMode};
+    let fixture = || ExactFileFs::new(tempfile::tempfile().unwrap(), GrantMode::ReadOnly).unwrap();
+    let fs = fixture();
+    let ino = fs
+        .lookup(root_ctx(), ROOT_ID, ExactFileFs::NAME)
+        .unwrap()
+        .inode;
+    let open = |fs: &ExactFileFs| fs.open(root_ctx(), ino, false, LINUX_O_RDONLY);
+    let first = open(&fs).unwrap().0.unwrap();
+    for _ in 1..4096 {
+        open(&fs).unwrap();
+    }
+    assert_eq!(open(&fs).unwrap_err().raw_os_error(), Some(libc::EMFILE));
+    open(&fixture()).unwrap();
+    fs.release(root_ctx(), ino, 0, first, false, false, None)
+        .unwrap();
+    assert!(
+        fs.release(root_ctx(), ino, 0, first, false, false, None)
+            .is_err()
+    );
+    open(&fs).unwrap();
+    assert_eq!(open(&fs).unwrap_err().raw_os_error(), Some(libc::EMFILE));
+}
+
 /// Guest write payload (what a FUSE WRITE carries).
 struct Payload(Vec<u8>);
 impl ZeroCopyReader for Payload {

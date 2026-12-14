@@ -5,7 +5,38 @@ use super::unsupported;
 use libc::{sock_filter as Ins, sock_fprog};
 use std::io;
 
+fn service_identity(status: &str) -> io::Result<()> {
+    let field = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .ok_or_else(|| unsupported("missing service credentials"))
+    };
+    let ids = |key| -> io::Result<u32> {
+        let words: Vec<_> = field(key)?.split_whitespace().collect();
+        let [real, effective, saved, fs] = words.as_slice() else {
+            return Err(unsupported("invalid service identity"));
+        };
+        let id = real
+            .parse::<u32>()
+            .map_err(|_| unsupported("invalid service identity"))?;
+        if id == 0 || real != effective || real != saved || real != fs {
+            return Err(unsupported("privileged or mixed service identity"));
+        }
+        Ok(id)
+    };
+    ids("Uid:")?;
+    let gid = ids("Gid:")?;
+    if !field("Groups:")?
+        .split_whitespace()
+        .all(|g| g.parse::<u32>() == Ok(gid))
+    {
+        return Err(unsupported("unexpected supplementary service group"));
+    }
+    Ok(())
+}
 pub fn verify_entry(status: &str) -> io::Result<()> {
+    service_identity(status)?;
     verify(
         status,
         &["CapInh", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs"],
@@ -324,7 +355,7 @@ mod tests {
         #[cfg(target_arch = "aarch64")]
         let arch = 0xc00000b7;
         let p = policy();
-        let decision = |abi, nr, arg0, arg1| {
+        let interpret = |abi, nr, arg0, arg1, arg2| {
             let (mut pc, mut acc) = (0usize, 0u32);
             loop {
                 let ins = p[pc];
@@ -336,7 +367,7 @@ mod tests {
                             4 => abi,
                             16 => arg0,
                             24 => arg1,
-                            32 => 0,
+                            32 => arg2,
                             _ => panic!("unexpected load"),
                         }
                     }
@@ -354,6 +385,17 @@ mod tests {
             }
         };
         let deny = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        let decision = |abi, nr, a, b| interpret(abi, nr, a, b, 0);
+        // Linux UAPI number 452 on both supported native ABIs.
+        for nr in [libc::SYS_fchmodat as u32, 452] {
+            assert_eq!(
+                interpret(arch, nr, 0, 0o6000, 0o640),
+                libc::SECCOMP_RET_ALLOW
+            );
+            for mode in [0o4640, 0o2640, 0o6640] {
+                assert_eq!(interpret(arch, nr, 0, 0, mode), deny);
+            }
+        }
         assert_eq!(
             decision(arch, libc::SYS_read as u32, 0, 0),
             libc::SECCOMP_RET_ALLOW
@@ -374,6 +416,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn service_groups_must_match_the_primary_identity() {
+        let status = "Uid: 10 10 10 10\nGid: 20 20 20 20\nGroups:";
+        for suffix in ["", " 20"] {
+            assert!(service_identity(&format!("{status}{suffix}")).is_ok());
+        }
+        for suffix in [" 20 21", " invalid"] {
+            assert!(service_identity(&format!("{status}{suffix}")).is_err());
+        }
+        assert!(service_identity(&status.replace("Groups:", "")).is_err());
+        assert!(service_identity(&status.replace("10 10 10 10", "10 10 0 10")).is_err());
+    }
     #[test]
     fn every_capability_set_and_no_new_privileges_are_required() {
         let good = "CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 0\nCapAmb: 0\nNoNewPrivs: 1\n";

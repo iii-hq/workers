@@ -22,6 +22,7 @@ struct Running {
 pub(super) struct Serving {
     closed: Arc<AtomicBool>,
     drain_failed: AtomicBool,
+    operation_error: std::sync::OnceLock<io::ErrorKind>,
     running: Mutex<Option<Running>>,
 }
 
@@ -44,6 +45,7 @@ impl Serving {
         Ok(Arc::new(Self {
             closed,
             drain_failed: AtomicBool::new(false),
+            operation_error: Default::default(),
             running: Mutex::new(Some(Running {
                 peer: Some(peer),
                 interrupt,
@@ -53,6 +55,11 @@ impl Serving {
     }
 
     pub(super) fn stop(&self) -> io::Result<()> {
+        self.drain()?
+    }
+
+    // Only the outer result proves interruption and a non-panicking join.
+    pub(super) fn drain(&self) -> io::Result<io::Result<()>> {
         self.closed.store(true, Ordering::Release);
         // Keep this lock THROUGH join: a concurrent second revoke cannot report
         // completion while an earlier operation or its reply is still running.
@@ -75,14 +82,20 @@ impl Serving {
                             | io::ErrorKind::ConnectionReset
                             | io::ErrorKind::UnexpectedEof
                     ) => {}
-                other => other?,
+                Err(e) => {
+                    let _ = self.operation_error.set(e.kind());
+                }
+                Ok(()) => {}
             }
             self.drain_failed.store(false, Ordering::Release);
         }
         if self.drain_failed.load(Ordering::Acquire) {
             return Err(denied("reader drain was not confirmed"));
         }
-        Ok(())
+        Ok(self
+            .operation_error
+            .get()
+            .map_or(Ok(()), |kind| Err((*kind).into())))
     }
 }
 
@@ -122,6 +135,37 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
+
+    #[test]
+    fn joined_operation_error_is_not_a_failed_drain_but_panic_is() {
+        for panic in [false, true] {
+            let (interrupt, peer) = UnixStream::pair().unwrap();
+            let serving = Serving {
+                closed: Default::default(),
+                drain_failed: Default::default(),
+                operation_error: Default::default(),
+                running: Mutex::new(Some(Running {
+                    peer: Some(peer),
+                    interrupt,
+                    worker: thread::spawn(move || {
+                        assert!(!panic, "injected reader panic");
+                        Err(io::ErrorKind::TimedOut.into())
+                    }),
+                })),
+            };
+            for _ in 0..2 {
+                if panic {
+                    assert!(serving.drain().is_err());
+                } else {
+                    assert_eq!(
+                        serving.drain().unwrap().unwrap_err().kind(),
+                        io::ErrorKind::TimedOut
+                    );
+                }
+                assert!(serving.stop().is_err());
+            }
+        }
+    }
 
     #[test]
     fn revoke_joins_a_server_mid_reply_without_reader_cooperation() {

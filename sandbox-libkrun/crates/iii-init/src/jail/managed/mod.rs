@@ -251,12 +251,13 @@ fn init(
         unsafe { libc::sethostname(c"sealed-jail".as_ptr(), 11) },
         "sethostname",
     ))?;
-    let view = stage
-        .map(|s| {
-            unsafe { libc::close(args.ctl) };
-            s.enter_guest(args)
-        })
-        .transpose()?;
+    let view = if let Some(s) = stage {
+        unsafe { libc::close(args.ctl) };
+        Some(s.enter_guest(args)?)
+    } else {
+        view::Stage::prepare_dirs(args)?;
+        None
+    };
     let gate_stream = unsafe { UnixStream::from_raw_fd(args.gate) };
     let mut data = unsafe { UnixStream::from_raw_fd(args.data) };
     let gate = GuestGate::receive(gate_stream, &args.id)?;

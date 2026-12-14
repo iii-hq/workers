@@ -115,8 +115,10 @@ class Notes(fuse.Operations):
         return attrs(inode, attr.st_size)
 
     # Writes have already synced the store image before their replies.
-    async def fsync(self, fh, datasync): pass
-    async def flush(self, fh): pass
+    async def fsync(self, fh, datasync):
+        call("Sync")
+    async def flush(self, fh):
+        call("Sync")
     async def release(self, fh): pass
     async def releasedir(self, fh): pass
 

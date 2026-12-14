@@ -90,10 +90,6 @@ impl<'a> BootFileGrants<'a> {
         Ok(Self { mounts, authority })
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.mounts.is_empty()
-    }
-
     pub(crate) fn pin(self, root: &ProjectMountRoot, state: &[File]) -> Result<PinnedMountSet> {
         PinnedMountSet::admit(root, self.mounts, self.authority, state)
     }
@@ -104,7 +100,47 @@ pub(crate) struct ProjectMountRoot {
     dir: File,
 }
 
+/// Reject either ancestry direction using the open directories, not their labels.
+pub(crate) fn require_disjoint(a: &File, b: &File) -> Result<()> {
+    for (start, other) in [(a, b), (b, a)] {
+        let other = identity(other)?;
+        walk_up(start, |id| {
+            if id == other {
+                Err(MountError::Reserved)
+            } else {
+                Ok(true)
+            }
+        })?;
+    }
+    Ok(())
+}
+
 impl ProjectMountRoot {
+    pub(crate) fn pin_source(&self, label: &Path, manager: &File) -> Result<File> {
+        let rel = label
+            .strip_prefix(&self.label)
+            .map_err(|_| MountError::OutsideRoot)?;
+        if !rel.components().all(plain) {
+            return Err(MountError::Reserved);
+        }
+        let source = if rel.as_os_str().is_empty() {
+            self.dir.try_clone().map_err(|_| MountError::Unavailable)?
+        } else {
+            open_relative(&self.dir, rel, dir_flags(), true).map_err(|_| MountError::Unavailable)?
+        };
+        let mut state = ReservedState::default();
+        state.collect_project(&self.dir)?;
+        walk_up(&source, |id| {
+            if state.hidden.contains_key(&id) {
+                Err(MountError::Reserved)
+            } else {
+                Ok(true)
+            }
+        })?;
+        require_disjoint(&source, manager)?;
+        Ok(source)
+    }
+
     /// The label is trusted configuration. Refuse a whole-host anchor, redirected roots
     /// (including symlinks above the root), and roots under Compose state/package caches.
     pub(crate) fn open(path: &Path) -> Result<Self> {
@@ -320,6 +356,9 @@ fn pin(root: &ProjectMountRoot, state: &ReservedState, m: &SealMount) -> Result<
         || SFlag::from_bits_truncate(actual.st_mode) & SFlag::S_IFMT != expected
     {
         return Err(MountError::Unavailable);
+    }
+    if m.kind == SealMountKind::File && actual.st_nlink != 1 {
+        return Err(MountError::Reserved);
     }
     let identity = identity(&file)?;
     if state.hidden.contains_key(&identity) || state.ancestors.contains(&identity) {

@@ -63,7 +63,16 @@ fn refused(result: io::Result<fs::File>) -> io::Result<()> {
     }
 }
 
-fn live_notes(socket: &mut TcpStream) -> io::Result<()> {
+fn marker_path(label: &str) -> io::Result<String> {
+    match label.strip_prefix("sealed-canary-") {
+        Some(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+            Ok(format!("/{label}/.iii/protected-marker"))
+        }
+        _ => Err(io::Error::other("invalid disposable fixture label")),
+    }
+}
+
+fn live_notes(socket: &mut TcpStream, label: &str) -> io::Result<()> {
     listing(&["janeiro.csv"])?;
     hidden("/notas/fevereiro.csv")?;
     let mut value = [0; 16];
@@ -76,14 +85,8 @@ fn live_notes(socket: &mut TcpStream) -> io::Result<()> {
         return Err(io::Error::other("invalid creation barrier"));
     }
     listing(&["fevereiro.csv", "janeiro.csv"])?;
-    for path in [
-        "/notas/.iii",
-        "/notas/.iii/protected-marker",
-        "/notas/protected-marker",
-        "/.iii/protected-marker",
-    ] {
-        hidden(path)?;
-    }
+    // If the project parent appeared at guest root, this would be the host's exact marker.
+    hidden(&marker_path(label)?)?;
     refused(
         fs::OpenOptions::new()
             .write(true)
@@ -105,10 +108,45 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("unlisted service was reachable"));
     }
     allowed.write_all(&challenge)?;
-    if std::env::var_os("LIVE_NOTES").is_some() {
-        live_notes(&mut allowed)?;
+    if let Some(label) = std::env::var_os("LIVE_NOTES") {
+        live_notes(
+            &mut allowed,
+            label
+                .to_str()
+                .ok_or_else(|| io::Error::other("invalid label"))?,
+        )?;
     }
     // Stay live until stopped by the manager, including during the journal check.
-    let _ = allowed.read(&mut [0]);
-    Ok(())
+    allowed.set_read_timeout(None)?;
+    match allowed.read(&mut [0])? {
+        0 => Ok(()),
+        _ => Err(io::Error::other("unexpected byte while waiting for stop")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_tracks_only_the_named_fixture() -> io::Result<()> {
+        let name = "sealed-canary-Ab1234";
+        let path = marker_path(name)?;
+        assert_eq!(path, "/sealed-canary-Ab1234/.iii/protected-marker");
+        for invalid in ["", "sealed-canary-", "sealed-canary-a/b"] {
+            assert!(marker_path(invalid).is_err());
+        }
+        let root = std::env::temp_dir().join(format!("sealed-peer-test-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let check = (|| {
+            let marker = root.join(path.trim_start_matches('/'));
+            fs::create_dir_all(marker.parent().unwrap())?;
+            hidden(marker.to_str().unwrap())?;
+            fs::File::create_new(&marker)?;
+            assert!(hidden(marker.to_str().unwrap()).is_err());
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        check
+    }
 }

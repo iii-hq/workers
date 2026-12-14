@@ -75,7 +75,7 @@ fn lost() -> io::Error {
 
 pub(super) fn run(start: Start, admin: UnixStream, delivery: UnixStream) -> io::Result<()> {
     let Mode::Mounted = start.mode;
-    if std::env::var_os("III_SANDBOX_WORKER_TOKEN").is_none_or(|v| v.is_empty()) {
+    if !std::env::var("III_SANDBOX_WORKER_TOKEN").is_ok_and(|v| !v.is_empty()) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let (manager, label) = WorkerVms::from_env().with_mounted_publisher()?;

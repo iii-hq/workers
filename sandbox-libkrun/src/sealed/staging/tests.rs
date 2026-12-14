@@ -16,6 +16,24 @@ const MANIFEST: &[u8] = b"name: fixture\nscripts:\n  setup: 'echo setup-fixture'
 const BUNDLE: &[u8] =
     b"name: fixture\nscripts:\n  install: 'echo install-fixture'\n  start: 'echo bundle-fixture'\n";
 
+#[test]
+fn admission_invariant_snapshot_reads_the_selected_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, run) = dirs(tmp.path());
+    let src = src.canonicalize().unwrap();
+    let project = crate::sealed::mounts::ProjectMountRoot::open(src.parent().unwrap()).unwrap();
+    fs::write(src.join("marker"), b"selected").unwrap();
+    let selected = project
+        .pin_source(&src, &File::open(&run).unwrap())
+        .unwrap();
+    fs::rename(&src, tmp.path().join("retained")).unwrap();
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("marker"), b"different").unwrap();
+    let dest = run.join("copy");
+    super::snapshot::copy(selected, &dest, &request().source, false, &false.into()).unwrap();
+    assert_eq!(fs::read(dest.join("marker")).unwrap(), b"selected");
+}
+
 fn request() -> WorkerStartSealedRequest {
     let wire: serde_json::Value =
         serde_json::from_str(include_str!("../../../tests/fixtures/worker_seal.json")).unwrap();
@@ -172,9 +190,15 @@ async fn local_build_keeps_current_source_private_and_the_installed_lower_intact
     let (artifact, build) = image(t, &[]);
     let mut req = request();
     req.build = Some(build);
-    let w = prepare(&req, &src, Some(&artifact), &run, SealBoundary::Vm)
-        .await
-        .unwrap();
+    let w = prepare(
+        &req,
+        File::open(&src).unwrap(),
+        Some(&artifact),
+        &run,
+        SealBoundary::Vm,
+    )
+    .await
+    .unwrap();
     fs::write(src.join("app"), b"later").unwrap();
     let snap = w.workspace.as_ref().unwrap();
     assert!(snap.starts_with(&run));
@@ -229,9 +253,15 @@ async fn built_binary_materializes_only_the_verified_image_for_jail() {
         host_path: "/not-an-input".into(),
     };
     req.build = Some(build);
-    let w = prepare(&req, &src, Some(&artifact), &run, SealBoundary::Jail)
-        .await
-        .unwrap();
+    let w = prepare(
+        &req,
+        File::open(&src).unwrap(),
+        Some(&artifact),
+        &run,
+        SealBoundary::Jail,
+    )
+    .await
+    .unwrap();
     assert_eq!(w.argv, ["/workspace/tool"]);
     assert_eq!(w.env["HOME"], "/workspace");
     assert_eq!(w.env["TMPDIR"], "/tmp");
@@ -260,10 +290,16 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
         "name: unknown\nruntime: {kind: unsupported-fixture}\nscripts: {start: echo}\n",
     )
     .unwrap();
-    let err = prepare(&req, &src, Some(&artifact), &run, SealBoundary::Vm)
-        .await
-        .err()
-        .unwrap();
+    let err = prepare(
+        &req,
+        File::open(&src).unwrap(),
+        Some(&artifact),
+        &run,
+        SealBoundary::Vm,
+    )
+    .await
+    .err()
+    .unwrap();
     assert!(matches!(err, SandboxError::SourceRejected(_)));
     assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
     fs::write(src.join("iii.worker.yaml"), BUNDLE).unwrap();
@@ -277,28 +313,55 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
     )
     .unwrap();
     assert!(matches!(
-        prepare(&req, &src, Some(&artifact), &run, SealBoundary::Vm).await,
+        prepare(
+            &req,
+            File::open(&src).unwrap(),
+            Some(&artifact),
+            &run,
+            SealBoundary::Vm
+        )
+        .await,
         Err(SandboxError::SourceRejected(_))
     ));
     fs::write(src.join("iii.worker.yaml"), BUNDLE).unwrap();
     req.build.as_mut().unwrap().build_id = format!("sha256:{}", "0".repeat(64));
     for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
         assert!(matches!(
-            prepare(&req, &src, Some(&artifact), &run, boundary).await,
+            prepare(
+                &req,
+                File::open(&src).unwrap(),
+                Some(&artifact),
+                &run,
+                boundary
+            )
+            .await,
             Err(SandboxError::BuildMismatch(_))
         ));
     }
     assert!(matches!(
-        prepare(&req, &src, None, &run, SealBoundary::Vm).await,
+        prepare(
+            &req,
+            File::open(&src).unwrap(),
+            None,
+            &run,
+            SealBoundary::Vm
+        )
+        .await,
         Err(SandboxError::BuildMismatch(_))
     ));
     assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
     req.build = Some(build);
     req.env
         .insert("HOME".into(), "/workspace/configured".into());
-    let w = prepare(&req, &src, Some(&artifact), &run, SealBoundary::Vm)
-        .await
-        .unwrap();
+    let w = prepare(
+        &req,
+        File::open(&src).unwrap(),
+        Some(&artifact),
+        &run,
+        SealBoundary::Vm,
+    )
+    .await
+    .unwrap();
     assert_eq!(w.env["HOME"], "/workspace/configured");
     assert!(w.workspace.is_none());
     assert!(!w.argv.join(" ").contains("install-fixture"));
@@ -321,7 +384,15 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     let (src, run) = dirs(&home);
     let unbuilt = async |req: &WorkerStartSealedRequest, run: &Path| {
         let home = home.clone();
-        super::linux::prepare(req, &src, None, run, SealBoundary::Vm, move || Some(home)).await
+        super::linux::prepare(
+            req,
+            File::open(&src).unwrap(),
+            None,
+            run,
+            SealBoundary::Vm,
+            move || Some(home),
+        )
+        .await
     };
     let reference = "docker.io/library/fixture:local";
     let yaml = format!(

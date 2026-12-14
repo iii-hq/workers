@@ -167,6 +167,48 @@ fn durable_checkpoint_is_data_only_and_modified_backing_is_never_adopted() {
 }
 
 #[test]
+fn terminal_generation_drains_without_reauthorizing() {
+    let (_dir, _fd, owner) = setup();
+    let last = NonZeroU64::MAX;
+    owner.policy.lock().unwrap().generation = last;
+    let serving = lease::Serving::start(owner.publisher()).unwrap();
+    owner.policy.lock().unwrap().active = Some(serving);
+    owner.retire(last).unwrap().unwrap();
+    assert_eq!(owner.generation().unwrap(), last);
+    assert!(owner.issue(run(), last).is_err());
+}
+
+#[test]
+fn sync_rpc_declines_failed_checkpoint() {
+    let (dir, fd, owner) = setup();
+    owner.persist_new(&fd, "image".as_ref()).unwrap();
+    let checkpoint = owner.checkpoint().unwrap();
+    let path = dir.path().join("receipt");
+    checkpoint.save(&File::create(&path).unwrap()).unwrap();
+    owner
+        .resume_writes(
+            File::options()
+                .write(true)
+                .open(dir.path().join("image"))
+                .unwrap(),
+            File::open(path).unwrap(),
+            checkpoint,
+        )
+        .unwrap();
+    let (mut peer, server) = UnixStream::pair().unwrap();
+    let publisher = owner.publisher();
+    let task = thread::spawn(move || publisher.serve_writer(server));
+    assert_eq!(request(&mut peer, json!({"op":"Sync"})), json!({"ok":null}));
+    assert!(owner.publisher().create(b"note").is_err());
+    assert_eq!(
+        request(&mut peer, json!({"op":"Sync"})),
+        json!({"errno":libc::EIO})
+    );
+    drop(peer);
+    task.join().unwrap().unwrap();
+}
+
+#[test]
 fn retiring_a_partial_operation_interrupts_the_endpoint_and_it_never_revives() {
     let (_dir, _fd, owner) = setup();
     let id = owner.publisher().create(b"note").unwrap();

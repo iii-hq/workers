@@ -67,7 +67,7 @@ impl Drop for Pending {
 
 pub(super) async fn prepare(
     req: &WorkerStartSealedRequest,
-    source: &Path,
+    source: fs::File,
     image: Option<&Path>,
     scratch: &Path,
     boundary: SealBoundary,
@@ -82,22 +82,16 @@ pub(super) async fn prepare(
         return Err(rejected());
     }
     let req = req.clone();
-    let (source, image, scratch) = (
-        source.to_owned(),
-        image.map(Path::to_owned),
-        scratch.to_owned(),
-    );
+    let (image, scratch) = (image.map(Path::to_owned), scratch.to_owned());
     let cancel = Cancel(Arc::default());
     let stop = Arc::clone(&cancel.0);
     // Keep the guard in the blocking result. If the future disappears between
     // the last cancellation check and delivery, dropping the result cleans up.
     let (work, mut pending) = tokio::task::spawn_blocking(move || {
-        let meta = snapshot::pin(&scratch, true)
-            .map_err(io_error)?
-            .metadata()
-            .map_err(io_error)?;
-        if meta.uid() != effective_uid() || meta.mode() & 0o077 != 0 || scratch.starts_with(&source)
-        {
+        let scratch_fd = snapshot::pin(&scratch, true).map_err(io_error)?;
+        crate::sealed::mounts::require_disjoint(&source, &scratch_fd).map_err(|_| rejected())?;
+        let meta = scratch_fd.metadata().map_err(io_error)?;
+        if meta.uid() != effective_uid() || meta.mode() & 0o077 != 0 {
             return Err(rejected());
         }
         let stage = scratch.join("staged");
@@ -107,7 +101,7 @@ pub(super) async fn prepare(
         let built = image.is_some();
         let local = matches!(req.source, WorkerSource::Local { .. });
         let source_copy = stage.join("source");
-        snapshot::copy(&source, &source_copy, &req.source, built, &stop)?;
+        snapshot::copy(source, &source_copy, &req.source, built, &stop)?;
         let (project, kind) = match &req.source {
             WorkerSource::Local { run_override, .. } => local_worker::validate_source_with(
                 &source_copy,

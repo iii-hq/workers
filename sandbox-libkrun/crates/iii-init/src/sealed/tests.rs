@@ -61,21 +61,34 @@ fn framed_argv_rejects_missing_ambiguous_or_invalid_data() {
 }
 
 #[test]
-fn only_absence_of_both_trusted_inputs_selects_ordinary_boot() {
-    let p = PathBuf::from("/dev/mock");
-    assert_eq!(route(None, None, |_, _| panic!(), || Ok(42)).unwrap(), 42);
-    for (id, port) in [(Some(ID.into()), None), (None, Some(p.clone()))] {
-        assert!(route::<()>(id, port, |_, _| panic!(), || panic!()).is_err());
+fn entry_selects_route_before_port_discovery() {
+    let private = Some("/init.sealed.krun".as_ref());
+    let ordinary = Some("/init.krun".as_ref());
+    for id in [None, Some("".as_ref())] {
+        assert!(
+            route::<()>(
+                private,
+                id,
+                |_| panic!("port lookup"),
+                || panic!("ordinary")
+            )
+            .is_err()
+        );
     }
     assert!(
         route::<()>(
-            Some(ID.into()),
-            Some(p),
-            |_, _| Err(refused("installer refused")),
+            private,
+            Some(ID.as_ref()),
+            |_| Err(refused("port unavailable")),
             || panic!()
         )
         .is_err()
     );
+    assert!(route(private, Some(ID.as_ref()), |id| Ok(id == ID), || panic!()).unwrap());
+    for id in [None, Some(ID.as_ref())] {
+        assert!(route(ordinary, id, |_| panic!("port lookup"), || Ok(true)).unwrap());
+    }
+    assert!(route::<()>(None, None, |_| panic!(), || panic!()).is_err());
 }
 
 #[test]

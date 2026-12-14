@@ -186,8 +186,8 @@ impl WorkerVms {
         if req.build.is_some() && !crate::cli::overlay::overlay_active() {
             return Err(boot_error(LEGACY_NO_BUILD));
         }
+        let (source_fd, pins) = self.pin_grants(grants, &dir)?;
         let reserve = || {
-            let pins = self.pin_grants(grants, &dir)?;
             let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
             let reservation =
                 self.reserve_sealed_writes(&req.auth, &req.state_key, &pins, &labels)?;
@@ -236,7 +236,6 @@ impl WorkerVms {
                 self.admit_build_for(&req.auth, &req.state_key, build, Some(reservation.marker()))
             })
             .transpose()?;
-        source.validate(&dir, image.is_none())?;
         let path = self
             .base
             .canonicalize()
@@ -247,9 +246,14 @@ impl WorkerVms {
             .create(&path)
             .map_err(boot_error)?;
         let scratch = RemoveOnDrop(path);
-        let workload =
-            crate::sealed::staging::prepare(&req, &dir, image.as_deref(), &scratch.0, selected)
-                .await?;
+        let workload = crate::sealed::staging::prepare(
+            &req,
+            source_fd,
+            image.as_deref(),
+            &scratch.0,
+            selected,
+        )
+        .await?;
         #[cfg(target_os = "linux")]
         let waiter =
             waiter.arm_filtered_jail(selected, grants.folder.is_some(), &workload.scratch, &run)?;
@@ -318,37 +322,19 @@ impl WorkerVms {
         &self,
         grants: BootFileGrants<'_>,
         source: &Path,
-    ) -> Result<PinnedMountSet, SandboxError> {
-        // The descriptor resolver inventories one project root. Do not silently use
-        // an incomplete reserved-state inventory for grants across several roots.
-        let root = match self.roots.as_slice() {
-            [root] => root,
-            roots if grants.is_empty() => roots
-                .iter()
-                .find(|r| source.starts_with(r))
-                .ok_or_else(|| SandboxError::SourceRejected("no sealed project root".into()))?,
-            _ => {
-                return Err(SandboxError::BoundaryUnavailable(
-                    "sealed grants require one unambiguous project root".into(),
-                ));
-            }
+    ) -> Result<(File, PinnedMountSet), SandboxError> {
+        let [root] = self.roots.as_slice() else {
+            return Err(SandboxError::BoundaryUnavailable(
+                "sealed admission requires one unambiguous project root".into(),
+            ));
         };
         let denied = |e: MountError| SandboxError::SourceRejected(e.to_string());
         let root = ProjectMountRoot::open(root).map_err(denied)?;
         std::fs::create_dir_all(&self.base).map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
-        if source.starts_with(&base)
-            || base.strip_prefix(source).is_ok_and(|p| {
-                !p.components()
-                    .any(|c| is_compose_state(c.as_os_str().as_encoded_bytes()))
-            })
-        {
-            return Err(SandboxError::SourceRejected(
-                "source overlaps manager state".into(),
-            ));
-        }
         let state = File::open(base).map_err(boot_error)?;
-        grants.pin(&root, &[state]).map_err(denied)
+        let source = root.pin_source(source, &state).map_err(denied)?;
+        Ok((source, grants.pin(&root, &[state]).map_err(denied)?))
     }
 
     #[allow(dead_code)] // Direct adapter route; no recovery of seals from disk.

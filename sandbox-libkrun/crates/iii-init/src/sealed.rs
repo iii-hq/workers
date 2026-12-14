@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -28,38 +28,43 @@ fn refused(reason: &'static str) -> InitError {
     InitError::Sealed(io::Error::other(reason))
 }
 
-/// Called after pivot, before loading *any* worker env. The boot ID is from
-/// trusted init setup, not a frame or a name supplied by the image. Either
-/// half of an unmatched announcement is an error, never an ordinary retry.
+/// The confined launcher installs and names /init.sealed.krun as kernel init;
+/// ordinary launchers name /init.krun. Linux supplies that path as PID 1's
+/// argv[0], before any worker frame is read. Port visibility is not identity.
 pub fn after_pivot(ordinary: impl FnOnce() -> Result<(), InitError>) -> Result<(), InitError> {
-    let id = std::env::var_os(BOOT_ID_ENV)
-        .map(|id| {
-            id.into_string()
-                .map_err(|_| refused("invalid sealed boot id"))
-        })
-        .transpose()?;
-    let port = if id.is_some() {
-        crate::mount::mount_sealed_filesystems()?;
-        crate::worker_env::wait_for_port(PORT_NAME, Instant::now() + TIMEOUT)
-    } else {
-        crate::mount::mount_filesystems()?;
-        iii_supervisor::virtio::find_virtio_port_by_name(PORT_NAME)
-    };
-    route(id, port, run, ordinary)
+    let entry = std::env::args_os().next();
+    route(
+        entry.as_deref(),
+        std::env::var_os(BOOT_ID_ENV).as_deref(),
+        |id| {
+            crate::mount::mount_sealed_filesystems()?;
+            let port = crate::worker_env::wait_for_port(PORT_NAME, Instant::now() + TIMEOUT)
+                .ok_or_else(|| refused("missing sealed port"))?;
+            run(id, &port)
+        },
+        || {
+            crate::mount::mount_filesystems()?;
+            ordinary()
+        },
+    )
 }
 
 fn route<T>(
-    id: Option<String>,
-    port: Option<PathBuf>,
-    sealed: impl FnOnce(&str, &Path) -> Result<T, InitError>,
+    entry: Option<&std::ffi::OsStr>,
+    id: Option<&std::ffi::OsStr>,
+    sealed: impl FnOnce(&str) -> Result<T, InitError>,
     ordinary: impl FnOnce() -> Result<T, InitError>,
 ) -> Result<T, InitError> {
-    match (id, port) {
-        (None, None) => ordinary(),
-        (Some(id), Some(port)) => sealed(&id, &port),
-        _ => Err(refused(
-            "sealed boot id and dedicated port must both be present",
-        )),
+    match entry.and_then(std::ffi::OsStr::to_str) {
+        Some("/init.krun") => ordinary(),
+        Some("/init.sealed.krun") => {
+            let id = id
+                .and_then(std::ffi::OsStr::to_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| refused("missing or invalid sealed boot id"))?;
+            sealed(id)
+        }
+        _ => Err(refused("unknown init entry")),
     }
 }
 

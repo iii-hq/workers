@@ -21,6 +21,7 @@ def check(executable):
     with tempfile.TemporaryDirectory() as tmp, admin, delivery, child_in, child_out:
         project = Path(tmp) / "project"
         project.mkdir(mode=0o700)
+        project.chmod(0o700)  # Deliberately differs from the mandatory 0711 profile.
         marker = project / "ordinary-note"
         marker.write_bytes(b"not a managed publisher")
         delivery.settimeout(6)
@@ -35,7 +36,7 @@ def check(executable):
                 admin.sendall(b"FHR1" + struct.pack("!I", len(request)) + request)
                 if delivery.recv(1):
                     raise AssertionError("unverified project received activation or placement")
-                if issuer.wait(timeout=6) == 0 or b"mounted publisher unavailable" not in issuer.stderr.read(4096):
+                if issuer.wait(timeout=6) == 0 or b"live-dir-v1: project mode mismatch" not in issuer.stderr.read(4096):
                     raise AssertionError("expected explicit deployment refusal, not a parser or exec failure")
             finally:
                 if issuer.poll() is None:

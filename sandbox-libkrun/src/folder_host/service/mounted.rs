@@ -47,7 +47,28 @@ pub(in crate::folder_host) struct Receipt {
     pub placement: Placement,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(in crate::folder_host) enum Admission {
+    Placement(Placement),
+    Refused(ProjectRefusal),
+}
+#[derive(Serialize, Deserialize)]
+pub(in crate::folder_host) enum ProjectRefusal {
+    ProjectModeMismatch,
+}
+
 pub(super) fn serve(admin: UnixStream, delivery: UnixStream, project: File) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // Necessary, never sufficient: the store still verifies the complete profile.
+    if project.metadata()?.mode() & 0o7777 != 0o711 {
+        frame::write(
+            &delivery,
+            &ProjectRefusal::ProjectModeMismatch,
+            Instant::now() + HANDSHAKE,
+        )?;
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let mut owner = MountedOwner::provision(&project)
         .map_err(|e| io::Error::new(e.kind(), format!("mounted publisher unavailable: {e}")))?;
     let result = deployed(&mut owner, admin, delivery);

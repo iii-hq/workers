@@ -57,3 +57,55 @@ fn idle_and_many_completed_requests_do_not_retire_grant() {
     drop(c);
     server.join().unwrap().unwrap();
 }
+
+#[test]
+fn flat_read_result_limits() {
+    struct Mock(usize);
+    impl FlatRead for Mock {
+        fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
+            self.0 += 1;
+            Ok(match self.0 {
+                1 => vec![],
+                2 => vec![(2, vec![1; 255]); MAX_ENTRIES],
+                3 => vec![(2, vec![1]); MAX_ENTRIES + 1],
+                4 => vec![(2, vec![1]), (3, vec![])],
+                _ => vec![(2, vec![1]), (3, vec![1; 256])],
+            })
+        }
+        fn lookup(&mut self, _: &[u8]) -> io::Result<(u64, u64)> {
+            unreachable!()
+        }
+        fn size(&mut self, _: u64) -> io::Result<u64> {
+            Ok(42)
+        }
+        fn bytes(&mut self, node: u64, _: u64, _: u32) -> io::Result<Vec<u8>> {
+            Ok(vec![0; node as usize])
+        }
+    }
+    let (s, c) = UnixStream::pair().unwrap();
+    let server = thread::spawn(move || serve_flat_read(s, Mock(0)));
+    let mut c = Client(c);
+    assert!(c.entries().unwrap().is_empty());
+    let entries = c.entries().unwrap();
+    assert_eq!(entries.len(), MAX_ENTRIES);
+    assert_eq!(entries.last().unwrap().1.len(), 255);
+    for _ in 0..3 {
+        assert_eq!(c.entries().unwrap_err().kind(), ErrorKind::Other);
+    }
+    assert!(c.bytes(0, 0, 0).unwrap().is_empty());
+    assert_eq!(
+        c.bytes(MAX_BYTES as u64, 0, MAX_BYTES as u32)
+            .unwrap()
+            .len(),
+        MAX_BYTES
+    );
+    for (len, count) in [(2, 1), (MAX_BYTES + 1, MAX_BYTES + 1)] {
+        assert_eq!(
+            c.bytes(len as u64, 0, count as u32).unwrap_err().kind(),
+            ErrorKind::Other
+        );
+    }
+    assert_eq!(c.size(2).unwrap(), 42);
+    drop(c);
+    server.join().unwrap().unwrap();
+}

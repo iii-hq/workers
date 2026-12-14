@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 
-use dashmap::DashMap;
+use std::{collections::HashMap, sync::Mutex};
+
+const MAX_HANDLES: usize = 4096;
 
 use super::shared::platform;
 use crate::{
@@ -39,7 +41,7 @@ pub struct ExactFileFs {
     mode: GrantMode,
     next: AtomicU64,
     // Guest open mode narrows the host grant; it can never widen it.
-    handles: DashMap<u64, u32>,
+    handles: Mutex<HashMap<u64, u32>>,
 }
 
 impl ExactFileFs {
@@ -71,7 +73,7 @@ impl ExactFileFs {
             file,
             mode,
             next: AtomicU64::new(1),
-            handles: DashMap::new(),
+            handles: Mutex::default(),
         })
     }
 
@@ -106,8 +108,10 @@ impl ExactFileFs {
             return Err(platform::ebadf());
         }
         self.handles
+            .lock()
+            .unwrap()
             .get(&handle)
-            .map(|m| *m)
+            .copied()
             .ok_or_else(platform::ebadf)
     }
 }
@@ -148,8 +152,15 @@ impl DynFileSystem for ExactFileFs {
         if kill_priv || flags & !(ACCESS | LARGEFILE) != 0 || access > RDWR {
             return Err(platform::eopnotsupp());
         }
-        let handle = self.next.fetch_add(1, Ordering::Relaxed);
-        self.handles.insert(handle, access);
+        let mut handles = self.handles.lock().unwrap();
+        if handles.len() >= MAX_HANDLES {
+            return Err(io::Error::from_raw_os_error(libc::EMFILE));
+        }
+        let handle = self
+            .next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+        handles.insert(handle, access);
         Ok((Some(handle), OpenOptions::DIRECT_IO))
     }
 
@@ -205,7 +216,7 @@ impl DynFileSystem for ExactFileFs {
         _: bool,
         _: Option<u64>,
     ) -> io::Result<()> {
-        if ino != LEAF || self.handles.remove(&handle).is_none() {
+        if ino != LEAF || self.handles.lock().unwrap().remove(&handle).is_none() {
             return Err(platform::ebadf());
         }
         Ok(())
@@ -216,6 +227,6 @@ impl DynFileSystem for ExactFileFs {
     }
 
     fn destroy(&self) {
-        self.handles.clear();
+        self.handles.lock().unwrap().clear();
     }
 }

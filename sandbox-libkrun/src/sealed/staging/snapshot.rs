@@ -126,13 +126,12 @@ struct Snapshot<'a> {
 }
 
 pub(super) fn copy(
-    source: &Path,
+    root: File,
     dest: &Path,
     kind: &WorkerSource,
     built: bool,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let root = pin(source, true).map_err(|_| rejected())?;
     directory(dest)?;
     // The enclosing stage remains 0700 on the host. The guest sees only this
     // subtree, exported read-only, and must be able to traverse it as nobody.

@@ -359,8 +359,8 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     }
     progress(b'D')?;
     fs::write("firmware.so", LIBKRUNFW_BYTES)?;
-    fs::write("boot/init.krun", iii_filesystem::init::INIT_BYTES)?;
-    fs::set_permissions("boot/init.krun", fs::Permissions::from_mode(0o555))?;
+    fs::write("boot/init.sealed.krun", iii_filesystem::init::INIT_BYTES)?;
+    fs::set_permissions("boot/init.sealed.krun", fs::Permissions::from_mode(0o555))?;
     mount(
         None,
         ".",
@@ -439,7 +439,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
                 .balloon(false)
                 .enable_inet_hijack(false)
         })
-        .kernel(|k| k.krunfw_path("/firmware.so").init_path("/init.krun"))
+        .kernel(|k| k.krunfw_path("/firmware.so").init_path("/init.sealed.krun"))
         .disk(|d| {
             d.path("/lower")
                 .format(msb_krun::DiskImageFormat::Raw)
@@ -453,7 +453,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
                 .port(env_channel::ENV_PORT_NAME, cfg.env, -1)
         })
         .exec(|e| {
-            e.path("/init.krun")
+            e.path("/init.sealed.krun")
                 .workdir("/")
                 .env(sealed_gate::BOOT_ID_ENV, &cfg.id)
                 .env(env_channel::ENV_PORT_ENV, env_channel::ENV_PORT_NAME)

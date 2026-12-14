@@ -58,15 +58,17 @@ pub fn load_worker_env() -> Result<(), InitError> {
     // concurrently. `decode_payload` has already rejected the inputs that
     // make `set_var` panic (empty name, '=' in the name, NUL).
     unsafe {
-        for (key, value) in &pairs {
-            if !key.starts_with("III_SEALED_") {
-                std::env::set_var(key, value);
-            }
-        }
+        export_ordinary(pairs, |key, value| std::env::set_var(key, value));
         // Plumbing, not worker configuration.
         std::env::remove_var(ENV_PORT_ENV);
     }
     Ok(())
+}
+
+fn export_ordinary(pairs: Vec<(String, String)>, mut set: impl FnMut(String, String)) {
+    for (key, value) in pairs {
+        set(key, value);
+    }
 }
 
 /// Read but do not export: the sealed installer never consults a worker's env.
@@ -191,6 +193,18 @@ mod tests {
     use std::collections::VecDeque;
     use std::io::Write;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn ordinary_frame_preserves_prefixed_keys() {
+        let pairs = vec![("III_SEALED_LABEL".into(), "synthetic".into())];
+        let frame = encode_frame(&pairs).unwrap();
+        let mut exported = Vec::new();
+        export_ordinary(
+            iii_supervisor::env_channel::read_frame(&mut frame.as_slice()).unwrap(),
+            |k, v| exported.push((k, v)),
+        );
+        assert_eq!(exported, pairs);
+    }
 
     fn env() -> Vec<(String, String)> {
         vec![

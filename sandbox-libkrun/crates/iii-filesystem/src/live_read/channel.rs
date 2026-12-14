@@ -150,15 +150,26 @@ pub fn serve_flat_read(socket: UnixStream, mut source: impl FlatRead) -> io::Res
         }
         let mut f = Frame::new(&socket);
         match op[0] {
-            LIST => reply(&mut f, source.list(), |f, entries| {
-                f.write_all(&(entries.len() as u16).to_be_bytes())?;
-                for (node, name) in entries {
-                    f.write_all(&node.to_be_bytes())?;
-                    f.write_all(&[name.len() as u8])?;
-                    f.write_all(&name)?;
-                }
-                Ok(())
-            })?,
+            LIST => {
+                let body = source.list().and_then(|entries| {
+                    if entries.len() > MAX_ENTRIES {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    let count = u16::try_from(entries.len()).map_err(|_| ErrorKind::InvalidData)?;
+                    let mut body = count.to_be_bytes().to_vec();
+                    for (node, name) in entries {
+                        let len = u8::try_from(name.len()).map_err(|_| ErrorKind::InvalidData)?;
+                        if len == 0 {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        body.extend_from_slice(&node.to_be_bytes());
+                        body.push(len);
+                        body.extend_from_slice(&name);
+                    }
+                    Ok(body)
+                });
+                reply(&mut f, body, |f, body| f.write_all(&body))?;
+            }
             LOOKUP => {
                 let name = f.name()?;
                 reply(&mut f, source.lookup(&name), |f, (node, size)| {
@@ -176,8 +187,15 @@ pub fn serve_flat_read(socket: UnixStream, mut source: impl FlatRead) -> io::Res
                 let node = u64::from_be_bytes(f.field()?);
                 let offset = u64::from_be_bytes(f.field()?);
                 let count = u32::from_be_bytes(f.field()?);
-                reply(&mut f, source.bytes(node, offset, count), |f, data| {
-                    f.write_all(&(data.len() as u32).to_be_bytes())?;
+                let result = source.bytes(node, offset, count).and_then(|data| {
+                    let len = u32::try_from(data.len()).map_err(|_| ErrorKind::InvalidData)?;
+                    if len > count || data.len() > MAX_BYTES {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    Ok((len, data))
+                });
+                reply(&mut f, result, |f, (len, data)| {
+                    f.write_all(&len.to_be_bytes())?;
                     f.write_all(&data)
                 })?;
             }

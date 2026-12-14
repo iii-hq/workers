@@ -17,6 +17,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 enum Op {
+    Sync,
     List,
     Lookup {
         name: String,
@@ -66,6 +67,10 @@ impl Publisher {
             let op: Op = serde_json::from_slice(&frame)?;
             let result: io::Result<Value> = (|| {
                 Ok(match op {
+                    Op::Sync => {
+                        self.durable().map_err(io::Error::other)?;
+                        Value::Null
+                    }
                     Op::List => json!(
                         read.list()?
                             .into_iter()

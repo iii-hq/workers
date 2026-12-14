@@ -6,7 +6,7 @@ use crate::folder_host::{
     PinId,
     service::{
         HANDSHAKE, frame,
-        mounted::{DeploymentRequest, Enroll, Mode, Placement, Receipt},
+        mounted::{Admission, DeploymentRequest, Enroll, Mode, Placement, Receipt},
     },
 };
 use crate::sealed::handoff::packet;
@@ -156,8 +156,12 @@ impl Deployment {
             end,
         )?;
         packet::send(&owner.admin, b"P", &[project.as_raw_fd()])?;
-        let placement: Placement = frame::read(&delivery, end)
-            .map_err(|_| denied("live-dir-v1: mounted publisher unavailable"))?;
+        let placement = match frame::read(&delivery, end)? {
+            Admission::Placement(p) => p,
+            Admission::Refused(
+                super::super::service::mounted::ProjectRefusal::ProjectModeMismatch,
+            ) => return Err(denied("live-dir-v1: project mode mismatch")),
+        };
         if placement.project != project_id
             || placement.folder.mount == project_id.mount
             || !valid_name(&placement.name)

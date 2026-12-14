@@ -100,8 +100,22 @@ impl Owner {
         Ok(lock(&self.policy)?.generation)
     }
 
+    fn retire(&self, expected: NonZeroU64) -> io::Result<io::Result<()>> {
+        let mut policy = lock(&self.policy)?;
+        if policy.generation != expected {
+            return Err(denied("stale terminal retirement"));
+        }
+        policy.retired = true;
+        let operation = match &policy.active {
+            Some(s) => s.drain()?,
+            None => Ok(()),
+        };
+        Ok(operation)
+    }
+
     /// Close all admission, interrupt the endpoint and drain its server before
     /// committing a policy change. Generation does not wrap, even on exhaustion.
+    #[cfg(test)]
     pub(super) fn advance(&self, expected: NonZeroU64) -> io::Result<NonZeroU64> {
         Self::rotate(&mut *lock(&self.policy)?, expected)
     }

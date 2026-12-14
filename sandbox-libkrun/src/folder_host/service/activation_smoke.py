@@ -31,7 +31,7 @@ def check(exe):
     delivery, child_out = socket.socketpair()
     with tempfile.TemporaryDirectory() as scratch, admin, delivery, child_in, child_out:
         with subprocess.Popen([exe, "__folder-host"], stdin=child_in, stdout=child_out,
-                              env={}, close_fds=True) as child:
+                              env={}, close_fds=True, stderr=subprocess.PIPE) as child:
             child_in.close()
             child_out.close()
             try:
@@ -65,6 +65,8 @@ def check(exe):
                         admin.close()  # Keep control open: manager loss alone must cancel it.
                         if child.wait(timeout=6) == 0:
                             raise RuntimeError("incomplete admission reported success")
+                        if b"folder manager lifeline lost" not in child.stderr.read(4096):
+                            raise RuntimeError("issuer exited without a supervisor-loss diagnostic")
                 finally:
                     for fd in rights:
                         os.close(fd)

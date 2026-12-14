@@ -40,6 +40,35 @@ impl Project {
 }
 
 #[test]
+fn admission_invariant_exact_files_have_one_link() {
+    let p = Project::new();
+    fs::hard_link(p.root.label.join("data/item"), p.root.label.join("alias")).unwrap();
+    for ro in [true, false] {
+        assert!(matches!(
+            p.admit(&[p.mount("alias", "/item", SealMountKind::File, ro)]),
+            Err(MountError::Reserved)
+        ));
+    }
+}
+
+#[test]
+fn admission_invariant_manager_below_source_is_unsupported_even_under_excluded_name() {
+    let p = Project::new();
+    let manager = p.root.label.join(".iii/manager");
+    fs::create_dir_all(&manager).unwrap();
+    let manager = File::open(manager).unwrap();
+    assert!(matches!(
+        p.root.pin_source(&p.root.label, &manager),
+        Err(MountError::Reserved)
+    ));
+    assert!(
+        p.root
+            .pin_source(&p.root.label.join("data"), &manager)
+            .is_ok()
+    );
+}
+
+#[test]
 fn files_are_the_exact_leaf_with_the_authorized_open_mode() {
     let p = Project::new();
     let host = p.root.label.join("data/item");

@@ -270,7 +270,8 @@ async fn selected_managed_live_folder() -> Result<()> {
         ensure!(fs::read_dir(&notes)?.next().is_none(), "qualification needs fresh disposable provider state");
         // All ordinary files outside the managed folder belong to this disposable
         // fixture; do not create or replace the project's own .iii directory.
-        let fixture = tempfile::tempdir_in(project)?;
+        let fixture = tempfile::Builder::new().prefix("sealed-canary-").tempdir_in(project)?;
+        let label = fixture.path().file_name().and_then(|s| s.to_str()).context("invalid disposable fixture label")?;
         let protected = uuid::Uuid::new_v4();
         fs::create_dir(fixture.path().join(".iii"))?;
         let marker = fixture.path().join(".iii/protected-marker");
@@ -279,7 +280,7 @@ async fn selected_managed_live_folder() -> Result<()> {
         let deny = std::net::TcpListener::bind("127.0.0.1:0")?;
         let mut req = request(fixture.path(), allow.local_addr()?.port(), deny.local_addr()?.port())?;
         req.auth = token.clone();
-        req.env.insert("LIVE_NOTES".into(), "1".into());
+        req.env.insert("LIVE_NOTES".into(), label.into());
         req.seal.mounts.push(crate::wire::SealMount {
             host_path: notes.to_str().context("non-UTF-8 publisher label")?.into(),
             guest_path: "/notas".into(), kind: crate::wire::SealMountKind::Directory, read_only: true,

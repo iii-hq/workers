@@ -32,12 +32,9 @@ impl Live {
         self.store.owner.checkpoint()?;
         Ok(())
     }
-    /// Shutdown is serialized with authorization. Advance closes and joins an
-    /// already handed-out view before the monitor may change any mount placement.
-    fn retire(&self) -> io::Result<()> {
-        let result = self.store.owner.advance(self.generation);
-        lock(&self.store.owner.policy)?.retired = true;
-        result.map(|_| ())
+    /// Terminal retirement consumes no new generation.
+    fn retire(&self) -> io::Result<io::Result<()>> {
+        self.store.owner.retire(self.generation)
     }
 }
 
@@ -84,8 +81,9 @@ impl MountedOwner {
                     session.drained();
                 }
                 let cleanup = session.stop();
-                drain?;
+                let operation = drain?;
                 cleanup?;
+                operation?;
                 result
             })?;
         Ok(Self {

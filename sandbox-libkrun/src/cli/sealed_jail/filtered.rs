@@ -51,7 +51,7 @@ fn monitor(child: &Child, peer: UnixStream, stop: Stop) -> io::Result<JoinHandle
                     break;
                 }
             }
-            stop.cancel(); // also safe after PID 1 has been reaped (pinned pidfd)
+            let _ = stop.cancel(); // Failures are published directly to the owner.
         })
 }
 pub(super) struct Helper {
@@ -99,8 +99,8 @@ impl Helper {
             monitor: None,
         };
         drop(cmd); // no extra device holder surviving an unexpected helper death
-        owner.monitor = Some(monitor(&owner.child, watch, stop.clone())?);
         stop.attach_pid(fd(ctl, frame::INIT_PID)?)?;
+        owner.monitor = Some(monitor(&owner.child, watch, stop.clone())?);
         Ok(owner)
     }
     pub fn finish(mut self, ctl: &UnixStream) -> Result<(), Failure> {
