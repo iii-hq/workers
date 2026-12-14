@@ -667,16 +667,25 @@ impl Worker {
             let term = self.with(&id, |s| s.term_card.clone()).flatten();
             if let Some((question, about)) = term {
                 // Closed, or another dialog in its place (answered in the
-                // terminal, and the next one asks): the card's is gone, and
-                // the next tick times the new one.
+                // terminal, and the next one asks), on two looks in a row
+                // (one may catch a redraw halfway, or a hint in place of the
+                // footer): the card's is gone, and the next tick times the
+                // new one.
                 let same = dialog
                     .as_deref()
                     .is_some_and(|d| pane::dialog_identity(d) == pane::dialog_identity(&about));
-                if !same {
+                let missed = self
+                    .with(&id, |s| {
+                        s.term_missed = if same { 0 } else { s.term_missed + 1 };
+                        s.term_missed
+                    })
+                    .unwrap_or(0);
+                if missed >= 2 {
                     self.with(&id, |s| {
                         if s.term_card.as_ref().is_some_and(|(q, _)| *q == question) {
                             s.term_card = None;
                         }
+                        s.term_missed = 0;
                         s.dialog_since = None;
                     });
                     if self.settle_terminal(&id, &question) {
@@ -702,8 +711,12 @@ impl Worker {
                         s.dialog_since = None;
                         return false;
                     }
+                    // The same dialog, as compared anywhere else: another
+                    // option selected does not time it anew.
                     match &s.dialog_since {
-                        Some((at, seen)) if *seen == dialog => {
+                        Some((at, seen))
+                            if pane::dialog_identity(seen) == pane::dialog_identity(&dialog) =>
+                        {
                             now.saturating_sub(*at) >= TERM_AFTER_MS
                         }
                         _ => {
@@ -724,6 +737,7 @@ impl Worker {
             };
             self.with(&id, |s| {
                 s.term_card = Some((question.clone(), dialog.clone()));
+                s.term_missed = 0;
                 s.dialog_since = None;
             });
             tracing::info!(session = %id, %question, %reason, "Claude Code waits on a dialog with no card: terminal card");
@@ -984,7 +998,9 @@ mod tests {
 
     /// A worker whose `claude attach` draws a permission dialog about the
     /// tool named in `held` (none without it) in a raw terminal, with two
-    /// options ("three": three, as for a command), and follows the keys.
+    /// options ("three": three, as for a command), and follows the keys:
+    /// `b` blinks the `●` above the dialog's frame, `d` draws a hint in
+    /// place of its footer until the next key, `x` draws what `held` names.
     fn worker(root: &Path) -> Arc<Worker> {
         let script = format!(
             r#"#!/bin/bash
@@ -1004,8 +1020,9 @@ attach)
       case $1 in 0) echo 'Yes';; 1) echo 'No';; esac
     fi
   }}
+  bullet='●'
   draw() {{
-    printf '\033[2J\033[H● Calling…\r\n────────────────────────────────────────\r\n Tool use\r\n %s\r\n\r\n Do you want to proceed?\r\n' "$tool"
+    printf '\033[2J\033[H%s Calling…\r\n────────────────────────────────────────\r\n Tool use\r\n %s\r\n\r\n Do you want to proceed?\r\n' "$bullet" "$tool"
     i=0
     while [ $i -lt $n ]; do
       if [ $i = $1 ]; then printf ' ❯ %s. %s\r\n' $((i+1)) "$(opt $i)"; else printf '   %s. %s\r\n' $((i+1)) "$(opt $i)"; fi
@@ -1019,6 +1036,11 @@ attach)
       rest=''; read -rsn2 -t 0.3 rest
       [ -z "$rest" ] && echo escape >> '{calls}'
       case "$rest" in '[B') [ $sel -lt $((n-1)) ] && sel=$((sel+1));; '[A') [ $sel -gt 0 ] && sel=$((sel-1));; esac
+    elif [ "$k" = b ]; then
+      if [ "$bullet" = '●' ]; then bullet=' '; else bullet='●'; fi
+      printf '\033[1;1H%s' "$bullet"; continue
+    elif [ "$k" = d ]; then
+      printf '\033[%s;1H\033[2K ctrl+d again to cancel' $((n+8)); continue
     elif [ "$k" = x ]; then
       tool=$(cat '{root}/held')
       if [ -e '{root}/three' ]; then n=3; else n=2; fi
@@ -1951,28 +1973,78 @@ esac
             opened["request"]["questions"][0]["options"][1]["label"],
             TERM_STOP
         );
-        // Answered in the terminal: the card is withdrawn.
+        // Answered in the terminal: the card is withdrawn, on the second
+        // look that finds no dialog.
         let until = now_ms() + 3_000;
         while w.with("c1", |s| s.asks.is_empty()) == Some(true) && now_ms() < until {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         w.pane("c1").unwrap().write(b"\r").unwrap();
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        drawn(&w, "? for shortcuts").await;
         w.terminal_tick().await;
-        let withdrawn: Vec<Value> = crate::cli::worker::tests_support::calls(&w)
-            .into_iter()
-            .filter(|(f, _)| f == "harness::ask::withdraw")
-            .map(|(_, p)| p)
-            .collect();
-        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
-        assert_eq!(withdrawn[0]["question_id"], question.as_str());
-        assert_eq!(withdrawn[0]["reason"], "answered_in_terminal");
+        assert!(withdrawn(&w).is_empty(), "{:?}", withdrawn(&w));
+        w.terminal_tick().await;
+        assert_eq!(
+            withdrawn(&w),
+            vec![(question.clone(), "answered_in_terminal".to_string())]
+        );
         assert_eq!(w.with("c1", |s| s.term_card.clone()), Some(None));
         w.stop();
     }
 
+    /// The cards `w` withdrew: (question, reason).
+    fn withdrawn(w: &Worker) -> Vec<(String, String)> {
+        crate::cli::worker::tests_support::calls(w)
+            .into_iter()
+            .filter(|(f, _)| f == "harness::ask::withdraw")
+            .map(|(_, p)| {
+                (
+                    p["question_id"].as_str().unwrap_or_default().to_string(),
+                    p["reason"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// The notices of the turns `w` opened for Claude Code going on by
+    /// itself (`harness::send`).
+    fn wakes(w: &Worker) -> Vec<String> {
+        crate::cli::worker::tests_support::calls(w)
+            .into_iter()
+            .filter(|(f, _)| f == "harness::send")
+            .map(|(_, p)| {
+                p["message"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// Whether the turn `turn` of `w` ended (reported to the harness).
+    fn ended(w: &Worker, turn: &str) -> bool {
+        crate::cli::worker::tests_support::turn_reports(w)
+            .iter()
+            .any(|(t, status)| t == turn && status == "completed")
+    }
+
+    /// Blinks the `●` drawn above the fake's dialog, once drawn.
+    async fn blink(w: &Arc<Worker>) {
+        let pane = w.pane("c1").unwrap();
+        let lit = |p: &Pane| p.screen().starts_with('●');
+        let before = lit(&pane);
+        pane.write(b"b").unwrap();
+        until("the blink drawn", || lit(&pane) != before).await;
+    }
+
     /// Ticks until the terminal card of `w` opened; its question.
     async fn terminal_card_opened(w: &Arc<Worker>) -> String {
+        card_opened(w, false).await
+    }
+
+    /// [`terminal_card_opened`], the `●` above the dialog blinking between
+    /// any two looks when `blinking`.
+    async fn card_opened(w: &Arc<Worker>, blinking: bool) -> String {
         let end = now_ms() + 10_000;
         let question = loop {
             w.terminal_tick().await;
@@ -1980,7 +2052,10 @@ esac
                 break q;
             }
             assert!(now_ms() < end, "no terminal card");
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            if blinking {
+                blink(w).await;
+            }
+            tokio::time::sleep(Duration::from_millis(if blinking { 100 } else { 200 })).await;
         };
         until("the card waits", || {
             w.with("c1", |s| !s.asks.is_empty()) == Some(true)
@@ -2004,25 +2079,151 @@ esac
         });
         drawn(&w, "Bash command").await;
         let first = terminal_card_opened(&w).await;
+        until("the asking turn ended", || ended(&w, "t1")).await;
         // Another dialog, the same frame: another file.
         std::fs::write(root.join("held"), "Overwrite file src/other.ts").unwrap();
         w.pane("c1").unwrap().write(b"x").unwrap();
         drawn(&w, "src/other.ts").await;
         w.terminal_tick().await;
-        let withdrawn: Vec<Value> = crate::cli::worker::tests_support::calls(&w)
-            .into_iter()
-            .filter(|(f, _)| f == "harness::ask::withdraw")
-            .map(|(_, p)| p)
-            .collect();
-        assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
-        assert_eq!(withdrawn[0]["question_id"], first.as_str());
-        assert_eq!(withdrawn[0]["reason"], WITHDRAW_IN_TERMINAL);
-        // The new dialog gets a card of its own (in the turn that follows).
+        w.terminal_tick().await;
+        assert_eq!(
+            withdrawn(&w),
+            vec![(first.clone(), WITHDRAW_IN_TERMINAL.to_string())]
+        );
+        // Claude Code waits on the new dialog: no turn opens for it going on
+        // (Prevents: one that ran on with no card, VPS 2026-12-14).
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(wakes(&w).is_empty(), "{:?}", wakes(&w));
+        // The new dialog gets a card of its own, the line above it blinking,
+        // and the turn it opens in ends with it.
         w.with("c1", |s| {
             s.turn = Some(crate::cli::sess::Turn::new("t2", now_ms()))
         });
-        let second = terminal_card_opened(&w).await;
+        let second = card_opened(&w, true).await;
         assert_ne!(first, second);
+        until("the card's turn ended", || ended(&w, "t2")).await;
+        w.stop();
+    }
+
+    // Prevents: a terminal card held back for minutes, then withdrawn as
+    // "replaced" a second after it opened, over and over, while the same
+    // read_all_comments dialog waited and the Chat showed the conversation
+    // working (VPS, 2026-12-14): the "● Calling …" above the dialog's frame
+    // blinks, and the tick read every blink as another dialog.
+    #[tokio::test]
+    async fn a_blink_above_the_dialog_keeps_its_terminal_card() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(
+            root.join("held"),
+            "Claude Artifacts — Read All Comments Tool: (MCP)",
+        )
+        .unwrap();
+        attached(&w).await;
+        w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+        });
+        // A blink between any two looks: the card opens all the same...
+        let question = card_opened(&w, true).await;
+        // ...and stays while its dialog waits.
+        for _ in 0..4 {
+            blink(&w).await;
+            w.terminal_tick().await;
+        }
+        assert!(withdrawn(&w).is_empty(), "{:?}", withdrawn(&w));
+        assert_eq!(
+            w.with("c1", |s| s.term_card.clone().map(|(q, _)| q)),
+            Some(Some(question))
+        );
+        // The conversation waits on the person, in no turn.
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        assert!(wakes(&w).is_empty(), "{:?}", wakes(&w));
+        w.stop();
+    }
+
+    // Prevents: a terminal card held back while the person moves the
+    // selection in the terminal: the dialog is timed as it is compared
+    // everywhere else, by its identity, which no selection changes.
+    #[tokio::test]
+    async fn a_selection_moved_in_the_terminal_does_not_hold_back_its_card() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        attached(&w).await;
+        w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+        });
+        drawn(&w, "Bash command").await;
+        let pane = w.pane("c1").unwrap();
+        let end = now_ms() + 10_000;
+        let mut down = true;
+        while w.with("c1", |s| s.term_card.is_none()) == Some(true) {
+            assert!(now_ms() < end, "no terminal card while the selection moves");
+            w.terminal_tick().await;
+            let key = if down { DOWN } else { UP };
+            let row = if down { "❯ 2. No" } else { "❯ 1. Yes" };
+            pane.write(key).unwrap();
+            until("the selection moved", || pane.screen().contains(row)).await;
+            down = !down;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        w.stop();
+    }
+
+    // Prevents: a terminal card withdrawn while its dialog still waits,
+    // on one look that missed it: Claude Code draws a hint in place of the
+    // dialog's footer for a moment ("ctrl+d again to cancel", VPS,
+    // 2026-12-14), and a client that attaches gets a redraw that a look
+    // may catch halfway. Its dialog closing still withdraws it, and Claude
+    // Code goes on in a turn.
+    #[tokio::test]
+    async fn one_look_that_misses_the_dialog_keeps_its_terminal_card() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        attached(&w).await;
+        w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+        });
+        drawn(&w, "Bash command").await;
+        let question = terminal_card_opened(&w).await;
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        let pane = w.pane("c1").unwrap();
+        for _ in 0..2 {
+            pane.write(b"d").unwrap();
+            drawn(&w, "ctrl+d again").await;
+            w.terminal_tick().await;
+            // Any other key draws the dialog whole again.
+            pane.write(b"r").unwrap();
+            until("the footer drawn again", || {
+                pane.screen().contains("esc to cancel")
+            })
+            .await;
+            w.terminal_tick().await;
+        }
+        assert!(withdrawn(&w).is_empty(), "{:?}", withdrawn(&w));
+        assert_eq!(
+            w.with("c1", |s| s.term_card.clone().map(|(q, _)| q)),
+            Some(Some(question.clone()))
+        );
+        assert!(wakes(&w).is_empty(), "{:?}", wakes(&w));
+        // Answered in the terminal: gone on the second look.
+        pane.write(b"\r").unwrap();
+        drawn(&w, "? for shortcuts").await;
+        w.terminal_tick().await;
+        assert!(withdrawn(&w).is_empty(), "{:?}", withdrawn(&w));
+        w.terminal_tick().await;
+        assert_eq!(
+            withdrawn(&w),
+            vec![(question, WITHDRAW_IN_TERMINAL.to_string())]
+        );
+        until("Claude Code goes on in a turn", || {
+            wakes(&w) == ["Answered in the terminal."]
+        })
+        .await;
         w.stop();
     }
 

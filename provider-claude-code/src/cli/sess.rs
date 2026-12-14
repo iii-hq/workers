@@ -307,6 +307,10 @@ pub struct Sess {
     pub hooks_in_flight: u32,
     /// The open terminal card (`cc_term_…`) and the dialog it is about.
     pub term_card: Option<(String, String)>,
+    /// Looks in a row that did not find the terminal card's dialog: one
+    /// may miss a dialog that still waits (a redraw drawn halfway, a hint
+    /// in place of its footer for a moment), so it went on the second.
+    pub term_missed: u32,
     /// Since when the pane shows a dialog no card is about.
     pub dialog_since: Option<(u64, String)>,
     /// When the person last stopped a turn (`<ns>::harness::cancel`): a hook
@@ -381,6 +385,7 @@ impl Sess {
             prompt_owed: None,
             ready_wait: false,
             term_card: None,
+            term_missed: 0,
             dialog_since: None,
         }
     }

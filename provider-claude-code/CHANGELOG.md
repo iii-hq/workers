@@ -34,6 +34,18 @@
 
 ### Fixed
 
+- A permission dialog with no card (claude-artifacts' `read_all_comments`,
+  whose hook answer Claude Code 2.1.346 does not take) keeps its terminal
+  card while it waits. The dialog was read as the screen's last 16 lines,
+  which took in the blinking "● Calling …" above its frame: every blink made
+  it another dialog, so the card opened only when a few looks in a row
+  caught the same blink (minutes apart), was withdrawn as `replaced` a
+  second later, and each withdrawal opened an "Answered in the terminal."
+  turn that stayed working. A dialog now reads from its frame down, is
+  timed by its identity, and its card goes only when two looks in a row miss
+  it (a hint in place of its footer, a redraw caught halfway). No turn opens
+  for an answer in the terminal while a dialog still shows: that dialog's
+  card opens it.
 - A card the person answers by message (an app on a harness with no
   `ask::answer`) is answered only when it is the conversation's one open
   card: with several, the message answers none and a notice says to answer
