@@ -154,6 +154,41 @@ class Flow(unittest.TestCase):
                 self.assertEqual(phases[-1], expected)
                 self.assertEqual(leaf.capture.call_count, int(expected == 81))
 
+    def test_private_refusals_are_terminal_and_malformed_reports_stay_private(self):
+        execute = load('execute')
+        reported = {'stage': 'start-failed'}
+        cases = [({**reported, 'code': c}, 89 + c) for c in range(1, 25)]
+        for bad in [None, True, False, 0, -1, 25, 72, 90, 255, 1.0, '1', 'private-detail', [], {}]:
+            cases.append(({**reported, 'code': bad}, 80))
+        cases += [(reported, 80), ({**reported, 'code': 1, 'detail': 'private-detail'}, 80),
+                  ({'stage': 'started', 'code': 1}, 80),
+                  (b'{"stage":"start-failed","code":1,"code":2}', 79)]
+        for message, expected in cases:
+            with self.subTest(message=message), ExitStack() as stack:
+                left, right = socket.socketpair()
+                stack.enter_context(left); stack.enter_context(right)
+                until = time.monotonic() + 2
+                if isinstance(message, bytes):
+                    right.sendall(struct.pack('>I', len(message)) + message)
+                else:
+                    w.send(right, message, until)
+                # A second (valid) receipt cannot turn the first failure into a pass.
+                key, seal = 'fixture-key', 'fixture-seal'
+                run = {'vm_id': hashlib.sha256(key.encode()).hexdigest()[:32], 'instance': 1, 'seal_id': seal}
+                later = {'stage': 'started', 'boundary': 'vm', 'run': run}
+                w.send(right, later, until)
+                leaf = Mock()
+                def exercise(*_, mark):
+                    w.start_and_witness(left, leaf, key, seal, 'vm', until, mark)
+                with patch.object(execute, 'main', side_effect=exercise):
+                    self.assertEqual(execute.exit_status('live-folder', 'fixture'), expected)
+                leaf.capture.assert_not_called()
+                self.assertEqual(w.receive(left, until), later)
+                self.assertEqual(w.receive(right, until), {'stage': 'start'})
+                right.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    right.recv(1)  # No verification, retry, stop or other acknowledgement.
+
     def test_live_same_connection_creation_and_stop(self):
         self.flow('live-folder')
 
