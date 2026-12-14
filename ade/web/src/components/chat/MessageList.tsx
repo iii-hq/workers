@@ -808,7 +808,7 @@ export function MessageList({
   // anyway, so it only needs this for a paused reader, the one who gets that
   // correction.
   const frozenRowIndexes =
-    isHistoryPrepend(prevFirstIdRef.current, messages) &&
+    isHistoryPrepend(prevFirstIdRef.current, rawMessages) &&
     (tailStateRef.current === 'paused' || flatRows.length > WINDOW_MIN_ROWS)
       ? flatRows.flatMap((flat, index) =>
           renderedRowKeysRef.current.includes(flat.key) ? [index] : [],
@@ -1283,12 +1283,14 @@ export function MessageList({
   }, [])
   useLayoutEffect(() => {
     const container = containerRef.current
-    const firstId = messages[0]?.id
+    // The raw head: a checklist notice takes its id from the first call it
+    // folds, which an older page can replace.
+    const firstId = rawMessages[0]?.id
     const prevFirstId = prevFirstIdRef.current
     prevFirstIdRef.current = firstId
     if (!container) return
     const previous = prevMetricsRef.current
-    if (previous !== null && isHistoryPrepend(prevFirstId, messages)) {
+    if (previous !== null && isHistoryPrepend(prevFirstId, rawMessages)) {
       writeScrollTop(
         container,
         scrollTopAfterPrepend(
@@ -1301,7 +1303,7 @@ export function MessageList({
       )
     }
     recordScrollMetrics(container)
-  }, [messages, recordScrollMetrics, writeScrollTop])
+  }, [rawMessages, recordScrollMetrics, writeScrollTop])
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
