@@ -11,6 +11,7 @@ pub mod dns;
 pub mod network;
 pub mod observe;
 pub mod proxy;
+pub mod seal;
 pub mod shared;
 pub mod stack;
 #[cfg(target_os = "linux")]

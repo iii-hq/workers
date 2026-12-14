@@ -46,6 +46,19 @@ pub struct ConnectionTracker {
     max_connections: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TcpTarget {
+    Legacy(Option<u16>),
+    /// Exact host socket, not subject to the legacy gateway rewrite.
+    Pinned(SocketAddr),
+}
+
+impl TcpTarget {
+    pub(crate) fn from_legacy(route: TcpRoute) -> Option<Self> {
+        (route != TcpRoute::Refuse).then(|| Self::Legacy(route.forward()))
+    }
+}
+
 struct Connection {
     src: SocketAddr,
     dst: SocketAddr,
@@ -55,8 +68,8 @@ struct Connection {
     from_proxy: mpsc::Receiver<Bytes>,
     proxy_channels: Option<ProxyChannels>,
     proxy_spawned: bool,
-    /// The host port the SYN was admitted to go to, for a forward.
-    forward: Option<u16>,
+    /// Saved at SYN admission; the smoltcp listener still uses `dst`.
+    target: TcpTarget,
     /// Set once the proxy has nothing more to send: it relayed server EOF
     /// (an empty chunk) or exited (`from_proxy` disconnected).
     proxy_gone: bool,
@@ -118,6 +131,16 @@ impl ConnectionTracker {
         src: SocketAddr,
         dst: SocketAddr,
         forward: Option<u16>,
+        sockets: &mut SocketSet<'_>,
+    ) -> bool {
+        self.create_admitted_socket(src, dst, TcpTarget::Legacy(forward), sockets)
+    }
+
+    pub(crate) fn create_admitted_socket(
+        &mut self,
+        src: SocketAddr,
+        dst: SocketAddr,
+        target: TcpTarget,
         sockets: &mut SocketSet<'_>,
     ) -> bool {
         if self.connections.len() >= self.max_connections {
@@ -182,7 +205,7 @@ impl ConnectionTracker {
                     to_smoltcp: from_proxy_tx,
                 }),
                 proxy_spawned: false,
-                forward,
+                target,
                 proxy_gone: false,
                 write_buf: None,
                 close_stalled_since: None,
@@ -285,25 +308,54 @@ impl ConnectionTracker {
         route: TcpRoute,
         sockets: &mut SocketSet<'_>,
     ) {
+        self.drop_off_target_listeners(dst, TcpTarget::from_legacy(route), sockets);
+    }
+
+    pub(crate) fn drop_off_target_listeners(
+        &mut self,
+        dst: SocketAddr,
+        target: Option<TcpTarget>,
+        sockets: &mut SocketSet<'_>,
+    ) {
         let keys = &mut self.connection_keys;
         self.connections.retain(|&handle, conn| {
-            let same_route = route != TcpRoute::Refuse && conn.forward == route.forward();
+            let same_route = Some(conn.target) == target;
             if conn.dst != dst
                 || same_route
                 || sockets.get::<tcp::Socket>(handle).state() != tcp::State::Listen
             {
                 return true;
             }
-            tracing::debug!(src = %conn.src, dst = %conn.dst, ?route, "listener off the route removed");
+            tracing::debug!(src = %conn.src, dst = %conn.dst, ?target, "listener off the route removed");
             keys.remove(&(conn.src, conn.dst));
             sockets.remove(handle);
             false
         });
     }
 
-    /// Collect newly-established connections that need proxy tasks.
+    /// Collect legacy connections for the public direct/forward proxy interface.
+    /// Pinned connections are dispatched by the poll loop, never as a direct substitute.
     pub fn take_new_connections(&mut self, sockets: &mut SocketSet<'_>) -> Vec<NewConnection> {
         let mut new = Vec::new();
+        self.dispatch_new_connections(sockets, |dst, target, from_smoltcp, to_smoltcp| {
+            if let TcpTarget::Legacy(forward) = target {
+                new.push(NewConnection {
+                    dst,
+                    forward,
+                    from_smoltcp,
+                    to_smoltcp,
+                });
+            }
+        });
+        new
+    }
+
+    pub(crate) fn dispatch_new_connections(
+        &mut self,
+        sockets: &mut SocketSet<'_>,
+        mut dispatch: impl FnMut(SocketAddr, TcpTarget, mpsc::Receiver<Bytes>, mpsc::Sender<Bytes>),
+    ) -> usize {
+        let mut count = 0;
 
         for (&handle, conn) in &mut self.connections {
             if conn.proxy_spawned {
@@ -323,17 +375,18 @@ impl ConnectionTracker {
                 conn.proxy_spawned = true;
 
                 if let Some(channels) = conn.proxy_channels.take() {
-                    new.push(NewConnection {
-                        dst: conn.dst,
-                        forward: conn.forward,
-                        from_smoltcp: channels.from_smoltcp,
-                        to_smoltcp: channels.to_smoltcp,
-                    });
+                    count += 1;
+                    dispatch(
+                        conn.dst,
+                        conn.target,
+                        channels.from_smoltcp,
+                        channels.to_smoltcp,
+                    );
                 }
             }
         }
 
-        new
+        count
     }
 
     /// Log one line per tracked connection (state, relay eligibility,

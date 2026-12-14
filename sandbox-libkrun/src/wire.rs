@@ -19,7 +19,7 @@ use sha2::Sha256;
 use std::collections::BTreeMap;
 
 pub const CONTRACT_MAJOR: u32 = 1;
-pub const CONTRACT_MINOR: u32 = 7;
+pub const CONTRACT_MINOR: u32 = 8;
 
 /// `worker::*` accepts a token scoped to one VM, [`scoped_auth_token`], besides the
 /// project token. Since contract 1.2.
@@ -51,6 +51,8 @@ pub const FEATURE_NETWORK_POLICY: &str = "network.policy";
 ///
 /// `sandbox-libkrun` advertises it in the overlay mode only, with [`FEATURE_BUILD`].
 pub const FEATURE_MOUNTS: &str = "worker.mounts";
+/// Contract 1.8's sealed worker capability; this adapter does not advertise it.
+pub const FEATURE_WORKER_SEAL: &str = "worker.seal";
 
 /// The boundary of a microVM: the default before contract 1.7.
 pub const BOUNDARY_VM: &str = "vm";
