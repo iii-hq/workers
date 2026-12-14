@@ -403,9 +403,12 @@ pub async fn accept_with(
         deliver_to,
     )
     .await
+    .map(|_| ())
 }
 
-/// [`accept_with`] for a worker card that carries a v2 object.
+/// [`accept_with`] for a worker card that carries a v2 object. Answers the
+/// stored entry: the one written now, or the one the question id already
+/// had (kept as it is: a second open never replaces it).
 pub async fn accept_card(
     deps: &Deps,
     session_id: &str,
@@ -414,7 +417,7 @@ pub async fn accept_card(
     req: &AskRequest,
     card: &CardObjects,
     deliver_to: Option<String>,
-) -> Result<(), HarnessError> {
+) -> Result<Entry, HarnessError> {
     let metadata = deps.session().await.metadata_of(session_id).await?;
     let asked_by = metadata
         .as_ref()
@@ -467,10 +470,39 @@ pub async fn accept_card(
         arm(deps, &entry);
         announce(deps, crate::events::ON_ASK_FN, &entry).await;
         crate::needs_you::note_ask(deps, session_id, question_id).await;
-    } else {
-        arm(deps, &get(deps, session_id, question_id).await?);
+        return Ok(entry);
     }
-    Ok(())
+    let kept = get(deps, session_id, question_id).await?;
+    arm(deps, &kept);
+    Ok(kept)
+}
+
+/// Whether `entry` is the card a request for it would store: the same turn,
+/// questions, expiry, v2 object and worker, and the same `about` but for the
+/// ticket the session's metadata may have filled in.
+pub(crate) fn same_card(
+    entry: &Entry,
+    turn_id: &str,
+    req: &AskRequest,
+    card: &CardObjects,
+    deliver_to: Option<&str>,
+) -> bool {
+    let about_matches = match &req.about.ticket {
+        Some(_) => entry.about == req.about,
+        None => {
+            AskAbout {
+                ticket: None,
+                ..entry.about.clone()
+            } == req.about
+        }
+    };
+    entry.turn_id == turn_id
+        && entry.questions == req.questions
+        && about_matches
+        && entry.expires_in_min == req.expires_in_min
+        && entry.on_expiry == req.on_expiry
+        && entry.card == *card
+        && entry.deliver_to.as_deref() == deliver_to
 }
 
 /// Exactly the chat card's `formatAnswer`: question/option order, trimmed

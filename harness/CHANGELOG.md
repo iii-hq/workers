@@ -47,6 +47,12 @@
   the card again first), and the watch tries again, waiting 1 s doubling to 60 s, until the
   state answers; a newer state still ends it. A relay of a multi-select answer that names no
   `choice` takes the answer's first pick.
+- `harness::ask::open` for a question id that already had a card answered as if the new card
+  were shown while the first one stayed. The same open again answers the stored card while it
+  is open; a different one is refused with `ask.question_id_taken`, and one for a card no
+  longer open with `ask.question_closed`. A turn the harness ends withdraws all of its open
+  cards, however many earlier turns' open cards the session holds (one page of 200 could hide
+  them).
 
 - Background shells and monitors of another harness (tech-specs/2026-12-chat-harnesses H26).
   A harness can declare `capabilities.background` in its `<namespace>::harness::describe`
