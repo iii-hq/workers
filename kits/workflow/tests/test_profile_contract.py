@@ -671,10 +671,19 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("   - Review: read `git diff <Range>`: `--name-only` lists its paths; read each path's diff to its last line (a `head`, `tail` or `grep` of it is no read), a few paths a call, and add those paths to `checks` as `review: <paths>`, until every path this bullet reviews is on such a line.", self.verifier)
         # The ledger ends where the bullet's own narrowing does: a card already marked `pass`, and an `In range:` card's unchanged paths.
         self.assertHasAll(self.verifier, ["review only what `git diff <its commit>..HEAD` changes in its paths", "Review nothing else of them."])
-        self.assertIn("do not run it again; run all the others, and do the whole review. At any other HEAD reuse nothing.", self.verifier)
+    def test_a_review_that_stops_is_picked_up_where_it_stopped(self):
+        """Seen live: on the text above, a check-only pass named 21 of 33 paths on `review:` lines and stopped after 99 seconds as `not finished:`; the lead, whose count of unfinished checks was past 1, ended the run, and the next pass would have read the same paths again."""
+        self.assertNotIn("and do the whole review", self.verifier)
+        self.assertIn("do not run it again; copy each `review:` line into `checks` as written: its paths are read. Run and review all the others. At any other HEAD reuse nothing.", self.verifier)
+        # The lead keeps what each check added and goes on while a check adds something; a `reused: ` copy of a stored line adds nothing.
+        self.assertIn("<the verdict's checks lines of the commands that finished, a leading `reused: ` cut, and its `review:` lines as written, leaving out the line of every command an env: line of that verdict is about;", self.annex)
+        self.assertIn("and `timeouts` left out when that list has a command or a `review:` path the stored `reuse.checks` lack (they count only when reuse.commit is HEAD), else + 1; with `timeouts` under 2, start a check-only run at once; from 2 on, ask the Run health card.", self.annex)
+        self.assertIn("`\"timeouts\":<n>` (its checks in a row that did not finish and added nothing)", self.annex)
+        self.assertIn("**Run health** (a deadline loss that leaves `timeouts` at 2 or more):", self.annex)
+        self.assertNotIn("`timeouts` + 1 and `reuse`", self.annex)
     def test_a_repeated_pass_makes_what_its_last_verdict_left_unfinished(self):
         """Seen live: a repeated pass made again the one call that had failed, and submitted the 16 calls its last verdict left `not finished:` once more, unmade."""
-        self.assertIn("dropping one that is only a note or starts `not finished:` (the full check makes what it names), and check the rest first", self.verifier)
+        self.assertIn("dropping one that is only a note or starts `not finished:`, and check the rest first", self.verifier)
     def test_the_check_types_no_sha(self):
         """Seen live: the check dropped a character of the claim's sha in its own `git rev-parse --verify` and answered `fail` with a `commit:` reason."""
         self.assertIn("In the Worktree, run `git rev-parse HEAD`: it must print the claim's commit (a short claim counts).", self.verifier)
