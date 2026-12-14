@@ -16,13 +16,16 @@ use std::{
 
 const NAME: &str = ".jail-filtered-drain-v1";
 fn open(scratch: &File, flags: OFlag) -> io::Result<File> {
+    open_named(scratch, NAME, flags)
+}
+fn open_named(scratch: &File, name: &str, flags: OFlag) -> io::Result<File> {
     let m = scratch.metadata()?;
     if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
         return Err(unsupported("filtered drain requires private run staging"));
     }
     let f: File = openat(
         scratch,
-        NAME,
+        name,
         flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
         Mode::S_IRUSR | Mode::S_IWUSR,
     )?
@@ -80,6 +83,7 @@ impl Failure {
 }
 #[must_use]
 pub(crate) struct FilteredDrain {
+    dir: File,
     file: File,
     expected: Vec<u8>,
 }
@@ -87,17 +91,22 @@ impl FilteredDrain {
     // Only the manager arms/checks this ticket, never the boot owner. A new
     // scratch, O_EXCL and this retained fd prevent reuse across generations.
     pub(crate) fn arm(scratch: &Path, run: &SealRun) -> io::Result<Self> {
-        let file = open(
-            &File::open(scratch)?,
-            OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_EXCL,
-        )?;
+        let dir = File::open(scratch)?;
+        let file = open(&dir, OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_EXCL)?;
         let expected = record(run)?;
         file.write_all_at(&expected, 0)?;
-        Ok(Self { file, expected })
+        Ok(Self {
+            dir,
+            file,
+            expected,
+        })
     }
     pub(crate) fn confirm(&self) -> Result<(), &'static str> {
+        if !same_ticket(&self.dir, NAME, &self.file).unwrap_or(false) {
+            return Err("sealed-stop/filtered-witness");
+        }
         match state(&self.file, &self.expected) {
-            Ok(COMPLETE) => Ok(()),
+            Ok(0 | COMPLETE) => Ok(()),
             Ok(byte) => Err(Failure::code(byte)),
             Err(_) => Err("sealed-stop/filtered-witness"),
         }
@@ -111,9 +120,11 @@ impl Pending {
                 "manager did not arm the filtered jail drain witness: {e}"
             ))
         })?;
-        if state(&f, &record(run)?)? != 0 {
+        if !matches!(state(&f, &record(run)?), Ok(0)) {
+            f.write_all_at(&[255], 0)?;
             return Err(unsupported("filtered drain already consumed"));
         }
+        f.write_all_at(&[255], 0)?; // Before spawn; only explicit completion clears this.
         Ok(Self(f))
     }
     pub fn finish(self, proof: Result<(), Failure>) -> io::Result<()> {
@@ -122,16 +133,149 @@ impl Pending {
         proof.map_err(|e| io::Error::other(Failure::code(e as u8)))
     }
 }
+fn same_ticket(dir: &File, name: &str, file: &File) -> io::Result<bool> {
+    let current = open_named(dir, name, OFlag::O_RDONLY)?.metadata()?;
+    let held = file.metadata()?;
+    Ok((current.dev(), current.ino()) == (held.dev(), held.ino()))
+}
+const LEAF: &str = ".sealed-leaf-drain-v1";
+const ALLOCATING: u8 = 2;
+const FAILED: u8 = 3;
+const LEAF_ERROR: &str = "sealed-stop/cgroup-witness";
+fn leaf_record(run: &SealRun, boundary: crate::wire::SealBoundary) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0];
+    serde_json::to_writer(&mut bytes, &(run, boundary))?;
+    Ok(bytes)
+}
+pub(crate) struct LeafDrain {
+    dir: File,
+    file: File,
+    expected: Vec<u8>,
+}
+impl LeafDrain {
+    pub(crate) fn arm(
+        path: &Path,
+        run: &SealRun,
+        boundary: crate::wire::SealBoundary,
+    ) -> io::Result<Self> {
+        let dir = File::open(path)?;
+        let expected = leaf_record(run, boundary)?;
+        let file = open_named(&dir, LEAF, OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_EXCL)?;
+        file.write_all_at(&expected, 0)?;
+        Ok(Self {
+            dir,
+            file,
+            expected,
+        })
+    }
+    // Called only after the trusted boot and its blocking owners have exited.
+    // The armed zero state is a positive allocation interlock: neither backend
+    // may issue mkdir until it has changed these bytes to ALLOCATING.
+    pub(crate) fn confirm(&self) -> Result<(), &'static str> {
+        let check = || -> io::Result<bool> {
+            Ok(same_ticket(&self.dir, LEAF, &self.file)?
+                && matches!(state(&self.file, &self.expected)?, 0 | COMPLETE))
+        };
+        if check().unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(LEAF_ERROR)
+        }
+    }
+}
+pub(crate) struct LeafOwner(File);
+impl LeafOwner {
+    pub(crate) fn claim(
+        dir: &File,
+        run: &SealRun,
+        boundary: crate::wire::SealBoundary,
+    ) -> io::Result<Self> {
+        let file = open_named(dir, LEAF, OFlag::O_RDWR)?;
+        if !matches!(state(&file, &leaf_record(run, boundary)?), Ok(0)) {
+            file.write_all_at(&[FAILED], 0)?;
+            return Err(io::Error::other(LEAF_ERROR));
+        }
+        file.write_all_at(&[ALLOCATING], 0)?;
+        Ok(Self(file))
+    }
+    pub(crate) fn finish(self, result: io::Result<()>) -> io::Result<()> {
+        self.0
+            .write_all_at(&[if result.is_ok() { COMPLETE } else { FAILED }], 0)?;
+        result
+    }
+}
 // Only an inert re-exec of the manager test uses this; production completion is
 // exclusively issued by the trusted jail installer after its real unmount.
 #[cfg(test)]
-pub(crate) fn inert_completion(scratch: &Path, run: &SealRun) -> io::Result<()> {
-    Pending::take(&File::open(scratch)?, run)?.finish(Ok(()))
+pub(crate) fn inert_completion(
+    scratch: &Path,
+    run: &SealRun,
+) -> io::Result<impl FnOnce() -> io::Result<()> + use<>> {
+    let ticket = Pending::take(&File::open(scratch)?, run)?;
+    Ok(move || ticket.finish(Ok(())))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn leaf_witness_requires_the_armed_identity_and_completed_cleanup() {
+        use crate::wire::SealBoundary::{Jail, Vm};
+        for boundary in [Jail, Vm] {
+            for scenario in 0..8 {
+                let d = tempfile::Builder::new()
+                    .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                    .tempdir()
+                    .unwrap();
+                let dir = File::open(d.path()).unwrap();
+                let mut run = SealRun {
+                    vm_id: "demo".into(),
+                    instance: 1.try_into().unwrap(),
+                    seal_id: "a".repeat(32).try_into().unwrap(),
+                };
+                let ticket = LeafDrain::arm(d.path(), &run, boundary).unwrap();
+                match scenario {
+                    0 => (), // No allocation was attempted.
+                    1 | 2 => {
+                        let owner = LeafOwner::claim(&dir, &run, boundary).unwrap();
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        drop(rx); // No consumer remains for the boot result.
+                        std::thread::spawn(move || {
+                            let cleanup = || {
+                                if scenario == 1 {
+                                    Ok(())
+                                } else {
+                                    Err(io::Error::other("failed"))
+                                }
+                            };
+                            let _ = tx.send(owner.finish(cleanup()));
+                        })
+                        .join()
+                        .unwrap();
+                    }
+                    3 => drop(LeafOwner::claim(&dir, &run, boundary).unwrap()),
+                    4 => {
+                        run.instance = 2.try_into().unwrap();
+                        assert!(LeafOwner::claim(&dir, &run, boundary).is_err());
+                    }
+                    5 => {
+                        assert!(
+                            LeafOwner::claim(&dir, &run, if boundary == Vm { Jail } else { Vm })
+                                .is_err()
+                        );
+                    }
+                    6 => std::fs::remove_file(d.path().join(LEAF)).unwrap(),
+                    _ => {
+                        let owner = LeafOwner::claim(&dir, &run, boundary).unwrap();
+                        std::fs::rename(d.path().join(LEAF), d.path().join("old")).unwrap();
+                        let _new = LeafDrain::arm(d.path(), &run, boundary).unwrap();
+                        owner.finish(Ok(())).unwrap();
+                    }
+                }
+                assert_eq!(ticket.confirm().is_ok(), scenario < 2);
+            }
+        }
+    }
     #[test]
     fn death_wrong_generation_or_replaced_witness_cannot_confirm() {
         let d = tempfile::Builder::new()

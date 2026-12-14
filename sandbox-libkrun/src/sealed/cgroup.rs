@@ -56,17 +56,28 @@ pub(crate) fn delegated() -> io::Result<PathBuf> {
 
 pub(crate) struct Group {
     path: PathBuf,
+    owner: std::sync::Mutex<Option<crate::cli::sealed_jail::drain::LeafOwner>>,
 }
 impl Group {
-    pub fn create(mib: u32, cpus: u32) -> io::Result<Self> {
+    pub fn create(
+        mib: u32,
+        cpus: u32,
+        claim: impl FnOnce() -> io::Result<crate::cli::sealed_jail::drain::LeafOwner>,
+    ) -> io::Result<Self> {
         if mib == 0 || cpus == 0 {
             return Err(unsupported("zero sealed CPU or memory budget"));
         }
         let parent = delegated()?;
         let path = parent.join(format!("iii-sealed-{}", uuid::Uuid::new_v4().simple()));
-        fs::create_dir(&path)
-            .map_err(|e| unsupported(format!("cannot create delegated sealed leaf: {e}")))?;
-        let group = Self { path };
+        let owner = claim().map_err(|_| unsupported("sealed-stop/cgroup-witness"))?;
+        if fs::create_dir(&path).is_err() {
+            owner.finish(Ok(()))?; // mkdir failed; this generation acquired nothing.
+            return Err(unsupported("cannot create delegated sealed leaf"));
+        }
+        let group = Self {
+            path,
+            owner: std::sync::Mutex::new(Some(owner)),
+        };
         for (file, value) in [
             ("memory.max", (u64::from(mib) << 20).to_string()),
             ("memory.swap.max", "0".into()),
@@ -101,29 +112,45 @@ impl Group {
             Err(unsupported("launcher did not enter its resource cgroup"))
         }
     }
-    pub fn kill(&self) {
-        if let Ok(mut f) = OpenOptions::new()
+    fn kill_checked(&self) -> io::Result<()> {
+        OpenOptions::new()
             .write(true)
-            .open(self.path.join("cgroup.kill"))
-        {
-            let _ = f.write_all(b"1");
-        }
+            .open(self.path.join("cgroup.kill"))?
+            .write_all(b"1")
+    }
+    pub fn kill(&self) {
+        let _ = self.kill_checked();
+    }
+    pub fn retire(&self) -> io::Result<()> {
+        let mut slot = self
+            .owner
+            .lock()
+            .map_err(|_| unsupported("sealed-stop/cgroup-witness"))?;
+        let owner = slot
+            .take()
+            .ok_or_else(|| unsupported("sealed-stop/cgroup-witness"))?;
+        let killed = self.kill_checked();
+        let removed = (0..100).find_map(|_| match fs::remove_dir(&self.path) {
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                None
+            }
+            result => Some(result),
+        });
+        owner.finish(if killed.is_ok() && matches!(removed, Some(Ok(()))) {
+            Ok(())
+        } else {
+            Err(unsupported("sealed-stop/cgroup-retire"))
+        })
     }
 }
 impl Drop for Group {
     fn drop(&mut self) {
-        self.kill();
-        // cgroup.kill can complete just before the final task leaves the leaf.
-        for _ in 0..100 {
-            match fs::remove_dir(&self.path) {
-                Ok(()) => return,
-                Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
-                    std::thread::sleep(std::time::Duration::from_millis(10))
-                }
-                Err(_) => break,
-            }
+        // Partial installs still execute the same checked kernel operations.
+        // Destruction alone never sets the success byte.
+        if self.owner.get_mut().is_ok_and(|slot| slot.is_some()) && self.retire().is_err() {
+            tracing::warn!("sealed-stop/cgroup-retire");
         }
-        tracing::warn!("could not remove the per-run sealed cgroup");
     }
 }
 

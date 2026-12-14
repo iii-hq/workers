@@ -1,0 +1,277 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+//! Client for the mediated byte lane, NOT a DynFileSystem implementation. The
+//! pinned VMM's positional-file callbacks cannot be treated as sequential I/O.
+use iii_filesystem::GrantMode;
+use std::{
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::{Arc, Mutex},
+};
+
+fn errno(code: i32) -> io::Error {
+    io::Error::from_raw_os_error(code)
+}
+fn invalid() -> io::Error {
+    errno(libc::EPROTO)
+}
+struct Wire {
+    control: UnixStream,
+    data: UnixStream,
+    seq: u64,
+    dead: bool,
+}
+impl Wire {
+    fn stop(&mut self) {
+        self.dead = true;
+        let _ = self.control.shutdown(Shutdown::Both);
+        let _ = self.data.shutdown(Shutdown::Both);
+    }
+    fn reply(&mut self, generation: &[u8; 32]) -> io::Result<io::Result<u64>> {
+        let mut frame = [0; 56];
+        self.control.read_exact(&mut frame)?;
+        let word = |at| u64::from_le_bytes(frame[at..at + 8].try_into().unwrap());
+        if &frame[..32] != generation || word(32) != self.seq {
+            return Err(invalid());
+        }
+        let status = i32::try_from(word(40)).map_err(|_| invalid())?;
+        Ok(if status == 0 {
+            Ok(word(48))
+        } else {
+            Err(errno(status))
+        })
+    }
+}
+
+// Completion travels on the control lane, not as payload framing. A regular
+// file can shrink while being read; the host need not predict or buffer its
+// actual contents. A single outstanding request prevents interleaving.
+struct ReadBody<'a> {
+    wire: &'a mut Wire,
+    generation: &'a [u8; 32],
+    max: u64,
+    received: u64,
+    end: Option<u64>,
+}
+impl Read for ReadBody<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.end == Some(self.received) {
+                return Ok(0);
+            }
+            let mut fds = [
+                libc::pollfd {
+                    fd: if self.end.is_none() {
+                        self.wire.control.as_raw_fd()
+                    } else {
+                        -1
+                    },
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: if self.received < self.end.unwrap_or(self.max) {
+                        self.wire.data.as_raw_fd()
+                    } else {
+                        -1
+                    },
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: the two descriptors are held by the exclusively borrowed wire.
+            if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if fds[0].revents != 0 {
+                let n = self.wire.reply(self.generation)??;
+                if n < self.received || n > self.max {
+                    return Err(invalid());
+                }
+                self.end = Some(n);
+                continue;
+            }
+            if fds[1].revents != 0 {
+                let available = self.end.unwrap_or(self.max) - self.received;
+                let len = available.min(buf.len() as u64) as usize;
+                let n = self.wire.data.read(&mut buf[..len])?;
+                if n == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                self.received += n as u64;
+                return Ok(n);
+            }
+        }
+    }
+}
+
+pub(crate) struct Client {
+    generation: [u8; 32],
+    wire: Mutex<Wire>,
+    modes: Vec<GrantMode>,
+}
+impl Client {
+    pub(crate) fn new(
+        generation: [u8; 32],
+        (control, data): (UnixStream, UnixStream),
+        modes: Vec<GrantMode>,
+    ) -> io::Result<Arc<Self>> {
+        if modes.len() > 64 {
+            return Err(errno(libc::E2BIG));
+        }
+        Ok(Arc::new(Self {
+            generation,
+            modes,
+            wire: Mutex::new(Wire {
+                control,
+                data,
+                seq: 0,
+                dead: false,
+            }),
+        }))
+    }
+    pub(crate) fn slot(self: &Arc<Self>, index: usize) -> io::Result<Slot> {
+        let mode = *self.modes.get(index).ok_or_else(|| errno(libc::EINVAL))?;
+        Ok(Slot {
+            client: self.clone(),
+            index: index as u64,
+            mode,
+        })
+    }
+}
+
+pub(crate) struct Slot {
+    client: Arc<Client>,
+    index: u64,
+    mode: GrantMode,
+}
+impl Slot {
+    fn request<T>(
+        &self,
+        op: u64,
+        handle: u64,
+        offset: u64,
+        size: u64,
+        flags: u64,
+        finish: impl FnOnce(&mut Wire, u64) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut wire = self.client.wire.lock().map_err(|p| {
+            p.into_inner().stop();
+            errno(libc::EIO)
+        })?;
+        if wire.dead {
+            return Err(errno(libc::EIO));
+        }
+        let result = (|| {
+            wire.seq = wire
+                .seq
+                .checked_add(1)
+                .ok_or_else(|| errno(libc::EOVERFLOW))?;
+            let mut frame = [0; 88];
+            frame[..32].copy_from_slice(&self.client.generation);
+            for (to, word) in frame[32..]
+                .chunks_exact_mut(8)
+                .zip([wire.seq, op, self.index, handle, offset, size, flags])
+            {
+                to.copy_from_slice(&word.to_le_bytes());
+            }
+            wire.control.write_all(&frame)?;
+            match wire.reply(&self.client.generation)? {
+                Err(e) => Ok(Err(e)),
+                Ok(n) => finish(&mut wire, n).map(Ok),
+            }
+        })();
+        if result.is_err() {
+            wire.stop();
+        }
+        result?
+    }
+    pub(super) fn read_only(&self) -> bool {
+        self.mode == GrantMode::ReadOnly
+    }
+    pub(crate) fn size(&self) -> io::Result<u64> {
+        let access = if self.read_only() { 0 } else { 2 };
+        self.request(1, 0, 0, 0, access, |_, n| Ok(n))
+    }
+    pub(crate) fn open(&self, flags: u32) -> io::Result<u64> {
+        if self.mode == GrantMode::ReadOnly && (flags & 3 != 0 || flags & 0x200 != 0) {
+            return Err(errno(libc::EROFS));
+        }
+        self.request(2, 0, 0, 0, flags.into(), |_, h| {
+            if h != 0 { Ok(h) } else { Err(invalid()) }
+        })
+    }
+    fn range(handle: u64, offset: u64, len: u64) -> io::Result<()> {
+        if handle == 0 {
+            return Err(errno(libc::EBADF));
+        }
+        offset
+            .checked_add(len)
+            .filter(|&n| n <= i64::MAX as u64)
+            .map(|_| ())
+            .ok_or_else(|| errno(libc::EOVERFLOW))
+    }
+    pub(crate) fn read_into<W: Write + ?Sized>(
+        &self,
+        handle: u64,
+        offset: u64,
+        len: u64,
+        target: &mut W,
+    ) -> io::Result<u64> {
+        Self::range(handle, offset, len)?;
+        self.request(3, handle, offset, len, 0, |wire, ready| {
+            if ready != 0 {
+                return Err(invalid());
+            }
+            io::copy(
+                &mut ReadBody {
+                    wire,
+                    generation: &self.client.generation,
+                    max: len,
+                    received: 0,
+                    end: None,
+                },
+                target,
+            )
+        })
+    }
+    pub(crate) fn write_from<R: Read + ?Sized>(
+        &self,
+        handle: u64,
+        offset: u64,
+        len: u64,
+        source: &mut R,
+    ) -> io::Result<u64> {
+        if self.mode == GrantMode::ReadOnly {
+            return Err(errno(libc::EROFS));
+        }
+        Self::range(handle, offset, len)?;
+        self.request(4, handle, offset, len, 0, |wire, ready| {
+            if ready != 0 {
+                return Err(invalid());
+            }
+            if io::copy(&mut source.take(len), &mut wire.data)? != len {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let count = wire.reply(&self.client.generation)?;
+            if matches!(count,Ok(n) if n>len) {
+                return Err(invalid());
+            }
+            Ok(count)
+        })?
+    }
+    pub(crate) fn release(&self, handle: u64) -> io::Result<()> {
+        self.request(5, handle, 0, 0, 0, |_, n| {
+            if n == 0 { Ok(()) } else { Err(invalid()) }
+        })
+    }
+}

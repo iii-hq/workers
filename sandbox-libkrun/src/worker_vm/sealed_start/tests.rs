@@ -38,6 +38,13 @@ async fn trusted_child() {
     if plan.filtered_guest_path.is_some() && plan.selected == SealBoundary::Jail {
         let scratch = plan.workload.scratch.clone();
         let run = plan.run.clone();
+        let mounted = crate::cli::sealed_jail::drain::inert_completion(&scratch, &run).unwrap();
+        let leaf = crate::cli::sealed_jail::drain::LeafOwner::claim(
+            &std::fs::File::open(&scratch).unwrap(),
+            &run,
+            plan.selected,
+        )
+        .unwrap();
         // SAFETY: one exact re-exec of this inert fixture owns the inherited
         // read end. No child inherits a duplicate; do not mutate libtest's env.
         let pipe = unsafe { OwnedFd::from_raw_fd(fd(crate::daemon_exit::LIFELINE_FD_ENV)) };
@@ -47,8 +54,9 @@ async fn trusted_child() {
             () = inert_boot(plan, ends, peer.into()) => (),
             res = life.read(&mut byte) => { assert_eq!(res.unwrap(), 0); }
         }
+        leaf.finish(Ok(())).unwrap();
         if std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_none() {
-            crate::cli::sealed_jail::drain::inert_completion(&scratch, &run).unwrap();
+            mounted().unwrap();
         }
         return;
     }

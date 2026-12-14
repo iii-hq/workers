@@ -1,0 +1,306 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use futures::StreamExt;
+use iii_filesystem::GrantMode;
+use iii_sdk::{InputStream, OutputStream};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::{
+        fd::AsRawFd,
+        unix::{fs::FileExt, net::UnixStream},
+    },
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+};
+use tokio::io::AsyncReadExt;
+
+const ERR: fn(i32) -> io::Error = io::Error::from_raw_os_error;
+type Slots = Vec<(File, GrantMode)>;
+
+struct Channels {
+    ctrl: UnixStream,
+    bytes: UnixStream,
+    closed: AtomicBool,
+}
+impl Channels {
+    fn stop(&self) -> io::Result<()> {
+        self.closed.store(true, Ordering::SeqCst);
+        let stop = |s: &UnixStream| match s.shutdown(Shutdown::Both) {
+            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+            result => result,
+        };
+        stop(&self.ctrl).and(stop(&self.bytes))
+    }
+}
+
+pub(crate) struct Owner {
+    channels: Arc<Channels>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    panicked: AtomicBool,
+}
+impl Owner {
+    pub(crate) fn new(g: [u8; 32], files: Slots) -> io::Result<(Self, (UnixStream, UnixStream))> {
+        if files.len() > 64 {
+            return Err(ERR(libc::E2BIG));
+        }
+        for (file, mode) in &files {
+            if !file.metadata()?.is_file() {
+                return Err(ERR(libc::EINVAL));
+            }
+            // SAFETY: F_GETFL only inspects a live descriptor.
+            let f = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            if f < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            #[cfg(target_os = "linux")]
+            if f & libc::O_PATH != 0 {
+                return Err(ERR(libc::EBADF));
+            }
+            let access = f & libc::O_ACCMODE;
+            if !matches!(access, libc::O_RDONLY | libc::O_RDWR)
+                || (*mode == GrantMode::ReadWrite
+                    && (access != libc::O_RDWR || f & libc::O_APPEND != 0))
+            {
+                return Err(ERR(libc::EBADF));
+            }
+        }
+        let (ctrl, peer) = UnixStream::pair()?;
+        let (bytes, data) = UnixStream::pair()?;
+        bytes.set_nonblocking(true)?;
+        let channels = Arc::new(Channels {
+            ctrl: ctrl.try_clone()?,
+            bytes: bytes.try_clone()?,
+            closed: AtomicBool::new(false),
+        });
+        let session = channels.clone();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()?;
+        let worker = thread::Builder::new()
+            .name("sealed-exact-file".into())
+            .spawn(move || {
+                // Shutdown also on malformed frames, EOF and unwind, even while Owner lives.
+                struct Stop(Arc<Channels>);
+                impl Drop for Stop {
+                    fn drop(&mut self) {
+                        let _ = self.0.stop();
+                    }
+                }
+                let guard = Stop(session);
+                let _ = rt.block_on(serve(g, files, ctrl, bytes, &guard.0.closed));
+            })?;
+        Ok((
+            Self {
+                channels,
+                worker: Mutex::new(Some(worker)),
+                panicked: AtomicBool::new(false),
+            },
+            (peer, data),
+        ))
+    }
+    pub(crate) fn revoke(&self) -> io::Result<()> {
+        self.channels.stop()
+    }
+    pub(crate) fn drain(&self) -> io::Result<()> {
+        let mut guard = self.worker.lock().map_err(|_| ERR(libc::EIO))?;
+        if let Some(worker) = guard.take() {
+            self.panicked
+                .store(worker.join().is_err(), Ordering::Relaxed);
+        }
+        if self.panicked.load(Ordering::Relaxed) {
+            Err(ERR(libc::EIO))
+        } else {
+            Ok(())
+        }
+    }
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let _ = self.revoke();
+        let _ = self.drain();
+    }
+}
+
+fn reply(ctrl: &mut UnixStream, g: &[u8; 32], seq: u64, result: io::Result<u64>) -> io::Result<()> {
+    let (status, value) = match result {
+        Ok(n) => (0, n),
+        Err(e) => (e.raw_os_error().unwrap_or(libc::EIO) as u64, 0),
+    };
+    let mut frame = [0; 56];
+    frame[..32].copy_from_slice(g);
+    for (dst, n) in frame[32..].chunks_exact_mut(8).zip([seq, status, value]) {
+        dst.copy_from_slice(&n.to_le_bytes());
+    }
+    ctrl.write_all(&frame)
+}
+
+// The SDK decides buffer sizes. These positional reads run on the mediator's
+// dedicated thread, never an engine executor. Do not accumulate an entire
+// application request or mutate the shared file-description offset.
+struct Positioned {
+    file: File,
+    offset: u64,
+}
+impl tokio::io::AsyncRead for Positioned {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        out: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let n = self.file.read_at(out.initialize_unfilled(), self.offset)?;
+        self.offset += n as u64;
+        out.advance(n);
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+async fn serve(
+    g: [u8; 32],
+    files: Slots,
+    mut ctrl: UnixStream,
+    bytes: UnixStream,
+    closed: &AtomicBool,
+) -> io::Result<()> {
+    let tx = tokio::net::UnixStream::from_std(bytes.try_clone()?)?;
+    let output = OutputStream::to_writer(tx);
+    let mut handles = HashMap::new();
+    let mut next = 1u64;
+    for expected in 1..=u64::MAX {
+        let mut frame = [0; 88];
+        ctrl.read_exact(&mut frame)?;
+        let [seq, op, slot, handle, offset, size, flags]: [u64; 7] = std::array::from_fn(|i| {
+            u64::from_le_bytes(frame[32 + i * 8..40 + i * 8].try_into().unwrap())
+        });
+        if frame[..32] != g || seq != expected || closed.load(Ordering::SeqCst) {
+            return Err(ERR(libc::EPROTO));
+        }
+        let Some((file, mode)) = usize::try_from(slot).ok().and_then(|i| files.get(i)) else {
+            reply(&mut ctrl, &g, seq, Err(ERR(libc::ENOENT)))?;
+            continue;
+        };
+        let access = handles
+            .get(&handle)
+            .filter(|&&(s, _)| s == slot)
+            .map(|&(_, a)| a);
+        let result = match op {
+            1 if (handle, offset, size) == (0, 0, 0) => {
+                if flags != if *mode == GrantMode::ReadOnly { 0 } else { 2 } {
+                    Err(ERR(libc::EACCES))
+                } else {
+                    file.metadata().map(|m| m.len())
+                }
+            }
+            2 if (handle, offset, size) == (0, 0, 0) => {
+                let large = if cfg!(target_arch = "aarch64") {
+                    0x20000
+                } else {
+                    0x8000
+                };
+                let a = flags & 3;
+                if *mode == GrantMode::ReadOnly && (a != 0 || flags & 0x200 != 0) {
+                    Err(ERR(libc::EROFS))
+                } else if flags & !(3 | large) != 0 || a == 3 {
+                    Err(ERR(libc::EOPNOTSUPP))
+                } else if handles.len() >= 4096 {
+                    Err(ERR(libc::EMFILE))
+                } else if next == u64::MAX {
+                    Err(ERR(libc::EOVERFLOW))
+                } else {
+                    let h = next;
+                    next += 1;
+                    handles.insert(h, (slot, a));
+                    Ok(h)
+                }
+            }
+            3..=5 if access.is_none() => Err(ERR(libc::EBADF)),
+            3 | 4 if flags != 0 => Err(ERR(libc::EINVAL)),
+            3 | 4
+                if offset
+                    .checked_add(size)
+                    .is_none_or(|end| end > i64::MAX as u64) =>
+            {
+                Err(ERR(libc::EOVERFLOW))
+            }
+            3 if access == Some(1) => Err(ERR(libc::EBADF)),
+            3 => {
+                let source = Positioned {
+                    file: file.try_clone()?,
+                    offset,
+                };
+                reply(&mut ctrl, &g, seq, Ok(0))?;
+                let mut input = InputStream::from_reader(source.take(size));
+                let mut sent = 0;
+                let mut failed = false;
+                while let Some(item) = input.next().await {
+                    if closed.load(Ordering::SeqCst) {
+                        return Err(ERR(libc::ECANCELED));
+                    }
+                    let Ok(piece) = item else {
+                        failed = true;
+                        break;
+                    };
+                    output.write(&piece).await.map_err(io::Error::other)?;
+                    sent += piece.len() as u64;
+                }
+                if failed && sent == 0 {
+                    Err(ERR(libc::EIO))
+                } else {
+                    Ok(sent)
+                }
+            }
+            4 if *mode == GrantMode::ReadOnly => Err(ERR(libc::EROFS)),
+            4 if access == Some(0) => Err(ERR(libc::EBADF)),
+            4 => {
+                reply(&mut ctrl, &g, seq, Ok(0))?;
+                // Limit the SDK reader itself: it cannot consume a subsequent payload.
+                let rx = tokio::net::UnixStream::from_std(bytes.try_clone()?)?;
+                let mut input = InputStream::from_reader(rx.take(size));
+                let mut received = 0u64;
+                let mut written = 0u64;
+                let mut stopped = false;
+                let mut error = None;
+                while received < size {
+                    let piece = input
+                        .next()
+                        .await
+                        .ok_or_else(|| ERR(libc::EPIPE))?
+                        .map_err(io::Error::other)?;
+                    if piece.is_empty() || closed.load(Ordering::SeqCst) {
+                        return Err(ERR(libc::ECANCELED));
+                    }
+                    received += piece.len() as u64;
+                    if !stopped {
+                        match file.write_at(&piece, offset + written) {
+                            Ok(n) => {
+                                written += n as u64;
+                                stopped = n < piece.len();
+                            }
+                            Err(e) => {
+                                stopped = true;
+                                if written == 0 {
+                                    error = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                error.map_or(Ok(written), Err)
+            }
+            5 if (offset, size, flags) == (0, 0, 0) => {
+                handles.remove(&handle);
+                Ok(0)
+            }
+            1..=5 => Err(ERR(libc::EINVAL)),
+            _ => Err(ERR(libc::EOPNOTSUPP)),
+        };
+        reply(&mut ctrl, &g, seq, result)?;
+    }
+    Ok(())
+}

@@ -392,7 +392,13 @@ pub(super) async fn install(
         return Err(io::Error::other("private VMM frame too large"));
     }
     attempting(VmStage::CgroupLimits);
-    let group = Arc::new(cgroup::Group::create(cfg.mib, cfg.cpus.into())?);
+    let group = Arc::new(cgroup::Group::create(cfg.mib, cfg.cpus.into(), || {
+        crate::cli::sealed_jail::drain::LeafOwner::claim(
+            &root,
+            &plan.run,
+            crate::wire::SealBoundary::Vm,
+        )
+    })?);
     let enrollment = group.enrollment()?;
     let mut cmd = Command::new("/proc/self/exe");
     cmd.arg("__sealed-vmm")
@@ -482,7 +488,7 @@ pub(super) async fn install(
                 Err(io::Error::other("sealed VMM failed"))
             }
         });
-        drop(group);
+        group.retire()?;
         result
     });
     let (stop, mut stopped) = oneshot::channel();

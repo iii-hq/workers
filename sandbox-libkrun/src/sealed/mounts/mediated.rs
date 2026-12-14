@@ -1,0 +1,182 @@
+//! Linux trusted-host profile. The provisioner (not the requester) creates a fresh
+//! 0700 project directly under the system sticky tmpfs /dev/shm and retains its FD.
+//! Only direct, host-created 0600 leaves are eligible. The service UID, root, mount
+//! namespace administrator and state allocator are trusted: they do not delegate
+//! these FDs, introduce bind views, create links outside the placement, put state
+//! on this tmpfs, or migrate state there during the generation. All provisioner
+//! operations that repurpose the placement must take its exclusive flock. Renaming
+//! ordinary leaves within the placement needs no re-enrollment. The lock coordinates
+//! cooperating host processes, not an adversarial same-UID peer. Without these
+//! authorities pass None, never derive the provisioner receipt from the request.
+use super::*;
+
+/// Move the entire result into the registered generation owner until I/O drain.
+/// Do not pass it or any duplicate to a child. No project or state FD accessor.
+pub(crate) struct EligibleFiles {
+    pins: PinnedMountSet,
+    _placement: File,
+}
+
+fn tmpfs(fd: &File) -> bool {
+    let mut buf = std::mem::MaybeUninit::uninit();
+    // SAFETY: live descriptor and writable statfs output, read only on success.
+    unsafe {
+        libc::fstatfs(fd.as_raw_fd(), buf.as_mut_ptr()) == 0
+            && buf.assume_init().f_type == libc::TMPFS_MAGIC
+    }
+}
+
+fn view(fd: &File) -> Result<u64> {
+    let mut buf = std::mem::MaybeUninit::uninit();
+    // SAFETY: empty path selects the live fd; read initialized output only on success.
+    if unsafe {
+        libc::statx(
+            fd.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_MNT_ID,
+            buf.as_mut_ptr(),
+        )
+    } == 0
+    {
+        let st = unsafe { buf.assume_init() };
+        if st.stx_mask & libc::STATX_MNT_ID != 0 {
+            return Ok(st.stx_mnt_id);
+        }
+    }
+    Err(MountError::IneligiblePlacement)
+}
+
+impl EligibleFiles {
+    /// `manager` is mandatory; `other` includes every other configured state root.
+    /// The independently retained project directory is privileged host input only.
+    pub(crate) fn admit(
+        root: &ProjectMountRoot,
+        provisioned: Option<&File>,
+        mounts: &[SealMount],
+        authority: MountAuthority,
+        manager: &File,
+        other: &[File],
+    ) -> Result<Self> {
+        let bad = MountError::IneligiblePlacement;
+        let grants = BootFileGrants::check(mounts, authority)?;
+        let receipt = provisioned.ok_or(bad)?;
+        if mounts.is_empty()
+            || root.label.parent() != Some(Path::new("/dev/shm"))
+            || identity(receipt)? != identity(&root.dir)?
+            || view(receipt)? != view(&root.dir)?
+        {
+            return Err(bad);
+        }
+        let parent = ProjectMountRoot::open(Path::new("/dev/shm"))?;
+        let pm = parent.dir.metadata().map_err(|_| bad)?;
+        let meta = receipt.metadata().map_err(|_| bad)?;
+        let uid = unsafe { libc::geteuid() };
+        if !tmpfs(receipt)
+            || pm.uid() != 0
+            || pm.mode() & 0o1777 != 0o1777
+            || view(&parent.dir)? != view(receipt)?
+            || meta.uid() != uid
+            || meta.mode() & 0o7777 != 0o700
+        {
+            return Err(bad);
+        }
+        // Independent open description so a failed admission never unlocks another owner.
+        let placement =
+            open_relative(receipt, Path::new("."), dir_flags(), true).map_err(|_| bad)?;
+        if unsafe { libc::flock(placement.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(bad);
+        }
+        let mut states = Vec::new();
+        for state in std::iter::once(manager).chain(other) {
+            if identity(state)?.0 == meta.dev() {
+                return Err(bad);
+            }
+            require_disjoint(receipt, state)?;
+            states.push(state.try_clone().map_err(|_| bad)?);
+        }
+        if !matches!(
+            fstatat(receipt, ".iii", AtFlags::AT_SYMLINK_NOFOLLOW),
+            Err(Errno::ENOENT)
+        ) {
+            return Err(bad);
+        }
+        if mounts
+            .iter()
+            .any(|m| Path::new(&m.host_path).parent() != Some(root.label.as_path()))
+        {
+            return Err(bad);
+        }
+        let pins = grants.pin(root, &states)?;
+        for pin in pins.mounts() {
+            let m = pin.file.metadata().map_err(|_| bad)?;
+            if m.uid() != uid || m.mode() & 0o7777 != 0o600 || view(&pin.file)? != view(receipt)? {
+                return Err(bad);
+            }
+        }
+        Ok(Self {
+            pins,
+            _placement: placement,
+        })
+    }
+
+    /// Slots are declaration-order indices. Borrow only from the generation owner.
+    pub(crate) fn slots(&self) -> impl Iterator<Item = (usize, GrantMode, &File)> {
+        self.pins
+            .mounts()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, p.mode, &p.file))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+    #[test]
+    fn private_tmpfs_exact_generation() {
+        let project = tempfile::tempdir_in("/dev/shm").unwrap();
+        std::fs::set_permissions(project.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let receipt = File::open(project.path()).unwrap();
+        let root = ProjectMountRoot::open(project.path()).unwrap();
+        let state = tempfile::tempdir_in("/tmp").unwrap();
+        let state = File::open(state.path()).unwrap();
+        let mut mounts = Vec::new();
+        for (name, ro) in [("a", true), ("b", false)] {
+            let path = project.path().join(name);
+            File::options()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)
+                .unwrap()
+                .write_at(b"old", 0)
+                .unwrap();
+            mounts.push(SealMount {
+                host_path: path.to_str().unwrap().into(),
+                guest_path: format!("/{name}"),
+                kind: SealMountKind::File,
+                read_only: ro,
+            });
+        }
+        let admit = |receipt, authority, state: &File| {
+            EligibleFiles::admit(&root, receipt, &mounts, authority, state, &[])
+        };
+        assert!(admit(None, MountAuthority::Project, &state).is_err());
+        assert!(admit(Some(&receipt), MountAuthority::Scoped, &state).is_err());
+        assert!(admit(Some(&receipt), MountAuthority::Project, &receipt).is_err());
+        let owner = admit(Some(&receipt), MountAuthority::Project, &state).unwrap();
+        assert!(admit(Some(&receipt), MountAuthority::Project, &state).is_err());
+        let path = project.path().join("b");
+        let moved = project.path().join("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::write(&path, b"new").unwrap();
+        let slots: Vec<_> = owner.slots().collect();
+        assert_eq!(slots.len(), 2);
+        assert!(slots[0].2.write_at(b"x", 0).is_err());
+        assert_eq!(slots[1].2.write_at(b"X", 0).unwrap(), 1);
+        assert_eq!(std::fs::read(moved).unwrap(), b"Xld");
+        assert_eq!(std::fs::read(path).unwrap(), b"new");
+    }
+}

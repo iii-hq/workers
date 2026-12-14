@@ -263,7 +263,21 @@ async fn private_fhr1_receipts_require_the_exact_live_run_and_two_confirmed_exit
             if case != Case::RejectWrite {
                 assert!(matches!(delivery.try_read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
             }
-            g.drained.send(case != Case::FailedDrain).unwrap();
+            if case == Case::LostProvider {
+                let first = g.manager.stop(request.clone());
+                let second = g.manager.stop(request.clone());
+                tokio::pin!(first, second);
+                assert!(futures::poll!(&mut first).is_pending());
+                assert!(futures::poll!(&mut second).is_pending());
+                g.drained.send(true).unwrap();
+                let error = first.await.unwrap_err().to_string();
+                assert!(error.contains("sealed-stop/provider-lost"));
+                assert_eq!(second.await.unwrap_err().to_string(), error);
+                assert!(vm.ended.borrow().is_some());
+                assert_eq!(g.manager.stop(request).await.unwrap_err().to_string(), error);
+            } else {
+                g.drained.send(case != Case::FailedDrain).unwrap();
+            }
             let result = service.await.unwrap();
             assert_eq!(result.is_ok(), case == Case::Stop, "{case:?}: {result:?}");
             if case == Case::Stop {

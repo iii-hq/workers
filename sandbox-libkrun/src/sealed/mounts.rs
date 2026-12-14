@@ -7,6 +7,9 @@
 //! lifetime control of a directory. A live directory would need a separate verified
 //! authority and filtered transport; it must never become a boot descriptor here.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod mediated;
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
@@ -32,6 +35,10 @@ use crate::wire::{SealMount, SealMountKind, WorkerMount, is_at_or_under, validat
 pub(crate) enum MountError {
     #[error("invalid, reserved or overlapping sealed mount paths")]
     Invalid,
+    #[error(
+        "exact-file mediation requires an exclusively managed private tmpfs placement independent of all reserved state"
+    )]
+    IneligiblePlacement,
     #[error("sealed mount is not a child of the trusted project root")]
     OutsideRoot,
     #[error("sealed mount would expose reserved host state")]

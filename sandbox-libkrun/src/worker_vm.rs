@@ -2386,15 +2386,17 @@ impl Vm {
     /// SIGTERM, then SIGKILL after `grace`; a zero `grace` kills at once. Returns once
     /// the exit is recorded. A VM that already exited is left as it is.
     async fn stop(&self, grace: Duration) -> Result<(), SandboxError> {
+        // Exit status is not the operational result of a sealed generation.
+        if let Some(sealed) = &self.sealed {
+            self.stopping.store(true, Ordering::SeqCst);
+            sealed.stop();
+            return sealed.wait().await;
+        }
         if self.ended.borrow().is_some() {
             return Ok(());
         }
         self.stopping.store(true, Ordering::SeqCst);
         let mut ended = self.ended.subscribe();
-        if let Some(sealed) = &self.sealed {
-            sealed.stop();
-            return sealed.wait().await;
-        }
         let gone = !grace.is_zero() && {
             self.signal(Signal::SIGTERM);
             tokio::time::timeout(grace, ended.wait_for(Option::is_some))

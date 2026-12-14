@@ -188,10 +188,6 @@ fn run(
     if m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
         return Err(unsupported("jail scratch is not private to the service"));
     }
-    let drain = filtered
-        .as_ref()
-        .map(|_| super::drain::Pending::take(&scratch, &plan.run))
-        .transpose()?;
     let pin = |path: &Path| {
         staged(
             &scratch,
@@ -230,7 +226,9 @@ fn run(
         network.gateway_ipv4(),
         network.mtu()
     );
-    let group = Group::create(w.memory_mib, w.vcpus)?;
+    let group = Group::create(w.memory_mib, w.vcpus, || {
+        super::drain::LeafOwner::claim(&scratch, &plan.run, SealBoundary::Jail)
+    })?;
     let enroll = group.enrollment()?;
     let (ctl, child_ctl) = jail_boot::seqpacket_pair().map_err(io::Error::other)?;
     let ctl = UnixStream::from(ctl);
@@ -294,11 +292,21 @@ fn run(
             Ok(())
         })
     };
-    let child = cmd.spawn().map_err(|e| {
-        unsupported(format!(
-            "cannot enroll and execute matching jail launcher: {e}"
-        ))
-    })?;
+    let drain = filtered
+        .as_ref()
+        .map(|_| super::drain::Pending::take(&scratch, &plan.run))
+        .transpose()?;
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(_) => {
+            if let Some(ticket) = drain {
+                ticket.finish(Ok(()))?;
+            }
+            return Err(unsupported(
+                "cannot enroll and execute matching jail launcher",
+            ));
+        }
+    };
     let mut running = Running { child, group };
     drop((
         child_gate, child_ctl, child_data, image, enroll, lower, scratch, workspace, mounts,
@@ -351,6 +359,7 @@ fn run(
         (None, None) => (),
         _ => return Err(io::Error::other("incomplete filtered jail lifetime")),
     }
+    running.group.retire()?;
     let status = status?;
     if status.success() {
         Ok(())

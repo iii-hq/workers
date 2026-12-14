@@ -264,6 +264,7 @@ impl WorkerVms {
             workload,
             hidden_dirs: grants.pins.hidden_directories().collect(),
             filtered_guest_path: grants.guest_path(),
+            mediated_files: Vec::new(),
         };
         let input = plan.encode_frame().map_err(boot_error)?;
         let (parent, ends) = handoff::private_pair().map_err(boot_error)?;

@@ -25,6 +25,8 @@ use nix::fcntl::{FcntlArg, fcntl};
 
 mod exec;
 #[cfg(target_os = "linux")]
+pub(crate) mod exact;
+#[cfg(target_os = "linux")]
 pub(crate) mod filtered;
 #[cfg(target_os = "linux")]
 pub(crate) mod packet;
@@ -156,6 +158,7 @@ fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
 pub(crate) enum ReceivedGrants {
     Files(Vec<ReceivedMount>),
     Filtered(filtered::ReadView),
+    Mediated(exact::View),
 }
 
 /// Blocking, bounded operation for trusted boot (not an async executor thread). Caller

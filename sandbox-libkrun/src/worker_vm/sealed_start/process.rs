@@ -26,6 +26,8 @@ pub(crate) struct Process {
 
 pub(super) struct Waiter {
     #[cfg(target_os = "linux")]
+    leaf: Option<crate::cli::sealed_jail::drain::LeafDrain>,
+    #[cfg(target_os = "linux")]
     jail_drain: Option<crate::cli::sealed_jail::drain::FilteredDrain>,
     stop: watch::Receiver<bool>,
     finished: watch::Sender<Completion>,
@@ -40,6 +42,10 @@ impl Waiter {
         scratch: &Path,
         run: &SealRun,
     ) -> Result<Self, SandboxError> {
+        self.leaf = Some(
+            crate::cli::sealed_jail::drain::LeafDrain::arm(scratch, run, boundary)
+                .map_err(|_| boot_error("sealed-stop/cgroup-witness"))?,
+        );
         if filtered && boundary == SealBoundary::Jail {
             self.jail_drain = Some(
                 crate::cli::sealed_jail::drain::FilteredDrain::arm(scratch, run)
@@ -64,6 +70,8 @@ impl Process {
                 finished,
             }),
             Waiter {
+                #[cfg(target_os = "linux")]
+                leaf: None,
                 #[cfg(target_os = "linux")]
                 jail_drain: None,
                 stop: receiver,
@@ -196,6 +204,8 @@ pub(super) fn supervise_child(
         mut stop,
         finished,
         #[cfg(target_os = "linux")]
+        leaf,
+        #[cfg(target_os = "linux")]
         jail_drain,
     } = waiter;
     let grace = DRAIN_GRACE;
@@ -267,7 +277,10 @@ pub(super) fn supervise_child(
                 (None, true, _) => Some("sealed-stop/issuer-drain"),
                 (None, false, _) => None,
             };
-            if let Some(code) = failure {
+            let leaf_result = leaf
+                .ok_or("sealed-stop/cgroup-witness")
+                .and_then(|ticket| ticket.confirm());
+            if let Some(code) = failure.or(leaf_result.err()) {
                 finished.send_replace(Some(Err(code)));
                 return;
             }

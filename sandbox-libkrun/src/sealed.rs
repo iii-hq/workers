@@ -12,6 +12,8 @@ pub(crate) mod boot_plan;
 #[cfg(target_os = "linux")]
 pub(crate) mod cgroup;
 pub(crate) mod control;
+#[cfg(target_os = "linux")]
+pub(crate) mod exact_file;
 pub(crate) mod handoff;
 pub(crate) mod manifest;
 pub(crate) mod mounts;

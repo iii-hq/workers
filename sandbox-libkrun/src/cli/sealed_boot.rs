@@ -86,14 +86,32 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
             // No backend resource is created in this blocking task.
             let expected_path = plan.filtered_guest_path.clone();
             let expected_run = plan.run.clone();
-            let mounts = tokio::task::spawn_blocking(move || match expected_path {
-                Some(path) => handoff::filtered::receive(ends.mounts, &expected_run, &path)
-                    .map(handoff::ReceivedGrants::Filtered),
-                None => handoff::receive_mounts(ends.mounts).map(handoff::ReceivedGrants::Files),
-            })
-            .await
-            .map_err(|_| StartupFailure::Preparation)?
-            .map_err(|_| StartupFailure::MountAdmission)?;
+            let slots = plan.mediated_files.clone();
+            let selected = plan.selected;
+            let mounts =
+                tokio::task::spawn_blocking(move || match (expected_path, slots.is_empty()) {
+                    (Some(path), true) => {
+                        handoff::filtered::receive(ends.mounts, &expected_run, &path)
+                            .map(handoff::ReceivedGrants::Filtered)
+                    }
+                    (None, false) if selected == SealBoundary::Vm => {
+                        handoff::exact::receive(ends.mounts, &expected_run, slots)
+                            .map(handoff::ReceivedGrants::Mediated)
+                    }
+                    (None, true) => {
+                        let files = handoff::receive_mounts(ends.mounts)?;
+                        if selected == SealBoundary::Vm && !files.is_empty() {
+                            return Err(io::Error::other(
+                                "external file descriptors are not VM grants",
+                            ));
+                        }
+                        Ok(handoff::ReceivedGrants::Files(files))
+                    }
+                    _ => Err(io::Error::other("inconsistent private grant profile")),
+                })
+                .await
+                .map_err(|_| StartupFailure::Preparation)?
+                .map_err(|_| StartupFailure::MountAdmission)?;
             match plan.selected {
                 SealBoundary::Vm => super::sealed_vm::install(plan, mounts, journal).await,
                 SealBoundary::Jail => super::sealed_jail::install(plan, mounts, journal).await,
