@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { ChecklistDock } from './ChecklistDock'
-import type { Checklist } from './checklist'
+import { ChecklistDock, ChecklistGroups } from './ChecklistDock'
+import { type Checklist, checklistProgress } from './checklist'
 
 const list: Checklist = {
   items: [
@@ -51,22 +51,23 @@ describe('ChecklistDock', () => {
     expect(html).toContain('bg-surface-selected')
   })
 
-  it('says when every step is done', () => {
-    const done: Checklist = {
-      items: list.items.map((i) => ({ ...i, status: 'completed' as const })),
-    }
-    const html = renderToStaticMarkup(
-      <ChecklistDock list={done} running={false} defaultOpen />,
-    )
-    expect(html).toContain('4 of 4')
-    expect(html).toContain('All steps completed')
-    expect(html).toContain('text-ok')
+  it('does not spin while paused', () => {
+    const html = render({ running: false, defaultOpen: true })
+    expect(html).not.toContain('animate-spin')
+    expect(html).toContain('lucide-circle-pause')
   })
 
-  it('does not spin while paused', () => {
-    expect(render({ running: false, defaultOpen: true })).not.toContain(
-      'animate-spin',
+  it('shows every step detail when asked, for a finished list', () => {
+    const html = renderToStaticMarkup(
+      <ChecklistGroups
+        groups={checklistProgress(list).groups}
+        running={false}
+        allDetails
+      />,
     )
+    expect(html).toContain('Both scales side by side')
+    expect(html).toContain('Hidden detail')
+    expect(html).toContain('1/3')
   })
 
   it('keeps a long label on one truncated header line', () => {

@@ -258,8 +258,11 @@ export interface HarnessTodoItem {
 }
 
 export interface HarnessTodoList {
+  /** The current list; empty when only finished lists remain. */
   items: HarnessTodoItem[]
   updated_at_ms: number
+  /** Lists the agent finished, oldest first; absent from older harnesses. */
+  finished?: { items: HarnessTodoItem[]; finished_at_ms: number }[]
 }
 
 export interface HarnessStopResponse {

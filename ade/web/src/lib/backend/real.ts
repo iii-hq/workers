@@ -14,8 +14,9 @@
 
 import { errorCode } from '@iii-dev/console-ui/format'
 import type {
-  Checklist,
   ChecklistItem,
+  ChecklistState,
+  FinishedChecklist,
 } from '@/components/chat/checklist/checklist'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
@@ -608,18 +609,11 @@ const CHECKLIST_STATUSES = new Set(['pending', 'in_progress', 'completed'])
 const nonEmpty = (v: unknown): v is string =>
   typeof v === 'string' && v.length > 0
 
-/**
- * `harness::status` → `todo`: the agent's execution list. Read defensively,
- * keeping only well-formed steps; `null` when there is no list or no step
- * survives. A failed read rejects, so the view keeps the list it has.
- */
-async function realChecklist(sessionId: string): Promise<Checklist | null> {
-  const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId)
-  const todo = status?.todo
-  if (!todo || !Array.isArray(todo.items)) return null
+/** The well-formed steps of a wire list; none when it is not an array. */
+function checklistItems(raws: unknown): ChecklistItem[] {
+  if (!Array.isArray(raws)) return []
   const items: ChecklistItem[] = []
-  for (const raw of todo.items as unknown[]) {
+  for (const raw of raws as unknown[]) {
     if (!raw || typeof raw !== 'object') continue
     const { label, status, group, detail } = raw as Record<string, unknown>
     if (!nonEmpty(label) || !CHECKLIST_STATUSES.has(status as string)) continue
@@ -630,7 +624,35 @@ async function realChecklist(sessionId: string): Promise<Checklist | null> {
       ...(nonEmpty(detail) ? { detail } : {}),
     })
   }
-  return items.length > 0 ? { items } : null
+  return items
+}
+
+/**
+ * `harness::status` → `todo`: the agent's current list and the lists it
+ * finished. Read defensively, keeping only well-formed steps; a list left
+ * with no step is none. A harness that sends no `finished` has none. A
+ * failed read rejects, so the view keeps the lists it has.
+ */
+async function realChecklist(sessionId: string): Promise<ChecklistState> {
+  const client = await getIiiClient()
+  const status = await getTurnStatus(client, sessionId)
+  const todo = status?.todo
+  const items = checklistItems(todo?.items)
+  const finished: FinishedChecklist[] = []
+  const lists: unknown = todo?.finished
+  for (const raw of Array.isArray(lists) ? (lists as unknown[]) : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const at = (raw as { finished_at_ms?: unknown }).finished_at_ms
+    const done = checklistItems((raw as { items?: unknown }).items)
+    if (typeof at !== 'number' || !Number.isFinite(at) || done.length === 0)
+      continue
+    finished.push({ items: done, finishedAt: at })
+  }
+  return {
+    list: items.length > 0 ? { items } : null,
+    // The wire is oldest first; the pane lists the newest first.
+    finished: finished.reverse(),
+  }
 }
 
 /** `harness::unqueue` — pull a still-parked message back out of the queue.

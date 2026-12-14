@@ -26,10 +26,13 @@ describe('reading the checklist', () => {
       },
     })
     await expect(read()).resolves.toEqual({
-      items: [
-        { label: 'A', status: 'in_progress', group: 'G', detail: 'd' },
-        { label: 'B', status: 'pending' },
-      ],
+      list: {
+        items: [
+          { label: 'A', status: 'in_progress', group: 'G', detail: 'd' },
+          { label: 'B', status: 'pending' },
+        ],
+      },
+      finished: [],
     })
     expect(call).toHaveBeenCalledWith('harness::status', {
       session_id: 's',
@@ -37,7 +40,7 @@ describe('reading the checklist', () => {
     })
   })
 
-  it('is null without a list or with no surviving step', async () => {
+  it('has no list without one or with no surviving step', async () => {
     for (const reply of [
       { session_id: 's' },
       { todo: null },
@@ -45,8 +48,52 @@ describe('reading the checklist', () => {
       { todo: { items: [{ label: 'x' }] } },
     ]) {
       call.mockResolvedValueOnce(reply)
-      await expect(read()).resolves.toBeNull()
+      await expect(read()).resolves.toEqual({ list: null, finished: [] })
     }
+  })
+
+  it('reads the finished lists newest first and skips malformed ones', async () => {
+    const done = { label: 'D', status: 'completed' }
+    call.mockResolvedValue({
+      todo: {
+        updated_at_ms: 42,
+        items: [],
+        finished: [
+          { items: [done], finished_at_ms: 10 },
+          { items: [{ label: '' }], finished_at_ms: 11 },
+          { items: [done] },
+          { items: 'x', finished_at_ms: 12 },
+          null,
+          {
+            items: [done, { ...done, label: 'E', group: 'G' }],
+            finished_at_ms: 20,
+          },
+        ],
+      },
+    })
+    await expect(read()).resolves.toEqual({
+      list: null,
+      finished: [
+        {
+          items: [
+            { label: 'D', status: 'completed' },
+            { label: 'E', status: 'completed', group: 'G' },
+          ],
+          finishedAt: 20,
+        },
+        { items: [{ label: 'D', status: 'completed' }], finishedAt: 10 },
+      ],
+    })
+  })
+
+  it('treats a finished field that is not a list as none', async () => {
+    call.mockResolvedValue({
+      todo: { items: [{ label: 'A', status: 'pending' }], finished: {} },
+    })
+    await expect(read()).resolves.toEqual({
+      list: { items: [{ label: 'A', status: 'pending' }] },
+      finished: [],
+    })
   })
 
   it('rejects when the read fails, so the view keeps its list', async () => {

@@ -13,6 +13,17 @@ export interface Checklist {
   items: ChecklistItem[]
 }
 
+/** A list the agent finished (`harness::status` → `todo.finished`). */
+export interface FinishedChecklist extends Checklist {
+  finishedAt: number
+}
+
+/** One status read: the current list and the finished ones, newest first. */
+export interface ChecklistState {
+  list: Checklist | null
+  finished: FinishedChecklist[]
+}
+
 export interface ChecklistGroup {
   /** Absent for the steps the agent gave no group. */
   name?: string
@@ -76,34 +87,18 @@ function failedCall(call: FunctionCallMessage): boolean {
   return call.failed === true || isErrorOutput(call.output)
 }
 
-/** A row the person wrote: not a wake, an observer's or spawn task, a
- *  validation nudge or a console command (the variants `Message.tsx` draws
- *  apart from a typed message). */
-function isPersonMessage(m: Message): boolean {
-  return (
-    m.role === 'user' &&
-    !m.notification &&
-    !m.reaction &&
-    !m.spawn &&
-    !m.validation &&
-    !m.command
-  )
+/** The strip shows a list only while a step is open; a finished one moves
+ *  to the context pane. */
+export function checklistShown(list: Checklist | null): list is Checklist {
+  return list?.items.some((i) => i.status !== 'completed') ?? false
 }
 
-/** A finished list stays pinned until the person writes again. Judged by
- *  transcript order: browser and harness clocks can disagree. */
-export function checklistShown(
-  list: Checklist | null,
-  messages: Message[],
-): boolean {
-  if (!list) return false
-  if (list.items.some((i) => i.status !== 'completed')) return true
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i] as Message
-    if (isPersonMessage(m)) return false
-    if (isTodoCall(m) && !failedCall(m)) return true
-  }
-  return false
+/** A finished list's name: its groups in order, else its first step. */
+export function checklistTitle(list: Checklist): string {
+  const names = checklistProgress(list).groups.flatMap((g) =>
+    g.name ? [g.name] : [],
+  )
+  return names.length > 0 ? names.join(' · ') : (list.items[0]?.label ?? '')
 }
 
 function noticeText(calls: FunctionCallMessage[], started: boolean): string {
@@ -114,7 +109,10 @@ function noticeText(calls: FunctionCallMessage[], started: boolean): string {
     .find(Array.isArray)
   if (!items) return `Checklist ${verb}`
   if (items.length === 0) return 'Checklist cleared'
-  return `Checklist ${verb} · ${items.length} ${items.length === 1 ? 'step' : 'steps'}`
+  const done = items.every(
+    (i) => (i as { status?: unknown } | null)?.status === 'completed',
+  )
+  return `Checklist ${done ? 'completed' : verb} · ${items.length} ${items.length === 1 ? 'step' : 'steps'}`
 }
 
 /**

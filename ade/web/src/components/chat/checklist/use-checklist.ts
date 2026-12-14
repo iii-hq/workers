@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import type { Checklist } from './checklist'
+import type { ChecklistState } from './checklist'
+
+const NONE: ChecklistState = { list: null, finished: [] }
 
 /**
- * The conversation's checklist, read again whenever `refreshKey` changes (a
+ * The conversation's checklists, read again whenever `refreshKey` changes (a
  * todo call landed or settled) and when a turn starts or ends. Only the
  * newest read for the current conversation lands; a failed read keeps the
- * list already shown.
+ * lists already shown.
  */
 export function useChecklist({
   read,
@@ -14,28 +16,28 @@ export function useChecklist({
   refreshKey,
   streaming,
 }: {
-  read: ((sessionId: string) => Promise<Checklist | null>) | undefined
+  read: ((sessionId: string) => Promise<ChecklistState>) | undefined
   conversationId: string
   draft: boolean
   refreshKey: string
   streaming: boolean
-}): Checklist | null {
+}): ChecklistState {
   const [state, setState] = useState<{
     id: string
-    list: Checklist | null
+    lists: ChecklistState
   } | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey and streaming only say when to read again
   useEffect(() => {
     if (!read || draft) return
     let alive = true
     read(conversationId)
-      .then((list) => {
-        if (alive) setState({ id: conversationId, list })
+      .then((lists) => {
+        if (alive) setState({ id: conversationId, lists })
       })
       .catch(() => {})
     return () => {
       alive = false
     }
   }, [read, conversationId, draft, refreshKey, streaming])
-  return state?.id === conversationId ? state.list : null
+  return state?.id === conversationId ? state.lists : NONE
 }

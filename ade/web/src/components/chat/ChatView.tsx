@@ -1753,7 +1753,8 @@ export function ChatView({
     conversation.harness,
     streamingIndicator,
   ])
-  const currentChecklist = useChecklist({
+  // One read for the strip and the context pane's Checklists.
+  const checklists = useChecklist({
     read: backend.checklist,
     conversationId: conversation.id,
     draft: Boolean(conversation.draft),
@@ -4632,10 +4633,9 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
-              {currentChecklist &&
-              checklistShown(currentChecklist, conversation.messages) ? (
+              {checklistShown(checklists.list) ? (
                 <ChecklistDock
-                  list={currentChecklist}
+                  list={checklists.list}
                   running={streamingIndicator}
                 />
               ) : null}
@@ -4939,6 +4939,7 @@ export function ChatView({
             pendingQuote={pendingQuote}
             onPendingQuoteChange={setPendingQuote}
             contextItems={contextItems.items}
+            finishedChecklists={checklists.finished}
             itemCount={contextCount}
             engineSideChats={engineSideChats}
             onSideChatsChanged={contextItems.refresh}

@@ -5,6 +5,7 @@ import {
   checklistProgress,
   checklistRefreshKey,
   checklistShown,
+  checklistTitle,
   isTodoCall,
   withChecklistMarkers,
 } from './checklist'
@@ -110,32 +111,45 @@ describe('checklistProgress', () => {
 })
 
 describe('checklistShown', () => {
-  const done: Checklist = { items: [{ label: 'x', status: 'completed' }] }
-  const failed = { output: { error: { message: 'bad' } } }
-  it('hides no list and shows an open one past a later message', () => {
-    expect(checklistShown(null, [])).toBe(false)
+  it('shows a list with an open step and hides a finished one or none', () => {
+    expect(checklistShown(null)).toBe(false)
+    expect(checklistShown({ items: [step] })).toBe(true)
     expect(
-      checklistShown({ items: [step] }, [todo('t', [step]), user('u')]),
+      checklistShown({
+        items: [
+          { label: 'x', status: 'completed' },
+          { label: 'y', status: 'in_progress' },
+        ],
+      }),
     ).toBe(true)
+    expect(
+      checklistShown({ items: [{ label: 'x', status: 'completed' }] }),
+    ).toBe(false)
   })
-  it('keeps a finished list until the person writes again', () => {
-    expect(checklistShown(done, [user('u'), todo('t', [])])).toBe(true)
-    expect(checklistShown(done, [todo('t', []), user('u')])).toBe(false)
-    expect(checklistShown(done, [])).toBe(false)
+})
+
+describe('checklistTitle', () => {
+  it('joins the group names in first-appearance order', () => {
+    expect(
+      checklistTitle({
+        items: [
+          { label: 'loose', status: 'completed' },
+          { label: 'b1', status: 'completed', group: 'Rework' },
+          { label: 't1', status: 'completed', group: 'Verify' },
+          { label: 'b2', status: 'completed', group: 'Rework' },
+        ],
+      }),
+    ).toBe('Rework · Verify')
   })
-  it('does not count machine-written user rows as the person', () => {
-    const wake: Message = { ...user('w'), notification: true } as Message
-    const compact: Message = { ...user('c'), command: true } as Message
-    expect(checklistShown(done, [todo('t', []), wake])).toBe(true)
-    expect(checklistShown(done, [todo('t', []), compact])).toBe(true)
-  })
-  it('falls back past a failed todo call to the one before it', () => {
-    expect(checklistShown(done, [todo('t1', []), todo('t2', [], failed)])).toBe(
-      true,
-    )
-    expect(checklistShown(done, [user('u'), todo('t2', [], failed)])).toBe(
-      false,
-    )
+  it('names a list without groups by its first step', () => {
+    expect(
+      checklistTitle({
+        items: [
+          { label: 'Reproduce the flaky test', status: 'completed' },
+          { label: 'Fix it', status: 'completed' },
+        ],
+      }),
+    ).toBe('Reproduce the flaky test')
   })
 })
 
@@ -175,6 +189,30 @@ describe('withChecklistMarkers', () => {
     })
     expect(out[4]).toMatchObject({ content: 'Checklist updated · 1 step' })
     expect(out[6]).toMatchObject({ content: 'Checklist cleared' })
+  })
+
+  it('says completed when the last call finished every step', () => {
+    const done = { label: 'A', status: 'completed' } as const
+    const out = withChecklistMarkers([
+      user('u1'),
+      todo('t1', [step, step]),
+      todo('t2', [done, done]),
+      user('u2'),
+      todo('t3', [done]),
+      user('u3'),
+      todo('t4', [done, step]),
+    ])
+    expect(out[1]).toMatchObject({ content: 'Checklist completed · 2 steps' })
+    expect(out[3]).toMatchObject({ content: 'Checklist completed · 1 step' })
+    expect(out[5]).toMatchObject({ content: 'Checklist updated · 2 steps' })
+  })
+
+  it('keeps the plain text when only unloaded calls carry no items', () => {
+    const out = withChecklistMarkers([
+      todo('t1', undefined, { unloaded: true }),
+      todo('t2', undefined, { unloaded: true }),
+    ])
+    expect(out[0]).toMatchObject({ content: 'Checklist started' })
   })
 
   it('marks a todo call that is still running', () => {
@@ -218,8 +256,21 @@ describe('withChecklistMarkers', () => {
     expect(
       withChecklistMarkers([user('u'), todo('t1', undefined, lost)]),
     ).toEqual([user('u')])
-    const done: Checklist = { items: [{ label: 'x', status: 'completed' }] }
-    expect(checklistShown(done, [todo('t1', undefined, lost)])).toBe(false)
+  })
+
+  it('never says completed from a call that failed', () => {
+    const done = { label: 'A', status: 'completed' } as const
+    for (const failed of [
+      { output: { error: { message: 'bad' } } },
+      { unloaded: true, failed: true },
+    ]) {
+      const out = withChecklistMarkers([
+        todo('t1', [step, step]),
+        todo('t2', [done, done], failed),
+      ])
+      expect(out).toHaveLength(1)
+      expect(out[0]).toMatchObject({ content: 'Checklist started · 2 steps' })
+    }
   })
 
   it('says started again when every earlier call failed', () => {
