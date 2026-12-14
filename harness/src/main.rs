@@ -11,7 +11,7 @@
 //!      events + the six hook points), each with its observer hooks set by id
 //!      before it registers, so every observer is accepted through them.
 //!   5. Seed the function and skill catalog caches and observe their change
-//!      events.
+//!      events, and restore the Needs-you index's revision (required).
 //!   6. Register the `harness::*` functions and `harness::on-timer`.
 //!      Registering `harness::turn` allows restored queue deliveries to run,
 //!      but is not external readiness.
@@ -155,6 +155,13 @@ async fn main() -> Result<()> {
     harness::skills::seed(&iii, &skills_cell, cfg.dispatch_timeout_ms).await;
     harness::skills::observe_skill_changes(&iii, skills_cell, cfg.dispatch_timeout_ms);
 
+    // Before anything serves or changes the Needs-you index
+    // (`harness::needs-you::list`, the ask writers, recovery): its revision
+    // counts on past the last run's. A harness that cannot read or keep the
+    // kept mark does not start.
+    harness::needs_you::restore_revision_at_boot(&deps)
+        .await
+        .context("restoring the Needs-you index's revision")?;
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -192,18 +199,18 @@ async fn main() -> Result<()> {
     // Claim the private state namespace before its first read (recover), so
     // that read never misses the not-yet-registered `harness::state::*`.
     harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
-    // Before anything changes the Needs-you index (recovery delivers asks):
-    // its revision counts on past the last run's.
-    harness::needs_you::restore_revision(&deps).await;
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;
     harness::ask_store::recover(&deps)
         .await
         .context("recovering durable asks")?;
-    // The Needs-you index's cards, before ready; its held calls follow from
-    // approval-gate in the background (below).
-    harness::needs_you::rebuild_asks(&deps).await;
+    // The Needs-you index's cards, before ready (never ready with saved
+    // cards missing); its held calls follow from approval-gate in the
+    // background (below).
+    harness::needs_you::rebuild_asks_at_boot(&deps)
+        .await
+        .context("rebuilding the Needs-you index's cards")?;
     deps.events.emit_ready().await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"

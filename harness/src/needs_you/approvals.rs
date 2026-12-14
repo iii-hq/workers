@@ -160,15 +160,27 @@ pub async fn reconcile(deps: &Deps) {
         }
     }
     let count = items.len();
+    // Every revision the batch takes is kept before any of it is visible
+    // (the write is skipped when the kept mark covers it already).
+    let changes = count
+        + if pending.complete {
+            deps.needs_you.approval_count()
+        } else {
+            0
+        };
+    if deps.needs_you.reserve_for(changes as u64) && !super::persist_revision(deps).await {
+        tracing::warn!(
+            changes,
+            "needs-you: the revision mark a reconcile needs could not be kept"
+        );
+    }
     let events = deps.needs_you.reconcile_approvals(
         started,
         items,
         pending.complete,
         AgentMessage::now_ms(),
     );
-    for event in events {
-        super::announce(deps, Some(event)).await;
-    }
+    super::announce(deps, events).await;
     tracing::debug!(count, "needs-you: approval items reconciled with the gate");
 }
 
