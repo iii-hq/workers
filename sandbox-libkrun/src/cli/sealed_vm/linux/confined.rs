@@ -77,14 +77,34 @@ fn kvm_pin() -> io::Result<File> {
     Ok(file)
 }
 
-fn require_same_object(original: &File, local: &File) -> io::Result<()> {
-    let (a, b) = (original.metadata()?, local.metadata()?);
+fn require_same_object(a: &fs::Metadata, local: &File) -> io::Result<()> {
+    let b = local.metadata()?;
     if (a.dev(), a.ino(), a.rdev(), a.mode() & libc::S_IFMT)
         != (b.dev(), b.ino(), b.rdev(), b.mode() & libc::S_IFMT)
     {
         return Err(unsupported("private mount source identity changed"));
     }
     Ok(())
+}
+
+/// The stage layout is owned by the adapter. No project path, raw grant label,
+/// or path obtained by reading a descriptor link enters this lookup.
+fn stage_inputs(
+    root: &File,
+    lower: RawFd,
+    workspace: Option<RawFd>,
+) -> io::Result<(File, Option<File>)> {
+    let checked = |fd, name: &str, directory| {
+        let local = super::pin(root, std::path::Path::new(name), directory, true)?;
+        require_same_object(&fs::metadata(fdpath(fd))?, &local)?;
+        Ok::<_, io::Error>(local)
+    };
+    Ok((
+        checked(lower, "staged/lower.erofs", false)?,
+        workspace
+            .map(|fd| checked(fd, "staged/source", true))
+            .transpose()?,
+    ))
 }
 
 fn fdpath(fd: RawFd) -> String {
@@ -285,6 +305,10 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     fs::write("/proc/self/gid_map", format!("0 {gid} 1"))?;
     progress(b'M')?;
     mount(None, "/", None, libc::MS_REC | libc::MS_PRIVATE, None)?;
+    // Resolve only adapter-created inputs in the private cwd before covering
+    // /tmp (which may contain the original scratch). Keep only matching pins.
+    let (lower, workspace) = stage_inputs(&File::open(".")?, cfg.lower, cfg.workspace)?;
+    progress(b'R')?;
     // This overmount exists only in the private tree, and disappears with the
     // helper. Never create a file or directory on the host's /tmp backing.
     mount(
@@ -310,7 +334,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     // An fd opened before CLONE_NEWNS still names a mount in the old tree. Only
     // this fixed bootstrap device has a name here: never re-resolve grant paths.
     let kvm = kvm_pin()?;
-    require_same_object(&original_kvm, &kvm)?;
+    require_same_object(&original_kvm.metadata()?, &kvm)?;
     drop(original_kvm);
     progress(b'P')?;
     attach(&fdpath(kvm.as_raw_fd()), "dev/kvm", false)?;
@@ -323,10 +347,11 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     // be directory fds when the VMM starts.
     bind_data("/proc/self/fd", "proc/self/fd", true, true)?;
     progress(b'Q')?;
-    bind_data(&fdpath(cfg.lower), "lower", false, true)?;
+    bind_data(&fdpath(lower.as_raw_fd()), "lower", false, true)?;
+    drop(lower);
     progress(b'I')?;
-    if let Some(fd) = cfg.workspace {
-        bind_data(&fdpath(fd), "exports/workspace", true, true)?;
+    if let Some(dir) = workspace {
+        bind_data(&fdpath(dir.as_raw_fd()), "exports/workspace", true, true)?;
     }
     progress(b'W')?;
     for (i, (fd, ro)) in cfg.files.iter().enumerate() {
@@ -467,9 +492,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("object");
         let original = File::create_new(&path).unwrap();
-        require_same_object(&original, &File::open(&path).unwrap()).unwrap();
+        require_same_object(&original.metadata().unwrap(), &File::open(&path).unwrap()).unwrap();
         fs::rename(&path, dir.path().join("old")).unwrap();
         let replacement = File::create_new(path).unwrap();
-        assert!(require_same_object(&original, &replacement).is_err());
+        assert!(require_same_object(&original.metadata().unwrap(), &replacement).is_err());
+    }
+
+    #[test]
+    fn staged_inputs_are_relative_to_the_held_root_and_require_the_original_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        let stage = scratch.join("staged");
+        fs::create_dir_all(stage.join("source")).unwrap();
+        let lower = File::create_new(stage.join("lower.erofs")).unwrap();
+        let workspace = File::open(stage.join("source")).unwrap();
+        let root = File::open(&scratch).unwrap();
+        fs::rename(&scratch, dir.path().join("moved")).unwrap();
+        let select = |ws| stage_inputs(&root, lower.as_raw_fd(), ws);
+        let (disk, ws) = select(Some(workspace.as_raw_fd())).unwrap();
+        require_same_object(&lower.metadata().unwrap(), &disk).unwrap();
+        require_same_object(&workspace.metadata().unwrap(), &ws.unwrap()).unwrap();
+        let stage = dir.path().join("moved/staged");
+        fs::rename(stage.join("source"), stage.join("previous")).unwrap();
+        fs::create_dir(stage.join("source")).unwrap();
+        assert!(select(Some(workspace.as_raw_fd())).is_err());
+        assert!(select(None).unwrap().1.is_none());
+        fs::rename(stage.join("lower.erofs"), stage.join("previous.erofs")).unwrap();
+        std::os::unix::fs::symlink("previous.erofs", stage.join("lower.erofs")).unwrap();
+        assert!(select(None).is_err());
+        fs::remove_file(stage.join("lower.erofs")).unwrap();
+        File::create_new(stage.join("lower.erofs")).unwrap();
+        assert!(select(None).is_err());
     }
 }

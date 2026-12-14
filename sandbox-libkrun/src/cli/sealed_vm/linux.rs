@@ -148,7 +148,7 @@ impl Config {
         Ok(())
     }
 }
-fn pin(base: &File, path: &std::path::Path, directory: bool) -> io::Result<File> {
+fn pin(base: &File, path: &std::path::Path, directory: bool, same_mount: bool) -> io::Result<File> {
     use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
     use std::path::Component;
     if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_)))
@@ -162,12 +162,14 @@ fn pin(base: &File, path: &std::path::Path, directory: bool) -> io::Result<File>
         } else {
             OFlag::empty()
         };
+    let mut resolve = ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS;
+    if same_mount {
+        resolve |= ResolveFlag::RESOLVE_NO_XDEV;
+    }
     let file = File::from(openat2(
         base,
         path,
-        OpenHow::new()
-            .flags(flags)
-            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+        OpenHow::new().flags(flags).resolve(resolve),
     )?);
     let st = file.metadata()?;
     if !(if directory { st.is_dir() } else { st.is_file() }) {
@@ -345,6 +347,7 @@ pub(super) async fn install(
         &File::open("/")?,
         work.scratch.strip_prefix("/").map_err(io::Error::other)?,
         true,
+        false,
     )?;
     let pin_staged = |p: &std::path::Path, dir| {
         pin(
@@ -352,6 +355,7 @@ pub(super) async fn install(
             p.strip_prefix(&work.scratch)
                 .map_err(|_| unsupported("sealed VMM requires private per-run staged objects"))?,
             dir,
+            true,
         )
     };
     let lower = pin_staged(&image, false)?;
@@ -360,7 +364,6 @@ pub(super) async fn install(
         .as_deref()
         .map(|p| pin_staged(p, true))
         .transpose()?;
-    drop(root);
     if workspace.is_some() {
         specs.insert(0, MountSpec::source_snapshot());
     }
@@ -409,7 +412,11 @@ pub(super) async fn install(
     // std spawn error pipe. Only the explicit VMM resources survive exec.
     unsafe {
         cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+            // Only the trusted helper inherits this cwd. Unlike an open fd, cwd
+            // is mapped to the copied mount tree by CLONE_NEWNS. The root fd
+            // itself is CLOEXEC and is never included in the child frame.
+            if libc::fchdir(root.as_raw_fd()) != 0
+                || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
                 || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
                 || libc::getppid() != parent
                 || libc::syscall(

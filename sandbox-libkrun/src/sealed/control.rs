@@ -54,6 +54,7 @@ pub(crate) enum VmStage {
     DescriptorInventory,
     NamespaceCreation,
     IdentityMaps,
+    PrivateStageInputs,
     PrivateMountTree,
     KvmLocalPin,
     KvmBind,
