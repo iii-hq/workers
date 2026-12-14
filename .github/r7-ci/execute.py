@@ -86,7 +86,7 @@ def exit_status(*args):
 
     def mark(code):
         nonlocal phase
-        if type(code) is not int or not 71 <= code <= 77:
+        if type(code) is not int or not 71 <= code <= 81:
             raise ValueError('unknown verifier phase')
         phase = code
 

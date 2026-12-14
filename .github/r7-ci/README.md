@@ -12,7 +12,9 @@ The root controller authenticates a Noble `minbase` with the Ubuntu archive keyr
 
 ## Interpreting a failure after bootstrap
 
-`R7 image stage: package database clean` only establishes package readiness. The base controller prints static start/completion labels per transient unit. A nonzero unit status includes a fixed phase label when known (for example, `checkout-fetch`, `guest-init-build`, `ready-receipt` or `cleanup-witness`); an unknown status is `unclassified`, never success. Labels identify the operation that did not finish, not a root-cause diagnosis. Unit stdout/stderr and the candidate's transcript, paths, and payloads are not published. A diagnostic phase cannot issue a receipt or satisfy the verifier. Host setup/retirement failures are also labeled separately.
+`R7 image stage: package database clean` only establishes package readiness. The base controller prints static start/completion labels per transient unit. A nonzero unit status includes a fixed phase label when known (for example, `checkout-fetch`, `guest-init-build`, `ready-frame-header` or `cleanup-witness`); an unknown status is `unclassified`, never success. Labels identify the operation that did not finish, not a root-cause diagnosis. Unit stdout/stderr and the candidate's transcript, paths, and payloads are not published. A diagnostic phase cannot issue a receipt or satisfy the verifier. Host setup/retirement failures are also labeled separately.
+
+At startup the verifier first sends `start-command`, then reads a bounded `ready-frame-header` and `ready-frame-body`, checks `ready-receipt-identity`, and captures the kernel `ready-cgroup-witness`. A header failure means no valid length was received; it cannot distinguish a failed manager from a lost harness connection or a deadline. A cgroup-witness failure means the receipt matched, not that a running sealed instance was independently confirmed. No candidate logs or new wire messages are used.
 
 ## Trusted evidence and consumer interface
 

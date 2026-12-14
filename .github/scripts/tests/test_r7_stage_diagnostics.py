@@ -30,6 +30,9 @@ class StageDiagnostics(unittest.TestCase):
                                   ('build', 45, 'checkout-fetch'), ('build', 49, 'adapter-build'),
                                   ('accept', 74, 'file-effects'), ('accept', 76, 'cleanup-witness'),
                                   ('accept', 1, 'unclassified'), ('peer', 74, 'unclassified'),
+                                  ('accept', 72, 'start-command'), ('accept', 78, 'ready-frame-header'),
+                                  ('accept', 79, 'ready-frame-body'), ('accept', 80, 'ready-receipt-identity'),
+                                  ('accept', 81, 'ready-cgroup-witness'), ('build', 81, 'unclassified'),
                                   ('build', 203, 'unclassified')]:
             with self.subTest(role=role, code=code):
                 r = self.unit(role, code)
@@ -57,7 +60,7 @@ class StageDiagnostics(unittest.TestCase):
             self.assertIn(f'r7_unit {role} systemd-run ', driver)
 
     def test_verifier_exception_is_redacted_and_never_passes(self):
-        for code in range(70, 78):
+        for code in range(70, 82):
             with self.subTest(code=code):
                 def fail(*_, mark):
                     if code != 70:

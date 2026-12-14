@@ -17,9 +17,11 @@ r7_failure_label() {
     accept:60) echo acceptance-namespace;; accept:61) echo acceptance-cgroup;;
     accept:62) echo acceptance-placement;; accept:63) echo acceptance-identity;;
     accept:70) echo verifier-setup;; accept:71) echo verifier-placement;;
-    accept:72) echo ready-receipt;; accept:73) echo peer-challenge;;
+    accept:72) echo start-command;; accept:73) echo peer-challenge;;
     accept:74) echo file-effects;; accept:75) echo stop-receipt;;
     accept:76) echo cleanup-witness;; accept:77) echo harness-completion;;
+    accept:78) echo ready-frame-header;; accept:79) echo ready-frame-body;;
+    accept:80) echo ready-receipt-identity;; accept:81) echo ready-cgroup-witness;;
     *) echo unclassified;;
   esac
 }
