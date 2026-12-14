@@ -104,7 +104,7 @@ def listen(stack):
     return s
 
 
-def verify(scenario, ctrl, placement, until):
+def verify(scenario, ctrl, placement, until, *, mark=lambda _: None):
     exact = scenario == 'exact-files'
     require(scenario in ('exact-files', 'live-folder') and exact == (placement is not None), 'wrong scenario')
     arch = os.uname().machine
@@ -128,6 +128,7 @@ def verify(scenario, ctrl, placement, until):
             a = create_file(stack, project, 'a', first)
             b = create_file(stack, project, 'b', second)
             sibling = create_file(stack, project, 'sibling', guard_value)
+        mark(71)  # Placement exchange and publisher observation.
         send(ctrl, dict(v=1, stage='prepare', scenario=scenario, state_key=key, seal_id=seal,
                         allow_port=allow.getsockname()[1], deny_port=deny.getsockname()[1], label=label), until)
         msg = receive(ctrl, until)
@@ -143,9 +144,11 @@ def verify(scenario, ctrl, placement, until):
             mounted = check_publisher(folder, project, name)
             note = open_at(publisher_files, folder, 'janeiro.csv', os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             require(os.write(note, first) == len(first), 'short January write')
+        mark(72)  # Wait for the real ready receipt and capture its cgroup.
         send(ctrl, {'stage': 'start'}, until)
         identity = ready(receive(ctrl, until), key, seal, boundary)
         leaf.capture()
+        mark(73)  # Peer connection, challenge and original bytes.
         allow.settimeout(remaining(until))
         sock, _ = allow.accept()
         stack.enter_context(sock)
@@ -153,6 +156,7 @@ def verify(scenario, ctrl, placement, until):
         send_bytes(sock, challenge, until)
         require(read_bytes(sock, 16, until) == challenge and read_bytes(sock, 16, until) == first,
                 'peer did not observe the authorized original bytes')
+        mark(74)  # Scenario effects and negative controls.
         if exact:
             require(read_bytes(sock, 16, until) == second, 'peer did not observe original RW file')
             os.rename('b', 'held-b', src_dir_fd=project, dst_dir_fd=project)
@@ -184,8 +188,10 @@ def verify(scenario, ctrl, placement, until):
             other.close()
             raise ValueError('unlisted listener received traffic')
         leaf.assert_live()
+        mark(75)  # Exact-instance stop receipt.
         send(ctrl, dict(stage='stop', vm_id=identity[0], instance=identity[1]), until)
         stopped(receive(ctrl, until), identity)
+        mark(76)  # Connection, leaf and any publisher must be gone.
         sock.settimeout(remaining(until))
         try:
             require(sock.recv(1) == b'', 'peer survived stop')
