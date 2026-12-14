@@ -19,7 +19,7 @@
 
 use serde_json::Value;
 
-use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry};
+use crate::types::{AgentMessage, ContentBlock, JsonMap, RawJson, SessionEntry};
 
 /// One pagination unit: a half-open index range into the path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,10 +45,16 @@ impl Block {
 
 /// Split `path` (oldest first) into blocks.
 pub fn activity_blocks(path: &[&SessionEntry]) -> Vec<Block> {
+    let members: Vec<bool> = path.iter().map(|entry| is_run_member(entry)).collect();
+    blocks_of(&members)
+}
+
+/// [`activity_blocks`] from each path entry's [`is_run_member`] flag.
+pub fn blocks_of(members: &[bool]) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut run_start: Option<usize> = None;
-    for (idx, entry) in path.iter().enumerate() {
-        if is_run_member(entry) {
+    for (idx, &member) in members.iter().enumerate() {
+        if member {
             run_start.get_or_insert(idx);
             continue;
         }
@@ -68,7 +74,7 @@ pub fn activity_blocks(path: &[&SessionEntry]) -> Vec<Block> {
     if let Some(start) = run_start {
         blocks.push(Block {
             start,
-            end: path.len(),
+            end: members.len(),
             kind: BlockKind::ActivityRun,
         });
     }
@@ -124,7 +130,9 @@ fn has_function_call(content: &[ContentBlock]) -> bool {
         .any(|b| matches!(b, ContentBlock::FunctionCall { .. }))
 }
 
-fn is_run_member(entry: &SessionEntry) -> bool {
+/// Whether `entry` belongs in an activity run: an assistant message that
+/// calls functions, a function result, or a wake entry.
+pub fn is_run_member(entry: &SessionEntry) -> bool {
     match entry {
         SessionEntry::Message {
             id,
@@ -228,9 +236,9 @@ pub fn elide_message(message: &mut AgentMessage) {
                 } = block
                 {
                     *arguments = if AGENT_CALL_WRAPPERS.contains(&function_id.as_str()) {
-                        agent_call_label(arguments)
+                        agent_call_label(&arguments.to_value()).into()
                     } else {
-                        Value::Object(JsonMap::new())
+                        Value::Object(JsonMap::new()).into()
                     };
                 }
             }
@@ -239,7 +247,7 @@ pub fn elide_message(message: &mut AgentMessage) {
             content, details, ..
         } => {
             content.clear();
-            *details = Value::Null;
+            *details = RawJson::null();
         }
         AgentMessage::User { .. } | AgentMessage::Custom { .. } => {}
     }

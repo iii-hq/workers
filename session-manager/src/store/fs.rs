@@ -28,7 +28,11 @@
 //! `attachments/` on first use and kept by every put and delete.
 //!
 //! A lazy per-session cache makes reads cheap: the file is replayed on
-//! first access and kept write-through afterwards. Appends are serialized
+//! first access and kept write-through afterwards. The cache holds an
+//! index, not the entries: per entry, where its latest line sits in the
+//! file and an [`EntrySummary`]. Entries are read back from the file
+//! (`pread`) when asked for, so a transcript's bodies stay in the OS page
+//! cache instead of this process's heap. Appends are serialized
 //! here because several bridged services can share this worker as their
 //! storage authority. A truncated trailing line (crash
 //! mid-append) is tolerated with a warning; malformed lines are
@@ -42,7 +46,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::{CommitAppendResult, SessionStore, StoreError, StoredSize};
+use super::{CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize};
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
 /// One JSONL line.
@@ -67,11 +71,28 @@ enum Record {
     },
 }
 
-/// Materialized state of one session file.
+/// Where an entry's latest record sits in its session file: the byte
+/// offset of the line and its length without the newline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Loc {
+    offset: u64,
+    len: u64,
+}
+
+/// One entry of the index: where to read it, and what readers need of it
+/// without reading it.
+#[derive(Debug, Clone)]
+struct IndexedEntry {
+    loc: Loc,
+    summary: EntrySummary,
+}
+
+/// Materialized state of one session file: everything but the entry
+/// bodies, which stay in the file (see [`IndexedEntry`]).
 #[derive(Debug, Default, Clone)]
 struct LoadedSession {
     meta: Option<SessionMeta>,
-    entries: BTreeMap<String, SessionEntry>,
+    entries: BTreeMap<String, IndexedEntry>,
     leaf: Option<String>,
     committed: BTreeSet<String>,
     pending_legacy_append: bool,
@@ -82,7 +103,13 @@ impl LoadedSession {
         self.meta.is_none() && self.entries.is_empty() && self.leaf.is_none()
     }
 
-    fn apply(&mut self, record: Record) {
+    /// Apply one record. `loc` is where its line sits in the file; only
+    /// entry records use it.
+    fn apply(&mut self, record: Record, loc: Loc) {
+        let index = |entry: &SessionEntry| IndexedEntry {
+            loc,
+            summary: EntrySummary::of(entry),
+        };
         match record {
             Record::Meta { meta } => {
                 self.meta = Some(meta);
@@ -92,7 +119,7 @@ impl LoadedSession {
                 }
             }
             Record::Entry { entry } => {
-                self.entries.insert(entry.id().to_string(), entry);
+                self.entries.insert(entry.id().to_string(), index(&entry));
             }
             Record::Leaf { entry_id } => {
                 self.leaf = entry_id;
@@ -100,7 +127,7 @@ impl LoadedSession {
             }
             Record::Append { entry, meta } => {
                 let id = entry.id().to_string();
-                self.entries.insert(id.clone(), entry);
+                self.entries.insert(id.clone(), index(&entry));
                 self.leaf = Some(id.clone());
                 self.meta = Some(meta);
                 self.committed.insert(id);
@@ -121,32 +148,8 @@ impl LoadedSession {
             cursor = self
                 .entries
                 .get(&id)
-                .and_then(|entry| entry.parent_id().map(str::to_string));
+                .and_then(|entry| entry.summary.parent_id.clone());
         }
-    }
-
-    /// All live records, in a stable replayable order.
-    fn snapshot_records(&self) -> Vec<Record> {
-        let mut records = Vec::with_capacity(self.entries.len() + 2);
-        if let Some(meta) = &self.meta {
-            records.push(Record::Meta { meta: meta.clone() });
-        }
-        for entry in self.entries.values() {
-            records.push(Record::Entry {
-                entry: entry.clone(),
-            });
-        }
-        for entry_id in &self.committed {
-            records.push(Record::Commit {
-                entry_id: entry_id.clone(),
-            });
-        }
-        if self.leaf.is_some() {
-            records.push(Record::Leaf {
-                entry_id: self.leaf.clone(),
-            });
-        }
-        records
     }
 }
 
@@ -219,23 +222,97 @@ pub fn decode_session_id(stem: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The entries at `wanted` (id and offset) in the file at `path`, in that
+/// order. Each line must hold an entry record for the expected id.
+fn read_entries_at(path: &Path, wanted: &[(String, Loc)]) -> std::io::Result<Vec<SessionEntry>> {
+    let file = std::fs::File::open(path)?;
+    wanted
+        .iter()
+        .map(|(id, loc)| {
+            let entry = read_entry_at(&file, *loc)?;
+            if entry.id() != id {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "expected entry {id} at offset {}, found {}",
+                        loc.offset,
+                        entry.id()
+                    ),
+                ));
+            }
+            Ok(entry)
+        })
+        .collect()
+}
+
+/// The entry of the `entry` or `append` record whose line sits at `loc`.
+fn read_entry_at(file: &std::fs::File, loc: Loc) -> std::io::Result<SessionEntry> {
+    let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let len = usize::try_from(loc.len).map_err(|e| invalid(e.to_string()))?;
+    let mut line = vec![0; len];
+    read_exact_at(file, &mut line, loc.offset)?;
+    match serde_json::from_slice::<Record>(&line) {
+        Ok(Record::Entry { entry } | Record::Append { entry, .. }) => Ok(entry),
+        Ok(_) => Err(invalid(format!(
+            "offset {} holds no entry record",
+            loc.offset
+        ))),
+        Err(e) => Err(invalid(format!("offset {}: {e}", loc.offset))),
+    }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &std::fs::File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Test seam: runs on the blocking thread after a replay has read its file
 /// and before the result reaches the cache, so a test can park one replay
 /// while another caller gets there first.
 #[cfg(test)]
 type ReplayHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
-/// How much session data the cache keeps loaded, counted in JSONL bytes of
-/// the live records (see [`FsStore::replay_file`]). Past it, the least
-/// recently used sessions are dropped and replayed again when next touched.
-/// The session in use always stays, so a single session larger than this
-/// is still loaded whole.
-// ponytail: counts serialized bytes, not heap bytes (parsed records take a
-// few times more); make it a config key if a host needs another size.
-const CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
+/// How much session state the cache keeps loaded: an estimate of each
+/// entry's index cost (see [`index_cost`]) plus the JSONL size of each
+/// meta (a large draft lives there). Past it, the least recently used
+/// sessions are dropped and replayed again when next touched. The session
+/// in use always stays.
+// ponytail: an estimate, not heap bytes; make it a config key if a host
+// needs another size.
+const CACHE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The live size of a session file: what its loaded state holds, in JSONL
-/// bytes. Superseded revisions and metas do not count.
+/// Rough heap cost of one indexed entry: the map node, the strings of its
+/// summary and the fixed fields.
+fn index_cost(entry: &SessionEntry) -> u64 {
+    let strings = entry.id().len() * 2
+        + entry.parent_id().map_or(0, str::len)
+        + match entry {
+            SessionEntry::Custom { custom_type, .. } => custom_type.len(),
+            SessionEntry::Message { .. } => 0,
+        };
+    160 + strings as u64
+}
+
+/// The live size of a session: what its loaded state holds, by
+/// [`index_cost`] per entry and JSONL bytes for the meta. Superseded
+/// revisions and metas do not count.
 ///
 /// Keeps a running total, updated by each replaced size, so a write costs
 /// O(1) whatever the session holds: streaming revisions and appends never
@@ -281,11 +358,10 @@ impl LiveSizes {
     fn record(&mut self, record: &Record, len: u64) {
         match record {
             Record::Meta { .. } => self.set_meta(len),
-            Record::Entry { entry } => self.set_entry(entry.id(), len),
+            Record::Entry { entry } => self.set_entry(entry.id(), index_cost(entry)),
             Record::Append { entry, meta } => {
-                let meta_len = json_len(meta);
-                self.set_meta(meta_len);
-                self.set_entry(entry.id(), len.saturating_sub(meta_len));
+                self.set_meta(json_len(meta));
+                self.set_entry(entry.id(), index_cost(entry));
             }
             Record::Leaf { .. } | Record::Commit { .. } => {}
         }
@@ -363,6 +439,11 @@ struct Cache {
     /// eviction in between may have dropped writes made after that read,
     /// and the stale state must not come back (see [`FsStore::loaded`]).
     evictions: HashMap<String, u64>,
+    /// How many times each session's file was replaced or removed (a
+    /// snapshot rewrite). An entry read takes its offsets under the lock and
+    /// reads the file after releasing it; it trusts what it read only if
+    /// this did not change meanwhile (see [`FsStore::read_entries`]).
+    rewrites: HashMap<String, u64>,
 }
 
 impl Cache {
@@ -373,7 +454,12 @@ impl Cache {
             budget,
             clock: 0,
             evictions: HashMap::new(),
+            rewrites: HashMap::new(),
         }
+    }
+
+    fn rewrites(&self, session_id: &str) -> u64 {
+        self.rewrites.get(session_id).copied().unwrap_or(0)
     }
 
     fn evictions(&self, session_id: &str) -> u64 {
@@ -431,6 +517,7 @@ impl Cache {
     /// Account for a snapshot rewrite: entries (and a meta) no longer held
     /// stop counting.
     fn rewrote(&mut self, session_id: &str) {
+        *self.rewrites.entry(session_id.to_string()).or_default() += 1;
         if let Some(slot) = self.slots.get_mut(session_id) {
             slot.sizes.retain_live(&slot.session);
             let bytes = slot.sizes.total();
@@ -678,6 +765,7 @@ impl FsStore {
         let mut sizes = LiveSizes::default();
         let mut line = Vec::new();
         let mut number = 0usize;
+        let mut offset = 0u64;
         loop {
             line.clear();
             let read = reader
@@ -686,6 +774,11 @@ impl FsStore {
             if read == 0 {
                 break;
             }
+            let loc = Loc {
+                offset,
+                len: line.strip_suffix(b"\n").unwrap_or(&line).len() as u64,
+            };
+            offset += read as u64;
             number += 1;
             if line.trim_ascii().is_empty() {
                 continue;
@@ -693,7 +786,7 @@ impl FsStore {
             match serde_json::from_slice::<Record>(&line) {
                 Ok(record) => {
                     sizes.record(&record, line.len() as u64);
-                    loaded.apply(record);
+                    loaded.apply(record, loc);
                 }
                 Err(e) => tracing::warn!(
                     session_id,
@@ -867,8 +960,8 @@ impl FsStore {
 
     /// Append one record to the session's file. A failed prior write may have
     /// left a partial final line; remove only that invalid tail before retrying.
-    /// Returns the number of bytes written.
-    fn append_record(&self, session_id: &str, record: &Record) -> Result<u64, StoreError> {
+    /// Returns where the record's line landed and the number of bytes written.
+    fn append_record(&self, session_id: &str, record: &Record) -> Result<(Loc, u64), StoreError> {
         let path = self.file_path(session_id);
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -880,6 +973,7 @@ impl FsStore {
             .metadata()
             .map_err(|e| StoreError(format!("stat {}: {e}", path.display())))?
             .len();
+        let mut start = len;
         let needs_separator = if len > 0 {
             file.seek(SeekFrom::End(-1))
                 .and_then(|_| {
@@ -914,8 +1008,11 @@ impl FsStore {
             if serde_json::from_slice::<Record>(&tail).is_ok() {
                 true
             } else {
+                // Only a line no index points at goes: a replay skips a
+                // malformed line, and every write lands whole or not at all.
                 file.set_len(tail_start)
                     .map_err(|e| StoreError(format!("repair {}: {e}", path.display())))?;
+                start = tail_start;
                 false
             }
         } else {
@@ -930,18 +1027,22 @@ impl FsStore {
         }
         file.write_all(line.as_bytes())
             .map_err(|e| StoreError(format!("append to {}: {e}", path.display())))?;
-        Ok(line.len() as u64 + u64::from(needs_separator))
+        let loc = Loc {
+            offset: start + u64::from(needs_separator),
+            len: line.len() as u64 - 1,
+        };
+        Ok((loc, line.len() as u64 + u64::from(needs_separator)))
     }
 
     async fn append_and_apply(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
         let mut cache = self.loaded(session_id).await?;
-        let written = self.append_record(session_id, &record)?;
+        let (loc, written) = self.append_record(session_id, &record)?;
         #[cfg(test)]
         if let Some(hook) = &self.after_mutation_write {
             hook(session_id);
         }
         cache.wrote(session_id, &record, written);
-        cache.session(session_id).apply(record);
+        cache.session(session_id).apply(record, loc);
         Ok(())
     }
 
@@ -953,7 +1054,7 @@ impl FsStore {
         let mut cache = self.loaded(session_id).await?;
         let mut next = cache.session(session_id).clone();
         mutate(&mut next);
-        self.persist_snapshot(session_id, &next)?;
+        self.persist_snapshot(session_id, &mut next)?;
         #[cfg(test)]
         if let Some(hook) = &self.after_snapshot_write {
             hook(session_id);
@@ -966,7 +1067,14 @@ impl FsStore {
     /// Persist a full snapshot: rewrite the file atomically (tmp +
     /// rename), or remove it when the session state is empty. Used by
     /// the delete paths; appends never rewrite.
-    fn persist_snapshot(&self, session_id: &str, loaded: &LoadedSession) -> Result<(), StoreError> {
+    ///
+    /// Each live entry is copied from its line in the current file, one at a
+    /// time, and `loaded`'s index is moved to the new file's offsets.
+    fn persist_snapshot(
+        &self,
+        session_id: &str,
+        loaded: &mut LoadedSession,
+    ) -> Result<(), StoreError> {
         let path = self.file_path(session_id);
         if loaded.is_empty() {
             return match std::fs::remove_file(&path) {
@@ -976,16 +1084,51 @@ impl FsStore {
             };
         }
 
-        let mut body = String::new();
-        for record in loaded.snapshot_records() {
-            let line = serde_json::to_string(&record)
-                .map_err(|e| StoreError(format!("serialize session record: {e}")))?;
-            body.push_str(&line);
-            body.push('\n');
-        }
         let tmp = path.with_extension("jsonl.tmp");
-        std::fs::write(&tmp, body)
-            .map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
+        let write_err = |e: std::io::Error| StoreError(format!("write {}: {e}", tmp.display()));
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(write_err)?);
+        let mut offset = 0u64;
+        let mut put = |record: &Record, out: &mut std::io::BufWriter<std::fs::File>| {
+            let line = serde_json::to_vec(record)
+                .map_err(|e| StoreError(format!("serialize session record: {e}")))?;
+            out.write_all(&line).map_err(write_err)?;
+            out.write_all(b"\n").map_err(write_err)?;
+            let loc = Loc {
+                offset,
+                len: line.len() as u64,
+            };
+            offset += line.len() as u64 + 1;
+            Ok::<Loc, StoreError>(loc)
+        };
+        if let Some(meta) = &loaded.meta {
+            put(&Record::Meta { meta: meta.clone() }, &mut out)?;
+        }
+        if !loaded.entries.is_empty() {
+            let source = std::fs::File::open(&path)
+                .map_err(|e| StoreError(format!("read {}: {e}", path.display())))?;
+            for indexed in loaded.entries.values_mut() {
+                let entry = read_entry_at(&source, indexed.loc)
+                    .map_err(|e| StoreError(format!("read {}: {e}", path.display())))?;
+                indexed.loc = put(&Record::Entry { entry }, &mut out)?;
+            }
+        }
+        for entry_id in &loaded.committed {
+            put(
+                &Record::Commit {
+                    entry_id: entry_id.clone(),
+                },
+                &mut out,
+            )?;
+        }
+        if loaded.leaf.is_some() {
+            put(
+                &Record::Leaf {
+                    entry_id: loaded.leaf.clone(),
+                },
+                &mut out,
+            )?;
+        }
+        out.into_inner().map_err(|e| write_err(e.into_error()))?;
         std::fs::rename(&tmp, &path).map_err(|e| {
             StoreError(format!(
                 "rename {} -> {}: {e}",
@@ -994,6 +1137,69 @@ impl FsStore {
             ))
         })?;
         Ok(())
+    }
+
+    /// Read entries back from the session file. `pick` chooses them (id and
+    /// offset) from the index under the cache lock; the file is read after
+    /// the lock is released, on the blocking pool, so a large read never
+    /// stalls other sessions. A snapshot rewrite in between moves every
+    /// offset, so a read that overlapped one is done again.
+    async fn read_entries(
+        &self,
+        session_id: &str,
+        pick: impl FnOnce(&LoadedSession) -> Vec<(String, Loc)>,
+    ) -> Result<Vec<SessionEntry>, StoreError> {
+        let mut pick = Some(pick);
+        let mut picked = Vec::new();
+        loop {
+            let rewrites = {
+                let mut cache = self.loaded(session_id).await?;
+                let session = cache.session(session_id);
+                picked = match pick.take() {
+                    Some(pick) => pick(session),
+                    // A retry: the same ids, at their offsets now.
+                    None => picked
+                        .into_iter()
+                        .filter_map(|(id, _)| {
+                            let loc = session.entries.get(&id)?.loc;
+                            Some((id, loc))
+                        })
+                        .collect(),
+                };
+                cache.rewrites(session_id)
+            };
+            if picked.is_empty() {
+                return Ok(Vec::new());
+            }
+            let path = self.file_path(session_id);
+            let wanted = picked.clone();
+            let read = tokio::task::spawn_blocking(move || read_entries_at(&path, &wanted))
+                .await
+                .map_err(|e| StoreError(format!("read {session_id}: {e}")))?;
+            if self.lock().rewrites(session_id) != rewrites {
+                continue;
+            }
+            return read.map_err(|e| {
+                StoreError(format!(
+                    "read {}: {e}",
+                    self.file_path(session_id).display()
+                ))
+            });
+        }
+    }
+
+    /// One entry, read while the caller holds the cache lock (so no rewrite
+    /// can move it).
+    fn read_locked(
+        &self,
+        session_id: &str,
+        id: &str,
+        loc: Loc,
+    ) -> Result<SessionEntry, StoreError> {
+        let path = self.file_path(session_id);
+        read_entries_at(&path, &[(id.to_string(), loc)])
+            .map(|mut entries| entries.remove(0))
+            .map_err(|e| StoreError(format!("read {}: {e}", path.display())))
     }
 
     /// Session ids present on disk (decoded from filenames).
@@ -1178,8 +1384,16 @@ impl SessionStore for FsStore {
         session_id: &str,
         entry_id: &str,
     ) -> Result<Option<SessionEntry>, StoreError> {
-        self.with_loaded(session_id, |s| s.entries.get(entry_id).cloned())
-            .await
+        let entries = self
+            .read_entries(session_id, |s| {
+                s.entries
+                    .get(entry_id)
+                    .map(|e| (entry_id.to_string(), e.loc))
+                    .into_iter()
+                    .collect()
+            })
+            .await?;
+        Ok(entries.into_iter().next())
     }
 
     async fn put_entry(&self, session_id: &str, entry: &SessionEntry) -> Result<(), StoreError> {
@@ -1212,9 +1426,10 @@ impl SessionStore for FsStore {
             .clone()
             .ok_or_else(|| StoreError(format!("session {session_id} does not exist")))?;
 
-        if let Some(existing) = session.entries.get(entry.id()).cloned()
-            && session.committed.contains(existing.id())
+        if let Some(existing) = session.entries.get(entry.id())
+            && session.committed.contains(entry.id())
         {
+            let existing = self.read_locked(session_id, entry.id(), existing.loc)?;
             return Ok(CommitAppendResult {
                 entry: existing,
                 meta,
@@ -1222,9 +1437,9 @@ impl SessionStore for FsStore {
             });
         }
 
-        let entry = match session.entries.get(entry.id()).cloned() {
+        let entry = match session.entries.get(entry.id()).map(|e| e.loc) {
             // Preserve an entry left by the legacy multi-write append.
-            Some(existing) => existing,
+            Some(loc) => self.read_locked(session_id, entry.id(), loc)?,
             None if parent_explicit => {
                 if let Some(parent_id) = entry.parent_id()
                     && !session.entries.contains_key(parent_id)
@@ -1246,9 +1461,9 @@ impl SessionStore for FsStore {
             entry: entry.clone(),
             meta: meta.clone(),
         };
-        let written = self.append_record(session_id, &record)?;
+        let (loc, written) = self.append_record(session_id, &record)?;
         cache.wrote(session_id, &record, written);
-        cache.session(session_id).apply(record);
+        cache.session(session_id).apply(record, loc);
         Ok(CommitAppendResult {
             entry,
             meta,
@@ -1257,8 +1472,41 @@ impl SessionStore for FsStore {
     }
 
     async fn list_entries(&self, session_id: &str) -> Result<Vec<SessionEntry>, StoreError> {
-        self.with_loaded(session_id, |s| s.entries.values().cloned().collect())
-            .await
+        self.read_entries(session_id, |s| {
+            let mut all: Vec<(String, Loc)> = s
+                .entries
+                .iter()
+                .map(|(id, e)| (id.clone(), e.loc))
+                .collect();
+            // File order: one forward pass over the file.
+            all.sort_by_key(|(_, loc)| loc.offset);
+            all
+        })
+        .await
+    }
+
+    async fn list_entry_summaries(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<EntrySummary>, StoreError> {
+        self.with_loaded(session_id, |s| {
+            s.entries.values().map(|e| e.summary.clone()).collect()
+        })
+        .await
+    }
+
+    async fn get_entries(
+        &self,
+        session_id: &str,
+        entry_ids: &[String],
+    ) -> Result<Vec<SessionEntry>, StoreError> {
+        self.read_entries(session_id, |s| {
+            entry_ids
+                .iter()
+                .filter_map(|id| Some((id.clone(), s.entries.get(id)?.loc)))
+                .collect()
+        })
+        .await
     }
 
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError> {
@@ -1940,7 +2188,10 @@ mod tests {
         std::fs::remove_dir_all(dir.path()).unwrap();
 
         assert!(store.delete_entries("s_1").await.is_err());
-        assert!(store.get_entry("s_1", "e_1").await.unwrap().is_some());
+        // The index still holds the entry (its body went with the file).
+        let summaries = store.list_entry_summaries("s_1").await.unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, "e_1");
         assert!(store.get_meta("s_1").await.unwrap().is_some());
     }
 
@@ -2449,7 +2700,8 @@ mod tests {
     }
 
     /// Superseded revisions do not count: a file of streamed revisions has
-    /// the live size of its last ones, on replay and on write.
+    /// the live size of its last ones, on replay and on write, and that
+    /// size is the index's, not the bodies'.
     #[tokio::test]
     async fn live_size_counts_the_last_revision_of_each_entry() {
         let dir = tempfile::tempdir().unwrap();
@@ -2471,13 +2723,16 @@ mod tests {
             .join(format!("{}.jsonl", encode_session_id("s_1")));
         assert!(std::fs::metadata(&path).unwrap().len() > 50_000);
         let live: u64 = FsStore::replay_file(&path, "s_1").unwrap().1.total();
-        assert!((1_000..2_000).contains(&live), "{live}");
+        assert!(live < 1_000, "the 1000-byte body counted: {live}");
+        let store = FsStore::new(dir.path()).unwrap();
+        store.list_entry_summaries("s_1").await.unwrap();
+        assert_eq!(store.lock().slots["s_1"].bytes, live);
     }
 
-    /// A revision that grows an entry grows the session's size, so many
-    /// sessions with growing entries still trigger eviction.
+    /// A revision that grows an entry's body leaves the session's size as
+    /// it was: the body stays in the file, the index does not grow.
     #[tokio::test]
-    async fn a_revision_that_grows_an_entry_counts_toward_the_budget() {
+    async fn a_revision_that_grows_an_entry_keeps_its_index_size() {
         let dir = tempfile::tempdir().unwrap();
         let store = FsStore::new(dir.path()).unwrap();
         store.put_meta(&meta("s_1", "session")).await.unwrap();
@@ -2491,7 +2746,16 @@ mod tests {
             .await
             .unwrap();
         let grown = store.lock().slots["s_1"].bytes;
-        assert!(grown > small + 9_000, "{small} -> {grown}");
+        assert_eq!(grown, small);
+        assert_eq!(
+            store
+                .get_entry("s_1", "e_1")
+                .await
+                .unwrap()
+                .unwrap()
+                .revision(),
+            1
+        );
         assert_eq!(store.lock().bytes, grown);
 
         // A delete that drops the entry stops counting it; the meta stays.
@@ -2656,8 +2920,6 @@ mod tests {
     async fn sessions_past_the_budget_are_evicted_and_reload_their_writes() {
         let dir = tempfile::tempdir().unwrap();
         let store = FsStore::new(dir.path()).unwrap();
-        // Room for about two of these sessions.
-        store.lock().budget = 2_500;
         for i in 0..4 {
             let id = format!("s_{i}");
             store.put_meta(&meta(&id, "session")).await.unwrap();
@@ -2665,6 +2927,11 @@ mod tests {
                 .put_entry(&id, &entry("e_1", None, &"w".repeat(1_000), 0))
                 .await
                 .unwrap();
+            if i == 0 {
+                // Room for about two of these sessions.
+                let one = store.lock().bytes;
+                store.lock().budget = one * 5 / 2;
+            }
         }
         {
             let cache = store.lock();
@@ -3035,5 +3302,79 @@ mod tests {
         store.put_meta(&meta("s_1", "renamed again")).await.unwrap();
         let again = store.stored_sizes(&["s_1".into()]).await.unwrap();
         assert!(again["s_1"].transcript_bytes > log);
+    }
+
+    /// Entries are read back from the file at their indexed offsets: after
+    /// a torn tail is repaired, after a rewrite moves every offset, and
+    /// after a fresh replay of the rewritten file.
+    #[tokio::test]
+    async fn entries_read_back_after_a_repaired_tail_and_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        store
+            .put_entry("s_1", &entry("e_1", None, "one", 0))
+            .await
+            .unwrap();
+        store
+            .put_entry("s_1", &entry("e_2", Some("e_1"), "two", 0))
+            .await
+            .unwrap();
+        store
+            .put_entry("s_1", &entry("e_1", None, "one, edited", 1))
+            .await
+            .unwrap();
+        // A crash mid-append left half a line; the next append cuts it.
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(br#"{"type":"entry","entry":{"kind""#)
+            .unwrap();
+        drop(file);
+        store
+            .put_entry("s_1", &entry("e_3", Some("e_2"), "three", 0))
+            .await
+            .unwrap();
+        store.set_active_leaf("s_1", "e_3").await.unwrap();
+
+        let check = |entries: Vec<SessionEntry>| {
+            let mut seen: Vec<(String, u64)> = entries
+                .iter()
+                .map(|e| (e.id().to_string(), e.revision()))
+                .collect();
+            seen.sort();
+            assert_eq!(
+                seen,
+                vec![("e_1".into(), 1), ("e_2".into(), 0), ("e_3".into(), 0)]
+            );
+        };
+        check(store.list_entries("s_1").await.unwrap());
+
+        // A snapshot rewrite (dropping the leaf) moves every line.
+        store.delete_active_leaf("s_1").await.unwrap();
+        check(store.list_entries("s_1").await.unwrap());
+        let ids = vec!["e_3".to_string(), "nope".to_string(), "e_1".to_string()];
+        let picked = store.get_entries("s_1", &ids).await.unwrap();
+        assert_eq!(
+            picked.iter().map(SessionEntry::id).collect::<Vec<_>>(),
+            vec!["e_3", "e_1"]
+        );
+
+        // A fresh store replays the rewritten file into the same index.
+        let fresh = FsStore::new(dir.path()).unwrap();
+        check(fresh.list_entries("s_1").await.unwrap());
+        assert_eq!(
+            fresh
+                .get_entry("s_1", "e_2")
+                .await
+                .unwrap()
+                .unwrap()
+                .parent_id(),
+            Some("e_1")
+        );
     }
 }

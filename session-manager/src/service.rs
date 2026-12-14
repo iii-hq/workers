@@ -61,7 +61,7 @@ use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, Tier};
-use crate::store::SessionStore;
+use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry,
     SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches, validate_harness_id,
@@ -476,6 +476,28 @@ impl SessionService {
             .get(session_id)
             .copied()
             .unwrap_or(0)
+    }
+
+    /// The full entries of `wanted` (summaries off a path), in that order:
+    /// the readers walk the path over summaries and read only the page
+    /// they return. An entry the path named but the store no longer has (a
+    /// delete raced this read) is a storage error, as a broken path is.
+    async fn read_page(
+        &self,
+        session_id: &str,
+        wanted: &[&EntrySummary],
+    ) -> Result<Vec<SessionEntry>, SessionError> {
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = wanted.iter().map(|e| e.id.clone()).collect();
+        let entries = self.store.get_entries(session_id, &ids).await?;
+        if entries.len() != ids.len() {
+            return Err(SessionError::Storage(format!(
+                "session {session_id} lost entries while a page of it was read"
+            )));
+        }
+        Ok(entries)
     }
 
     /// Declare right after taking the session lock in every method that
@@ -1338,8 +1360,8 @@ impl SessionService {
         }
         if let Some(new_details) = req.details {
             match message.as_mut() {
-                AgentMessage::FunctionResult { details, .. } => *details = new_details,
-                AgentMessage::Custom { details, .. } => *details = Some(new_details),
+                AgentMessage::FunctionResult { details, .. } => *details = new_details.into(),
+                AgentMessage::Custom { details, .. } => *details = Some(new_details.into()),
                 _ => {
                     return Err(SessionError::DetailsNotSupported(format!(
                         "entry {} has role {:?}; `details` applies to function_result and custom messages",
@@ -1394,8 +1416,9 @@ impl SessionService {
     pub async fn messages(&self, req: MessagesRequest) -> ServiceResult<MessagesResponse> {
         self.meta_or_not_found(&req.session_id).await?;
 
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|e| (e.id(), e)).collect();
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        let by_id: HashMap<&str, &EntrySummary> =
+            summaries.iter().map(|e| (e.id.as_str(), e)).collect();
 
         let leaf = match &req.from_entry_id {
             Some(from) => {
@@ -1423,22 +1446,21 @@ impl SessionService {
         let path = active_path(&by_id, &leaf)?;
 
         let include_custom = req.include_custom.unwrap_or(false);
-        let filtered: Vec<&SessionEntry> = path
+        let filtered: Vec<&EntrySummary> = path
             .into_iter()
-            .filter(|entry| match entry {
-                SessionEntry::Message { message, .. } => match &req.roles {
-                    Some(roles) => roles.contains(&message.role()),
+            .filter(|entry| match (&entry.role, &entry.custom_type) {
+                (Some(role), _) => match &req.roles {
+                    Some(roles) => roles.contains(role),
                     None => true,
                 },
                 // A `roles` filter is an explicit narrowing to message
                 // roles, so it also drops custom entries.
-                SessionEntry::Custom { custom_type, .. } => {
+                (None, custom_type) => {
                     include_custom
                         && req.roles.is_none()
-                        && req
-                            .custom_types
-                            .as_ref()
-                            .is_none_or(|types| types.contains(custom_type))
+                        && req.custom_types.as_ref().is_none_or(|types| {
+                            custom_type.as_ref().is_some_and(|t| types.contains(t))
+                        })
                 }
             })
             .collect();
@@ -1452,7 +1474,7 @@ impl SessionService {
                 Some(after) => {
                     let position = filtered
                         .iter()
-                        .position(|e| e.id() == after.as_str())
+                        .position(|e| e.id == after.as_str())
                         .ok_or_else(|| {
                             SessionError::InvalidCursor(format!(
                                 "after_entry_id {after} is not on the requested path"
@@ -1463,22 +1485,25 @@ impl SessionService {
             },
             Some(raw) => {
                 let cursor: MessagesCursor = decode_cursor(raw)?;
-                let position = filtered
-                    .iter()
-                    .position(|e| e.id() == cursor.id)
-                    .ok_or_else(|| {
-                        SessionError::InvalidCursor(format!(
-                            "cursor entry {} is not on the requested path",
-                            cursor.id
-                        ))
-                    })?;
+                let position =
+                    filtered
+                        .iter()
+                        .position(|e| e.id == cursor.id)
+                        .ok_or_else(|| {
+                            SessionError::InvalidCursor(format!(
+                                "cursor entry {} is not on the requested path",
+                                cursor.id
+                            ))
+                        })?;
                 position + 1
             }
         };
 
         let limit = self.clamp_limit(req.limit).await;
         let end = (start + limit).min(filtered.len());
-        let page = &filtered[start..end];
+        let page = self
+            .read_page(&req.session_id, &filtered[start..end])
+            .await?;
         let next_cursor = if end < filtered.len() {
             page.last().map(|e| {
                 encode_cursor(&MessagesCursor {
@@ -1569,8 +1594,9 @@ impl SessionService {
         req: MessagesTailRequest,
     ) -> Result<MessagesTailResponse, SessionError> {
         self.meta_or_not_found(&req.session_id).await?;
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|e| (e.id(), e)).collect();
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        let by_id: HashMap<&str, &EntrySummary> =
+            summaries.iter().map(|e| (e.id.as_str(), e)).collect();
         let Some(leaf) = self.store.get_active_leaf(&req.session_id).await? else {
             return Ok(MessagesTailResponse {
                 messages: vec![],
@@ -1583,25 +1609,21 @@ impl SessionService {
         // after blocking would leave a page whose blocks no longer match
         // what the caller sees.
         let include_custom = req.include_custom.unwrap_or(true);
-        let path: Vec<&SessionEntry> = active_path(&by_id, &leaf)?
+        let path: Vec<&EntrySummary> = active_path(&by_id, &leaf)?
             .into_iter()
             .filter(|e| include_custom || e.is_message())
             .collect();
-        let blocks = pagination::activity_blocks(&path);
+        let members: Vec<bool> = path.iter().map(|e| e.run_member).collect();
+        let blocks = pagination::blocks_of(&members);
 
         // Both anchors name an entry the caller already holds, so "not on
         // the path" means the path changed under it (fork, leaf switch):
         // the same signal `session::messages` gives, so callers share one
         // reload-from-the-top fallback.
         let block_of = |entry_id: &str, what: &str| -> Result<usize, SessionError> {
-            let idx = path
-                .iter()
-                .position(|e| e.id() == entry_id)
-                .ok_or_else(|| {
-                    SessionError::InvalidCursor(format!(
-                        "{what} {entry_id} is not on the active path"
-                    ))
-                })?;
+            let idx = path.iter().position(|e| e.id == entry_id).ok_or_else(|| {
+                SessionError::InvalidCursor(format!("{what} {entry_id} is not on the active path"))
+            })?;
             Ok(pagination::block_index_of(&blocks, idx).expect("every path index lies in a block"))
         };
 
@@ -1618,9 +1640,20 @@ impl SessionService {
         }
 
         let elide_images = !req.include_image_data.unwrap_or(true);
+        let page_start = blocks.get(start).map_or(0, |b| b.start);
+        let page_end = blocks.get(end.wrapping_sub(1)).map_or(0, |b| b.end);
+        let page = if start < end {
+            self.read_page(&req.session_id, &path[page_start..page_end])
+                .await?
+        } else {
+            Vec::new()
+        };
         let mut messages = Vec::new();
         for block in &blocks[start..end] {
-            let run = &path[block.start..block.end];
+            let run: Vec<&SessionEntry> = page[block.start - page_start..block.end - page_start]
+                .iter()
+                .collect();
+            let run = run.as_slice();
             let kept = match block.kind {
                 BlockKind::ActivityRun => pagination::kept_in_collapsed_run(run),
                 BlockKind::Single => vec![true; run.len()],
@@ -1641,9 +1674,10 @@ impl SessionService {
         req: MessagesRangeRequest,
     ) -> Result<MessagesRangeResponse, SessionError> {
         self.meta_or_not_found(&req.session_id).await?;
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|e| (e.id(), e)).collect();
-        let path: Vec<&SessionEntry> = match self.store.get_active_leaf(&req.session_id).await? {
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        let by_id: HashMap<&str, &EntrySummary> =
+            summaries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let path: Vec<&EntrySummary> = match self.store.get_active_leaf(&req.session_id).await? {
             Some(leaf) => active_path(&by_id, &leaf)?,
             None => Vec::new(),
         };
@@ -1657,7 +1691,7 @@ impl SessionService {
                     req.session_id
                 )));
             }
-            path.iter().position(|e| e.id() == entry_id).ok_or_else(|| {
+            path.iter().position(|e| e.id == entry_id).ok_or_else(|| {
                 SessionError::InvalidCursor(format!("entry {entry_id} is not on the active path"))
             })
         };
@@ -1696,7 +1730,7 @@ impl SessionService {
                 let cursor: MessagesCursor = decode_cursor(raw)?;
                 let pos = selected
                     .iter()
-                    .position(|&i| path[i].id() == cursor.id)
+                    .position(|&i| path[i].id == cursor.id)
                     .ok_or_else(|| {
                         SessionError::InvalidCursor(format!(
                             "cursor entry {} is not in the selection",
@@ -1709,9 +1743,12 @@ impl SessionService {
         let limit = self.clamp_limit(req.limit).await;
         let end = (start + limit).min(selected.len());
         let elide_images = !req.include_image_data.unwrap_or(true);
-        let messages: Vec<TailItem> = selected[start..end]
+        let wanted: Vec<&EntrySummary> = selected[start..end].iter().map(|&i| path[i]).collect();
+        let messages: Vec<TailItem> = self
+            .read_page(&req.session_id, &wanted)
+            .await?
             .iter()
-            .map(|&i| tail_item(path[i], false, elide_images))
+            .map(|entry| tail_item(entry, false, elide_images))
             .collect();
         let next_cursor = if end < selected.len() {
             messages.last().map(|m| {
@@ -1998,7 +2035,7 @@ impl SessionService {
                     revision: 0,
                     origin: origin.clone(),
                     custom_type: custom_type.clone(),
-                    data: remap_custom_data(custom_type, data, &id_map),
+                    data: remap_custom_data(custom_type, &data.to_value(), &id_map).into(),
                 },
             };
             copies.push(copy);
@@ -2107,12 +2144,36 @@ impl SessionService {
     }
 }
 
+/// What [`active_path`] walks: an entry, or its [`EntrySummary`].
+trait PathNode {
+    fn node_id(&self) -> &str;
+    fn node_parent(&self) -> Option<&str>;
+}
+
+impl PathNode for SessionEntry {
+    fn node_id(&self) -> &str {
+        self.id()
+    }
+    fn node_parent(&self) -> Option<&str> {
+        self.parent_id()
+    }
+}
+
+impl PathNode for EntrySummary {
+    fn node_id(&self) -> &str {
+        &self.id
+    }
+    fn node_parent(&self) -> Option<&str> {
+        self.parent_id.as_deref()
+    }
+}
+
 /// The active path: walk parent pointers from `leaf` to the root, then
 /// reverse (oldest first). The parent chain **is** the order.
-fn active_path<'a>(
-    by_id: &HashMap<&str, &'a SessionEntry>,
+fn active_path<'a, T: PathNode>(
+    by_id: &HashMap<&str, &'a T>,
     leaf: &str,
-) -> Result<Vec<&'a SessionEntry>, SessionError> {
+) -> Result<Vec<&'a T>, SessionError> {
     let mut path = Vec::new();
     let mut visited: HashSet<&str> = HashSet::new();
     let mut cursor = Some(leaf.to_string());
@@ -2121,13 +2182,13 @@ fn active_path<'a>(
         let entry = by_id
             .get(id.as_str())
             .ok_or_else(|| SessionError::Storage(format!("path references missing entry {id}")))?;
-        if !visited.insert(entry.id()) {
+        if !visited.insert(entry.node_id()) {
             return Err(SessionError::Storage(format!(
                 "parent chain contains a cycle at entry {id}"
             )));
         }
         path.push(*entry);
-        cursor = entry.parent_id().map(str::to_string);
+        cursor = entry.node_parent().map(str::to_string);
     }
 
     path.reverse();

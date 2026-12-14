@@ -13,6 +13,88 @@ use serde_json::Value;
 /// JSON object used for app-defined metadata / origin correlation.
 pub type JsonMap = serde_json::Map<String, Value>;
 
+/// An opaque JSON value kept as its compact text.
+///
+/// The store caches whole transcripts, and a parsed `Value` costs a heap
+/// node per string and a `BTreeMap` node (about 640 bytes) per object: a
+/// function result's `details` took several times its JSONL size. Fields
+/// this worker only stores and hands back hold this instead: one string.
+///
+/// The text is what `serde_json::to_string` writes for the value (object
+/// keys sorted, as `Value` serializes them), so the wire format and
+/// equality are those of `Value`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawJson(Box<str>);
+
+impl RawJson {
+    pub fn null() -> Self {
+        RawJson("null".into())
+    }
+
+    pub fn from_value(value: &Value) -> Self {
+        RawJson(value.to_string().into_boxed_str())
+    }
+
+    /// The value, parsed again.
+    pub fn to_value(&self) -> Value {
+        serde_json::from_str(&self.0).expect("RawJson holds valid JSON")
+    }
+
+    pub fn is_null(&self) -> bool {
+        &*self.0 == "null"
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for RawJson {
+    fn default() -> Self {
+        RawJson::null()
+    }
+}
+
+impl From<Value> for RawJson {
+    fn from(value: Value) -> Self {
+        RawJson::from_value(&value)
+    }
+}
+
+impl std::fmt::Debug for RawJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for RawJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.to_value().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawJson {
+    // Through `Value`, not `RawValue`: these fields sit inside internally
+    // tagged enums, whose buffered content `RawValue` cannot read.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Value::deserialize(deserializer).map(|value| RawJson::from_value(&value))
+    }
+}
+
+impl JsonSchema for RawJson {
+    fn schema_name() -> String {
+        Value::schema_name()
+    }
+
+    fn is_referenceable() -> bool {
+        Value::is_referenceable()
+    }
+
+    fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        Value::json_schema(generator)
+    }
+}
+
 /// Subset-equality metadata match used by `session::list`: every key in
 /// `want` must equal (deep JSON equality)
 /// the value stored under the same key in `have`. An empty `want`
@@ -153,7 +235,7 @@ pub enum ContentBlock {
         function_id: String,
         /// Model-produced arguments (JSON).
         #[serde(default)]
-        arguments: Value,
+        arguments: RawJson,
     },
     FunctionResult {
         function_call_id: String,
@@ -268,7 +350,7 @@ pub enum AgentMessage {
         content: Vec<ContentBlock>,
         /// Opaque structured payload kept alongside the rendered content.
         #[serde(default)]
-        details: Value,
+        details: RawJson,
         #[serde(default)]
         is_error: bool,
         /// Milliseconds since epoch.
@@ -283,7 +365,7 @@ pub enum AgentMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        details: Option<Value>,
+        details: Option<RawJson>,
         /// Milliseconds since epoch.
         timestamp: i64,
     },
@@ -334,7 +416,7 @@ impl AgentMessage {
         match self {
             AgentMessage::Assistant { content, .. } => content.retain_mut(|block| match block {
                 ContentBlock::FunctionCall { arguments, .. } => {
-                    *arguments = Value::Null;
+                    *arguments = RawJson::null();
                     true
                 }
                 _ => false,
@@ -344,7 +426,7 @@ impl AgentMessage {
                 content, details, ..
             } => {
                 content.clear();
-                *details = Value::Null;
+                *details = RawJson::null();
             }
             AgentMessage::Custom {
                 content, details, ..
@@ -433,7 +515,7 @@ pub struct CustomPayload {
     pub custom_type: String,
     /// Opaque app data.
     #[serde(default)]
-    pub data: Value,
+    pub data: RawJson,
 }
 
 /// Metadata of one stored attachment. The bytes live in the session's
@@ -503,7 +585,7 @@ pub enum SessionEntry {
         origin: Option<JsonMap>,
         custom_type: String,
         #[serde(default)]
-        data: Value,
+        data: RawJson,
     },
 }
 
@@ -683,6 +765,16 @@ impl SessionMeta {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn raw_json_keeps_floats_exact_across_writes() {
+        let original = r#"{"f":1.780271996292117e-19,"g":-0.0,"h":1e+300}"#;
+        let mut raw: RawJson = serde_json::from_str(original).unwrap();
+        for _ in 0..3 {
+            raw = serde_json::from_str(&serde_json::to_string(&raw).unwrap()).unwrap();
+        }
+        assert_eq!(raw.as_str(), original);
+    }
 
     #[test]
     fn content_block_wire_shapes_match_spec() {

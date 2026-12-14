@@ -25,7 +25,42 @@ pub use fs::{FsStore, decode_session_id, encode_session_id};
 use async_trait::async_trait;
 
 use crate::error::SessionError;
-use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
+use crate::types::{AttachmentMeta, Role, SessionEntry, SessionMeta};
+
+/// What the transcript readers need of an entry without its body: the
+/// parent link the path walk follows, and what `session::messages` filters
+/// on and `session::messages-tail` groups by. A store can answer this from
+/// an index and read whole entries only for the page it returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntrySummary {
+    pub id: String,
+    pub parent_id: Option<String>,
+    /// The message's role; `None` for a `kind: "custom"` entry.
+    pub role: Option<Role>,
+    /// A `kind: "custom"` entry's type; `None` for a message.
+    pub custom_type: Option<String>,
+    /// Part of an activity run (see `pagination::activity_blocks`).
+    pub run_member: bool,
+}
+
+impl EntrySummary {
+    pub fn of(entry: &SessionEntry) -> Self {
+        Self {
+            id: entry.id().to_string(),
+            parent_id: entry.parent_id().map(str::to_string),
+            role: entry.role(),
+            custom_type: match entry {
+                SessionEntry::Custom { custom_type, .. } => Some(custom_type.clone()),
+                SessionEntry::Message { .. } => None,
+            },
+            run_member: crate::pagination::is_run_member(entry),
+        }
+    }
+
+    pub fn is_message(&self) -> bool {
+        self.role.is_some()
+    }
+}
 
 #[derive(Debug, serde::Deserialize)]
 pub struct CommitAppendResult {
@@ -91,6 +126,33 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<CommitAppendResult, StoreError>;
     /// All entries of a session, unordered (entries carry `id` inline).
     async fn list_entries(&self, session_id: &str) -> Result<Vec<SessionEntry>, StoreError>;
+    /// [`EntrySummary`] of every entry of a session, unordered.
+    async fn list_entry_summaries(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<EntrySummary>, StoreError> {
+        Ok(self
+            .list_entries(session_id)
+            .await?
+            .iter()
+            .map(EntrySummary::of)
+            .collect())
+    }
+    /// The entries named by `entry_ids`, in that order; an unknown id is
+    /// left out.
+    async fn get_entries(
+        &self,
+        session_id: &str,
+        entry_ids: &[String],
+    ) -> Result<Vec<SessionEntry>, StoreError> {
+        let entries = self.list_entries(session_id).await?;
+        let by_id: std::collections::HashMap<&str, &SessionEntry> =
+            entries.iter().map(|e| (e.id(), e)).collect();
+        Ok(entry_ids
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()).map(|e| (*e).clone()))
+            .collect())
+    }
     /// Remove every entry of the session.
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError>;
 
