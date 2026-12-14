@@ -102,7 +102,9 @@ unit_gone() {
   done
 }
 common=(--quiet --wait --collect --service-type=exec -p "RootDirectory=$r" -p MountAPIVFS=yes -p PrivateIPC=yes -p KeyringMode=private -p TasksMax=2048 -p LimitCORE=0 -p KillMode=control-group -p TimeoutStopSec=5 -p PrivateTmp=yes -p ProtectHome=yes -p ProtectProc=invisible -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p StandardOutput=null -p StandardError=null)
-build=( -p "BindReadOnlyPaths=$resolver:$resolver" -p 'IPAddressDeny=localhost link-local 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7' -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p RestrictNamespaces=yes -p PrivateDevices=yes -p ProtectSystem=strict -p ProtectControlGroups=yes -p RestrictSUIDSGID=yes -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' )
+# systemd 255 expands localhost and link-local only as standalone values.
+# spell out their IPv4/IPv6 expansions when mixing them with other CIDRs.
+build=( -p "BindReadOnlyPaths=$resolver:$resolver" -p 'IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/64 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7' -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p RestrictNamespaces=yes -p PrivateDevices=yes -p ProtectSystem=strict -p ProtectControlGroups=yes -p RestrictSUIDSGID=yes -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' )
 prep=(-p RuntimeMaxSec=10min -p User=r7deps -p Group=r7deps -p "BindPaths=$base/deps:/deps" -p ReadWritePaths=/deps)
 systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-peer -p PrivateNetwork=yes /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin /bin/bash /infra/deps.sh peer
 unit_gone r7-peer

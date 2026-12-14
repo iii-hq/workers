@@ -1,4 +1,5 @@
 """Offline contract checks; never execute the provisioning path."""
+import ipaddress
 import os
 from pathlib import Path
 import shlex
@@ -46,6 +47,19 @@ class PlanTests(unittest.TestCase):
             self.assertIn(package, full)
             self.assertNotIn(package, common)
         self.assertNotEqual(plan('unrecognized').returncode, 0)
+
+    def test_transient_build_unit_denies_the_intended_numeric_prefixes(self):
+        line, = (line for line in DRIVER.read_text().splitlines() if line.startswith('build=('))
+        argv = shlex.split(line.removeprefix('build=(').removesuffix(')'))
+        value, = (arg for i, arg in enumerate(argv) if i and argv[i - 1] == '-p'
+                  and arg.startswith('IPAddressDeny='))
+        networks = [ipaddress.ip_network(word, strict=True)
+                    for word in value.removeprefix('IPAddressDeny=').split()]
+        # Exact systemd 255 expansion of the two aliases plus the private ranges.
+        self.assertCountEqual([str(net) for net in networks], [
+            '127.0.0.0/8', '::1/128', '169.254.0.0/16', 'fe80::/64',
+            '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7',
+        ])
 
     def test_image_dependencies_are_resolved_after_authenticated_minbase(self):
         driver = DRIVER.read_text()
