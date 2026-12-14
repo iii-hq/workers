@@ -341,7 +341,7 @@
         "type": "object"
       }
     },
-    "description": "The v2 objects of a harness worker's card (permission-requests D9, D10): what a permission request wants to do, a folder-trust request, or a dialog the agent waits on in its terminal. The harness carries them as given, at most one per card and each at most [`MAX_CARD_OBJECT_BYTES`], into the entry `harness::ask::list` and the ask events return; it reads only what the Needs-you index shows (`plain`, `risk.level`, `choices`, `subagent`; `display`, `path`). Only `harness::ask::open` takes them: a model's `harness::ask` has no such fields, so it cannot pose as one.",
+    "description": "`harness::on-ask` and `harness::on-ask-settled`: the whole entry, and the root of its conversation tree.",
     "properties": {
       "about": {
         "$ref": "#/definitions/AskAbout"
@@ -445,6 +445,13 @@
         ],
         "description": "How the answer is reaching the worker's agent (`harness::ask::relay`)."
       },
+      "root_session_id": {
+        "description": "The root session of the asking session's tree (itself for a root session), for an observer's `input.root_session_id` filter. Absent when the harness could not resolve the tree.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },
@@ -499,7 +506,7 @@
       "state",
       "turn_id"
     ],
-    "title": "Entry",
+    "title": "AskEvent",
     "type": "object"
   },
   "response_format": {
@@ -843,7 +850,7 @@
         "type": "object"
       }
     },
-    "description": "The v2 objects of a harness worker's card (permission-requests D9, D10): what a permission request wants to do, a folder-trust request, or a dialog the agent waits on in its terminal. The harness carries them as given, at most one per card and each at most [`MAX_CARD_OBJECT_BYTES`], into the entry `harness::ask::list` and the ask events return; it reads only what the Needs-you index shows (`plain`, `risk.level`, `choices`, `subagent`; `display`, `path`). Only `harness::ask::open` takes them: a model's `harness::ask` has no such fields, so it cannot pose as one.",
+    "description": "`harness::on-ask` and `harness::on-ask-settled`: the whole entry, and the root of its conversation tree.",
     "properties": {
       "about": {
         "$ref": "#/definitions/AskAbout"
@@ -947,6 +954,13 @@
         ],
         "description": "How the answer is reaching the worker's agent (`harness::ask::relay`)."
       },
+      "root_session_id": {
+        "description": "The root session of the asking session's tree (itself for a root session), for an observer's `input.root_session_id` filter. Absent when the harness could not resolve the tree.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },
@@ -1001,7 +1015,7 @@
       "state",
       "turn_id"
     ],
-    "title": "Entry",
+    "title": "AskEvent",
     "type": "object"
   }
 }

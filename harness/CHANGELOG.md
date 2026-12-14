@@ -28,6 +28,10 @@
   `ny_q_<n>_<session>.<question>` and `ny_a_<n>_<session>.<call>`; the revision's high-water
   mark is kept in state (`harness_needs_you`), so a restart counts on past it. Agents can call
   none of the new functions.
+- `harness::on-ask`, `harness::on-ask-settled` and `harness::on-ask-relay` carry
+  `root_session_id`, the root of the asking session's tree, so an app can observe one
+  conversation with `input.root_session_id $eq …`; it is left out when the tree does not
+  resolve.
 
 ### Fixed
 

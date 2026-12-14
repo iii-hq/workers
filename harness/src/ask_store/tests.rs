@@ -39,6 +39,10 @@ struct Store {
     endless_pages: bool,
     /// `session::get` answers an error.
     fail_session_get: bool,
+    /// `session::get` answers an error for these sessions.
+    failing_sessions: std::collections::BTreeSet<String>,
+    /// `harness::on-ask` events.
+    ask_events: Vec<Value>,
     pending_calls: usize,
     relay_events: Vec<Value>,
     needs_you_events: Vec<Value>,
@@ -59,6 +63,7 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
             };
             if msg["type"] == "registerfunction"
                 && [
+                    crate::events::ON_ASK_FN,
                     crate::events::ON_ASK_SETTLED_FN,
                     crate::events::ON_ASK_RELAY_FN,
                     crate::events::ON_NEEDS_YOU_FN,
@@ -147,6 +152,14 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         } else {
                             json!({"swapped": false, "current": current})
                         }
+                    }
+                    "session::get"
+                        if db
+                            .failing_sessions
+                            .contains(data["session_id"].as_str().unwrap_or_default()) =>
+                    {
+                        rejected = true;
+                        Value::Null
                     }
                     "session::get" if db.fail_session_get => {
                         rejected = true;
@@ -241,6 +254,10 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     }
                     crate::events::ON_ASK_SETTLED_FN => {
                         db.events.push(data.clone());
+                        data.clone()
+                    }
+                    crate::events::ON_ASK_FN => {
+                        db.ask_events.push(data.clone());
                         data.clone()
                     }
                     other => panic!("unexpected function {other}"),
@@ -1412,7 +1429,7 @@ async fn the_owning_worker_relays_how_its_answer_landed() {
     assert_eq!(store.relay_events.len(), 2);
     assert_eq!(
         store.relay_events[1],
-        json!({"session_id": "s", "question_id": "q",
+        json!({"session_id": "s", "question_id": "q", "root_session_id": "s",
             "relay": serde_json::to_value(&state).unwrap()})
     );
     assert_eq!(store.events.len(), 1, "settled once, by the answer");
@@ -1918,6 +1935,94 @@ async fn the_revision_counts_on_past_the_kept_mark() {
         .await
         .unwrap();
     assert_eq!(needs_you(&deps)[0].revision, kept + 2);
+    server.abort();
+}
+
+// Prevents: an app receiving every conversation's ask events because it
+// cannot filter on the conversation (P43): each ask event names the root of
+// the asking session's tree, and leaves it out rather than guess when the
+// tree does not resolve.
+#[tokio::test]
+async fn ask_events_name_the_conversations_root() {
+    let (deps, db, server) = fixture().await;
+    {
+        let mut db = db.lock().unwrap();
+        db.worker_answer = json!({"delivered": true});
+        db.registrants
+            .insert("acp-fake::harness::answer".into(), "acp-worker".into());
+        db.sessions.insert(
+            "child".into(),
+            json!({"session_id": "child", "metadata": {"parent_session_id": "s"}}),
+        );
+        db.sessions.insert(
+            "orphan".into(),
+            json!({"session_id": "orphan", "metadata": {"parent_session_id": "broken"}}),
+        );
+        db.failing_sessions.insert("broken".into());
+    }
+    accept_card(
+        &deps,
+        "child",
+        "t",
+        "q",
+        &permission_request(),
+        &permission_card("normal"),
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+    let mut answer_req = permission_answer("q");
+    answer_req.session_id = "child".into();
+    answer(&deps, answer_req).await.unwrap();
+    relay(
+        &deps,
+        RelayRequest {
+            session_id: "child".into(),
+            ..relay_req("q", RelayState::Applied)
+        },
+        owner(),
+    )
+    .await
+    .unwrap();
+    accept(&deps, "s", "t", "own", &request(json!({})))
+        .await
+        .unwrap();
+    accept(&deps, "orphan", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+
+    let store = db.lock().unwrap();
+    let roots = |events: &[Value]| -> Vec<(String, Value)> {
+        events
+            .iter()
+            .map(|e| {
+                (
+                    e["session_id"].as_str().unwrap().to_owned(),
+                    e.get("root_session_id").cloned().unwrap_or(Value::Null),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        roots(&store.ask_events),
+        [
+            ("child".to_string(), json!("s")),
+            ("s".to_string(), json!("s")),
+            // Its parent's lookup failed: no root rather than a guess.
+            ("orphan".to_string(), Value::Null),
+        ]
+    );
+    assert_eq!(roots(&store.events), [("child".to_string(), json!("s"))]);
+    assert_eq!(
+        roots(&store.relay_events),
+        [("child".to_string(), json!("s"))]
+    );
+    // The whole entry still rides along.
+    assert_eq!(
+        store.ask_events[0]["permission"]["plain"],
+        "Run ls in acme-web"
+    );
+    drop(store);
     server.abort();
 }
 
