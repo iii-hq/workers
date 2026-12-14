@@ -1758,8 +1758,9 @@ export function ChatView({
     read: backend.checklist,
     conversationId: conversation.id,
     draft: Boolean(conversation.draft),
-    // The connection state too: a read lost to a drop is made again on reconnect.
-    refreshKey: `${checklistRefreshKey(conversation.messages)}|${connectionState ?? ''}`,
+    // The connection state too: a read lost to a drop is made again on
+    // reconnect. And the harness: another harness's session carries no list.
+    refreshKey: `${checklistRefreshKey(conversation.messages)}|${connectionState ?? ''}|${conversation.harness ?? ''}`,
     streaming: streamingIndicator,
   })
   const reportedContext =
