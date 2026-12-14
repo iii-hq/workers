@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd /work
+export CARGO_HOME=/work/cargo RUSTUP_HOME=/work/rustup RUSTUP_TOOLCHAIN=1.97.1 XDG_RUNTIME_DIR=/work/runtime XDG_CACHE_HOME=/work/cache CARGO_TARGET_DIR=/work/target
+[[ $(id -u) != 0 && $(id -un) == r7build ]]
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+getent ahosts static.rust-lang.org >/dev/null
+curl --proto '=https' -fsS https://sh.rustup.rs -o rustup-init.sh
+bash rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN" --target "$1-unknown-linux-musl"
+export PATH="$CARGO_HOME/bin:$PATH"
+git init -q repo
+cd repo
+git -c safe.directory=/source fetch --depth=1 /source "$2"
+git checkout -q --detach "$2"
+[[ $(git rev-parse HEAD) == "$2" ]]
+cd sandbox-libkrun
+f=embed-init,integration-jail
+[[ $1 != x86_64 ]] || f=embed-init,embed-libkrunfw,integration-vm
+cargo fetch --locked
+BUILD_TARGET="$1-unknown-linux-gnu" bash scripts/build-init.sh
+cargo build --locked --offline --features "$f" --bin sandbox-libkrun
+install "$CARGO_TARGET_DIR/debug/sandbox-libkrun" /out/adapter
+cargo test --locked --offline --features "$f" --lib --no-run --message-format=json > /work/test.json
+bin=$(jq -ser '[.[]|select(.reason=="compiler-artifact" and .target.name=="sandbox_libkrun" and .profile.test and .executable)|.executable]|if length==1 then first else error("ambiguous harness") end' /work/test.json)
+install "$bin" /out/harness
+# Inventory only. This unit must be gone before the acceptance identity's
+# runtime, placement and descriptors are created, let alone passed to the test.
+/out/harness --list --ignored --exact "$3" | grep -Fx "$3: test"
+install "$CARGO_TARGET_DIR/$1-unknown-linux-musl/release/iii-jail" /out/iii-jail
