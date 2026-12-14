@@ -8,7 +8,8 @@
   H27–H30; the ide project permission-requests). `harness::ask::open`'s request may carry one
   `permission`, `trust` or `terminal` object (at most 16 KiB as JSON), kept as given in the
   entry, `harness::ask::list` and the ask events; a model's `harness::ask` has no such fields.
-  `<ns>::harness::answer` also gets `by` (`by.user`, the answering device). The new internal
+  `<ns>::harness::answer` also gets `by` (`by.user`, the answering device), and `by.channel` takes
+  `notification` for an answer from a notification's action. The new internal
   `harness::ask::relay` lets the worker an answer went to say how it reached its agent
   (`applying`, `applied`, `failed` with `attach`, one line of at most 512 bytes): the entry
   keeps `relay` and `harness::on-ask-relay` fires, never a second settle. Its caller must be the

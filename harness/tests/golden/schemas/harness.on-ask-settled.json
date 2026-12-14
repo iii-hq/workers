@@ -205,7 +205,8 @@
           "chat",
           "control-plane",
           "kanban",
-          "expiry"
+          "expiry",
+          "notification"
         ],
         "type": "string"
       },
@@ -714,7 +715,8 @@
           "chat",
           "control-plane",
           "kanban",
-          "expiry"
+          "expiry",
+          "notification"
         ],
         "type": "string"
       },

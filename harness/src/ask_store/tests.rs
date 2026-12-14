@@ -1085,6 +1085,22 @@ fn answer_request_tolerates_the_engine_caller_stamp() {
     assert!(request.dismissed);
 }
 
+#[test]
+fn an_answer_from_a_notification_names_its_channel() {
+    // permission-requests D2/D171: the apps answer from a notification's
+    // Allow once / Deny with `by.channel: "notification"`.
+    let request: AnswerRequest = serde_json::from_value(serde_json::json!({
+        "session_id": "s",
+        "question_id": "q",
+        "answers": [{ "header": "Permission", "choice": "Allow once" }],
+        "by": { "channel": "notification", "user": "Pixel · 3f2a" },
+    }))
+    .unwrap();
+    let by = request.by;
+    assert_eq!(by.channel, Channel::Notification);
+    assert_eq!(serde_json::to_value(&by.channel).unwrap(), "notification");
+}
+
 #[tokio::test]
 async fn an_answer_being_delivered_still_counts_as_open() {
     // Board dispatch reads open_asks when a turn ends; a reservation not yet

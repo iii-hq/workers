@@ -116,6 +116,9 @@ pub enum Channel {
     ControlPlane,
     Kanban,
     Expiry,
+    // The answer came from a phone or desktop notification's action
+    // (permission-requests D2, D171). A plain comment keeps the schema a flat enum.
+    Notification,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -201,6 +204,7 @@ impl Entry {
             Channel::ControlPlane => "control-plane",
             Channel::Kanban => "kanban",
             Channel::Expiry => "expiry",
+            Channel::Notification => "notification",
         });
         HarnessError::InvalidRequest(match channel {
             Some(channel) => format!("already answered by {channel}"),
