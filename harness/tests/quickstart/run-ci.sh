@@ -10,8 +10,11 @@ set -Eeuo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/../../.." && pwd)
 artifact_dir=${HARNESS_QUICKSTART_ARTIFACTS_DIR:-"$repo_root/target/harness-quickstart"}
-install_url=${III_INSTALL_URL:-https://install.iii.dev/iii/main/install.sh}
 cli_channel=${III_CLI_CHANNEL:-rc}
+# The installer the Install page documents, one script per channel. It downloads
+# from the CDN; install.iii.dev's script asks the GitHub API without a token
+# (60 calls an hour per IP), which failed Step 1 on shared addresses.
+install_url=${III_INSTALL_URL:-https://iii.dev/registry/install/iii/$cli_channel.sh}
 worker_tag=${III_WORKER_TAG:-latest}
 release_worker=${HARNESS_QUICKSTART_RELEASE_WORKER:-}
 release_version=${HARNESS_QUICKSTART_RELEASE_VERSION:-}
@@ -739,13 +742,8 @@ log "Step 1/9: Install iii from $install_url (channel=$cli_channel)"
 log_command "curl -fsSL $install_url -o install.sh"
 curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
   "$install_url" -o "$run_root/install.sh"
-if [[ "$cli_channel" == "rc" ]]; then
-  log_command "sh install.sh --rc"
-  sh "$run_root/install.sh" --rc 2>&1 | tee "$log_dir/install.log"
-else
-  log_command "sh install.sh"
-  sh "$run_root/install.sh" 2>&1 | tee "$log_dir/install.log"
-fi
+log_command "sh install.sh --non-interactive"
+sh "$run_root/install.sh" --non-interactive 2>&1 | tee "$log_dir/install.log"
 iii_bin=$(command -v iii || true)
 [[ -n "$iii_bin" && -x "$iii_bin" ]] || die "iii CLI was not installed"
 log_command "iii --version"
