@@ -143,6 +143,21 @@ fn modified_ms(file: &Path) -> Option<u64> {
 
 /// Marks a finished sub-agent as running again: Claude Code resumed it.
 /// False when it was not finished (another scan revived it first).
+/// The status a sub-agent that ended while `working` was written for it
+/// reads again: `done`, and the reason `stopped` when it stopped without
+/// finishing ([`Worker::end_stopped_child`]), which a bare `done` clears.
+/// None when it runs.
+fn done_again(cid: &str, c: &Sess) -> Option<Value> {
+    if !c.done {
+        return None;
+    }
+    let mut done = json!({ "session_id": cid, "status": "done" });
+    if c.done_at == 0 {
+        done["reason"] = json!(STOPPED_REASON);
+    }
+    Some(done)
+}
+
 fn revive(c: &mut Sess, now: u64) -> bool {
     if !c.done {
         return false;
@@ -518,14 +533,10 @@ impl Worker {
             json!({ "session_id": cid, "status": "working" }),
         )
         .await;
-        // Finished again while `working` was written: its `done` may have
+        // Ended again while `working` was written: its `done` may have
         // landed first, so it goes last.
-        if self.with(cid, |c| c.done) == Some(true) {
-            self.write(
-                "session::set-status",
-                json!({ "session_id": cid, "status": "done" }),
-            )
-            .await;
+        if let Some(done) = self.with(cid, |c| done_again(cid, c)).flatten() {
+            self.write("session::set-status", done).await;
         }
         self.save_state();
     }
@@ -547,12 +558,19 @@ impl Worker {
                 return;
             }
             // A read running now may have taken the file's size before the
-            // last lines: the next one reads them.
+            // last lines: the next one reads them. None in a second: left
+            // running, its last lines may say it was resumed.
+            let mut read = false;
             for _ in 0..20 {
                 if self.poll_session(cid).await {
+                    read = true;
                     break;
                 }
                 sleep_ms(50).await;
+            }
+            if !read {
+                tracing::debug!(child = %cid, %why, "a stopped sub-agent's transcript could not be read; left running");
+                return;
             }
             let ended = self.with(cid, |c| {
                 let resumed = unless_after.is_some_and(|at| {
@@ -577,11 +595,22 @@ impl Worker {
                 .flatten()
                 .unwrap_or_default();
             tracing::info!(%agent, child = %cid, %why, "sub-agent stopped");
-            self.write(
-                "session::set-status",
-                json!({ "session_id": cid, "status": "done", "reason": STOPPED_REASON }),
-            )
-            .await;
+            let written = self
+                .write(
+                    "session::set-status",
+                    json!({ "session_id": cid, "status": "done", "reason": STOPPED_REASON }),
+                )
+                .await;
+            if written.is_none() {
+                // The Chat still reads `working`: running here too, so the
+                // next sign that it stopped (a launch, a restart) ends it.
+                self.with(cid, |c| {
+                    if c.done && c.done_at == 0 {
+                        c.done = false;
+                    }
+                });
+                return;
+            }
             self.save_state();
         })
     }
@@ -618,7 +647,8 @@ impl Worker {
     /// Ends every running sub-agent of the conversation `id` whose
     /// transcript was last written before `started` (when the Claude Code
     /// process that runs the conversation now started): nothing writes it
-    /// any more. One that this process resumed has written since.
+    /// any more. One that this process resumed has written since, also
+    /// between this look and the read of its last lines.
     pub async fn end_children_stopped_before(self: &Arc<Self>, id: &str, started: u64, why: &str) {
         let children: Vec<String> = self
             .with(id, |s| s.children.iter().map(|(_, c)| c.clone()).collect())
@@ -631,7 +661,7 @@ impl Worker {
                 continue;
             };
             if written < started {
-                self.end_stopped_child(&cid, None, why).await;
+                self.end_stopped_child(&cid, Some(started), why).await;
             }
         }
     }
@@ -650,6 +680,7 @@ impl Worker {
         let Some(bg_id) = bg_id.filter(|_| any) else {
             return;
         };
+        let asked_at = now_ms();
         let started = match bg::find(&self.claude_config(id), &bg_id).await {
             Ok(Some(row)) if row.running() => {
                 let Some(pid) = row.pid else {
@@ -660,8 +691,9 @@ impl Worker {
                 };
                 now_ms().saturating_sub(age).saturating_sub(AGE_SLACK_MS)
             }
-            // No process: none of them runs.
-            Ok(_) => u64::MAX,
+            // No process: none of them runs, but one a newer process
+            // resumed since writes after this.
+            Ok(_) => asked_at,
             Err(error) => {
                 tracing::debug!(%error, session = %id, "listing the background sessions failed; its sub-agents are left as they are");
                 return;
@@ -705,14 +737,10 @@ impl Worker {
             json!({ "session_id": cid, "status": "working" }),
         )
         .await;
-        // The scan marked it done while this wrote: its `done` may have
-        // landed first, so it goes last.
-        if self.with(cid, |c| c.done) == Some(true) {
-            self.write(
-                "session::set-status",
-                json!({ "session_id": cid, "status": "done" }),
-            )
-            .await;
+        // It ended while this wrote: its `done` may have landed first, so it
+        // goes last.
+        if let Some(done) = self.with(cid, |c| done_again(cid, c)).flatten() {
+            self.write("session::set-status", done).await;
         }
     }
 
@@ -880,15 +908,24 @@ mod tests {
     struct Chat {
         status: String,
         calls: Vec<(String, Value)>,
-        /// Marks the child done in this worker when `working` is written: the
-        /// scan finishing it meanwhile.
-        finish_on_working: Option<Arc<Worker>>,
+        /// Marks the child done in this worker, with this `done_at`, when
+        /// `working` is written: the scan finishing it meanwhile (a time), or
+        /// a stop (0).
+        finish_on_working: Option<(Arc<Worker>, u64)>,
+        /// Fails every write of this status.
+        refuse: Option<&'static str>,
     }
 
     impl Chat {
-        fn answer(&mut self, function: &str, data: &Value) -> Value {
+        /// The call's result; None for an error.
+        fn answer(&mut self, function: &str, data: &Value) -> Option<Value> {
             self.calls.push((function.into(), data.clone()));
-            match function {
+            if function == "session::set-status"
+                && self.refuse.is_some_and(|status| data["status"] == status)
+            {
+                return None;
+            }
+            Some(match function {
                 "session::get" => {
                     json!({ "meta": { "session_id": data["session_id"], "status": self.status } })
                 }
@@ -898,14 +935,17 @@ mod tests {
                         data["status"].as_str().unwrap_or_default().into(),
                     );
                     if data["status"] == "working"
-                        && let Some(worker) = &self.finish_on_working
+                        && let Some((worker, at)) = &self.finish_on_working
                     {
-                        worker.with("c1", |c| c.done = true);
+                        worker.with("c1", |c| {
+                            c.done = true;
+                            c.done_at = *at;
+                        });
                     }
                     json!({ "status": self.status, "previous_status": previous })
                 }
                 _ => Value::Null,
-            }
+            })
         }
     }
 
@@ -937,8 +977,14 @@ mod tests {
                     continue;
                 }
                 let function = request["function_id"].as_str().unwrap_or_default();
-                let result = shared.lock().unwrap().answer(function, &request["data"]);
-                let reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function,"result":result});
+                let reply = match shared.lock().unwrap().answer(function, &request["data"]) {
+                    Some(result) => {
+                        json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function,"result":result})
+                    }
+                    None => {
+                        json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function,"error":{"code":"unavailable","message":"refused"}})
+                    }
+                };
                 if socket.send(text(reply)).await.is_err() {
                     break;
                 }
@@ -978,6 +1024,13 @@ mod tests {
         (
             "session::set-status".into(),
             json!({ "session_id": "c1", "status": status }),
+        )
+    }
+
+    fn set_stopped() -> (String, Value) {
+        (
+            "session::set-status".into(),
+            json!({ "session_id": "c1", "status": "done", "reason": STOPPED_REASON }),
         )
     }
 
@@ -1050,13 +1103,68 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sub_agent_finished_while_working_is_written_ends_done() {
         let (w, chat, _dir) = stack("error").await;
-        chat.lock().unwrap().finish_on_working = Some(w.clone());
+        chat.lock().unwrap().finish_on_working = Some((w.clone(), 1));
 
         w.keep_child_working("c1").await;
 
         assert_eq!(calls(&chat), vec![get(), set("working"), set("done")]);
         assert_eq!(chat.lock().unwrap().status, "done");
         chat.lock().unwrap().finish_on_working = None;
+    }
+
+    // Prevents: a sub-agent stopped while `working` was written for it shown
+    // as finished: the `done` written again without its reason cleared
+    // `stopped`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agent_stopped_while_working_is_written_keeps_its_reason() {
+        let (w, chat, _dir) = stack("error").await;
+        chat.lock().unwrap().finish_on_working = Some((w.clone(), 0));
+
+        w.keep_child_working("c1").await;
+
+        assert_eq!(calls(&chat), vec![get(), set("working"), set_stopped()]);
+        chat.lock().unwrap().finish_on_working = None;
+    }
+
+    // Prevents: a sub-agent ended as stopped from lines read before its
+    // newest ones (another read held its transcript): those may say it was
+    // resumed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_sub_agent_whose_last_lines_cannot_be_read_is_left_running() {
+        let (w, chat, _dir) = stack("working").await;
+        w.with("c1", |c| {
+            c.started = true;
+            c.busy = true;
+        });
+
+        w.end_stopped_child("c1", None, "test").await;
+        assert_eq!(calls(&chat), vec![]);
+        assert_eq!(w.with("c1", |c| c.done), Some(false));
+
+        w.with("c1", |c| c.busy = false);
+        w.end_stopped_child("c1", None, "test").await;
+        assert_eq!(calls(&chat), vec![set_stopped()]);
+        assert_eq!(w.with("c1", |c| c.done), Some(true));
+    }
+
+    // Prevents: a sub-agent left `working` in the Chat for good while this
+    // worker held it ended: the stop's write failed, and nothing tried it
+    // again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_the_chat_did_not_store_leaves_the_sub_agent_running() {
+        let (w, chat, _dir) = stack("working").await;
+        w.with("c1", |c| c.started = true);
+        chat.lock().unwrap().refuse = Some("done");
+
+        w.end_stopped_child("c1", None, "test").await;
+        assert_eq!(calls(&chat), vec![set_stopped(); 5]);
+        assert_eq!(w.with("c1", |c| c.done), Some(false));
+
+        // The next sign that it stopped ends it.
+        chat.lock().unwrap().refuse = None;
+        w.end_stopped_child("c1", None, "test").await;
+        assert_eq!(calls(&chat), vec![set_stopped()]);
+        assert_eq!(w.with("c1", |c| c.done), Some(true));
     }
 
     // Sessions start their write chain on the runtime.
@@ -1235,6 +1343,15 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A process another test forks meanwhile may hold the file open for
+        // writing a moment (ETXTBSY): ready once it runs.
+        for _ in 0..100 {
+            if std::process::Command::new(bin).status().is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the fake claude never ran");
     }
 
     /// `a1` opened and running, its prompt read; the main conversation runs
@@ -1568,6 +1685,37 @@ mod tests {
             .await;
         assert_eq!(ends(&w), [stopped()]);
         assert_eq!(w.with(&cid, |c| c.done), Some(true));
+    }
+
+    // Prevents: a sub-agent the new Claude Code resumed just after its
+    // transcript was looked at ended as stopped: its resume was read, then
+    // ignored.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agent_resumed_while_its_stop_is_looked_at_keeps_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        lay_out(&w.config.config_dir);
+        main_conversation(&w);
+        record_calls(&w);
+        let cid = opened_and_running(&w).await;
+        let file = agent_file(&w.config.config_dir);
+
+        // Its resume (11:00:14) is written after Claude Code started again
+        // (11:00:10), but the file's time is still the one looked at.
+        let started = timestamp_ms("2026-12-14T11:00:10Z").unwrap();
+        append(&file, &resumed("m1", 14, "Go on."));
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_millis(started - 60_000),
+            )
+            .unwrap();
+        record_calls(&w);
+        w.end_children_stopped_before("main", started, "test").await;
+        assert_eq!(ends(&w), []);
+        assert_eq!(w.with(&cid, |c| c.done), Some(false));
     }
 
     // Prevents: after this worker restarts, sub-agents saved as running kept
