@@ -209,23 +209,29 @@ pub fn shows_dialog(screen: &str) -> bool {
     DIALOG.is_match(screen) || screen_of(screen).is_some()
 }
 
+/// The footer Claude Code ends a select dialog with: "enter to confirm ·
+/// esc to exit", a permission dialog's "… · esc to cancel".
+static DIALOG_FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)enter to (confirm|select)|\besc to (exit|cancel)\b").unwrap()
+});
+/// The rule Claude Code draws over a question or a command's screen.
+static DIALOG_RULE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
+/// The top of a dialog's frame (a permission dialog's): a rule from the
+/// terminal's first column. What a dialog shows inside it (a command, a
+/// file's lines) is drawn indented, so a line of `─` there is no frame.
+static DIALOG_FRAME: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^─{20,}").unwrap());
+
 /// The dialog drawn at the bottom of the terminal, as text, when one waits
 /// for a choice: Claude Code ends its select dialogs with a footer such as
 /// "enter to confirm · esc to exit" (a permission dialog: "… · esc to
 /// cancel"). Only the bottom counts, so a message above that quotes such
-/// words is no dialog. The body is what follows the `▔` rule Claude Code
-/// draws over it, else the `─` rule of its frame (a permission dialog's),
-/// else the last lines. Nothing above the frame counts: the "● Calling …"
-/// there blinks while the dialog waits, and the same dialog must read the
-/// same from one look to the next.
+/// words is no dialog. The body is what follows the nearest rule above the
+/// footer, a `▔` one or its frame's (else the last lines): nothing above
+/// counts, as the "● Calling …" there blinks while the dialog waits, and
+/// the same dialog must read the same from one look to the next.
 pub fn open_dialog(screen: &str) -> Option<String> {
-    static FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)enter to (confirm|select)|\besc to (exit|cancel)\b").unwrap()
-    });
-    static RULE: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
-    static FRAME: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*─{20,}").unwrap());
     let lines: Vec<&str> = screen
         .split('\n')
         .map(str::trim_end)
@@ -233,11 +239,10 @@ pub fn open_dialog(screen: &str) -> Option<String> {
         .collect();
     let footer = (lines.len().saturating_sub(3)..lines.len())
         .rev()
-        .find(|i| FOOTER.is_match(lines[*i]))?;
-    let top = lines
+        .find(|i| DIALOG_FOOTER.is_match(lines[*i]))?;
+    let top = lines[..footer]
         .iter()
-        .rposition(|l| RULE.is_match(l))
-        .or_else(|| lines[..footer].iter().rposition(|l| FRAME.is_match(l)))
+        .rposition(|l| DIALOG_RULE.is_match(l) || DIALOG_FRAME.is_match(l))
         .map(|i| i + 1)
         .unwrap_or_else(|| lines.len().saturating_sub(16));
     Some(
@@ -247,6 +252,35 @@ pub fn open_dialog(screen: &str) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+/// Whether `screen` still shows `dialog` (as [`open_dialog`] or
+/// [`permission_dialog`] read it): the same dialog, or, while something
+/// else takes its footer's row (a hint such as "ctrl+d again to cancel",
+/// for as long as Claude Code shows it), every other line of it, last on
+/// the screen. A dialog that went, or another one, is not.
+pub fn still_shows(screen: &str, dialog: &str) -> bool {
+    if open_dialog(screen).is_some_and(|d| dialog_identity(&d) == dialog_identity(dialog)) {
+        return true;
+    }
+    let wanted = identity_lines(dialog);
+    let Some(footer) = (wanted.len().saturating_sub(3)..wanted.len())
+        .rev()
+        .find(|i| DIALOG_FOOTER.is_match(&wanted[*i]))
+    else {
+        return false;
+    };
+    let (body, below) = (&wanted[..footer], &wanted[footer + 1..]);
+    let shown = identity_lines(screen);
+    if body.is_empty() || !shown.ends_with(below) {
+        return false;
+    }
+    let above = &shown[..shown.len() - below.len()];
+    // The footer's row holds another line, or none.
+    above.ends_with(body)
+        || above
+            .split_last()
+            .is_some_and(|(_, rest)| rest.ends_with(body))
 }
 
 /// The questions Claude Code asks before it continues a session another
@@ -340,9 +374,11 @@ pub fn permission_dialog(screen: &str) -> Option<String> {
     {
         return None;
     }
+    // Its frame; an indented rule only when none shows.
     let top = lines[..ask]
         .iter()
-        .rposition(|l| RULE.is_match(l))
+        .rposition(|l| DIALOG_FRAME.is_match(l))
+        .or_else(|| lines[..ask].iter().rposition(|l| RULE.is_match(l)))
         .map(|i| i + 1)
         .unwrap_or_else(|| ask.saturating_sub(20));
     Some(
@@ -386,18 +422,21 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
 /// selected reads the same, and another dialog (another command, another
 /// file, `draft  final.txt` for `draft final.txt`) does not.
 pub fn dialog_identity(dialog: &str) -> String {
+    identity_lines(dialog).join("\n")
+}
+
+/// The lines of [`dialog_identity`].
+fn identity_lines(text: &str) -> Vec<String> {
     static OPTION: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^❯?\s*(\d+\.\s.*)$").unwrap());
-    dialog
-        .lines()
+    text.lines()
         .map(str::trim)
         .map(|l| match OPTION.captures(l) {
             Some(option) => option[1].to_string(),
             None => l.to_string(),
         })
         .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect()
 }
 
 /// Claude Code waits at its prompt: no work, no dialog.
@@ -745,12 +784,17 @@ mod tests {
     fn a_dialog_reads_the_same_through_blinks_and_redraws() {
         let mut parser = vt100::Parser::new(ROWS, COLS, 0);
         let mut seen = Vec::new();
+        let mut first: Option<(String, String)> = None;
         for (step, bytes) in waiting_steps().iter().enumerate() {
             parser.process(bytes);
             let screen = screen_text(parser.screen());
             if screen.contains("ctrl+d again") {
-                // No dialog's footer for that moment: one look sees none.
+                // No footer for that moment: no dialog reads, and the one
+                // read before still shows.
                 assert_eq!(open_dialog(&screen), None, "step {step}");
+                let (dialog, permission) = first.as_ref().unwrap();
+                assert!(still_shows(&screen, dialog), "step {step}");
+                assert!(still_shows(&screen, permission), "step {step}");
                 continue;
             }
             let dialog = open_dialog(&screen).unwrap_or_else(|| panic!("step {step}: {screen}"));
@@ -758,9 +802,69 @@ mod tests {
             assert!(dialog.starts_with("Tool use\n"), "step {step}: {dialog}");
             let permission = permission_dialog(&screen).expect("a permission dialog");
             seen.push((dialog_identity(&dialog), dialog_identity(&permission)));
+            first.get_or_insert((dialog, permission));
         }
         assert_eq!(seen.len(), 8);
         assert!(seen.iter().all(|s| *s == seen[0]), "{seen:#?}");
+    }
+
+    // Prevents: a card withdrawn, or a turn opened, while its dialog waits
+    // under a hint in place of its footer, for as long as the hint shows;
+    // and one kept for a dialog that went or that another replaced.
+    #[test]
+    fn a_dialog_still_shows_under_a_hint_but_not_once_gone() {
+        const FOOTER: &str = " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel";
+        let dialog = open_dialog(READ_ALL).unwrap();
+        assert!(still_shows(READ_ALL, &dialog));
+        let moved = READ_ALL.replace(" ❯ 1. Yes\n   2. No", "   1. Yes\n ❯ 2. No");
+        assert!(still_shows(&moved, &dialog));
+        let hint = READ_ALL.replace(FOOTER, " ctrl+d again to cancel");
+        assert_eq!(open_dialog(&hint), None);
+        assert!(still_shows(&hint, &dialog));
+        let cleared = READ_ALL.replace(&format!("{FOOTER}\n"), "");
+        assert!(still_shows(&cleared, &dialog));
+        // Gone, another dialog (under a hint too), a row missing.
+        assert!(!still_shows(
+            "⏺ Done.\n──\n❯ \n──\n? for shortcuts",
+            &dialog
+        ));
+        let other = hint.replace("0000-demo", "1111-demo");
+        assert!(!still_shows(&other, &dialog));
+        let partial = hint.replace(" Do you want to proceed?\n", "");
+        assert!(!still_shows(&partial, &dialog));
+    }
+
+    // Prevents: Escape for a card's dialog pressed on another that ends the
+    // same way, or the blinking line read into a dialog again: a dialog
+    // starts at its own frame, the rule from the terminal's first column
+    // nearest above its footer, not at a line of `─` drawn inside it
+    // (indented), nor at a `▔` rule further up (PR #2233 review).
+    #[test]
+    fn a_dialog_starts_at_its_own_frame() {
+        let bash = |command: &str| {
+            format!(
+                "────────────────────────────────────────\n Bash command\n   {command}\n   ────────────────────────────\n   echo done\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel"
+            )
+        };
+        let (a, b) = (bash("make build"), bash("rm -rf build"));
+        let reads: [fn(&str) -> Option<String>; 2] = [open_dialog, permission_dialog];
+        for read in reads {
+            let (da, db) = (read(&a).unwrap(), read(&b).unwrap());
+            assert!(da.starts_with("Bash command\n"), "{da}");
+            assert_ne!(dialog_identity(&da), dialog_identity(&db));
+        }
+        let under =
+            |bullet: &str| format!("▔▔▔▔▔▔▔▔▔▔▔▔\n  Status\n{bullet} Calling Demo Notes…\n{a}");
+        let (lit, dark) = (
+            open_dialog(&under("●")).unwrap(),
+            open_dialog(&under(" ")).unwrap(),
+        );
+        assert!(lit.starts_with("Bash command\n"), "{lit}");
+        assert_eq!(dialog_identity(&lit), dialog_identity(&dark));
+        // A dialog with no frame: a rule the conversation draws (indented)
+        // is none, and its last lines are read, as before.
+        let picker = "● Done.\n  ────────────────────────────\n  More text.\nSelect model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit";
+        assert!(open_dialog(picker).unwrap().starts_with("● Done.\n"));
     }
 
     // Prevents: Claude Code's overwrite prompt (a Write to a file that

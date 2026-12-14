@@ -41,11 +41,15 @@
   it another dialog, so the card opened only when a few looks in a row
   caught the same blink (minutes apart), was withdrawn as `replaced` a
   second later, and each withdrawal opened an "Answered in the terminal."
-  turn that stayed working. A dialog now reads from its frame down, is
-  timed by its identity, and its card goes only when two looks in a row miss
-  it (a hint in place of its footer, a redraw caught halfway). No turn opens
-  for an answer in the terminal while a dialog still shows: that dialog's
-  card opens it.
+  turn that ran until the next card. A dialog now reads from its own frame
+  (the rule from the terminal's first column nearest above its footer, not
+  a line of `─` inside it nor a `▔` rule further up) and is timed by its
+  identity. Its card goes only when two looks in a row find it closed or
+  replaced: a hint Claude Code draws in place of its footer ("ctrl+d again
+  to cancel"), however long it shows, closes nothing, for a terminal card,
+  a hook card's watch on the terminal, or a failed relay. A terminal card's
+  Stop waits for its dialog drawn whole, and says so when it pressed
+  nothing.
 - A card the person answers by message (an app on a harness with no
   `ask::answer`) is answered only when it is the conversation's one open
   card: with several, the message answers none and a notice says to answer

@@ -506,14 +506,9 @@ impl Worker {
     }
 
     /// Claude Code goes on after an answer given in its terminal: a turn
-    /// follows it when none runs (the asking turn ended when the card opened)
-    /// and no dialog shows: while one does, Claude Code has not gone on but
-    /// waits on it, and the turn is the one that dialog's card opens.
+    /// follows it when none runs (the asking turn ended when the card opened).
     pub fn wake_after_terminal(self: &Arc<Self>, id: &str) {
-        let waits = self
-            .pane(id)
-            .is_some_and(|p| crate::cli::pane::open_dialog(&p.screen()).is_some());
-        if !waits && self.with(id, |s| s.turn.is_none()) == Some(true) {
+        if self.with(id, |s| s.turn.is_none()) == Some(true) {
             let (me, id) = (self.clone(), id.to_string());
             tokio::spawn(async move { me.wake(&id, "Answered in the terminal.").await });
         }
