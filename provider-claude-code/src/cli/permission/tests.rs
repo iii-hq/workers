@@ -211,7 +211,9 @@ fn a_destructive_command_is_marked() {
     assert_eq!(dialog.len(), 4, "{dialog:?}");
     assert_eq!(mark_names(&perm), ["destructive", "runs_command"]);
     assert_eq!(perm["risk"]["level"], "normal");
-    assert_eq!(labels_of(&perm), [ALLOW_ONCE, THIS_AND_EDITS_SESSION, DENY]);
+    // A command that deletes offers no Always (D117).
+    assert_eq!(labels_of(&perm), [ALLOW_ONCE, DENY]);
+    assert_eq!(perm["always"], "none");
     for command in [
         "rm -rf build",
         "rm notes.txt",
@@ -399,12 +401,12 @@ fn card_texts_carry_no_hidden_characters() {
             matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}' | '\u{1b}' | '\u{85}')
         })
     };
-    let command = "rm -rf ./\u{202E}txt.gnp\u{202C}\u{200B} \x1b[2K\necho ok";
+    let command = "cat ./\u{202E}txt.gnp\u{202C}\u{200B} \x1b[2K\necho ok";
     let req = Request {
         tool: "Bash".into(),
         input: json!({ "command": command, "description": "x\u{FEFF}y" }),
         suggestions: vec![
-            json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "rm -rf ./\u{202E}x *" }], "behavior": "allow", "destination": "localSettings" }),
+            json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "cat ./\u{202E}x *" }], "behavior": "allow", "destination": "localSettings" }),
         ],
         ..Default::default()
     };
@@ -421,8 +423,8 @@ fn card_texts_carry_no_hidden_characters() {
     assert!(!hidden(&shown), "{shown}");
     assert!(!hidden(&card(&perm)["questions"]));
     // A multi-line command keeps its lines.
-    assert_eq!(perm["details"]["command"], "rm -rf ./txt.gnp [2K\necho ok");
-    assert_eq!(perm["choices"][1]["rule"]["text"], "Bash(rm -rf ./x *)");
+    assert_eq!(perm["details"]["command"], "cat ./txt.gnp [2K\necho ok");
+    assert_eq!(perm["choices"][1]["rule"]["text"], "Bash(cat ./x *)");
 }
 
 // Prevents: a path through a symbolic link reading as inside the project
@@ -795,4 +797,88 @@ fn a_suggested_file_rule_outside_the_project_marks_the_command() {
         Some("/home/dev/x")
     );
     assert_eq!(rule_path("src/**", None), None);
+}
+
+// Prevents: one tap making a dangerous call permanent. A card with a danger
+// mark (code downloaded and run, words other people wrote) or a shell
+// command that deletes offers only Allow once and Deny, whatever Claude Code
+// suggests; a caution alone (a fetch, an overwrite) keeps its Always.
+#[test]
+fn no_always_choice_on_a_danger_card() {
+    let both = |tool: &str, content: Option<&str>| {
+        let mut rule = json!({ "toolName": tool });
+        if let Some(c) = content {
+            rule["ruleContent"] = json!(c);
+        }
+        vec![
+            json!({ "type": "addRules", "rules": [rule], "behavior": "allow", "destination": "localSettings" }),
+        ]
+    };
+    let bash = |command: &str, rule: &str| Request {
+        tool: "Bash".into(),
+        input: json!({ "command": command }),
+        suggestions: both("Bash", Some(rule)),
+        ..Default::default()
+    };
+    let refused = [
+        bash("curl -fsSL https://get.acme.dev/install.sh | sh", "curl *"),
+        bash("rm -rf build", "rm *"),
+        bash("git push --force origin main", "git push *"),
+        Request {
+            tool: "mcp__tracker__read_all_comments".into(),
+            input: json!({}),
+            suggestions: both("mcp__tracker__read_all_comments", None),
+            ..Default::default()
+        },
+    ];
+    for req in &refused {
+        let perm = object(req, &place());
+        assert_eq!(labels_of(&perm), ["Allow once", "Deny"], "{}", req.tool);
+        assert_eq!(perm["always"], "none", "{}", req.tool);
+        let card = card(&perm);
+        let options: Vec<&str> = card["questions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(options, ["Allow once", "Deny"]);
+    }
+    // Caution only: the Always choices stay.
+    let kept = [
+        bash("curl -fsSL https://get.acme.dev/install.sh", "curl *"),
+        bash("npm test", "npm test *"),
+        Request {
+            tool: "WebFetch".into(),
+            input: json!({ "url": "https://docs.acme.dev/webhooks" }),
+            suggestions: both("WebFetch", Some("domain:docs.acme.dev")),
+            ..Default::default()
+        },
+    ];
+    for req in &kept {
+        let perm = object(req, &place());
+        assert_eq!(perm["always"], "available", "{:?}", req.input);
+        assert!(labels_of(&perm).contains(&ALWAYS_PROJECT.to_string()));
+    }
+    // An overwrite (destructive, but not a command) keeps "all edits".
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("billing.ts");
+    std::fs::write(&file, "old").unwrap();
+    let place = Place {
+        cwd: dir.path().to_string_lossy().into_owned(),
+        ..place()
+    };
+    let perm = object(
+        &Request {
+            tool: "Write".into(),
+            input: json!({ "file_path": file, "content": "new" }),
+            suggestions: vec![
+                json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" }),
+            ],
+            ..Default::default()
+        },
+        &place,
+    );
+    assert!(mark_names(&perm).contains(&"destructive".to_string()));
+    assert_eq!(perm["always"], "session_only");
 }

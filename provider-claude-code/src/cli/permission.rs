@@ -733,6 +733,18 @@ pub fn risk(mut marks: Vec<Value>) -> Value {
     json!({ "level": if high { "high" } else { "normal" }, "marks": marks })
 }
 
+/// Whether a request's card offers no Always choice, whatever Claude Code
+/// suggests: a mark with tone danger (code downloaded and run, words other
+/// people wrote…) or a shell command that deletes or overwrites (D117).
+/// Allow once and Deny stay.
+pub fn no_always(kind: &str, risk: &Value) -> bool {
+    risk["marks"].as_array().is_some_and(|marks| {
+        marks
+            .iter()
+            .any(|m| m["tone"] == "danger" || (kind == "shell" && m["mark"] == "destructive"))
+    })
+}
+
 /// The risk marks of a request (contract §1.4).
 pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Value> {
     let project = place.project_name();
@@ -1154,7 +1166,11 @@ pub fn object(req: &Request, place: &Place) -> Value {
     let project = place.project_name();
     let plain = labels::plain(&req.tool, &req.input, &ctx, &project, exists);
     let (kind, kind_label) = kind(&req.tool, exists);
-    let choices = choices(req, place);
+    let risk = risk(marks(req, place, exists, &plain));
+    let mut choices = choices(req, place);
+    if no_always(kind, &risk) {
+        choices.retain(|c| c["kind"] != "allow_always");
+    }
     let always = if choices.iter().any(|c| c["scope"] == "project") {
         "available"
     } else if choices.iter().any(|c| c["scope"] == "session") {
@@ -1165,7 +1181,6 @@ pub fn object(req: &Request, place: &Place) -> Value {
     let mut details = details(req, place, exists);
     // What the card shows of the tool's input reads as it runs (D115).
     labels::sanitize_value(&mut details, true);
-    let mut choices = choices;
     for c in choices.iter_mut().filter(|c| c["rule"].is_object()) {
         labels::sanitize_value(&mut c["rule"]["text"], false);
         labels::sanitize_value(&mut c["rule"]["plain"], false);
@@ -1182,7 +1197,7 @@ pub fn object(req: &Request, place: &Place) -> Value {
         "tool": req.tool,
         "plain": plain,
         "details": details,
-        "risk": risk(marks(req, place, exists, &plain)),
+        "risk": risk,
         "choices": choices,
         "always": always,
         "subagent": subagent,

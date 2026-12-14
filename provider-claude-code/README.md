@@ -288,7 +288,9 @@ Code's own "don't ask again" applies them all), of the modes only "accept
 edits" (never `plan` or `bypassPermissions`); with edits and more it reads
 "Always allow this and all edits in this conversation". "This project"
 echoes the `addRules` ones with `localSettings` (`.claude/settings.local.json`).
-Bash marks: `rm` however it is written, `find -delete` and git's force push,
+A card with a danger mark (code downloaded and run, words other people wrote)
+or a shell command that deletes offers no Always choice: only Allow once and
+Deny (`always: none`), whatever Claude Code suggests. Bash marks: `rm` however it is written, `find -delete` and git's force push,
 hard reset and forced clean are `destructive`; curl, wget, ssh, scp, rsync to
 a host, nc and git clone get `network`, and code piped from the internet to a
 shell gets `network` "Runs code downloaded from the internet.". Every text

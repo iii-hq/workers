@@ -87,6 +87,9 @@
     (never `plan` or `bypassPermissions`); a choice that also allows the
     call's rule or a folder reads "Always allow this and all edits in this
     conversation".
+  - No Always choice on a danger card: a mark with tone danger (code
+    downloaded and run, words other people wrote) or a shell command that
+    deletes leaves only Allow once and Deny (`always: none`).
   - One sanitizer for every card text built from tool input or the
     terminal, and for notices: no control, bidi or zero-width character.
   - Inside or outside the project is decided on resolved paths (symbolic
