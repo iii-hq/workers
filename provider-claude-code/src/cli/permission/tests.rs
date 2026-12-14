@@ -780,10 +780,19 @@ fn a_suggested_file_rule_outside_the_project_marks_the_command() {
     // Inside, or relative: no mark.
     for content in ["//home/dev/acme/acme-web/src/**", "src/**", "/docs/**"] {
         let perm = object(&req(content), &place());
-        assert!(!mark_names(&perm).contains(&"outside_project".to_string()), "{content}");
+        assert!(
+            !mark_names(&perm).contains(&"outside_project".to_string()),
+            "{content}"
+        );
     }
     assert_eq!(rule_path("//a/b/**", None).as_deref(), Some("/a/b"));
-    assert_eq!(rule_path("//a/b/c.txt", None).as_deref(), Some("/a/b/c.txt"));
-    assert_eq!(rule_path("~/x/*.md", Some("/home/dev")).as_deref(), Some("/home/dev/x"));
+    assert_eq!(
+        rule_path("//a/b/c.txt", None).as_deref(),
+        Some("/a/b/c.txt")
+    );
+    assert_eq!(
+        rule_path("~/x/*.md", Some("/home/dev")).as_deref(),
+        Some("/home/dev/x")
+    );
     assert_eq!(rule_path("src/**", None), None);
 }
