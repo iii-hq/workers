@@ -76,6 +76,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "iii-sdk",
+ "opentelemetry",
  "regex",
  "schemars",
  "serde",

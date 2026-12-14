@@ -208,7 +208,12 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
 async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessRequest) -> HookOutput {
     let iii = deps.iii.as_ref();
     let (session_title, session_description, session_metadata) =
-        super::gate::fetch_session_context(deps, &input.session_id).await;
+        super::gate::fetch_session_context(
+            deps,
+            &input.session_id,
+            super::gate::SESSION_CONTEXT_BUDGET,
+        )
+        .await;
 
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),

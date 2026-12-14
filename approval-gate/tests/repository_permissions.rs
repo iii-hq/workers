@@ -15,7 +15,14 @@ fn repository_permissions() -> Permissions {
 fn permissions_from_yaml(source: &str) -> Permissions {
     let config: RepositoryPermissions =
         serde_yaml_ng::from_str(source).expect("repository permissions should be valid YAML");
+    let entries = config.rules.len();
     let specs = parse_rules_from_config(&Value::Array(config.rules));
+    // The gate reads a list with an entry it cannot read as no list at all.
+    assert_eq!(
+        specs.len(),
+        entries,
+        "every repository rule should be readable"
+    );
     Permissions::compile(&specs).expect("repository permission rules should compile")
 }
 
