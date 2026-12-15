@@ -67,16 +67,20 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 }
 
-/// A C compiler named for this target (CC_<target>, TARGET_CC, CC), as cargo-xwin sets: cc uses it then.
+/// A C compiler named for this target (CC_<target>, TARGET_CC, CC), as cargo-xwin sets: cc uses it then. Each is
+/// registered, so setting one later builds the C again (cc registers them only when it reads them itself).
 fn compiler_set(target: &str) -> bool {
-    [
+    let keys = [
         format!("CC_{target}"),
         format!("CC_{}", target.replace('-', "_")),
         "TARGET_CC".to_string(),
         "CC".to_string(),
-    ]
-    .iter()
-    .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+    ];
+    for k in &keys {
+        println!("cargo:rerun-if-env-changed={k}");
+    }
+    keys.iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
 }
 
 /// clang-cl on PATH, or where LLVM's Windows installer puts it (GitHub's Windows images have it there).
