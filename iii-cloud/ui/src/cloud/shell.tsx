@@ -1,0 +1,181 @@
+// The cloud's frame, presentational: the 56 px header and the 44 px scope tabs (canvas b01, b03, b10). What goes in
+// them (the switchers, the menus, the counts) is the worker's own logic, passed in by `ProjectShell` (Sidebar.tsx).
+
+import { IconButton, Kbd, SearchField, Tabs, TabsList, TabsTrigger, Wordmark } from '@iii-dev/console-ui'
+import { X } from 'lucide-react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Count } from './parts'
+
+/** The header: the mark and "Cloud" (a button to Home), the scope's `switchers`, then Find, Open in iii cloud, the bell and the account at the end. A phone keeps the mark, the switcher, the bell and the account. */
+export function CloudHeader({
+  narrow,
+  held,
+  onHome,
+  switchers,
+  find,
+  open,
+  bell,
+  account,
+  onClose,
+}: {
+  narrow: boolean
+  /** A deployment waits for the person on another screen: the mark wears an amber dot. */
+  held?: boolean
+  onHome: () => void
+  switchers: ReactNode
+  find?: ReactNode
+  /** The link to the same place in iii cloud's console (a phone has it in the account menu). */
+  open?: ReactNode
+  bell: ReactNode
+  account: ReactNode
+  /** Closes the pane, when the console gives the page one to close. */
+  onClose?: () => void
+}) {
+  return (
+    <header className="cl-head" data-narrow={narrow ? '' : undefined}>
+      <button
+        type="button"
+        className="cl-mark"
+        aria-label={held ? 'Cloud, all projects. A deployment needs you' : 'Cloud, all projects'}
+        onClick={onHome}
+      >
+        <Wordmark className="cl-mark-glyph" />
+        {narrow ? null : <span className="cl-mark-word">Cloud</span>}
+        {held ? <span className="cl-dot" data-tone="warn" aria-hidden /> : null}
+      </button>
+      <nav className="cl-switchers" aria-label="Location">
+        {switchers}
+      </nav>
+      <span className="cl-head-fill" />
+      {narrow ? null : find}
+      {narrow ? null : open}
+      {bell}
+      {account}
+      {onClose ? (
+        <IconButton label="Close" variant="ghost" onClick={onClose}>
+          <X />
+        </IconButton>
+      ) : null}
+    </header>
+  )
+}
+
+export type ScopeTab<T extends string> = { value: T; label: string; count?: ReactNode; tone?: 'warn' | 'alert' }
+
+/** The scope tabs under the header: words only, a count at the end of a tab (amber when it needs the person); `end` is what sits at the row's end. They scroll sideways and keep the current one in view. */
+export function ScopeTabs<T extends string>({
+  label,
+  tabs,
+  value,
+  onChange,
+  end,
+}: {
+  label: string
+  tabs: ScopeTab<T>[]
+  value: T
+  onChange: (v: T) => void
+  end?: ReactNode
+}) {
+  const row = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const on = row.current?.querySelector('[aria-selected="true"], [data-active]')
+    // Scroll the strip itself: scrollIntoView would also move the page.
+    if (on instanceof HTMLElement && row.current) {
+      const r = row.current
+      r.scrollLeft = Math.max(
+        0,
+        r.scrollLeft +
+          on.getBoundingClientRect().left -
+          r.getBoundingClientRect().left -
+          (r.clientWidth - on.offsetWidth) / 2,
+      )
+    }
+  }, [value])
+  return (
+    <div className="cl-tabs">
+      <div className="cl-tabs-scroll" ref={row}>
+        <Tabs value={value} onValueChange={(v) => onChange(v as T)}>
+          <TabsList variant="line" aria-label={label}>
+            {tabs.map((t) => (
+              <TabsTrigger key={t.value} value={t.value} icon={false}>
+                {t.label}
+                {t.count !== undefined ? <Count tone={t.tone}>{t.count}</Count> : null}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+      </div>
+      {end ? <div className="cl-tabs-end">{end}</div> : null}
+    </div>
+  )
+}
+
+export type FindItem = { key: string; label: string; sub?: string; group: string; run: () => void }
+
+/** Find in the header: a search field that lists matches (projects, environments, deployments) under it; `/` focuses it from anywhere but a field. */
+export function Find({ items }: { items: FindItem[] }) {
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return
+      if (t && (/^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable)) return
+      e.preventDefault()
+      box.current?.querySelector('input')?.focus()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  const word = q.trim().toLowerCase()
+  const hits = word ? items.filter((i) => `${i.label} ${i.sub ?? ''}`.toLowerCase().includes(word)).slice(0, 8) : []
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: focus leaving the box closes its list
+    <div
+      className="cl-find"
+      ref={box}
+      onFocus={() => setOpen(true)}
+      onBlur={(e) => {
+        if (!box.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          setQ('')
+          ;(e.target as HTMLElement).blur()
+        }
+      }}
+    >
+      <SearchField
+        aria-label="Find a project, deployment or name"
+        placeholder="Find a project, deployment or name"
+        value={q}
+        onChange={setQ}
+      />
+      <Kbd className="cl-find-key">/</Kbd>
+      {open && word ? (
+        <ul className="cl-find-list" aria-label="Matches">
+          {hits.length ? (
+            hits.map((h) => (
+              <li key={h.key}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQ('')
+                    setOpen(false)
+                    h.run()
+                  }}
+                >
+                  <span className="cl-find-name">{h.label}</span>
+                  <span className="cl-find-sub">{[h.group, h.sub].filter(Boolean).join(' · ')}</span>
+                </button>
+              </li>
+            ))
+          ) : (
+            <li className="cl-find-none">{`Nothing matches "${q.trim()}"`}</li>
+          )}
+        </ul>
+      ) : null}
+    </div>
+  )
+}

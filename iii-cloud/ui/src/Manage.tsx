@@ -3,6 +3,7 @@ import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
 import { useContext, useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { CommitList } from './CommitList'
+import { useReportCounts } from './cloud'
 import { compareUrl } from './commits'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
 import {
@@ -19,6 +20,7 @@ import {
   WatchStrip,
   WatchWarn,
 } from './EnvOverview'
+import { ActivityPlace, SettingsPlace } from './EnvPlaces'
 import { EnvSettings } from './EnvSettings'
 import { ActivityPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
 import { useActions, useLocked, useStale } from './hub'
@@ -61,7 +63,7 @@ import type { CloudDeployment, Deploy, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
 import { setRestarting } from './watched'
 
-type ManageProps = AreaProps<RouteAt<'env' | 'secrets' | 'logs' | 'deployments'>>
+type ManageProps = AreaProps<RouteAt<'env' | 'secrets' | 'logs' | 'deployments' | 'activity' | 'settings'>>
 
 /** An environment of the project in use (its sidebar and tabs are the shell's, CloudPage) or its secrets and variables. */
 /** What was just done, said on arrival (board Ov18): its first sentence leads, the rest is the detail. */
@@ -261,6 +263,7 @@ function EnvHome({
   const vars = useCloud<{ variables: { type?: string }[] }>(host, status, envId, '/variables').data
   // Only the person's own names: iii cloud's built-ins (IIICLOUD_*) are filled in by it, not set by them.
   const ownVars = vars?.variables.filter((v) => v.type !== 'builtin').length ?? 0
+  useReportCounts(envId, { secrets: vars ? ownVars : undefined })
   // The Deploy screen's count groups what a .env can fill on a first deploy: the card reads the same values.
   const c = status.check?.environment_id === envId ? status.check : null
   const first = !status.deploys.some((d) => d.environment_id === envId)
@@ -596,6 +599,10 @@ function EnvPage(props: ManageProps) {
     blocked ??
     (route.at === 'secrets' ? (
       <EnvSettings {...props} route={route} envId={route.env} />
+    ) : route.at === 'activity' ? (
+      <ActivityPlace host={host} status={status} envId={route.env} go={go} />
+    ) : route.at === 'settings' ? (
+      <SettingsPlace host={host} status={status} envId={route.env} />
     ) : route.at === 'deployments' ? (
       <DeploymentsPlace host={host} status={status} envId={route.env} go={go} feed={feed} />
     ) : route.deploy ? (
@@ -614,7 +621,7 @@ function EnvPage(props: ManageProps) {
   return (
     <>
       {/* The overview's head and the Deployments title row are their own titles (the top bar says where it is). */}
-      {(home || route.at === 'deployments' || route.at === 'secrets') && inShell ? null : (
+      {(home || ['deployments', 'secrets', 'activity', 'settings'].includes(route.at)) && inShell ? null : (
         <PathBar
           path={pathOf(route, status)}
           status={status}

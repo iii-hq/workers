@@ -95,7 +95,7 @@ describe('Home (boards Ov12, Ov13)', () => {
     // One count of projects (the pill), and the environments said once.
     expect(bar).toContain('3 of 7 live · 1 deploying · 3 not deployed')
     expect(bar).not.toContain('4 projects')
-    expect(bar).toContain('as of 14:40')
+    expect(el.querySelector('.cl-tabs')?.textContent).toContain('as of 14:40')
     expect(bar).not.toContain('ana@example.com')
     // What needs the person, beside the cards: where, what waits, and the action.
     expect(needsYou()?.textContent).toMatch(
@@ -215,7 +215,7 @@ describe('The project selector (board Home2)', () => {
     await board('home-selector')
     await settle()
     expect(path()).toBe('Home / registry-2 · dev')
-    await click(btn('All projects'))
+    await click(btn('Cloud'))
     expect(path()).toBe('Projects')
   })
 

@@ -9,13 +9,20 @@ import type { Status } from './types'
 
 export type SetupStep = 'signin' | 'confirm'
 
+/** Home's scope tabs, in the order the header shows them. */
+export const HOME_TABS = ['projects', 'needs', 'deployments', 'account'] as const
+export type HomeTab = (typeof HOME_TABS)[number]
+
 /**
  * `env` names a cloud environment id. `''` means the selected one: old contexts carry no env, and
  * CloudPage fills it in before an area sees the route.
  */
 export type Route =
-  /** Home, the projects on this machine: where the page opens once one is known, and the way to open or add one. */
-  | { at: 'start' }
+  /**
+   * Home, the projects on this machine: where the page opens once one is known, and the way to open or add one.
+   * `tab`: Home's scope tab (none: Projects).
+   */
+  | { at: 'start'; tab?: HomeTab }
   /**
    * First time and Add a project: sign in, then the flow (pick the folder, review, create). `adding`: Start's
    * "Add a project": the flow reads `status.candidate`, and nothing is selected before its button. `newProject`: the
@@ -39,6 +46,10 @@ export type Route =
   | { at: 'secrets'; env: string }
   /** The environment's deployments, newest first; a row opens its record (`env` with `deploy`). */
   | { at: 'deployments'; env: string }
+  /** The environment's activity: this machine's check and iii cloud's log of the environment. */
+  | { at: 'activity'; env: string }
+  /** The environment's settings: its folder on this machine and the way to its settings in iii cloud. */
+  | { at: 'settings'; env: string }
   /** The environment's lines, as filtered (`LogsFilter`); `trace` is the lines of one trace id. */
   | ({ at: 'logs'; env: string } & LogsFilter)
 
@@ -103,8 +114,10 @@ export function routeFromContext(ctx: unknown): Route | null {
   if (!ctx || typeof ctx !== 'object') return null
   const c = ctx as Record<string, unknown>
   switch (c.at) {
-    case 'start':
-      return { at: 'start' }
+    case 'start': {
+      const tab = oneOf(c.tab, HOME_TABS)
+      return tab && tab !== 'projects' ? { at: 'start', tab } : { at: 'start' }
+    }
     case 'setup': {
       // The old steps after Your code and Where it runs are the check and the deploy.
       if (['values', 'check', 'ship', 'live'].includes(c.step as string)) return { at: 'deploy', env: '' }
@@ -129,6 +142,10 @@ export function routeFromContext(ctx: unknown): Route | null {
       return { at: 'secrets', env: str(c.env) ?? '' }
     case 'deployments':
       return { at: 'deployments', env: str(c.env) ?? '' }
+    case 'activity':
+      return { at: 'activity', env: str(c.env) ?? '' }
+    case 'settings':
+      return { at: 'settings', env: str(c.env) ?? '' }
     case 'logs':
       return {
         at: 'logs',
@@ -196,6 +213,8 @@ export const PLACE_LABEL = {
   deployments: 'Deployments',
   logs: 'Logs',
   secrets: 'Secrets & variables',
+  activity: 'Activity',
+  settings: 'Settings',
 } as const
 
 export type PathItem = { label: string; to?: Route }
@@ -238,6 +257,10 @@ export function pathOf(r: Route, s: Status, _narrow = false): PathItem[] {
       return [projects, env(r.env), { label: PLACE_LABEL.secrets }]
     case 'logs':
       return [projects, env(r.env), { label: PLACE_LABEL.logs }]
+    case 'activity':
+      return [projects, env(r.env), { label: PLACE_LABEL.activity }]
+    case 'settings':
+      return [projects, env(r.env), { label: PLACE_LABEL.settings }]
     case 'setup':
       return known(s) || r.adding ? [projects, { label: 'Add a project' }] : [{ label: 'Put a project on iii cloud' }]
   }

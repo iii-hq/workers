@@ -3,60 +3,13 @@
   flex: 1;
   min-height: 0;
 }
-/* Canvas Ov1: 16/12 around, 4 between rows; the project 14/600. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  box-sizing: border-box;
-  min-height: 100%;
-  padding: 16px 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-name {
-  overflow: hidden;
-  font-size: 14px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* The top of the sidebar: the project selector (48, framed, name and team). Home is the path's first crumb. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-sel {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 10px;
-  box-sizing: border-box;
-  min-width: 0;
-  height: 48px;
-  padding: 0 8px 0 6px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xl);
-  background: var(--color-panel);
-  color: var(--color-ink);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-sel > svg {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-sel-text,
-[data-iii-ui='iii-cloud'] .iii-cloud-selitem-text {
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem-text{
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-sel-text > span,
-[data-iii-ui='iii-cloud'] .iii-cloud-selitem-text > span {
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem-text > span{
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -75,11 +28,6 @@
   background: var(--color-surface);
   font-size: 12px;
   font-weight: 600;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-sel .iii-cloud-selletter {
-  width: 30px;
-  height: 30px;
-  font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-selletter[data-current],
 [data-iii-ui='iii-cloud'] [aria-checked='true'] .iii-cloud-selletter {
@@ -162,10 +110,6 @@
   font-size: 12px;
   color: var(--color-ink-faint);
 }
-/* New environment, disabled: its reason stays readable (faint), the label is dimmed. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item[disabled] .iii-ui-list-item__description {
-  color: var(--color-ink-faint);
-}
 /* The New environment dialog (the board): 600 wide, the form, a note on surface, the footer with the console link. */
 [data-iii-ui='iii-cloud'] [data-iii-ui='iii-cloud'] .iii-cloud-ned {
   width: 600px;
@@ -199,88 +143,6 @@
   align-items: center;
   gap: 10px;
   padding-top: 20px;
-}
-/* The places and Settings (canvas Ov1): 34 tall, 10 in, 8 round, 13 in a muted ink; the one open on surface at 500. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-group {
-  gap: 4px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item,
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  box-sizing: border-box;
-  height: 34px;
-  min-height: 34px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-field);
-  background: none;
-  color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
-  font-size: 13px;
-  text-decoration: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item:hover,
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link:hover {
-  background: var(--color-surface-hover);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item[aria-current='page'] {
-  background: var(--color-surface-selected);
-  color: var(--color-ink);
-  font-weight: 500;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__title {
-  font-size: 13px;
-  font-weight: inherit;
-  color: inherit;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__icon,
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__icon > svg,
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link > svg {
-  width: 16px;
-  height: 16px;
-  color: inherit;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__meta .iii-cloud-psmall {
-  color: var(--color-ink-faint);
-  font-size: 12px;
-  font-weight: 400;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link > .iii-cloud-grow ~ svg {
-  width: 14px;
-  height: 14px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__meta .iii-cloud-checkword {
-  font-weight: 500;
-}
-/* The folder at the bottom: 12 faint, its path mono in the muted ink. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side-foot {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: auto;
-  padding: 0 10px;
-  color: var(--color-ink-faint);
-  font-size: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-foot > .iii-cloud-mono {
-  color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-foot > button.iii-cloud-mono {
-  max-width: 100%;
-  overflow: hidden;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-foot > button.iii-cloud-mono:hover {
-  text-decoration: underline;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-foot > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 /* A panel's header: 40 px on surface at 13/600, a 32 px action fits; the end note is faint. The places (Projects,
    Overview, Deployments, Check, Logs, Add a project) redraw it below as the boards do (.iii-cloud-place). */
@@ -767,71 +629,6 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-
-/* The sidebar as iii cloud's console: All projects, the project, the environment, then the places. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side-back {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-field);
-  background: none;
-  color: var(--color-ink-faint);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-back:hover {
-  color: var(--color-ink);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-back:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 2px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-back > svg {
-  width: 16px;
-  height: 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-envsel {
-  flex: none;
-  padding-left: 12px;
-}
-
-/* The top bar (canvas Ov1): team / project / environment, each a menu, in the header's middle. */
-/* The header around it (canvas Ov1): 52 tall, 16 in, 12 between, the name 14/600, a hairline before the team. */
-[data-iii-ui='iii-cloud'] header:has(.iii-cloud-top) {
-  height: 52px;
-  gap: 12px;
-  padding: 0 16px;
-}
-[data-iii-ui='iii-cloud'] header:has(.iii-cloud-top) > h1 {
-  font-size: 14px;
-  font-weight: 600;
-}
-[data-iii-ui='iii-cloud'] header:has(.iii-cloud-top) > div:has(> button[aria-label='Refresh']) {
-  gap: 12px;
-}
-[data-iii-ui='iii-cloud'] header:has(.iii-cloud-top) :is(button[aria-label='Refresh'], button[aria-label='Settings']) {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-field);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-top {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell:not([data-narrow]) .iii-cloud-top::before {
-  content: '';
-  flex-shrink: 0;
-  width: 1px;
-  height: 20px;
-  margin-right: 8px;
-  background: var(--color-edge);
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-topsel {
   display: inline-flex;
   align-items: center;
@@ -906,30 +703,6 @@
   color: var(--color-ink-disabled);
 }
 
-/* The sidebar's project (plain: the top bar switches it), Settings in the console, the folder. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side-project {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 40px;
-  padding: 0 10px;
-}
-/* Its letter as the board draws it: 24, 6 round, on surface with a hairline. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side-project > .iii-cloud-selletter {
-  box-sizing: border-box;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xs);
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font-size: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: -2px;
-}
-
 /* A place's title in the shell: the top bar says where, the page says what. */
 [data-iii-ui='iii-cloud'] .iii-cloud-placehead {
   display: flex;
@@ -944,16 +717,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-topsel {
   min-height: 44px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-topmenu {
-  min-width: 44px;
-  justify-content: center;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-top {
-  flex: 1;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-topsel:not(.iii-cloud-topmenu) {
-  min-width: 0;
-}
 /* Refresh and Settings: 44 to touch (the bar's 32 is a desktop size). */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] header:has(.iii-cloud-top) :is(button[aria-label='Refresh'], button[aria-label='Settings']) {
   width: 44px;
@@ -967,10 +730,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* A deployment going on, beside Deployments: its dot, then its number. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__meta .iii-cloud-row {
-  gap: 6px;
 }
 
 /* A project on its way (project::use takes seconds): one floating line at the foot of the pane. */
@@ -1039,4 +798,301 @@
 [data-iii-ui='iii-cloud'] button[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
+}
+
+/* The cloud's header (canvas b01, b03): 56 tall, hairline below; the mark, the switchers, then Find, Open, the bell
+   and the account at the end. A phone keeps the mark, one switcher, the bell and the account. */
+[data-iii-ui='iii-cloud'] .cl-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  height: 56px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .cl-head-fill {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-mark {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: var(--radius-field);
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .cl-mark:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .cl-mark-glyph {
+  height: 14px;
+  width: auto;
+}
+[data-iii-ui='iii-cloud'] .cl-mark-word {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+[data-iii-ui='iii-cloud'] .cl-mark > .cl-dot {
+  position: absolute;
+  top: 4px;
+  right: 2px;
+}
+[data-iii-ui='iii-cloud'] .cl-switchers {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-switchers {
+  flex: 1;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .iii-cloud-topsel {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+}
+[data-iii-ui='iii-cloud'] .cl-iconbtn,
+[data-iii-ui='iii-cloud'] .cl-avatar {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .cl-avatar {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui='iii-cloud'] .cl-iconbtn:hover,
+[data-iii-ui='iii-cloud'] .cl-avatar:hover,
+[data-iii-ui='iii-cloud'] .cl-iconbtn[aria-expanded='true'] {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .cl-iconbtn > svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-bell-n {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-warn);
+  color: var(--color-panel);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] :is(.cl-iconbtn, .cl-avatar, .cl-mark) {
+  min-width: 44px;
+  height: 44px;
+}
+[data-iii-ui='iii-cloud'] .cl-bellmenu {
+  width: 380px;
+  max-width: calc(100vw - 24px);
+}
+[data-iii-ui='iii-cloud'] .cl-bell-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px;
+}
+[data-iii-ui='iii-cloud'] .cl-bell-row > .cl-dot,
+[data-iii-ui='iii-cloud'] .cl-bell-row > .iii-ui-status-dot {
+  margin-top: 6px;
+}
+[data-iii-ui='iii-cloud'] .cl-bell-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-bell-text > span {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-bell-act {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .cl-open {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Find: a field with its key and the matches under it. */
+[data-iii-ui='iii-cloud'] .cl-find {
+  position: relative;
+  flex: 0 1 340px;
+  min-width: 140px;
+}
+[data-iii-ui='iii-cloud'] .cl-find-key {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .cl-find:focus-within .cl-find-key {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .cl-find-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 280px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .cl-find-list button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-field);
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .cl-find-list button:hover,
+[data-iii-ui='iii-cloud'] .cl-find-list button:focus-visible {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .cl-find-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .cl-find-sub,
+[data-iii-ui='iii-cloud'] .cl-find-none {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-find-none {
+  padding: 8px 10px;
+}
+
+/* The scope tabs (canvas b01, b03): 44 tall, words with a count at the end; the one on is ink with a rule under it.
+   They scroll sideways; the row's end holds as-of and Refresh. */
+[data-iii-ui='iii-cloud'] .cl-tabs {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .cl-tabs-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+[data-iii-ui='iii-cloud'] .cl-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .cl-tabs [role='tablist'] {
+  display: flex;
+  gap: 4px;
+  width: max-content;
+  height: 44px;
+  padding: 0;
+  box-shadow: none;
+}
+[data-iii-ui='iii-cloud'] .cl-tabs [role='tab'] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-field);
+  font-size: 14px;
+  white-space: nowrap;
+}
+/* The console's mark under the tab on: at the row's hairline, not below it. */
+[data-iii-ui='iii-cloud'] .cl-tabs [role='tab']::after {
+  bottom: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-tabs-end {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .cl-tabs {
+  padding: 0 8px;
+}
+
+/* A phone: the switcher takes the room the fill would, and shows the name, not the role. */
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-head-fill {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .iii-cloud-toprole {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .iii-cloud-topsel {
+  flex: 0 1 auto;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-switchers {
+  justify-content: flex-start;
+}
+/* The strip is as wide as its tabs and starts at the left (the console centres a tab list), so it scrolls. */
+[data-iii-ui='iii-cloud'] .cl-tabs-scroll > * {
+  width: max-content;
+  min-width: 100%;
+}
+[data-iii-ui='iii-cloud'] .cl-tabs [role='tablist'] {
+  justify-content: flex-start;
 }

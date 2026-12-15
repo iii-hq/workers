@@ -168,9 +168,31 @@ export function CloudPage({
       ) : null}
     </>
   )
-  if (status && route && route.at !== 'start' && route.at !== 'setup') {
+  if (status && route && route.at === 'start') {
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
-    // A project's places share its shell: the top bar, the sidebar, the environments' deployments.
+    // Home is the cloud's frame too (its header and its tabs); the mini chat belongs to a project's places.
+    return (
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+        <ProjectShell
+          host={host}
+          status={status}
+          route={route}
+          go={go}
+          narrow={narrow}
+          side={panelSide}
+          onClose={onRequestClose}
+          notes={notes}
+        >
+          <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
+            <StartArea {...props} route={route} />
+          </Guard>
+        </ProjectShell>
+      </PageShell>
+    )
+  }
+  if (status && route && route.at !== 'setup' && route.at !== 'start') {
+    const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
+    // A project's places share its frame: the header, the scope tabs, the environments' deployments.
     return (
       <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
         <WithMiniChat host={host} status={status} go={go} narrow={narrow}>
@@ -200,11 +222,7 @@ export function CloudPage({
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
     body = (
       <PageBody side={panelSide} className="iii-cloud-pagebody">
-        {route.at === 'start' ? (
-          <StartArea {...props} route={route} />
-        ) : route.at === 'setup' ? (
-          <SetupArea {...props} route={route} />
-        ) : null}
+        {route.at === 'setup' ? <SetupArea {...props} route={route} /> : null}
       </PageBody>
     )
   }

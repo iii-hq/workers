@@ -4,7 +4,7 @@
 // Desktop: a stack of up to 3 at the top right. A phone (under 640px): one white band at the top, the most important.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, IconButton } from '@iii-dev/console-ui'
+import { Button, DropdownMenuItem, IconButton } from '@iii-dev/console-ui'
 import { X } from 'lucide-react'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { ago, PAGE_ID } from './model'
@@ -40,19 +40,23 @@ const subscribePhone = (l: () => void) => {
 }
 const onPhone = () => typeof window.matchMedia === 'function' && window.matchMedia(PHONE).matches
 
-/** The book, as the worker holds it: the first read, then every push (a push wins over a read that came later). */
-function useAlerts(host: Host): CloudAlert[] {
+/**
+ * The book, as the worker holds it: the first read, then every push (a push wins over a read that came later).
+ * `as` names another listener, for a second reader of the same book (the header's bell).
+ */
+export function useAlerts(host: Host, as = ''): CloudAlert[] {
   const [alerts, setAlerts] = useState<CloudAlert[]>([])
+  const handler = as ? `${HANDLER}::${as}` : HANDLER
   useEffect(() => {
     let pushed = false
-    const off = host.iii.on<{ record?: Alerts }>(HANDLER, (ev) => {
+    const off = host.iii.on<{ record?: Alerts }>(handler, (ev) => {
       if (!ev?.record || !Array.isArray(ev.record.alerts)) return
       pushed = true
       setAlerts(ev.record.alerts)
     })
     const unobserve = host.iii.observe(
       { function_id: 'iii-cloud::on-change', filters: { 'input.kind': { $eq: 'alerts' } } },
-      `${HANDLER}::${host.iii.browserId}`,
+      `${handler}::${host.iii.browserId}`,
     )
     host.iii
       .call<Alerts>('iii-cloud::alerts', {})
@@ -64,16 +68,12 @@ function useAlerts(host: Host): CloudAlert[] {
       unobserve()
       off()
     }
-  }, [host])
+  }, [host, handler])
   return alerts
 }
 
-export function AlertOverlay({ host }: { host: Host }) {
-  const alerts = useAlerts(host)
-  const phone = useSyncExternalStore(subscribePhone, onPhone, () => false)
-  const [expanded, setExpanded] = useState(false)
-  // The ages tick: "3 min ago" is not read once and left.
-  useNow(60_000)
+/** Opening an alert and dismissing it: shared by the overlay's cards and the header's bell. */
+export function useAlertActions(host: Host) {
   // The alerts being opened (their button is off, with a spinner), and one line when a dismiss did not go through.
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   const [failed, setFailed] = useState(false)
@@ -124,6 +124,33 @@ export function AlertOverlay({ host }: { host: Host }) {
     },
     [host, dismiss],
   )
+  return { busy, failed, open, dismiss }
+}
+
+/** The alerts as menu rows, the most important first: what the header's bell lists. Choosing one opens its place. */
+export function AlertRows({ host, alerts }: { host: Host; alerts: CloudAlert[] }) {
+  const { open, busy } = useAlertActions(host)
+  return [...alerts]
+    .sort((x, y) => rank(x) - rank(y))
+    .map((a) => (
+      <DropdownMenuItem key={a.id} className="cl-bell-row" disabled={busy.has(a.id)} onSelect={() => void open(a)}>
+        <Dot tone={tone(a)} />
+        <span className="cl-bell-text">
+          <strong>{a.title}</strong>
+          <span>{`${a.project} · ${a.environment} · ${ago(a.at).replace('just now', 'now')}`}</span>
+        </span>
+        <span className="cl-bell-act">{action(a)}</span>
+      </DropdownMenuItem>
+    ))
+}
+
+export function AlertOverlay({ host }: { host: Host }) {
+  const alerts = useAlerts(host)
+  const phone = useSyncExternalStore(subscribePhone, onPhone, () => false)
+  const [expanded, setExpanded] = useState(false)
+  // The ages tick: "3 min ago" is not read once and left.
+  useNow(60_000)
+  const { open, busy, failed, dismiss } = useAlertActions(host)
   if (alerts.length === 0) return null
   const ranked = [...alerts].sort((x, y) => rank(x) - rank(y))
   const shown = expanded ? ranked : ranked.slice(0, STACK)
