@@ -125,8 +125,8 @@ the wrong one.
 The worker can download its own Chromium. In the ADE, the setup wizard shows
 a **Browser** step with a **Download Chromium** button whenever the browser
 worker is installed and no Chromium is found (Set up the harness → Browser).
-On iii cloud there is no ADE menu: call `browser::chromium::install` once.
-The worker keeps its downloads on the project volume (`/project/data/cache`,
+On iii cloud there is no ADE menu: the first browser call installs Chromium
+by itself (or call `browser::chromium::install`). The worker keeps its downloads on the project volume (`/project/data/cache`,
 unless `XDG_CACHE_HOME` or `III_BROWSER_CACHE_DIR` says otherwise), so deploys
 keep Chromium. From anywhere else:
 

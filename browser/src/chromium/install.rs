@@ -237,6 +237,11 @@ async fn ensure_with(
     if !first_use {
         return resolve().ok_or_else(missing);
     }
+    // Chromium may be there already (another pod installed it, or an earlier
+    // failure of this one was transient): that wins over any old job state.
+    if let Some(found) = resolve() {
+        return Ok(found);
+    }
     // A failed install is not retried by every later call (each would
     // download and unpack again); `browser::chromium::install` retries it.
     // A lock held by another pod is not a failure: that one is installing.
@@ -284,6 +289,7 @@ fn clean_leftovers(dir: &Path) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let stale = name.starts_with(".staging-")
+            || name.starts_with(".old-")
             || (name.starts_with(".chrome-")
                 && (name.ends_with(".zip.partial") || name.ends_with(".zip")));
         if stale {
@@ -1321,6 +1327,7 @@ mod tests {
     fn leftovers_of_an_interrupted_install_are_cleaned() {
         let dir = std::env::temp_dir().join(format!("browser-clean-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join(".staging-chromium-abc/x")).unwrap();
+        std::fs::create_dir_all(dir.join(".old-chromium-abc/y")).unwrap();
         std::fs::write(dir.join(".chrome-1-linux64.zip.partial"), b"p").unwrap();
         std::fs::write(dir.join(".chrome-1-linux64.zip"), b"z").unwrap();
         std::fs::create_dir_all(dir.join("141.0.1")).unwrap();

@@ -2101,6 +2101,18 @@ impl Sessions {
         tab: &Arc<Tab>,
         headful: Option<bool>,
     ) -> Result<Arc<Session>, String> {
+        // iii cloud: the first session of an environment installs Chromium.
+        // Before activate_lock and the browser slot, so the wait (up to 25 s)
+        // blocks no other tab, `browser::doctor` or shutdown.
+        {
+            let cfg = self.config.load_full();
+            if cfg.engine == BrowserEngine::Chromium
+                && self.browser.lock().await.is_none()
+                && crate::chromium::resolve_executable(&cfg).is_none()
+            {
+                crate::chromium::install::ensure(&cfg).await?;
+            }
+        }
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
             return Ok(session);
@@ -2295,13 +2307,6 @@ impl Sessions {
             crate::obscura::install(false)
                 .await
                 .map_err(|e| format!("installing Obscura failed: {e}"))?;
-        }
-        // iii cloud: the first session of an environment installs Chromium,
-        // outside the browser slot too.
-        if cfg.engine == BrowserEngine::Chromium
-            && crate::chromium::resolve_executable(&cfg).is_none()
-        {
-            crate::chromium::install::ensure(&cfg).await?;
         }
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
