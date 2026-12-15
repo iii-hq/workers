@@ -196,18 +196,44 @@ r7_nc9_text() {
   printf 'abi <abi/4.0>,\n\nprofile :r7-nc9:r7-nc9-dummy {\n}\n'
 }
 
-# NC9 verdict: the effects check failed for exactly the new namespace and
-# its profile, and after the removal the inventory equals S1 again.
-# usage: r7_nc9_verdict <effects status> <effects output> <S1> <inventory after removal>
+# NC9's load, checked directly in the namespace: a profile directory whose
+# name is r7-nc9-dummy. The kernel creates it before the load returns; the
+# bounded wait (20 checks, 0.1 s apart) tells a late load from a missing
+# one. Prints the number of checks it took.
+# usage: r7_nc9_loaded <namespace dir>
+r7_nc9_loaded() {
+  local d i name
+  for (( i = 1; i <= 20; i++ )); do
+    for d in "$1"/profiles/*/; do
+      name=''
+      if [[ -f ${d}name ]]; then name=$(< "${d}name"); fi
+      if [[ $name == r7-nc9-dummy ]]; then
+        printf '%d\n' "$i"
+        return 0
+      fi
+    done
+    if (( i < 20 )); then sleep 0.1; fi
+  done
+  return 1
+}
+
+# NC9 verdict: the profile is loaded, the effects check failed for exactly
+# the new namespace and its profile, and after the removal the inventory
+# equals S1 again. A failure names the check's fixed counts, never a line.
+# usage: r7_nc9_verdict <effects status> <effects output> <S1> <inventory after removal> <loaded: yes|no>
 r7_nc9_verdict() {
-  local status=$1 out=$2 seen=no removed=no
-  if [[ $status == 1 && $out == 'R7 root step effects: differ; namespace=1 profile=1 value=0 tree=0' ]]; then seen=yes; fi
+  local status=$1 out=$2 loaded=$5 seen=no removed=no check=other
+  local counts='^R7 root step effects: differ; (namespace=[0-9]+ profile=[0-9]+ value=[0-9]+ tree=[0-9]+)$'
+  local exact='^R7 root step effects: exact \((reference|candidate)\)$'
+  if [[ $out =~ $counts ]]; then check=${BASH_REMATCH[1]}; elif [[ $out =~ $exact ]]; then check=exact; fi
+  if [[ $loaded == yes && $status == 1 && $check == 'namespace=1 profile=1 value=0 tree=0' ]]; then seen=yes; fi
   if cmp -s -- "$3" "$4"; then removed=yes; fi
   if [[ $seen == yes && $removed == yes ]]; then
     printf 'R7 control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'
     return 0
   fi
-  printf 'R7 control NC9: new namespace profile seen=%s; removed=%s; passed=false\n' "$seen" "$removed" >&2
+  printf 'R7 control NC9: new namespace profile loaded=%s; seen=%s; removed=%s; check=%s; passed=false\n' \
+    "$loaded" "$seen" "$removed" "$check" >&2
   return 1
 }
 
@@ -217,15 +243,17 @@ r7_nc9_verdict() {
 # controller loads or removes.
 # usage: r7_namespace_control <role> <S0> <S1>
 r7_namespace_control() {
-  local role=$1 s0=$2 s1=$3 ns=/sys/kernel/security/apparmor/policy/namespaces/r7-nc9 out status=0
+  local role=$1 s0=$2 s1=$3 ns=/sys/kernel/security/apparmor/policy/namespaces/r7-nc9 out status=0 loaded=no checks=0
   r7_nc9_text > "$base/nc9.profile"
   mkdir -- "$ns"
   apparmor_parser -K -a "$base/nc9.profile"
+  if checks=$(r7_nc9_loaded "$ns"); then loaded=yes; fi
+  if (( checks > 1 )); then printf 'R7 control NC9: the loaded profile was visible after %d checks\n' "$checks"; fi
   r7_snapshot "$base/s1.nc9"
   out=$(r7_effects_check "$role" "$s0" "$base/s1.nc9" "$r7_launcher" "${r7_hashes[@]}" 2>&1) || status=$?
   rmdir -- "$ns"
   r7_snapshot "$base/s1.after-nc9"
-  r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9"
+  r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9" "$loaded"
 }
 
 # Step 7. Nothing in the inventory changed after S1: not in the controls,
