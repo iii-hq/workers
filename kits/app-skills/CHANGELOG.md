@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- **`iii base`** (`agents/iii-base.md`), the kit's first agent profile. It coordinates work across agent harnesses
+  (Claude Code, Codex, OpenCode, pi and others) as sub-agents: it lists the harnesses that are ready and can delegate
+  (`harness::harnesses::list`), writes the context into the project (the spec, downloaded references, the decisions)
+  and points the `task` to those files, spawns one `harness::spawn { harness }` per workstream, ends its turn until
+  each child's notification arrives, takes to the user only the questions that change the deliverable
+  (`harness::ask`), checks the deliverables with `coder::*` before it reports, and refuses to invent a harness, a
+  model, an access or a function id. Its skills index points Claude Code children to this kit's skills by name and
+  other harnesses to the skill file's path. Delegating to another harness needs harness 1.21.0 or later; it extends
+  the bundled `default` profile and installs no worker.
+
 ## 0.1.1
 
 - **`iii-backend`**: the project's own code is one worker, with one module and one function prefix per business
