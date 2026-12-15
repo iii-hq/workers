@@ -8,6 +8,23 @@ use super::super::{Owner, Publisher};
 use super::*;
 use std::{fs, os::unix::fs::FileExt, thread::JoinHandle};
 
+/// The test build's publisher process (`session::publisher_process`): a test binary
+/// does not dispatch `__folder-publisher`, and libtest prints on fd 1, so
+/// the device is on fd 2.
+pub(in crate::folder_host::store) const PROCESS: &str =
+    "folder_host::store::publisher::tests::publisher_process";
+pub(in crate::folder_host::store) const PROCESS_ENV: &str = "III_TEST_PUBLISHER_PROCESS";
+#[test]
+fn publisher_process() {
+    if std::env::var_os(PROCESS_ENV).is_none() {
+        return;
+    }
+    use std::os::fd::FromRawFd;
+    // SAFETY: `session::publisher_process` set fd 0 and fd 2 for this process only.
+    let (rpc, device) = unsafe { (OwnedFd::from_raw_fd(0), OwnedFd::from_raw_fd(2)) };
+    std::process::exit(serve(rpc, device));
+}
+
 fn ctx() -> Context {
     Context {
         uid: 0,
@@ -459,10 +476,18 @@ fn kernel_fuse_mount_serves_the_python_witness_operations() {
     let [device]: [File; 1] = fds.try_into().unwrap();
     assert!(mount.wait().unwrap().success());
 
-    let (rpc, server) = UnixStream::pair().unwrap();
+    // The process `Session::start` runs, here this test binary's own serving test.
+    let (mut rpc, peer) = UnixStream::pair().unwrap();
+    rpc.set_read_timeout(Some(LIMIT)).unwrap();
+    let mut child = super::super::session::publisher_process(peer, device)
+        .spawn()
+        .unwrap();
+    let mut ready = [0];
+    rpc.read_exact(&mut ready).unwrap();
+    assert_eq!(&ready, b"P");
+    rpc.set_read_timeout(None).unwrap();
     let publisher = store.owner.publisher();
-    let writer = thread::spawn(move || publisher.serve_writer(server));
-    let served = thread::spawn(move || fuse_dev::serve(&device, Arc::new(Notes::new(rpc))));
+    let writer = thread::spawn(move || publisher.serve_writer(rpc));
 
     // The R7 witness: create exclusively, write, list, reopen, stat, pread.
     let path = mnt.join("witness.txt");
@@ -522,6 +547,6 @@ fn kernel_fuse_mount_serves_the_python_witness_operations() {
         .unwrap();
     assert!(status.success());
     // Unmount ends the connection with ENODEV: the only clean end.
-    served.join().unwrap().unwrap();
+    assert!(child.wait().unwrap().success());
     writer.join().unwrap().unwrap();
 }

@@ -31,7 +31,7 @@ use std::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The hidden mode of this binary that serves the notes mount.
 pub(crate) const MODE: &str = "__folder-publisher";

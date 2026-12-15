@@ -222,7 +222,11 @@ mod tests {
     fn view_mode_refuses_a_device_that_is_not_fuse() {
         let (endpoint, _issuer) = UnixStream::pair().unwrap();
         let (device, _other) = UnixStream::pair().unwrap();
-        assert_eq!(serve_view(endpoint.into(), device.into()), 1);
+        // SAFETY: credential getters without arguments.
+        let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+        // Credentials are refused first (2); the device check follows (1).
+        let expected = if uid != euid || uid == 0 { 2 } else { 1 };
+        assert_eq!(serve_view(endpoint.into(), device.into()), expected);
     }
     #[test]
     fn clean_helper_exit_without_exact_unmount_message_is_not_a_drain() {
