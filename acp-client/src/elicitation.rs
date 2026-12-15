@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::permission::{
-    self, AnswerRequest, MAX_OPTIONS, MIN_OPTIONS, single_line, unique_labels,
+    self, AnswerRequest, MAX_OPTIONS, MIN_OPTIONS, dropped, single_line, unique_labels,
 };
 
 pub const METHOD: &str = "elicitation/create";
@@ -110,11 +110,13 @@ pub fn form(params: &Value) -> Option<Form> {
         let card_options: Vec<Value> = labels
             .iter()
             .zip(&options)
-            .map(|(label, (_, _, description))| {
+            .map(|(label, (name, _, description))| {
                 let description = single_line(description, MAX_DESCRIPTION_CHARS);
-                match description.is_empty() {
-                    true => json!({"label": label}),
-                    false => json!({"label": label, "description": description}),
+                // An option with no description of its own shows what its label dropped.
+                match (description.is_empty(), dropped(label, name)) {
+                    (false, _) => json!({"label": label, "description": description}),
+                    (true, Some(rest)) => json!({"label": label, "description": rest}),
+                    (true, None) => json!({"label": label}),
                 }
             })
             .collect();
@@ -365,6 +367,21 @@ mod tests {
         let questions = request(&params)["questions"].clone();
         assert_eq!(questions.as_array().map(Vec::len), Some(4));
         assert_eq!(questions[0]["options"].as_array().map(Vec::len), Some(4));
+    }
+
+    #[test]
+    fn a_choice_too_long_for_its_label_shows_the_rest_as_its_description() {
+        let long = format!("{} end", "w".repeat(90));
+        let choice = json!({"type": "string", "enum": [long, "short"]});
+        let options =
+            request(&with(json!({"q": choice}), Value::Null))["questions"][0]["options"].clone();
+        assert_eq!(
+            options,
+            json!([
+                {"label": format!("{}…", "w".repeat(79)), "description": format!("…{} end", "w".repeat(11))},
+                {"label": "short"},
+            ])
+        );
     }
 
     #[test]

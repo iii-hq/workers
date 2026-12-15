@@ -252,6 +252,9 @@ impl Manager {
             &old,
             &keep,
         );
+        if !new.protocol_v2 {
+            new.agents.values_mut().for_each(|e| e.protocol = 1);
+        }
         if from_engine {
             applying.stored = Some(raw);
         } else {
@@ -536,6 +539,17 @@ impl Manager {
                 return;
             }
             *inner.outcomes.entry(key.to_string()).or_default() += 1;
+            // Only an answer to the probe's offer of 2 tells about v2: a probe
+            // that got none keeps what an earlier offer learned.
+            let answered =
+                cache.v2_refused || (entry.protocol == 2 && cache.protocol_version == Some(2));
+            if !answered {
+                cache.v2_refused = inner
+                    .caches
+                    .get(key)
+                    .filter(|old| old.fingerprint == cache.fingerprint)
+                    .is_some_and(|old| old.v2_refused);
+            }
             // The agent may list its commands after the probe stopped waiting:
             // the list a restored cache or a live session holds still stands.
             if cache.available_commands.is_none() {
@@ -702,6 +716,36 @@ impl Manager {
     /// newer than any probe already running, which then stores nothing.
     pub(crate) async fn record_outcome(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
         self.write_cache(key, true, f).await;
+    }
+
+    /// Whether the agent's turns, lists and history loads offer ACP v1.
+    pub(crate) fn v2_refused(&self, key: &str) -> bool {
+        self.lock().caches.get(key).is_some_and(|c| c.v2_refused)
+    }
+
+    /// Stores what an offer of ACP v2 found: `refused` when it was answered
+    /// with version 1 or an error. Written only into the cache of the entry
+    /// that `fingerprint` launched, never a new one, and only when it changes.
+    pub(crate) async fn record_v2(&self, key: &str, fingerprint: &str, refused: bool) {
+        // Nothing to write is the usual case: it does not wait behind another write.
+        let settled = |c: &AgentCache| c.fingerprint != fingerprint || c.v2_refused == refused;
+        if self.lock().caches.get(key).is_none_or(settled) {
+            return;
+        }
+        let _write = self.writes.lock().await;
+        let cache = {
+            let mut inner = self.lock();
+            let Some(cache) = inner
+                .caches
+                .get_mut(key)
+                .filter(|c| c.fingerprint == fingerprint && c.v2_refused != refused)
+            else {
+                return;
+            };
+            cache.v2_refused = refused;
+            cache.clone()
+        };
+        self.persist(key, &cache).await;
     }
 
     async fn write_cache(&self, key: &str, outcome: bool, f: impl FnOnce(&mut AgentCache) + Send) {
@@ -888,5 +932,71 @@ mod tests {
         assert!(logs_issues(true, &same, &same));
         assert!(!logs_issues(false, &same, &same));
         assert!(logs_issues(false, &[issue("b")], &same));
+    }
+
+    /// Keeps every `state::set` payload.
+    #[derive(Default)]
+    struct Stored(Mutex<Vec<Value>>);
+
+    #[async_trait::async_trait]
+    impl Host for Stored {
+        fn register(
+            &self,
+            _: &crate::host::FunctionDef,
+            _: crate::host::Handler,
+        ) -> Box<dyn crate::host::Registration> {
+            unreachable!("nothing registers")
+        }
+        async fn call(&self, id: &str, payload: Value, _: u64) -> Result<Value, String> {
+            assert_eq!(id, "state::set");
+            self.0.lock().unwrap().push(payload);
+            Ok(Value::Null)
+        }
+    }
+
+    /// A manager with the one enabled agent `x`, cached when `cached`.
+    fn with_agent(cached: bool) -> (Arc<Stored>, Arc<Manager>, String) {
+        let host = Arc::new(Stored::default());
+        let manager = Manager::new(host.clone(), ManagerOptions::default());
+        let raw = serde_json::json!({"agents": {"x": {"command": "fake-agent"}}});
+        let fingerprint = {
+            let mut inner = manager.lock();
+            inner.settings = parse(&RawConfig::from_value(&raw));
+            let fingerprint = inner.settings.agents["x"].fingerprint();
+            if cached {
+                inner
+                    .caches
+                    .insert("x".into(), AgentCache::new(&fingerprint));
+            }
+            fingerprint
+        };
+        (host, manager, fingerprint)
+    }
+
+    #[tokio::test]
+    async fn a_v2_refusal_from_another_launch_is_dropped() {
+        let (host, manager, _) = with_agent(true);
+        manager.record_v2("x", "an-older-launch", true).await;
+        assert!(!manager.v2_refused("x"));
+        assert!(host.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_v2_refusal_with_no_cache_makes_none() {
+        let (host, manager, fingerprint) = with_agent(false);
+        manager.record_v2("x", &fingerprint, true).await;
+        assert!(manager.cache("x").await.is_none());
+        assert!(host.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_v2_refusal_from_the_cached_launch_is_stored() {
+        let (host, manager, fingerprint) = with_agent(true);
+        manager.record_v2("x", &fingerprint, true).await;
+        assert!(manager.v2_refused("x"));
+        let stored = host.0.lock().unwrap().clone();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0]["key"], "x");
+        assert_eq!(stored[0]["value"]["v2_refused"], true);
     }
 }

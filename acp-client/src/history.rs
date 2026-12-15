@@ -1,4 +1,5 @@
-//! The earlier messages of a session an agent replays on ACP `session/load`,
+//! The earlier messages of a session an agent replays on ACP `session/load`
+//! (on v2, `session/resume` with `replayFrom`),
 //! turned into the rows `session::append-many` takes, as a live turn writes
 //! them. Limits count serialized JSON bytes: a tool call's input can be a
 //! whole file. `Manager::load_history` collects that replay in a process of
@@ -20,11 +21,12 @@ use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::host::Host;
 use crate::manager::Manager;
-use crate::probe::{MAX_DETAIL_CHARS, initialize_params, with_stderr};
+use crate::probe::{MAX_DETAIL_CHARS, with_stderr};
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::transcript::{End, Mapper, StopReason, Write, cap, content_lines};
 use crate::turn::{NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT};
+use crate::wire::{self, Wire};
 use crate::writer::{WRITE_TIMEOUT_MS, now_ms};
 
 pub const MAX_UPDATE_BYTES: usize = 256 * 1024;
@@ -520,14 +522,15 @@ async fn write(
 
 #[derive(Debug, PartialEq)]
 pub enum Loaded {
-    /// The agent does not advertise `session/load`.
+    /// The agent does not advertise `session/load` (on v2, session support).
     CannotLoad,
     Failed(String),
     Replayed(History),
 }
 
 impl Manager {
-    /// Starts the agent in the session's folder for one `session/load` and
+    /// Starts the agent in the session's folder for one `session/load` (on
+    /// v2, `session/resume` replaying from the start) and
     /// keeps what it replays of that session. The process is stopped before
     /// this returns, so the chat's own process never meets it.
     pub async fn load_history(
@@ -552,52 +555,71 @@ impl Manager {
             path: agent_path.as_deref(),
             cwd: Path::new(cwd),
         };
-        let (mut agent, mut inbound) = match process::spawn(&spec) {
-            Ok(started) => started,
-            Err(SpawnError::NotFound(_)) => {
-                return Loaded::Failed(format!(
-                    "`{}` was not found on the worker's PATH.",
-                    entry.command
-                ));
-            }
-            Err(SpawnError::Failed(e)) => return Loaded::Failed(e),
-        };
         let (budget, grace) = (timings.history, timings.stop_grace);
-        let mut replay = Replay::default();
-        let outcome = async {
-            let (session, replay) = (agent_session_id, &mut replay);
-            let params = initialize_params();
-            let init = fenced(
-                &agent,
-                &mut inbound,
-                "initialize",
-                params,
-                session,
-                deadline,
-                budget,
-                replay,
-            )
-            .await?;
-            let mut cache = AgentCache::new("");
-            cache.absorb_initialize(&init);
-            if !cache.caps.load_session {
-                return Ok(false);
+        let mut offer = wire::offer(entry.protocol, self.v2_refused(&entry.key));
+        let (mut agent, replay, outcome) = loop {
+            let (agent, mut inbound) = match process::spawn(&spec) {
+                Ok(started) => started,
+                Err(SpawnError::NotFound(_)) => {
+                    return Loaded::Failed(format!(
+                        "`{}` was not found on the worker's PATH.",
+                        entry.command
+                    ));
+                }
+                Err(SpawnError::Failed(e)) => return Loaded::Failed(e),
+            };
+            let mut replay = Replay::default();
+            let outcome = async {
+                let (session, replay) = (agent_session_id, &mut replay);
+                let params = wire::initialize_params(offer);
+                let init = fenced(
+                    &agent,
+                    &mut inbound,
+                    "initialize",
+                    params,
+                    session,
+                    deadline,
+                    budget,
+                    replay,
+                )
+                .await?;
+                let mut cache = AgentCache::new("");
+                cache.absorb_initialize(&init);
+                if !cache.caps.load_session {
+                    return Ok(false);
+                }
+                let wire = agent.rpc.wire();
+                // v2 folds `session/load` into a resume that replays from the start.
+                let method = match wire {
+                    Wire::V1 => "session/load",
+                    Wire::V2 => "session/resume",
+                };
+                fenced(
+                    &agent,
+                    &mut inbound,
+                    method,
+                    wire::reopen_params(wire, session, cwd, true),
+                    session,
+                    deadline,
+                    budget,
+                    replay,
+                )
+                .await?;
+                Ok(true)
             }
-            let params = json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
-            fenced(
-                &agent,
-                &mut inbound,
-                "session/load",
-                params,
-                session,
-                deadline,
-                budget,
-                replay,
-            )
-            .await?;
-            Ok(true)
-        }
-        .await;
+            .await;
+            if outcome.is_err() && agent.rpc.refused_v2() {
+                self.record_v2(&entry.key, &entry.fingerprint(), true).await;
+                agent.stop(grace).await;
+                offer = Wire::V1;
+                continue;
+            }
+            if agent.rpc.wire() == Wire::V2 {
+                self.record_v2(&entry.key, &entry.fingerprint(), false)
+                    .await;
+            }
+            break (agent, replay, outcome);
+        };
         let loaded = match outcome {
             Ok(false) => Loaded::CannotLoad,
             Ok(true) => Loaded::Replayed(from_replay(replay, &entry.harness_id(), now_ms())),
@@ -632,7 +654,7 @@ async fn fenced(
     let answer = loop {
         tokio::select! {
             Some(message) = inbound.recv(), if !fenced => match message {
-                Inbound::Fence => fenced = true,
+                Inbound::Fence(_) => fenced = true,
                 message => taken(&agent.rpc, replay, session, message),
             },
             answer = &mut answer => break answer,
@@ -642,7 +664,7 @@ async fn fenced(
     if !fenced && matches!(answer, Ok(Ok(_) | Err(RpcError::Remote { .. }))) {
         while let Ok(message) = inbound.try_recv() {
             match message {
-                Inbound::Fence => break,
+                Inbound::Fence(_) => break,
                 message => taken(&agent.rpc, replay, session, message),
             }
         }
@@ -668,7 +690,10 @@ fn taken(rpc: &RpcClient, replay: &mut Replay, session: &str, message: Inbound) 
         {
             replay.push(params["update"].take());
         }
-        Inbound::Notification { .. } | Inbound::Fence => {}
+        Inbound::Notification { .. }
+        | Inbound::Fence(_)
+        | Inbound::State { .. }
+        | Inbound::ReplayComplete { .. } => {}
     }
 }
 

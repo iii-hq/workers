@@ -5,15 +5,16 @@
 //! `respond` never wait.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{oneshot, watch};
 
 use crate::elicitation;
+use crate::wire::{Frame, Normalizer, Wire};
 
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
@@ -68,7 +69,7 @@ impl RpcError {
 
     /// Reads a JSON-RPC error object; the message rule is `js_string_or`,
     /// copied from `provider-antigravity/src/acp.rs`.
-    fn from_object(error: &Map<String, Value>) -> Self {
+    pub(crate) fn from_object(error: &Map<String, Value>) -> Self {
         let message = match error.get("message") {
             None | Some(Value::Null) => "agent error".to_string(),
             Some(Value::String(text)) => text.clone(),
@@ -114,24 +115,50 @@ pub enum Inbound {
         method: String,
         params: Value,
     },
-    /// The answer to a `request_fenced` came here: what precedes the fence
-    /// came before it.
-    Fence,
+    /// The answer to the `request_fenced` with this id came here: what
+    /// precedes the fence came before it.
+    Fence(u64),
+    /// A v2 `state_update` of `session_id`, raw.
+    State {
+        session_id: String,
+        state: Value,
+    },
+    /// A v2 `replay_complete` of `session_id`.
+    ReplayComplete {
+        session_id: String,
+    },
 }
 
 type Answer = oneshot::Sender<Result<Value, RpcError>>;
+
+/// A request waiting for its answer, with what reading the answer needs.
+struct Pending {
+    answer: Answer,
+    method: String,
+    /// The request's `sessionId`.
+    session: Option<String>,
+    /// An `initialize` that offered ACP v2.
+    offers_v2: bool,
+}
 
 struct Shared {
     next_id: AtomicU64,
     /// `None` once stdout hit EOF, so a later request fails at once instead
     /// of waiting for an answer that cannot come.
-    pending: Mutex<Option<HashMap<u64, Answer>>>,
+    pending: Mutex<Option<HashMap<u64, Pending>>>,
+    /// Set once the agent took an offer of ACP v2: what it sends is read
+    /// through this, by the reader and the sender alike.
+    v2: Mutex<Option<Normalizer>>,
+    /// An offer of ACP v2 was answered with version 1 or an error.
+    refused_v2: AtomicBool,
     /// The requests whose answer puts an `Inbound::Fence` in the receiver.
     fenced: Mutex<HashSet<u64>>,
     /// `None` after `close_input`.
     outbox: Mutex<Option<UnboundedSender<String>>>,
     eof: watch::Sender<bool>,
     dropped: AtomicU64,
+    /// The reader's queue, weak so its end still closes the receiver.
+    inbound: WeakUnboundedSender<Inbound>,
 }
 
 impl Shared {
@@ -154,29 +181,21 @@ impl Shared {
         };
         let params = frame.remove("params").unwrap_or(Value::Null);
         match (frame.remove("method"), frame.remove("id")) {
-            (Some(Value::String(method)), None) => {
-                let _ = inbound.send(Inbound::Notification { method, params });
-            }
-            (Some(Value::String(method)), Some(id)) => {
-                // A question outside any session is answered here, since a
-                // session-less wait (`initialize`, `auth/status`,
-                // `session/new`) may be reading nothing. A question with a
-                // sessionId goes on and is read once the current wait ends.
-                if method == elicitation::METHOD && !params["sessionId"].is_string() {
-                    let answer = elicitation::cancel();
-                    let _ = self.send(json!({"jsonrpc": "2.0", "id": id, "result": answer}));
-                } else if HANDLED_REQUESTS.contains(&method.as_str()) {
-                    let _ = inbound.send(Inbound::Request { id, method, params });
-                } else {
-                    let error = json!({
-                        "code": METHOD_NOT_FOUND,
-                        "message": format!("Method not found: {method}"),
-                    });
-                    let _ = self.send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+            (Some(Value::String(method)), id) => {
+                let frame = match id {
+                    None => Frame::Notification { method, params },
+                    Some(id) => Frame::Request { id, method, params },
+                };
+                let frames = match self.v2.lock().unwrap().as_mut() {
+                    Some(v2) => v2.inbound(frame, tokio::time::Instant::now()),
+                    None => vec![frame],
+                };
+                for frame in frames {
+                    self.route(frame, inbound);
                 }
             }
             (None, Some(id)) => {
-                let answer = match frame.remove("error") {
+                let mut answer = match frame.remove("error") {
                     Some(Value::Object(error)) => Err(RpcError::from_object(&error)),
                     _ => Ok(frame.remove("result").unwrap_or(Value::Null)),
                 };
@@ -185,18 +204,103 @@ impl Shared {
                     let mut pending = self.pending.lock().unwrap();
                     pending.as_mut()?.remove(&id)
                 });
+                if waiting.as_ref().is_some_and(|w| w.offers_v2) {
+                    answer = self.agree(answer);
+                }
+                // What the answer brings goes before it and its fence.
+                let before = match (self.v2.lock().unwrap().as_mut(), &waiting) {
+                    (Some(v2), Some(w)) => {
+                        v2.answer(&w.method, w.session.as_deref(), answer.as_mut().ok())
+                    }
+                    _ => vec![],
+                };
+                for frame in before {
+                    self.route(frame, inbound);
+                }
                 // Before the answer, so its caller finds the fence queued.
-                if id
+                if let Some(id) = id
                     .as_u64()
-                    .is_some_and(|id| self.fenced.lock().unwrap().remove(&id))
+                    .filter(|id| self.fenced.lock().unwrap().remove(id))
                 {
-                    let _ = inbound.send(Inbound::Fence);
+                    let _ = inbound.send(Inbound::Fence(id));
                 }
                 if let Some(waiting) = waiting {
-                    let _ = waiting.send(answer);
+                    let _ = waiting.answer.send(answer);
                 }
             }
             _ => self.drop_frame(),
+        }
+    }
+
+    /// One message the agent started, in v1 shape, to the receiver or answered here.
+    fn route(&self, frame: Frame, inbound: &UnboundedSender<Inbound>) {
+        let message = match frame {
+            Frame::Notification { method, params } => Inbound::Notification { method, params },
+            Frame::Request { id, method, params } => {
+                // A question outside any session is answered here, since a
+                // session-less wait (`initialize`, `auth/status`,
+                // `session/new`) may be reading nothing. A question with a
+                // sessionId goes on and is read once the current wait ends.
+                if method == elicitation::METHOD && !params["sessionId"].is_string() {
+                    let answer = elicitation::cancel();
+                    let _ = self.send(json!({"jsonrpc": "2.0", "id": id, "result": answer}));
+                    return;
+                }
+                if !HANDLED_REQUESTS.contains(&method.as_str()) {
+                    let error = json!({
+                        "code": METHOD_NOT_FOUND,
+                        "message": format!("Method not found: {method}"),
+                    });
+                    let _ = self.send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+                    return;
+                }
+                Inbound::Request { id, method, params }
+            }
+            Frame::State { session_id, state } => Inbound::State { session_id, state },
+            Frame::ReplayComplete { session_id } => Inbound::ReplayComplete { session_id },
+        };
+        let _ = inbound.send(message);
+    }
+
+    /// The answer to an `initialize` that offered ACP v2: version 2 makes
+    /// this connection v2; version 1 or an error about the request is a
+    /// refusal, after which the caller starts again offering 1; any other
+    /// version fails the start, and any other error stays what it is.
+    fn agree(&self, answer: Result<Value, RpcError>) -> Result<Value, RpcError> {
+        let version = match &answer {
+            Ok(result) => result.get("protocolVersion").cloned().unwrap_or_default(),
+            // Sign-in (-32000) or an internal error says nothing about the version.
+            Err(RpcError::Remote {
+                code: -32600 | -32601 | -32602 | -32022,
+                ..
+            }) => {
+                self.refused_v2.store(true, Ordering::Relaxed);
+                return answer;
+            }
+            Err(_) => return answer,
+        };
+        let refusal = |message: String| {
+            Err(RpcError::Remote {
+                code: INTERNAL_ERROR,
+                message,
+                data: None,
+            })
+        };
+        match version.as_u64() {
+            Some(2) => {
+                self.v2
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(Normalizer::default);
+                answer
+            }
+            Some(1) => {
+                self.refused_v2.store(true, Ordering::Relaxed);
+                refusal("the agent answered an offer of ACP version 2 with version 1".into())
+            }
+            _ => refusal(format!(
+                "the agent answered an offer of ACP version 2 with version {version}, which acp-client does not speak"
+            )),
         }
     }
 }
@@ -221,10 +325,13 @@ impl RpcClient {
         let shared = Arc::new(Shared {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(Some(HashMap::new())),
+            v2: Mutex::new(None),
+            refused_v2: AtomicBool::new(false),
             fenced: Mutex::new(HashSet::new()),
             outbox: Mutex::new(Some(outbox)),
             eof: watch::Sender::new(false),
             dropped: AtomicU64::new(0),
+            inbound: inbound.downgrade(),
         });
         tokio::spawn(write_frames(writer, queue));
         tokio::spawn(read_frames(
@@ -248,17 +355,63 @@ impl RpcClient {
         self.send_request(method, params, true).await
     }
 
+    /// `request_fenced`, sent before this returns, so the answer can be
+    /// awaited later or never; the id is the one its `Inbound::Fence` names.
+    pub fn send_fenced(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> (
+        u64,
+        impl Future<Output = Result<Value, RpcError>> + Send + 'static,
+    ) {
+        let (id, waiting) = self.start_request(method, params, true);
+        (id, async move {
+            waiting?.await.unwrap_or(Err(RpcError::Closed))
+        })
+    }
+
     async fn send_request(
         &self,
         method: &str,
         params: Value,
         fenced: bool,
     ) -> Result<Value, RpcError> {
+        let (_, waiting) = self.start_request(method, params, fenced);
+        waiting?.await.unwrap_or(Err(RpcError::Closed))
+    }
+
+    /// Sends a request with the id it returns; the receiver gets its answer.
+    fn start_request(
+        &self,
+        method: &str,
+        params: Value,
+        fenced: bool,
+    ) -> (
+        u64,
+        Result<oneshot::Receiver<Result<Value, RpcError>>, RpcError>,
+    ) {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        (id, self.send_with_id(id, method, params, fenced))
+    }
+
+    fn send_with_id(
+        &self,
+        id: u64,
+        method: &str,
+        params: Value,
+        fenced: bool,
+    ) -> Result<oneshot::Receiver<Result<Value, RpcError>>, RpcError> {
         if fenced {
             self.shared.fenced.lock().unwrap().insert(id);
         }
         let (answer, waiting) = oneshot::channel();
+        let pending = Pending {
+            answer,
+            method: method.to_string(),
+            session: params["sessionId"].as_str().map(str::to_string),
+            offers_v2: method == "initialize" && params["protocolVersion"] == 2,
+        };
         // Registered before the frame leaves, so a fast answer finds it.
         self.shared
             .pending
@@ -266,16 +419,39 @@ impl RpcClient {
             .unwrap()
             .as_mut()
             .ok_or(RpcError::Closed)?
-            .insert(id, answer);
+            .insert(id, pending);
+        if let Some(v2) = self.shared.v2.lock().unwrap().as_mut() {
+            v2.sent(method, &params);
+        }
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         if let Err(error) = self.shared.send(frame) {
             if let Some(pending) = self.shared.pending.lock().unwrap().as_mut() {
                 pending.remove(&id);
             }
-            self.shared.fenced.lock().unwrap().remove(&id);
+            // The fence still comes, so a caller waiting for it reads the error now.
+            let fenced = self.shared.fenced.lock().unwrap().remove(&id);
+            if let Some(inbound) = self.shared.inbound.upgrade().filter(|_| fenced) {
+                let _ = inbound.send(Inbound::Fence(id));
+            }
             return Err(error);
         }
-        waiting.await.unwrap_or(Err(RpcError::Closed))
+        Ok(waiting)
+    }
+
+    /// v2: queues the command output the normalizer's rate limit kept back
+    /// once its interval has passed, after what the reader queued.
+    pub fn flush(&self) {
+        let Some(inbound) = self.shared.inbound.upgrade() else {
+            return;
+        };
+        // The rate limit puts a flush an interval after the reader's last picture of that terminal.
+        let mut v2 = self.shared.v2.lock().unwrap();
+        let Some(v2) = v2.as_mut() else {
+            return;
+        };
+        for frame in v2.flush(tokio::time::Instant::now()) {
+            self.shared.route(frame, &inbound);
+        }
     }
 
     pub fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
@@ -319,6 +495,19 @@ impl RpcClient {
     pub async fn closed(&self) {
         // The sender lives in `shared`, which `self` holds, so this cannot fail.
         let _ = self.shared.eof.subscribe().wait_for(|eof| *eof).await;
+    }
+
+    /// The ACP version this connection speaks: v2 once the agent took an offer of it.
+    pub fn wire(&self) -> Wire {
+        match self.shared.v2.lock().unwrap().is_some() {
+            true => Wire::V2,
+            false => Wire::V1,
+        }
+    }
+
+    /// True once an offer of ACP v2 was answered with version 1 or an error.
+    pub fn refused_v2(&self) -> bool {
+        self.shared.refused_v2.load(Ordering::Relaxed)
     }
 
     pub fn dropped_frames(&self) -> u64 {
@@ -372,7 +561,7 @@ async fn read_frames<R: AsyncRead + Unpin>(
     shared.eof.send_replace(true);
     let pending = shared.pending.lock().unwrap().take().unwrap_or_default();
     for waiting in pending.into_values() {
-        let _ = waiting.send(Err(RpcError::Closed));
+        let _ = waiting.answer.send(Err(RpcError::Closed));
     }
 }
 
@@ -537,12 +726,12 @@ mod tests {
         for _ in 0..4 {
             seen.push(match inbound.recv().await.unwrap() {
                 Inbound::Notification { params, .. } => params["n"].clone(),
-                Inbound::Fence => json!("fence"),
+                Inbound::Fence(id) => json!(format!("fence {id}")),
                 other => panic!("{other:?}"),
             });
         }
         // Only the fenced request's answer puts a fence in.
-        assert_eq!(seen, [json!(1), json!("fence"), json!(2), json!(3)]);
+        assert_eq!(seen, [json!(1), json!("fence 1"), json!(2), json!(3)]);
     }
 
     #[tokio::test]
@@ -713,6 +902,190 @@ mod tests {
         );
     }
 
+    /// Sends `initialize` offering `offered` and answers it with `answer`
+    /// (a result, or `{"error": ..}`).
+    async fn initialize(
+        client: &RpcClient,
+        agent: &mut Agent,
+        offered: u64,
+        answer: Value,
+    ) -> Result<Value, RpcError> {
+        let script = async {
+            let frame = agent.next().await;
+            let mut reply = json!({"jsonrpc": "2.0", "id": frame["id"]});
+            match answer.get("error") {
+                Some(error) => reply["error"] = error.clone(),
+                None => reply["result"] = answer.clone(),
+            }
+            agent.send(reply).await;
+        };
+        let params = json!({"protocolVersion": offered});
+        let (answer, ()) = tokio::join!(client.request("initialize", params), script);
+        answer
+    }
+
+    fn v2_update(session: &str, update: Value) -> Value {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}})
+    }
+
+    #[tokio::test]
+    async fn an_offer_of_2_answered_2_makes_the_connection_v2() {
+        let (client, mut inbound, mut agent) = connect(MAX_FRAME_BYTES);
+        assert_eq!(client.wire(), Wire::V1);
+        let answer = initialize(&client, &mut agent, 2, json!({"protocolVersion": 2})).await;
+        assert_eq!(answer, Ok(json!({"protocolVersion": 2})));
+        assert_eq!((client.wire(), client.refused_v2()), (Wire::V2, false));
+        // Every frame from here goes through the normalizer.
+        let state = json!({"sessionUpdate": "state_update", "state": "running", "background": []});
+        agent.send(v2_update("s", state.clone())).await;
+        let call = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "ls", "rawOutput": null});
+        agent.send(v2_update("s", call)).await;
+        agent
+            .send(v2_update("s", json!({"sessionUpdate": "replay_complete"})))
+            .await;
+        assert_eq!(
+            inbound.recv().await,
+            Some(Inbound::State {
+                session_id: "s".into(),
+                state
+            })
+        );
+        assert_eq!(
+            inbound.recv().await,
+            Some(Inbound::Notification {
+                method: "session/update".into(),
+                params: json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls"}}),
+            })
+        );
+        assert_eq!(
+            inbound.recv().await,
+            Some(Inbound::ReplayComplete {
+                session_id: "s".into()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_offer_of_2_answered_1_or_an_error_is_a_refusal() {
+        for answer in [
+            json!({"protocolVersion": 1, "agentCapabilities": {}}),
+            json!({"error": {"code": -32602, "message": "Invalid params"}}),
+        ] {
+            let (client, _inbound, mut agent) = connect(MAX_FRAME_BYTES);
+            let got = initialize(&client, &mut agent, 2, answer.clone()).await;
+            assert!(matches!(got, Err(RpcError::Remote { .. })), "{got:?}");
+            assert_eq!((client.wire(), client.refused_v2()), (Wire::V1, true));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_that_is_not_about_the_request_is_no_refusal() {
+        for code in [-32000, -32603] {
+            let (client, _inbound, mut agent) = connect(MAX_FRAME_BYTES);
+            let error = json!({"code": code, "message": "no"});
+            let got = initialize(&client, &mut agent, 2, json!({"error": error})).await;
+            assert_eq!(
+                got,
+                Err(RpcError::Remote {
+                    code,
+                    message: "no".into(),
+                    data: None
+                })
+            );
+            assert_eq!((client.wire(), client.refused_v2()), (Wire::V1, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_offer_of_2_answered_another_version_fails_naming_it() {
+        let (client, _inbound, mut agent) = connect(MAX_FRAME_BYTES);
+        let got = initialize(&client, &mut agent, 2, json!({"protocolVersion": 3})).await;
+        let error = got.unwrap_err().to_string();
+        assert!(error.contains("version 3"), "{error}");
+        assert_eq!((client.wire(), client.refused_v2()), (Wire::V1, false));
+    }
+
+    #[tokio::test]
+    async fn an_offer_of_1_stays_v1_whatever_comes_back() {
+        for version in [1, 2] {
+            let (client, mut inbound, mut agent) = connect(MAX_FRAME_BYTES);
+            let answer = json!({"protocolVersion": version});
+            let got = initialize(&client, &mut agent, 1, answer.clone()).await;
+            assert_eq!(got, Ok(answer));
+            assert_eq!((client.wire(), client.refused_v2()), (Wire::V1, false));
+            let state = v2_update("s", json!({"sessionUpdate": "state_update"}));
+            agent.send(state.clone()).await;
+            assert!(matches!(
+                inbound.recv().await,
+                Some(Inbound::Notification { .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_v2_result_is_reshaped_by_its_method_with_its_commands_before_the_fence() {
+        let (client, mut inbound, mut agent) = connect(MAX_FRAME_BYTES);
+        initialize(&client, &mut agent, 2, json!({"protocolVersion": 2}))
+            .await
+            .unwrap();
+        let commands =
+            json!([{"name": "review", "description": "Review", "input": null, "type": "command"}]);
+        let options =
+            json!([{"configId": "model", "type": "select", "currentValue": "a", "options": []}]);
+        let result =
+            json!({"sessionId": "s1", "configOptions": options, "availableCommands": commands});
+        let script = async {
+            let frame = agent.next().await;
+            agent
+                .send(json!({"jsonrpc": "2.0", "id": frame["id"], "result": result}))
+                .await;
+        };
+        let (answer, ()) = tokio::join!(
+            client.request_fenced("session/new", json!({"cwd": "/"})),
+            script
+        );
+        let answer = answer.unwrap();
+        assert_eq!(answer["configOptions"][0]["id"], "model");
+        assert!(answer["configOptions"][0].get("configId").is_none());
+        assert_eq!(
+            inbound.recv().await,
+            Some(Inbound::Notification {
+                method: "session/update".into(),
+                params: json!({"sessionId": "s1", "update": {"sessionUpdate": "available_commands_update", "availableCommands": commands}}),
+            })
+        );
+        assert_eq!(inbound.recv().await, Some(Inbound::Fence(2)));
+    }
+
+    #[tokio::test]
+    async fn a_v2_resume_with_replay_from_holds_a_status_until_its_answer() {
+        let (client, mut inbound, mut agent) = connect(MAX_FRAME_BYTES);
+        initialize(&client, &mut agent, 2, json!({"protocolVersion": 2}))
+            .await
+            .unwrap();
+        let script = async {
+            let frame = agent.next().await;
+            assert_eq!(frame["params"]["replayFrom"], json!({"type": "start"}));
+            let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+                "content": [{"type": "terminal", "terminalId": "c1"}]});
+            agent.send(v2_update("s", done)).await;
+            agent
+                .send(json!({"jsonrpc": "2.0", "id": frame["id"], "result": {}}))
+                .await;
+        };
+        let params = json!({"sessionId": "s", "cwd": "/", "replayFrom": {"type": "start"}});
+        let (answer, ()) = tokio::join!(client.request_fenced("session/resume", params), script);
+        assert_eq!(answer, Ok(json!({})));
+        let mut updates = Vec::new();
+        while let Some(Inbound::Notification { params, .. }) = inbound.recv().await {
+            updates.push(params["update"].clone());
+        }
+        // Held while the replay ran, released by the resume's answer.
+        assert!(updates[0].get("status").is_none(), "{updates:?}");
+        assert_eq!(updates[1]["status"], "completed");
+        assert_eq!(updates.len(), 2);
+    }
+
     #[tokio::test]
     async fn close_input_gives_the_agent_eof_and_later_writes_fail() {
         let (client, _inbound, mut agent) = connect(MAX_FRAME_BYTES);
@@ -725,5 +1098,14 @@ mod tests {
             client.request("late", json!({})).await,
             Err(RpcError::Closed)
         );
+    }
+
+    #[tokio::test]
+    async fn a_fenced_request_that_cannot_be_sent_still_gets_its_fence() {
+        let (client, mut inbound, _agent) = connect(MAX_FRAME_BYTES);
+        client.close_input();
+        let (id, answer) = client.send_fenced("session/prompt", json!({}));
+        assert_eq!(inbound.try_recv(), Ok(Inbound::Fence(id)));
+        assert_eq!(answer.await, Err(RpcError::Closed));
     }
 }

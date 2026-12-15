@@ -84,6 +84,10 @@ pub struct AgentCache {
     /// a cache stored before this reads none.
     #[serde(default)]
     pub available_commands: Option<Vec<Value>>,
+    /// An offer of ACP v2 was answered with v1 or an error, so turns offer
+    /// v1; a cache stored before this reads false.
+    #[serde(default)]
+    pub v2_refused: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -238,13 +242,20 @@ impl AgentCache {
             auth_methods: Vec::new(),
             probed_at_ms: 0,
             available_commands: None,
+            v2_refused: false,
         }
     }
 
     pub fn absorb_initialize(&mut self, result: &Value) {
         self.protocol_version =
             field(result, "protocolVersion", "protocol_version").and_then(Value::as_u64);
-        self.agent_info = field(result, "agentInfo", "agent_info").and_then(|info| {
+        // A v1 answer may carry stray v2 keys: only a 2 without v1 caps is v2.
+        let v2 = self.protocol_version == Some(2)
+            && field(result, "agentCapabilities", "agent_capabilities").is_none();
+        // v2 renames `agentInfo` to `info`.
+        let info = field(result, "agentInfo", "agent_info")
+            .or_else(|| result.get("info").filter(|v| v2 && !v.is_null()));
+        self.agent_info = info.and_then(|info| {
             Some(AgentInfo {
                 name: info.get("name")?.as_str()?.to_string(),
                 title: info
@@ -257,6 +268,13 @@ impl AgentCache {
                     .map(str::to_string),
             })
         });
+        self.auth_methods = field(result, "authMethods", "auth_methods")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if v2 {
+            return self.absorb_v2_caps(&result["capabilities"]);
+        }
         let none = Value::Null;
         let agent = field(result, "agentCapabilities", "agent_capabilities").unwrap_or(&none);
         let session = field(agent, "sessionCapabilities", "session_capabilities").unwrap_or(&none);
@@ -281,10 +299,22 @@ impl AgentCache {
                     .filter(|v| !v.is_null()),
             ),
         };
-        self.auth_methods = field(result, "authMethods", "auth_methods")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+    }
+
+    /// v2 markers are objects, `null` is none; a `session` marker brings
+    /// resume, list and close as baseline, and resume replays history.
+    fn absorb_v2_caps(&mut self, caps: &Value) {
+        let marked = |path: &str| advertised(caps.pointer(path).filter(|v| !v.is_null()));
+        let session = marked("/session");
+        self.caps = AgentCaps {
+            load_session: session,
+            resume: session,
+            close: session,
+            list: session,
+            prompt_image: marked("/session/prompt/image"),
+            auth_status: marked("/auth/status"),
+            additional_directories: marked("/session/additionalDirectories"),
+        };
     }
 
     /// A `session/new`, `session/load` or `session/resume` result. A field it
@@ -577,6 +607,87 @@ mod tests {
         assert!(!auth(json!({})));
         assert!(!auth(json!({"auth": {"status": null}})));
         assert!(!auth(json!({"auth": {"status": false}})));
+    }
+
+    #[test]
+    fn initialize_reads_the_v2_answer_shape() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_initialize(&json!({
+            "protocolVersion": 2,
+            "info": {"name": "@agentclientprotocol/codex-acp", "title": "Codex", "version": "2.13.0"},
+            "capabilities": {
+                "session": {"prompt": {"image": {}, "embeddedContext": {}}, "mcp": {"stdio": {}},
+                    "delete": {}, "additionalDirectories": {}},
+                "auth": {"status": {}},
+            },
+            "authMethods": [{"methodId": "chat-gpt", "name": "ChatGPT", "type": "agent"}],
+        }));
+        assert_eq!(cache.protocol_version, Some(2));
+        assert_eq!(
+            cache.agent_info,
+            Some(AgentInfo {
+                name: "@agentclientprotocol/codex-acp".into(),
+                title: Some("Codex".into()),
+                version: Some("2.13.0".into()),
+            })
+        );
+        assert_eq!(
+            cache.caps,
+            AgentCaps {
+                load_session: true,
+                resume: true,
+                close: true,
+                list: true,
+                prompt_image: true,
+                auth_status: true,
+                additional_directories: true,
+            }
+        );
+        assert_eq!(cache.auth_methods[0]["methodId"], "chat-gpt");
+
+        // No `session` marker: no session baseline, and `null` is no marker.
+        let mut bare = AgentCache::new("fp");
+        bare.absorb_initialize(&json!({
+            "protocolVersion": 2,
+            "info": {"name": "a", "version": "1"},
+            "capabilities": {"session": null, "auth": {"status": null}},
+        }));
+        assert_eq!(bare.caps, AgentCaps::default());
+    }
+
+    #[test]
+    fn a_v1_answer_with_stray_v2_keys_is_read_as_v1() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_initialize(&json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "kiro", "version": "1"},
+            "info": {"name": "stray"},
+            "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true}},
+            "capabilities": {},
+        }));
+        assert_eq!(cache.agent_info.unwrap().name, "kiro");
+        assert!(cache.caps.load_session && cache.caps.prompt_image);
+        // A 2 that still carries v1 caps is read as v1 too.
+        let mut echoed = AgentCache::new("fp");
+        echoed.absorb_initialize(&json!({
+            "protocolVersion": 2,
+            "info": {"name": "stray"},
+            "agentCapabilities": {"loadSession": true},
+            "capabilities": {},
+        }));
+        assert!(echoed.caps.load_session);
+        assert_eq!(echoed.agent_info, None);
+    }
+
+    #[test]
+    fn a_cache_stored_without_v2_refused_reads_false() {
+        let mut cache = AgentCache::new("fp");
+        cache.v2_refused = true;
+        let mut stored = serde_json::to_value(&cache).unwrap();
+        assert_eq!(stored["v2_refused"], true);
+        stored.as_object_mut().unwrap().remove("v2_refused");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert!(!back.v2_refused);
     }
 
     #[test]

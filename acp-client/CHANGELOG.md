@@ -5,6 +5,24 @@
 acp-client no longer runs Claude Code. Claude Code is now the `claude-code`
 Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tree/main/provider-claude-code) worker.
 
+### Added
+
+- **ACP version 2 for the built-in Codex.** The worker offers version 2 to
+  the `codex` built-in and speaks version 1 with every other agent and with
+  your own entries. An adapter that refuses version 2 is started again on
+  version 1, and the refusal is remembered until the agent answers version 2.
+  The new setting `protocol_v2` (default `true`) turns it off.
+- **Messages that join a running Codex turn.** The harness function
+  `acp-<key>::harness::steer` hands a plain-text message to the running
+  turn, and `describe` says `"steer": true` for such an agent. A message
+  with files or a slash command, or one sent while the turn runs a slash
+  command, waits for the turn, as before.
+- On version 2, a Codex turn ends when Codex reports it idle, command output
+  shows in the tool card, permission cards ask Codex's own question and say
+  why, and continuing a session with its earlier messages replays them
+  through `session/resume`. A Codex whose latest notice, after the probe
+  asked, says it is signed out is shown as needing sign-in.
+
 ### Removed
 
 - **The `claude` built-in** (`acp-claude`), with its `npx` fallback that
@@ -22,6 +40,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **A permission option too long for its label is marked.** The label ends
+  with "…" and the rest of its text shows under it, so an "always allow"
+  rule no longer reads broader than it is. A long choice of a form the agent
+  asks gets the same, unless it has a description of its own.
 - **Claude Code's ACP adapter is refused.** An entry that runs
   `claude-agent-acp`, `@agentclientprotocol/claude-agent-acp`,
   `claude-code-acp` or `@zed-industries/claude-code-acp` (as its command, in

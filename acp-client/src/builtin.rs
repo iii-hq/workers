@@ -22,6 +22,8 @@ pub struct Builtin {
     /// Set with `III_URL` when the agent is told about the `iii` command line
     /// tool (`iii_cli`), under the entry's own `env`.
     pub iii_cli_env: &'static [(&'static str, &'static str)],
+    /// The ACP version the worker offers it first: 2 or 1.
+    pub protocol: u8,
 }
 
 /// The agent's npm package, run through `npx`, when the row's command is not
@@ -146,6 +148,7 @@ pub const BUILTINS: &[Builtin] = &[
             missing: CODEX_ACP_MISSING,
         }),
         iii_cli_env: CODEX_III_CLI_ENV,
+        protocol: 2,
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
@@ -196,6 +199,7 @@ const fn row(
         args,
         fallback: None,
         iii_cli_env: &[],
+        protocol: 1,
     }
 }
 
@@ -354,6 +358,7 @@ pub fn merge(
                 cwd: None,
                 disabled: false,
                 builtin: true,
+                protocol: row.protocol,
             },
         );
     }
@@ -374,7 +379,10 @@ pub fn merge(
             same || row.is_some_and(|r| runs_by_name(c, r))
         }) || row.is_some_and(|r| runs_adapter(raw, r, declared));
         if !declared {
-            settings.agents.insert(key.clone(), entry.clone());
+            let mut entry = entry.clone();
+            // `old` may hold the `protocol_v2: false` downgrade.
+            entry.protocol = row.map_or(entry.protocol, |r| r.protocol);
+            settings.agents.insert(key.clone(), entry);
         }
     }
 }
@@ -475,6 +483,7 @@ mod tests {
             args: &["acp", "--x"],
             fallback: None,
             iii_cli_env: &[],
+            protocol: 1,
         },
         Builtin {
             key: "k2",
@@ -483,6 +492,7 @@ mod tests {
             args: &[],
             fallback: None,
             iii_cli_env: &[],
+            protocol: 1,
         },
     ];
 
@@ -598,9 +608,17 @@ mod tests {
                     args,
                     fallback: row.fallback,
                     iii_cli_env: row.iii_cli_env,
+                    protocol: row.protocol,
                 }
             );
         }
+        let v2: Vec<_> = BUILTINS
+            .iter()
+            .filter(|r| r.protocol == 2)
+            .map(|r| r.key)
+            .collect();
+        assert_eq!(v2, ["codex"]);
+        assert!(BUILTINS.iter().all(|r| r.protocol == 1 || r.protocol == 2));
         let with_fallback: Vec<_> = BUILTINS.iter().filter(|r| r.fallback.is_some()).collect();
         assert_eq!(with_fallback.len(), 1);
         assert_eq!(with_fallback[0].key, "codex");
@@ -685,6 +703,7 @@ mod tests {
                     args: &[],
                     fallback: None,
                     iii_cli_env: &[],
+                    protocol: 1,
                 })
                 .collect()
         };
@@ -776,6 +795,7 @@ mod tests {
                 cwd: None,
                 disabled: false,
                 builtin: true,
+                protocol: 1,
             }
         );
         // A declared entry under another key stays as the person wrote it.
@@ -914,6 +934,19 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_builtin_takes_its_protocol_from_the_row() {
+        // `protocol_v2: false` stored a v2 row's entry at 1; once on again, the
+        // CLI missing for a moment must not keep it at 1.
+        let dir = installed(&["codex", "codex-acp"]);
+        let mut old = table_for(dir.path(), json!({}));
+        old.agents.get_mut("codex").unwrap().protocol = 1;
+        let raw = raw(json!({}));
+        let mut s = parse(&raw);
+        merge(&mut s, &raw, BUILTINS, &[], &[], &old, &|_| true);
+        assert_eq!(s.agents["codex"].protocol, 2);
+    }
+
+    #[test]
     fn a_found_row_skipped_for_the_persons_entry_is_not_kept_from_old() {
         // The found file's name differs from the row's command: only the
         // canonical path or the declared file tell it is the same CLI.
@@ -997,6 +1030,7 @@ mod tests {
                 cwd: None,
                 disabled: false,
                 builtin: true,
+                protocol: 2,
             }
         );
         assert_eq!(iii_cli_env(BUILTINS, &s.agents["codex"]), CODEX_III_CLI_ENV);
