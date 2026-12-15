@@ -20,6 +20,16 @@
 
 ### Fixed
 
+- **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
+  also waits for Claude Code background sessions at work on the new account's folder (the Chat's
+  conversations pinned to it), which the banner over the account cards and the limit card counted
+  as nothing ("when the windows pinned to it finish their turn"). It now reads
+  `waiting_for_sessions` and `sessions_error` from `tmux::accounts::global`'s answer and
+  `pending_global`: one conversation is named in the line ("when "Fix the login"
+  (/home/dev/acme-web) finishes its turn", "gets your answer and finishes its turn" while it waits
+  on a permission), more are counted with a line each (`"Fix the login" · /home/dev/acme-web ·
+  working`), and a listing that failed says the switch waits until Claude Code can tell, with
+  tmux's reason.
 - **Chat lines written almost together no longer swap places.** Two entries stored a few milliseconds
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows

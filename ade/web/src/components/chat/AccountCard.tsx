@@ -82,6 +82,23 @@ const LEVEL_ACCENT: Record<UsageLevel, string | undefined> = {
   full: 'var(--color-alert)',
 }
 
+/**
+ * Under a waiting switch's line, what it waits for that the line doesn't
+ * name: each Claude Code conversation on the account, or why they could not
+ * be listed.
+ */
+export function WaitingLines({ lines }: { lines: string[] }) {
+  if (lines.length === 0) return null
+  return (
+    <ul data-waiting-lines="" className="flex flex-col gap-0.5 text-ink-faint">
+      {lines.map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: two conversations may read the same
+        <li key={index}>{line}</li>
+      ))}
+    </ul>
+  )
+}
+
 /** "5 hours 38%" over its meter. */
 export function UsageMeter({
   label,

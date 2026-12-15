@@ -113,10 +113,31 @@ export interface Suggestion {
   atMs: number
 }
 
-export interface PendingGlobal {
+/**
+ * A Claude Code background session (`claude --bg`: a Chat conversation on
+ * that account, or one started by hand) a global switch waits for: working,
+ * or waiting on the person for a permission or a dialog.
+ */
+export interface WaitingSession {
+  id: string
+  name: string | null
+  cwd: string | null
+  sessionId: string | null
+  state: 'working' | 'waiting'
+}
+
+/** What a global switch waits for on the new account's folder. */
+export interface SwitchWait {
+  /** The panes pinned to it still in a turn. */
+  waitingFor: string[]
+  waitingForSessions: WaitingSession[]
+  /** Why its background sessions could not be listed: it waits until they can be. */
+  sessionsError: string | null
+}
+
+export interface PendingGlobal extends SwitchWait {
   account: string
   by: string
-  waitingFor: string[]
   atMs: number
 }
 
@@ -268,6 +289,25 @@ function parseLogin(raw: unknown): ClaudeLogin | null {
   }
 }
 
+/** `waiting_for_sessions` of a waiting switch; rows without an id are dropped. */
+function parseWaitingSessions(raw: unknown): WaitingSession[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item) => {
+    const r = record(item)
+    const id = str(r.id)
+    if (!id) return []
+    return [
+      {
+        id,
+        name: str(r.name),
+        cwd: str(r.cwd),
+        sessionId: str(r.session_id),
+        state: r.state === 'waiting' ? 'waiting' : 'working',
+      } satisfies WaitingSession,
+    ]
+  })
+}
+
 /** `tmux::accounts::list`'s answer, or the `claude` of a usage snapshot. */
 export function parseClaudeSnapshot(raw: unknown): ClaudeSnapshot {
   const r = record(raw)
@@ -308,6 +348,10 @@ export function parseClaudeSnapshot(raw: unknown): ClaudeSnapshot {
           account: str(pending.account) ?? '',
           by: str(pending.by) ?? 'person',
           waitingFor: strings(pending.waiting_for),
+          waitingForSessions: parseWaitingSessions(
+            pending.waiting_for_sessions,
+          ),
+          sessionsError: str(pending.sessions_error),
           atMs: num(pending.at_ms) ?? 0,
         }
       : null,
@@ -507,18 +551,20 @@ export async function readUsage(
   )
 }
 
-export interface GlobalResult {
+export interface GlobalResult extends SwitchWait {
   global: string
   state: 'switched' | 'waiting'
   following: number
   restarted: string[]
   afterTurn: string[]
-  waitingFor: string[]
 }
 
 /** Make `account` the global one (like /login). Rejects with the worker's JSON error. */
-export async function setGlobalAccount(account: string): Promise<GlobalResult> {
-  const c = await client()
+export async function setGlobalAccount(
+  account: string,
+  provided?: IiiClient,
+): Promise<GlobalResult> {
+  const c = await client(provided)
   const r = record(await c.call(ACCOUNTS_GLOBAL_FUNCTION_ID, { account }))
   return {
     global: str(r.global) ?? account,
@@ -527,6 +573,8 @@ export async function setGlobalAccount(account: string): Promise<GlobalResult> {
     restarted: strings(r.restarted),
     afterTurn: strings(r.after_turn),
     waitingFor: strings(r.waiting_for),
+    waitingForSessions: parseWaitingSessions(r.waiting_for_sessions),
+    sessionsError: str(r.sessions_error),
   }
 }
 
