@@ -1178,6 +1178,15 @@ impl FsStore {
                 let line = entry_line_at(&source, indexed.loc, id)
                     .map_err(|e| StoreError(format!("read {}: {e}", path.display())))?;
                 indexed.loc = put(&line, &mut out)?;
+                // An `append` line came back without its meta, shorter. The
+                // summary is shared with the live cache and with readers:
+                // swap in a new one, so a failed rewrite changes nothing.
+                if indexed.summary.size != indexed.loc.len {
+                    indexed.summary = std::sync::Arc::new(EntrySummary {
+                        size: indexed.loc.len,
+                        ..(*indexed.summary).clone()
+                    });
+                }
             }
         }
         for entry_id in &loaded.committed {
@@ -3582,5 +3591,37 @@ mod tests {
 
         store.set_index_cache_bytes(2);
         assert!(store.lock().slots.is_empty(), "a new cap evicts now");
+    }
+
+    /// A rewrite stores an `append` line without its meta; the cached
+    /// summary then reports the new, shorter size, as a fresh replay does,
+    /// and a summary a reader already holds keeps its own.
+    #[tokio::test]
+    async fn a_rewrite_updates_the_size_of_an_appended_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let mut drafted = meta("s_1", "session");
+        drafted.draft = Some("d".repeat(10_000));
+        store.put_meta(&drafted).await.unwrap();
+        store
+            .commit_append("s_1", &entry("e_1", None, "text", 0), false)
+            .await
+            .unwrap();
+        let held = store.list_entry_summaries("s_1").await.unwrap();
+        let appended = held[0].size;
+        assert!(appended > 10_000, "the append line carries the meta");
+
+        store.delete_active_leaf("s_1").await.unwrap();
+
+        let cached = store.list_entry_summaries("s_1").await.unwrap()[0].size;
+        let replayed = FsStore::new(dir.path())
+            .unwrap()
+            .list_entry_summaries("s_1")
+            .await
+            .unwrap()[0]
+            .size;
+        assert!(replayed < 1_000, "{replayed}");
+        assert_eq!(cached, replayed);
+        assert_eq!(held[0].size, appended, "a held summary is not changed");
     }
 }
