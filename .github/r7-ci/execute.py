@@ -31,7 +31,8 @@ NAMED = frozenset({
     'BrokenPipeError', 'ConnectionAbortedError', 'ConnectionRefusedError', 'ConnectionResetError',
     'FileExistsError', 'FileNotFoundError', 'JSONDecodeError', 'KeyError', 'OSError', 'PermissionError',
     'TimeoutError', 'TimeoutExpired', 'TypeError', 'UnicodeDecodeError', 'ValueError', 'error'})
-RECORD = re.compile(r'phase=\d{2,3} check=[a-z0-9]+(-[a-z0-9]+)* harness=(none|running|exit:\d{1,3}|signal:\d{1,2}) '
+RECORD = re.compile(r'phase=\d{2,3} check=[a-z0-9]+(-[a-z0-9]+)* step=[a-z0-9]+(-[a-z0-9]+)* '
+                    r'harness=(none|running|exit:\d{1,3}|signal:\d{1,2}) '
                     r'transcript=(absent|ok|failed|other) bytes=\d{1,6}')
 
 
@@ -39,6 +40,7 @@ class Facts:
     """What the summary may say about the harness: never its transcript."""
     def __init__(self):
         self.started = False
+        self.step = None  # The verifier's fixed key for the check in progress.
         self.returncode = None
         self.reader = None
         self.output = []
@@ -133,7 +135,9 @@ def main(scenario, case, *, mark, facts=None):
         try:
             # Collect independent data and kernel observations BEFORE checking the
             # transcript. There is no mode in which the transcript can replace them.
-            verify(scenario, observer, placement, until, mark=mark)
+            def step(key):
+                facts.step = key
+            verify(scenario, observer, placement, until, mark=mark, step=step)
             mark(77)  # Verdict also requires the exact libtest result.
             status = proc.wait(timeout=max(0, until - time.monotonic()))
             reader.join(max(0, until - time.monotonic()))
@@ -226,7 +230,7 @@ def summary(phase, error, facts, case):
         shape = 'failed'
     else:
         shape = 'other'
-    record = (f'phase={phase} check={check_key(error)} harness={harness} '
+    record = (f'phase={phase} check={check_key(error)} step={facts.step or "none"} harness={harness} '
               f'transcript={shape} bytes={len(raw)}')
     return record if RECORD.fullmatch(record) else None
 
@@ -249,6 +253,7 @@ def exit_status(*args, detail_fd=None, panic_fd=None, harden=None):
         if type(code) is not int or not (71 <= code <= 81 or 90 <= code <= 113):
             raise ValueError('unknown verifier phase')
         phase = code
+        facts.step = None  # A step belongs to one phase.
 
     try:
         if harden is not None:

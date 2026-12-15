@@ -140,7 +140,7 @@ class StageDiagnostics(unittest.TestCase):
                 self.assertEqual(buf.getvalue(), '')
                 out.seek(0)
                 self.assertEqual(out.read().decode(),
-                                 f'phase={code} check=exception-valueerror harness=none transcript=absent bytes=0\n')
+                                 f'phase={code} check=exception-valueerror step=none harness=none transcript=absent bytes=0\n')
                 lines.seek(0)
                 self.assertEqual(lines.read(), b'')
         with patch.object(EXEC, 'main', side_effect=lambda *_, mark, facts=None: mark(0)):
@@ -163,7 +163,7 @@ class StageDiagnostics(unittest.TestCase):
     def test_summary_names_the_check_and_the_harness_but_no_text(self):
         with patch.dict(sys.modules, observations=OBS):
             record = EXEC.summary(75, OBS.Check('wrong stop receipt'), facts(101, FAILED), 'x')
-            self.assertEqual(record, f'phase=75 check=wrong-stop-receipt harness=exit:101 transcript=failed '
+            self.assertEqual(record, f'phase=75 check=wrong-stop-receipt step=none harness=exit:101 transcript=failed '
                                      f'bytes={len(FAILED)}')
             # Only a Check of the base is named by its text; any other error by its class.
             forged = type('Check', (ValueError,), {})
@@ -173,8 +173,8 @@ class StageDiagnostics(unittest.TestCase):
                                (RuntimeError('x'), 'exception-other'),
                                (OBS.Check('Early end of evidence!'), 'early-end-of-evidence')]:
                 record = EXEC.summary(73, error, facts(-9, b'::error::x\nR7 x\n'), 'x')
-                self.assertEqual(record, f'phase=73 check={key} harness=signal:9 transcript=other bytes=16')
-            self.assertEqual(EXEC.summary(74, OBS.Check('x'), facts(), 'x').split()[2:],
+                self.assertEqual(record, f'phase=73 check={key} step=none harness=signal:9 transcript=other bytes=16')
+            self.assertEqual(EXEC.summary(74, OBS.Check('x'), facts(), 'x').split()[3:],
                              ['harness=running', 'transcript=absent', 'bytes=0'])
             self.assertIn('harness=none', EXEC.summary(71, OBS.Check('x'), facts(started=False), 'x'))
         self.assertEqual(EXEC.slug('a' * 70 + ' b'), 'a' * 64)
@@ -192,13 +192,13 @@ class StageDiagnostics(unittest.TestCase):
                     self.assertEqual(EXEC.exit_status('live-folder', 'x', detail_fd=out.fileno()), 75)
             r = detail(path, 75)
             self.assertEqual((r.returncode, r.stdout), (0, 'R7 accept detail (diagnostic, not evidence): phase=75 '
-                             f'check=wrong-stop-receipt harness=exit:101 transcript=failed bytes={len(FAILED)}\n'))
+                             f'check=wrong-stop-receipt step=none harness=exit:101 transcript=failed bytes={len(FAILED)}\n'))
             self.assertNotIn('forged', r.stdout)
             # The phase must be the unit's status.
             self.assertEqual(detail(path, 74).stdout, 'R7 accept detail: unavailable\n')
             # Nothing on a descriptor that is not a regular file.
             read, write = os.pipe()
-            EXEC.write_summary(write, 'phase=75 check=x harness=none transcript=absent bytes=0')
+            EXEC.write_summary(write, 'phase=75 check=x step=none harness=none transcript=absent bytes=0')
             os.close(write)
             self.assertEqual(os.read(read, 100), b'')
             os.close(read)
@@ -218,8 +218,68 @@ class StageDiagnostics(unittest.TestCase):
         for key in listed:
             self.assertTrue(re.fullmatch(r'[a-z0-9]+(-[a-z0-9]+)*', key) and len(key) <= 64, key)
 
+    def test_the_controller_knows_exactly_the_steps_the_verifier_can_name(self):
+        text = (INFRA / 'diagnostics.sh').read_text()
+        start = text.index('r7_accept_steps=(\n')
+        listed = text[start + 17:text.index('\n)\n', start)].split()
+        source = (INFRA / 'witness.py').read_text()
+        keys, variable = {'none', 'other'}, []
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'step':
+                if isinstance(node.args[0], ast.Constant):
+                    keys.add(node.args[0].value)
+                else:
+                    variable.append(ast.unparse(node))
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', None) == 'PEER_STEPS':
+                keys |= {v.value for v in node.value.values}
+        # Only the peer's frame code is not a literal, and it maps through PEER_STEPS.
+        self.assertEqual(variable, ["step(PEER_STEPS.get(head[len(PEER_FAILED):], 'other'))"])
+        self.assertEqual(sorted(listed), sorted(keys))
+        self.assertEqual(len(listed), len(set(listed)))
+        for key in listed:
+            self.assertTrue(re.fullmatch(r'[a-z0-9]+(-[a-z0-9]+)*', key) and len(key) <= 32, key)
+
+    def test_a_step_is_printed_only_from_the_list_and_for_its_phase(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'accept.detail'
+            with open(path, 'wb') as out:
+                def fail(*_, mark, facts):
+                    mark(74)
+                    facts.step = 'hide-sibling'
+                    raise OBS.Check('peer reported a failed step')
+                with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
+                    self.assertEqual(EXEC.exit_status('exact-files', 'x', detail_fd=out.fileno()), 74)
+            self.assertEqual(detail(path, 74).stdout, 'R7 accept detail (diagnostic, not evidence): phase=74 '
+                             'check=peer-reported-a-failed-step step=hide-sibling harness=none transcript=absent bytes=0\n')
+            valid = path.read_bytes()
+            for raw in [valid.replace(b'hide-sibling', b'hide-secret'), valid.replace(b'step=hide-sibling ', b''),
+                        valid.replace(b'hide-sibling', b'Hide-sibling'), valid.replace(b'hide-sibling', b'hide-sibling::x'),
+                        valid.replace(b'step=hide-sibling', b'step=')]:
+                with self.subTest(raw=raw):
+                    path.write_bytes(raw)
+                    self.assertEqual(detail(path, 74).stdout, 'R7 accept detail: unavailable\n')
+            # The longest allow-listed line still fits the size bound.
+            longest = (b'phase=113 check=original-processes-or-sealed-leaf-survived-stop step=unchanged-replacement '
+                       b'harness=signal:99 transcript=failed bytes=999999\n')
+            path.write_bytes(longest)
+            self.assertIn('step=unchanged-replacement', detail(path, 113).stdout)
+        # A new phase clears the step: it never names a check of an earlier phase.
+        with tempfile.TemporaryFile() as out:
+            def later(*_, mark, facts):
+                mark(74)
+                facts.step = 'leaf-alive'
+                mark(75)
+                raise OBS.Check('wrong stop receipt')
+            with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=later):
+                self.assertEqual(EXEC.exit_status('exact-files', 'x', detail_fd=out.fileno()), 75)
+            out.seek(0)
+            self.assertIn(b' step=none ', out.read())
+        # main() hands the verifier the one step callback that sets this field.
+        runner = (INFRA / 'execute.py').read_text()
+        self.assertIn('verify(scenario, observer, placement, until, mark=mark, step=step)', runner)
+
     def test_a_forged_or_malformed_record_is_never_printed(self):
-        valid = b'phase=75 check=wrong-stop-receipt harness=exit:101 transcript=failed bytes=812\n'
+        valid = b'phase=75 check=wrong-stop-receipt step=none harness=exit:101 transcript=failed bytes=812\n'
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'accept.detail'
             for raw in [b'::error::x\n', b'R7 reference passed: live-folder on x86_64.\n', valid + b'::error::x\n',
@@ -302,7 +362,7 @@ class StageDiagnostics(unittest.TestCase):
                     raise OBS.Check('wrong stop receipt')
                 with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
                     self.assertEqual(EXEC.exit_status('live-folder', CASE, detail_fd=d.fileno(), panic_fd=p.fileno()), 75)
-            self.assertIn('check=wrong-stop-receipt harness=exit:101 transcript=failed', detail(out, 75).stdout)
+            self.assertIn('check=wrong-stop-receipt step=none harness=exit:101 transcript=failed', detail(out, 75).stdout)
             r = panic(lines)
             self.assertEqual((r.returncode, r.stderr), (0, ''))
             self.assertEqual(r.stdout.splitlines(), [
@@ -368,7 +428,7 @@ class StageDiagnostics(unittest.TestCase):
             self.assertEqual(EXEC.exit_status('live-folder', CASE, detail_fd=out.fileno(), harden=refuse), 70)
             main.assert_not_called()
             out.seek(0)
-            self.assertEqual(out.read(), b'phase=70 check=exception-oserror harness=none transcript=absent bytes=0\n')
+            self.assertEqual(out.read(), b'phase=70 check=exception-oserror step=none harness=none transcript=absent bytes=0\n')
 
     def test_a_failed_run_ends_the_evidence_stream_and_waits_a_bounded_time(self):
         runner = (INFRA / 'execute.py').read_text()

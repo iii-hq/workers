@@ -15,7 +15,21 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-static void need(int ok) { if (!ok) _exit(1); }
+/* The exact-files step in progress. If it fails, the verifier gets one fixed
+ * 16-byte frame "r7-peer-failed" + two digits (this order), never text. */
+enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE };
+static int peer = -1, step = NO_STEP;
+static void need(int ok) {
+    if (ok) return;
+    char frame[] = "r7-peer-failed00";
+    frame[14] = (char)('0' + step / 10); frame[15] = (char)('0' + step % 10);
+    if (peer >= 0 && step != NO_STEP && send(peer, frame, 16, MSG_NOSIGNAL) == 16 && shutdown(peer, SHUT_WR) == 0) {
+        /* Read until the verifier closes, so its unread request cannot reset the frame. */
+        char sink[4096]; ssize_t k;
+        do { k = read(peer, sink, sizeof(sink)); } while (k > 0 || (k < 0 && errno == EINTR));
+    }
+    _exit(1);
+}
 static void getbytes(int fd, void *buf, size_t n) {
     unsigned char *p = buf;
     while (n) { ssize_t k = read(fd, p, n); if (k < 0 && errno == EINTR) continue;
@@ -82,18 +96,21 @@ static void live(int sock, const char *label) {
     file_reply(sock,"/notas/fevereiro.csv");
 }
 static void exact(int sock) {
-    file_reply(sock,"/data/a"); file_reply(sock,"/data/b");
-    refused("/data/a",O_WRONLY); hidden("/data/sibling");
-    char event; uint32_t net_size; getbytes(sock,&event,1); need(event=='W');
+    peer = sock;
+    step = READ_A; file_reply(sock,"/data/a");
+    step = READ_B; file_reply(sock,"/data/b");
+    step = REFUSE_WRITE_A; refused("/data/a",O_WRONLY);
+    step = HIDE_SIBLING; hidden("/data/sibling");
+    step = WRITE_REQUEST; char event; uint32_t net_size; getbytes(sock,&event,1); need(event=='W');
     getbytes(sock,&net_size,sizeof(net_size)); size_t size=ntohl(net_size);
     need(size == 2*1024*1024+37); /* fixed test vector, not an adapter limit */
     unsigned char *body=malloc(size); need(body!=NULL); getbytes(sock,body,size);
-    int fd=open("/data/b",O_RDWR | O_CLOEXEC); need(fd>=0);
+    step = HELD_INODE_PWRITE; int fd=open("/data/b",O_RDWR | O_CLOEXEC); need(fd>=0);
     size_t at=0;
     while(at<size){ssize_t n=pwrite(fd,body+at,size-at,(off_t)(7+at)); if(n<0 && errno==EINTR)continue; need(n>0); at+=(size_t)n;}
     memset(body,0,size); at=0;
     while(at<size){ssize_t n=pread(fd,body+at,size-at,(off_t)(7+at)); if(n<0 && errno==EINTR)continue; need(n>0); at+=(size_t)n;}
-    need(close(fd)==0); putbytes(sock,body,size); free(body);
+    need(close(fd)==0); step = NO_STEP; putbytes(sock,body,size); free(body);
 }
 int main(void) {
     int sock=dial("ALLOW_PORT"); need(sock>=0);
