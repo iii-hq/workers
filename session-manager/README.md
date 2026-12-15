@@ -127,7 +127,8 @@ conversation rather than as rows.
 
 A conversation is archived when its root session has `metadata.archived_at`
 (epoch ms). `session::archive { session_id }` sets it and
-`session::unarchive { session_id }` removes it, both under the session's
+`session::unarchive { session_id }` removes it (`at`, epoch ms and at most
+now, records an earlier date for an import or a demo seed), both under the session's
 write lock without bumping `updated_at` (so an unarchived conversation
 returns to its old place), both answering `{ meta, changed }` and calling
 `session::on-meta-updated` only when something changed; archiving again
@@ -135,21 +136,27 @@ keeps the first date. They take only a root: a session whose metadata has
 `spawned_by`, `parent_session_id` or `side_chat_of` is
 `session/invalid_request`, an unknown one `session/not_found`. Sub-agents
 and side chats are never marked: a session counts as archived when it or an
-ancestor (followed through `parent_session_id`, else `side_chat_of`; a cycle
-or a missing parent ends the walk) has the key. `session::set-meta` keeps
-the stored `archived_at` whatever map it is given, and `session::fork`
-drops it, so only these two functions change it.
+ancestor (followed through `parent_session_id`, else `side_chat_of`, each a
+non-empty string; a cycle or a missing parent ends the walk) has the key.
+Only these two functions write it: `session::patch-meta` (`set` or `unset`),
+`session::create`, `session::ensure` (when it creates) and
+`session::set-harness` (`unset`) refuse `archived_at` with
+`session/invalid_request`; `session::set-meta` keeps the stored value
+whatever map it is given, and `session::fork` drops it.
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still
 see every child). `session::list` also takes `order: "archived_desc"` (the
 own `archived_at`, newest first, then `updated_at`, then id; the unarchived
 last) and `"size_desc"` (the tree size, largest first, then id),
-`include_size` (each row gets `size`) and `include_totals` (`totals: { count,
-bytes? }` over the whole filtered set; `bytes`, the union of the trees, only
-with `include_size`); `limit: 0` with `include_totals` answers the count
-alone. A cursor carries the keys of its order (for `size_desc`, the size
-read when its page was made).
+`include_size` (each row gets `size`; only the page's trees are read unless
+`size_desc` or `include_totals` needs them all) and `include_totals`
+(`totals: { count, bytes? }` over the whole filtered set; `bytes`, the union
+of the trees, only with `include_size`); `limit: 0` with `include_totals`
+answers the count alone. A cursor carries the keys of its order as they were
+(for `size_desc`, the size read when its page was made): in `size_desc` and
+`archived_desc`, pages can skip or repeat a session whose size or archive
+date changed between calls, so dedupe by id.
 
 `session::sizes { session_ids }` (at most 500) answers `{ sizes: { [id]:
 { bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known

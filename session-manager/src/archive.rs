@@ -17,11 +17,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::error::SessionError;
 use crate::store::StoredSize;
 use crate::types::{JsonMap, SessionMeta, SessionSize};
 
 /// The metadata key that marks a root conversation archived. Written only by
-/// `session::archive` and `session::unarchive`; `session::set-meta` keeps the
+/// `session::archive` and `session::unarchive` (D16): `create`, `ensure`,
+/// `patch-meta` and `set-harness` refuse it, `session::set-meta` keeps the
 /// stored value whatever map it is given, and `session::fork` drops it.
 pub const ARCHIVED_AT_KEY: &str = "archived_at";
 
@@ -64,21 +66,39 @@ fn meta_str<'a>(meta: &'a SessionMeta, key: &str) -> Option<&'a str> {
 
 /// Whether `meta` is a child conversation, which `session::archive` refuses:
 /// its metadata has `spawned_by` (any value, the mark `roots: true` reads), or
-/// a non-null `parent_session_id` or `side_chat_of`.
+/// a parent the tree walk follows (a non-empty `parent_session_id` or
+/// `side_chat_of` string). `parent_session_id: ""` is a root, as everywhere.
 pub fn is_child(meta: &SessionMeta) -> bool {
-    let Some(metadata) = meta.metadata.as_ref() else {
-        return false;
-    };
-    metadata.contains_key("spawned_by")
-        || ["parent_session_id", "side_chat_of"]
-            .iter()
-            .any(|key| metadata.get(*key).is_some_and(|value| !value.is_null()))
+    meta.metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.contains_key("spawned_by"))
+        || parent_id(meta).is_some()
+}
+
+/// Whether `meta` is a side chat: a non-empty `metadata.side_chat_of` string
+/// (what `session::list { side_chats: false }` leaves out).
+pub fn is_side_chat(meta: &SessionMeta) -> bool {
+    meta_str(meta, "side_chat_of").is_some()
 }
 
 /// The id of `meta`'s parent: `metadata.parent_session_id`, else
-/// `metadata.side_chat_of`.
+/// `metadata.side_chat_of` (non-empty strings only).
 fn parent_id(meta: &SessionMeta) -> Option<&str> {
     meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"))
+}
+
+/// `session/invalid_request` when a write other than `session::archive` /
+/// `session::unarchive` names `archived_at` (D16): `create` / `ensure`
+/// metadata, `patch-meta` `set` / `unset`, `set-harness` `unset`.
+pub fn refuse_archived_at_write<'k>(
+    mut keys: impl Iterator<Item = &'k str>,
+) -> Result<(), SessionError> {
+    if keys.any(|key| key == ARCHIVED_AT_KEY) {
+        return Err(SessionError::InvalidRequest(
+            "archived_at is written by session::archive and session::unarchive".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Every stored session by id, to walk parents without another store read.
@@ -266,6 +286,19 @@ mod tests {
             sorted(forest.archived_ids()),
             vec!["root", "side", "side-sub", "sub", "subsub"]
         );
+    }
+
+    /// Review B: an empty link is no link, for the refusal and the walk alike.
+    #[test]
+    fn an_empty_parent_link_is_a_root() {
+        let empty = session("e", json!({ "parent_session_id": "", "side_chat_of": "" }));
+        assert!(!is_child(&empty));
+        assert!(!is_side_chat(&empty));
+        let null = session("n", json!({ "parent_session_id": null }));
+        assert!(!is_child(&null));
+        assert!(is_child(&session("s", json!({ "side_chat_of": "r" }))));
+        assert!(is_side_chat(&session("s", json!({ "side_chat_of": "r" }))));
+        assert!(is_child(&session("a", json!({ "spawned_by": "" }))));
     }
 
     #[test]

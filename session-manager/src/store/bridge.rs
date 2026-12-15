@@ -265,22 +265,26 @@ impl SessionStore for BridgeStore {
         .map(|_| ())
     }
 
-    /// The main stats its own files: a bridge never guesses a size.
+    /// The main stats its own files: a bridge never guesses a size. Asked
+    /// page by page, [`store_protocol::STORED_SIZES_MAX_IDS`] ids a call.
     async fn stored_sizes(
         &self,
         session_ids: &[String],
     ) -> Result<std::collections::HashMap<String, StoredSize>, StoreError> {
-        let v = self
-            .call(
-                store_protocol::STORED_SIZES,
-                json!({ "session_ids": session_ids }),
-            )
-            .await?;
-        let sizes = v
-            .get("sizes")
-            .cloned()
-            .ok_or_else(|| StoreError("bridge stored_sizes response missing `sizes`".into()))?;
-        Self::parse(store_protocol::STORED_SIZES, sizes)
+        let mut all = std::collections::HashMap::with_capacity(session_ids.len());
+        for page in session_ids.chunks(store_protocol::STORED_SIZES_MAX_IDS) {
+            let v = self
+                .call(store_protocol::STORED_SIZES, json!({ "session_ids": page }))
+                .await?;
+            let sizes = v
+                .get("sizes")
+                .cloned()
+                .ok_or_else(|| StoreError("bridge stored_sizes response missing `sizes`".into()))?;
+            let sizes: std::collections::HashMap<String, StoredSize> =
+                Self::parse(store_protocol::STORED_SIZES, sizes)?;
+            all.extend(sizes);
+        }
+        Ok(all)
     }
 }
 

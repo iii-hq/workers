@@ -157,10 +157,13 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //             ancestor (parent_session_id, else side_chat_of; cycles end the walk) has
 //             metadata.archived_at
 //   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
-//                 plus attachment files)
+//                 plus attachment files); only the page's trees are read unless size_desc or
+//                 include_totals needs every tree
 //   include_totals: totals over the whole filtered set (bytes, the union of the trees, only with
 //                   include_size); limit 0 with include_totals returns no rows, only totals
-//   all filters apply before ordering and pagination; a cursor carries its order's keys
+//   all filters apply before ordering and pagination; a cursor carries its order's keys as
+//   they were: in size_desc / archived_desc, pages can skip or repeat a session whose size or
+//   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
 // metadata.archived_at, which keeps its stored value (only archive/unarchive write it).
@@ -170,11 +173,14 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 { session_id, title?, description?, metadata? } -> { meta }
 
 // session::archive / session::unarchive — set or remove a ROOT conversation's
-// metadata.archived_at (epoch ms) under the session's write lock, keeping updated_at.
+// metadata.archived_at (epoch ms; archive's `at`, at most now, dates an import; default now)
+// under the session's write lock, keeping updated_at. The only writers of archived_at:
+// patch-meta (set/unset), create, ensure (creating) and set-harness (unset) refuse the key
+// with session/invalid_request.
 // A sub-agent or side chat (spawned_by, parent_session_id or side_chat_of) is
 // session/invalid_request; unknown is session/not_found. Archive keeps the first date.
 // Calls session::on-meta-updated only when changed.
-{ session_id } -> { meta, changed: boolean }
+{ session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as

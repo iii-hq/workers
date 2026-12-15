@@ -4,6 +4,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "session_ids": {
+        "description": "At most 500 ids (`session/invalid_request` otherwise).",
         "items": {
           "type": "string"
         },

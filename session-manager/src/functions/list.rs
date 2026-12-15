@@ -12,7 +12,9 @@ use crate::types::{ArchivedFilter, JsonMap, SessionKind, SessionMeta, SessionSiz
 /// id; sessions without it last. `size_desc`: the size of the session's tree
 /// (`size.bytes`), largest first, then id; computed even when `include_size`
 /// is false. Ties break by id, descending in every order but
-/// `created_asc`.
+/// `created_asc`. A cursor holds its last row's keys as they were: in
+/// `size_desc` and `archived_desc`, pages can skip or repeat a session whose
+/// size or archive date changed between calls; dedupe by id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ListOrder {
@@ -29,7 +31,10 @@ pub struct ListRequest {
     /// Page size. Default 50, clamped to the configured maximum. `0` with
     /// `include_totals` returns no sessions, only `totals`.
     pub limit: Option<usize>,
-    /// Opaque pagination cursor from a previous response.
+    /// Opaque pagination cursor from a previous response, bound to its
+    /// order. With `size_desc` or `archived_desc`, pages can skip or repeat
+    /// a session whose size or archive date changed between calls; dedupe by
+    /// id.
     pub cursor: Option<String>,
     /// Only sessions with this status.
     pub status: Option<SessionStatus>,
@@ -56,7 +61,9 @@ pub struct ListRequest {
     pub archived: Option<ArchivedFilter>,
     /// Sort order. Default `updated_desc`.
     pub order: Option<ListOrder>,
-    /// Give each listed session `size`: its tree's disk space.
+    /// Give each listed session `size`: its tree's disk space. Only the
+    /// page's trees are read, unless `order` is `size_desc` or
+    /// `include_totals` is set (those read every tree the filters keep).
     pub include_size: Option<bool>,
     /// Add `totals` over the whole filtered set, not just the page.
     pub include_totals: Option<bool>,

@@ -165,7 +165,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list",
-        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size) and totals over the whole filtered set (include_totals; limit 0 returns only the totals).",
+        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
         false,
         |d, r| async move { list::handle(&d, r).await },
     );
@@ -193,7 +193,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         archive::FUNCTION_ID,
-        "Archive a root conversation: set metadata.archived_at (now, epoch ms) under the session's write lock without bumping updated_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. Calls session::on-meta-updated.",
+        "Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. Calls session::on-meta-updated.",
         false,
         |d, r| async move { archive::handle(&d, r).await },
     );

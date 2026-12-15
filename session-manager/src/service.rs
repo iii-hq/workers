@@ -239,6 +239,12 @@ impl SessionService {
 
     pub async fn create(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
         let harness = checked_harness(req.harness)?;
+        archive::refuse_archived_at_write(
+            req.metadata
+                .iter()
+                .flat_map(|m| m.keys())
+                .map(String::as_str),
+        )?;
         let now = self.clock.now_ms();
         let meta = SessionMeta {
             session_id: self.ids.session_id(),
@@ -288,6 +294,14 @@ impl SessionService {
                 vec![],
             ));
         }
+        // Only a creation writes the metadata: an existing session ignores
+        // it, so a caller repeating a stored map (archived_at in it) passes.
+        archive::refuse_archived_at_write(
+            req.metadata
+                .iter()
+                .flat_map(|m| m.keys())
+                .map(String::as_str),
+        )?;
 
         let now = self.clock.now_ms();
         let meta = SessionMeta {
@@ -504,33 +518,29 @@ impl SessionService {
             });
         }
         if req.side_chats == Some(false) {
-            metas.retain(|m| {
-                m.metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.get("side_chat_of"))
-                    .is_none_or(|parent| parent.is_null() || parent == "")
-            });
+            metas.retain(|m| !archive::is_side_chat(m));
         }
         if let Some(want) = &req.metadata {
             metas.retain(|m| metadata_matches(want, m.metadata.as_ref()));
         }
         retain_archived(&mut metas, &forest, req.archived.unwrap_or_default());
 
-        // Sizes only when something reads them: one stat per tree member.
-        let (sizes, union) = if include_size || order == ListOrder::SizeDesc {
+        // Sizes only when something reads them, one stat per tree member:
+        // the whole filtered set when the order or the totals need it, else
+        // (below) only the page's trees.
+        let whole_set = order == ListOrder::SizeDesc || (include_size && include_totals);
+        let (sizes, union) = if whole_set {
             let targets: HashSet<&str> = metas.iter().map(|m| m.session_id.as_str()).collect();
             let (sizes, union) = self.tree_sizes(&forest, &targets).await?;
             (sizes, Some(union))
         } else {
             (HashMap::new(), None)
         };
-        let size_of = |m: &SessionMeta| {
+        let bytes_of = |m: &SessionMeta| {
             sizes
                 .get(m.session_id.as_str())
-                .copied()
-                .unwrap_or_default()
+                .map_or(0, |size| size.bytes)
         };
-        let bytes_of = |m: &SessionMeta| size_of(m).bytes;
         metas.sort_by(|a, b| {
             cmp_in_order(
                 &sort_key(a, order, bytes_of(a)),
@@ -569,6 +579,19 @@ impl SessionService {
 
         let end = (start + limit).min(metas.len());
         let page = &metas[start..end];
+        let page_sizes = if include_size && !whole_set {
+            let targets: HashSet<&str> = page.iter().map(|m| m.session_id.as_str()).collect();
+            self.tree_sizes(&forest, &targets).await?.0
+        } else {
+            HashMap::new()
+        };
+        let size_of = |m: &SessionMeta| {
+            sizes
+                .get(m.session_id.as_str())
+                .or_else(|| page_sizes.get(m.session_id.as_str()))
+                .copied()
+                .unwrap_or_default()
+        };
         let next_cursor = if end < metas.len() {
             page.last().map(|m| {
                 let key = sort_key(m, order, bytes_of(m));
@@ -641,45 +664,64 @@ impl SessionService {
         Ok(archive::tree_sizes(&members, &stored))
     }
 
-    /// `session::archive`: mark a root conversation archived.
-    pub async fn archive(&self, session_id: &str) -> ServiceResult<(SessionMeta, bool)> {
-        self.write_archived(session_id, true).await
+    /// `session::archive`: mark a root conversation archived, at `at` (an
+    /// import's date, at most now) or now.
+    pub async fn archive(
+        &self,
+        session_id: &str,
+        at: Option<i64>,
+    ) -> ServiceResult<(SessionMeta, bool)> {
+        self.write_archived(session_id, Some(at)).await
     }
 
     /// `session::unarchive`: remove a root conversation's archive mark.
     pub async fn unarchive(&self, session_id: &str) -> ServiceResult<(SessionMeta, bool)> {
-        self.write_archived(session_id, false).await
+        self.write_archived(session_id, None).await
     }
 
-    /// Set (`archive`) or remove `metadata.archived_at` under the session's
-    /// write lock — the lock `patch-meta` takes — keeping `updated_at`. One
-    /// `session::on-meta-updated` when it changed; nothing written or emitted
-    /// otherwise.
+    /// Set (`archive: Some(at)`) or remove (`None`) `metadata.archived_at`
+    /// under the session's write lock — the lock `patch-meta` takes —
+    /// keeping `updated_at`. One `session::on-meta-updated` when it changed;
+    /// nothing written or emitted otherwise.
     async fn write_archived(
         &self,
         session_id: &str,
-        archive: bool,
+        archive: Option<Option<i64>>,
     ) -> ServiceResult<(SessionMeta, bool)> {
+        let now = self.clock.now_ms();
+        if let Some(Some(at)) = archive
+            && !(0..=now).contains(&at)
+        {
+            return Err(SessionError::InvalidRequest(format!(
+                "at must be an epoch-ms date no later than now ({now}), got {at}"
+            )));
+        }
         let _guard = self.lock_session(session_id).await;
         let mut meta = self.meta_or_not_found(session_id).await?;
         if archive::is_child(&meta) {
             return Err(SessionError::InvalidRequest(format!(
                 "only a root conversation can be {}; {session_id} is a sub-agent or a side chat \
                  (it counts as archived with its root)",
-                if archive { "archived" } else { "unarchived" }
+                if archive.is_some() {
+                    "archived"
+                } else {
+                    "unarchived"
+                }
             )));
         }
         let stored = meta.clone();
-        let now = self.clock.now_ms();
         let metadata = meta.metadata.get_or_insert_with(Default::default);
-        let changed = if !archive {
-            metadata.remove(ARCHIVED_AT_KEY).is_some()
-        } else if archive::archived_at_in(metadata).is_some() {
+        let changed = match archive {
+            None => metadata.remove(ARCHIVED_AT_KEY).is_some(),
             // Already archived: the first date stays.
-            false
-        } else {
-            metadata.insert(ARCHIVED_AT_KEY.to_string(), serde_json::json!(now));
-            true
+            Some(_) if archive::archived_at_in(metadata).is_some() => false,
+            Some(at) => {
+                metadata.insert(
+                    ARCHIVED_AT_KEY.to_string(),
+                    serde_json::json!(at.unwrap_or(now)),
+                );
+                true
+            }
         };
         if !changed {
             return Ok(((stored, false), vec![]));
@@ -751,6 +793,7 @@ impl SessionService {
                 "metadata key `{key}` is named in both `set` and `unset`"
             )));
         }
+        archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -808,6 +851,7 @@ impl SessionService {
         // way whether or not the session exists.
         validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
         let unset = req.unset.unwrap_or_default();
+        archive::refuse_archived_at_write(unset.iter().map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -3322,7 +3366,7 @@ mod tests {
         let (root, ..) = conversation_tree(&service).await;
         let before = service.get_meta(&root).await.unwrap().unwrap();
 
-        let ((meta, changed), events) = service.archive(&root).await.expect("archive");
+        let ((meta, changed), events) = service.archive(&root, None).await.expect("archive");
         assert!(changed);
         assert_eq!(events.len(), 1);
         assert_eq!(
@@ -3339,7 +3383,7 @@ mod tests {
         );
 
         // Again: the first date stays, nothing is written or emitted.
-        let ((again, changed), events) = service.archive(&root).await.expect("archive");
+        let ((again, changed), events) = service.archive(&root, None).await.expect("archive");
         assert!(!changed);
         assert!(events.is_empty());
         assert_eq!(archive::archived_at(&again), Some(at));
@@ -3366,7 +3410,10 @@ mod tests {
         let service = ticking_service(&dir);
         let (_, sub, _, side, _) = conversation_tree(&service).await;
         for child in [&sub, &side] {
-            for result in [service.archive(child).await, service.unarchive(child).await] {
+            for result in [
+                service.archive(child, None).await,
+                service.unarchive(child).await,
+            ] {
                 let err = result.expect_err("a child is refused");
                 assert!(matches!(err, SessionError::InvalidRequest(_)), "{err}");
                 assert!(
@@ -3375,7 +3422,10 @@ mod tests {
                 );
             }
         }
-        let err = service.archive("s_missing").await.expect_err("unknown");
+        let err = service
+            .archive("s_missing", None)
+            .await
+            .expect_err("unknown");
         assert!(matches!(err, SessionError::NotFound(_)), "{err}");
     }
 
@@ -3384,7 +3434,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
         let (root, sub, subsub, side, other) = conversation_tree(&service).await;
-        service.archive(&root).await.expect("archive");
+        service.archive(&root, None).await.expect("archive");
 
         let mut only = list_ids(&service, serde_json::json!({ "archived": "only" })).await;
         only.sort();
@@ -3472,18 +3522,9 @@ mod tests {
             (&ids[3], 200),
         ] {
             service
-                .patch_meta(PatchMetaRequest {
-                    session_id: id.clone(),
-                    title: None,
-                    description: None,
-                    set: serde_json::json!({ "archived_at": at })
-                        .as_object()
-                        .cloned(),
-                    unset: None,
-                    touch: Some(false),
-                })
+                .archive(id, Some(at))
                 .await
-                .expect("seed archived_at");
+                .expect("archive at a past date");
         }
         let expected = vec![
             ids[2].clone(),
@@ -3522,8 +3563,8 @@ mod tests {
         put_bytes(&service, &sub, 20_000).await;
         put_bytes(&service, &side, 1_000).await;
         put_bytes(&service, &other, 40_000).await;
-        service.archive(&root).await.expect("archive");
-        service.archive(&other).await.expect("archive");
+        service.archive(&root, None).await.expect("archive");
+        service.archive(&other, None).await.expect("archive");
 
         let sizes = service
             .sizes(SizesRequest {
@@ -3614,8 +3655,8 @@ mod tests {
         let service = ticking_service(&dir);
         let (root, ..) = conversation_tree(&service).await;
         let lone = session_with(&service, "lone", serde_json::json!({}), &[]).await;
-        service.archive(&root).await.expect("archive");
-        service.archive(&lone).await.expect("archive");
+        service.archive(&root, None).await.expect("archive");
+        service.archive(&lone, None).await.expect("archive");
         let (resp, _) = service
             .list(list_req(serde_json::json!({
                 "archived": "only", "roots": true, "limit": 0, "include_totals": true
@@ -3659,7 +3700,7 @@ mod tests {
         )
         .await;
         let live = session_with(&service, "live", serde_json::json!({}), &["walrus live"]).await;
-        service.archive(&root).await.expect("archive");
+        service.archive(&root, None).await.expect("archive");
         let search = |archived: Option<ArchivedFilter>| {
             let service = &service;
             async move {
@@ -3699,7 +3740,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
         let id = session_with(&service, "c", serde_json::json!({ "model": "a" }), &[]).await;
-        let ((archived, _), _) = service.archive(&id).await.expect("archive");
+        let ((archived, _), _) = service.archive(&id, None).await.expect("archive");
         let at = archive::archived_at(&archived).expect("archived");
         let set = |metadata: serde_json::Value| SetMetaRequest {
             session_id: id.clone(),
@@ -3733,7 +3774,7 @@ mod tests {
             &["hi"],
         )
         .await;
-        service.archive(&id).await.expect("archive");
+        service.archive(&id, None).await.expect("archive");
         let entry_id = service
             .store
             .get_active_leaf(&id)
@@ -3763,6 +3804,129 @@ mod tests {
             .await
             .expect_err("too many");
         assert!(matches!(err, SessionError::InvalidRequest(_)), "{err}");
+    }
+
+    /// `include_size` alone stats only the page's trees; `size_desc` and
+    /// sizes with totals need the whole filtered set (chat-archive review C).
+    #[tokio::test]
+    async fn sizes_on_rows_stat_only_the_page_unless_the_whole_set_is_needed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::counting::CountingStore::new(
+            crate::store::FsStore::new(dir.path()).expect("store"),
+        ));
+        let service = SessionService::with_parts(
+            store.clone(),
+            Arc::new(UuidIds),
+            Arc::new(TickClock(std::sync::atomic::AtomicI64::new(1_000))),
+            &WorkerConfig::default(),
+        );
+        let root = session_with(&service, "root", serde_json::json!({}), &[]).await;
+        session_with(
+            &service,
+            "sub",
+            serde_json::json!({ "parent_session_id": root, "spawned_by": "agent" }),
+            &[],
+        )
+        .await;
+        for title in ["a", "b", "c"] {
+            session_with(&service, title, serde_json::json!({}), &[]).await;
+        }
+        let asked = |json| {
+            let service = &service;
+            let store = store.clone();
+            async move {
+                let before = store.sized();
+                let (resp, _) = service.list(list_req(json)).await.expect("list");
+                (store.sized() - before, resp)
+            }
+        };
+        // The newest two rows (c, b): their trees alone.
+        let (n, resp) =
+            asked(serde_json::json!({ "roots": true, "limit": 2, "include_size": true })).await;
+        assert_eq!(n, 2);
+        assert!(resp.sessions.iter().all(|s| s.size.is_some()));
+        // The root's page counts its sub-agent too.
+        let (n, _) = asked(serde_json::json!({ "roots": true, "order": "created_asc", "limit": 1, "include_size": true })).await;
+        assert_eq!(n, 2);
+        // The order or the totals read every tree.
+        let (n, _) =
+            asked(serde_json::json!({ "roots": true, "limit": 2, "order": "size_desc" })).await;
+        assert_eq!(n, 5);
+        let (n, resp) = asked(serde_json::json!({ "roots": true, "limit": 2, "include_size": true, "include_totals": true })).await;
+        assert_eq!(n, 5);
+        assert_eq!(resp.totals.expect("totals").count, 4);
+        // Totals without sizes, and no sizes at all: no stat.
+        let (n, _) =
+            asked(serde_json::json!({ "roots": true, "limit": 0, "include_totals": true })).await;
+        assert_eq!(n, 0);
+        let (n, _) = asked(serde_json::json!({ "roots": true })).await;
+        assert_eq!(n, 0);
+    }
+
+    /// D16: `archived_at` has one writer pair; `archive { at }` dates an
+    /// import, never in the future.
+    #[tokio::test]
+    async fn only_archive_and_unarchive_write_the_mark() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "root", serde_json::json!({}), &[]).await;
+        let patch = |set: serde_json::Value, unset: Option<Vec<String>>| PatchMetaRequest {
+            session_id: id.clone(),
+            title: None,
+            description: None,
+            set: set.as_object().cloned(),
+            unset,
+            touch: None,
+        };
+        for req in [
+            patch(serde_json::json!({ "archived_at": 5 }), None),
+            patch(serde_json::json!({}), Some(vec!["archived_at".into()])),
+        ] {
+            let err = service.patch_meta(req).await.expect_err("refused");
+            assert!(
+                err.to_string()
+                    .contains("archived_at is written by session::archive and session::unarchive"),
+                "{err}"
+            );
+        }
+        let create: CreateRequest =
+            serde_json::from_value(serde_json::json!({ "metadata": { "archived_at": 5 } }))
+                .expect("create request");
+        assert!(matches!(
+            service.create(create).await,
+            Err(SessionError::InvalidRequest(_))
+        ));
+        let ensure = |session_id: &str| -> EnsureRequest {
+            serde_json::from_value(serde_json::json!({
+                "session_id": session_id,
+                "metadata": { "archived_at": 5 }
+            }))
+            .expect("ensure request")
+        };
+        assert!(matches!(
+            service.ensure(ensure("new")).await,
+            Err(SessionError::InvalidRequest(_))
+        ));
+        // An existing session ignores ensure's metadata: nothing to refuse.
+        let (existing, _) = service.ensure(ensure(&id)).await.expect("existing");
+        assert!(!existing.created);
+        assert_eq!(archive::archived_at(&existing.meta), None);
+
+        // archive { at }: the past is recorded, the future refused.
+        assert!(matches!(
+            service.archive(&id, Some(i64::MAX)).await,
+            Err(SessionError::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            service.archive(&id, Some(-1)).await,
+            Err(SessionError::InvalidRequest(_))
+        ));
+        let ((meta, changed), _) = service.archive(&id, Some(42)).await.expect("archive");
+        assert!(changed);
+        assert_eq!(archive::archived_at(&meta), Some(42));
+        let ((meta, changed), _) = service.archive(&id, Some(7)).await.expect("again");
+        assert!(!changed);
+        assert_eq!(archive::archived_at(&meta), Some(42));
     }
 
     /// Cursors of the orders that existed before the second key read and

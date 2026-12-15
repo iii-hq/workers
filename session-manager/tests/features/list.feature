@@ -333,18 +333,22 @@ Feature: session::list — pagination, ordering and filters
     And a bare session
     And a bare session
     And a bare session
-    And I call "session::patch-meta" with:
+    And I call "session::archive" with:
       """
-      { "session_id": "s_001", "set": { "archived_at": 100 }, "touch": false }
+      { "session_id": "s_001", "at": 100 }
       """
-    And I call "session::patch-meta" with:
+    And I call "session::archive" with:
       """
-      { "session_id": "s_002", "set": { "archived_at": 300 }, "touch": false }
+      { "session_id": "s_002", "at": 300 }
       """
     And the clock advances by 10 ms
     And I call "session::patch-meta" with:
       """
-      { "session_id": "s_003", "set": { "archived_at": 300 } }
+      { "session_id": "s_003", "title": "touched" }
+      """
+    And I call "session::archive" with:
+      """
+      { "session_id": "s_003", "at": 300 }
       """
     When I call "session::list" with:
       """

@@ -201,3 +201,101 @@ Feature: session::archive, session::unarchive and session::sizes
       """
     Then the response field "meta.metadata.archived_at" is 1000000
     And the response field "meta.metadata.project_id" is "prj_2"
+
+  # Prevents: a second writer of the archive mark (D16) — a stale client or a
+  # merge moving a conversation in or out of the Archive behind
+  # session::archive's back, with no lock-ordered date and no refusal of
+  # children.
+  Scenario: only session::archive and session::unarchive write archived_at
+    When I call "session::patch-meta" with:
+      """
+      { "session_id": "s_004", "set": { "archived_at": 5 } }
+      """
+    Then the call fails with code "session/invalid_request"
+    And the call fails with code "archived_at is written by session::archive and session::unarchive"
+    When I call "session::patch-meta" with:
+      """
+      { "session_id": "s_004", "unset": ["archived_at"] }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::create" with:
+      """
+      { "title": "Imported", "metadata": { "archived_at": 5 } }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::ensure" with:
+      """
+      { "session_id": "imported", "metadata": { "archived_at": 5 } }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::set-harness" with:
+      """
+      { "session_id": "s_004", "harness": "pi", "unset": ["archived_at"] }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::list" with:
+      """
+      { "archived": "only", "limit": 0, "include_totals": true }
+      """
+    Then the response field "totals.count" is 0
+
+  # Prevents: a send that repeats the stored metadata into session::ensure
+  # failing once its conversation is archived (an existing session ignores
+  # ensure's metadata, so nothing is written).
+  Scenario: ensure of an existing archived conversation passes its stored map
+    Given I call "session::archive" with:
+      """
+      { "session_id": "s_001" }
+      """
+    When I call "session::ensure" with:
+      """
+      { "session_id": "s_001", "metadata": { "project_id": "prj_1", "archived_at": 5 } }
+      """
+    Then the response field "created" is false
+    And the response field "meta.metadata.archived_at" is 1000000
+
+  # Prevents: an import or the demo seed needing a second writer to date its
+  # archive, and a date in the future sorting above every real archive.
+  Scenario: archive records the date an import gives, never a future one
+    Given the clock advances by 500 ms
+    When I call "session::archive" with:
+      """
+      { "session_id": "s_001", "at": 1000200 }
+      """
+    Then the response field "changed" is true
+    And the response field "meta.metadata.archived_at" is 1000200
+    And the response field "meta.updated_at" is 1000000
+    When I call "session::archive" with:
+      """
+      { "session_id": "s_004", "at": 1000501 }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::archive" with:
+      """
+      { "session_id": "s_004", "at": -1 }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::archive" with:
+      """
+      { "session_id": "s_004", "at": 1000500 }
+      """
+    Then the response field "meta.metadata.archived_at" is 1000500
+
+  # Prevents: a session with an empty parent link being refused as a child by
+  # session::archive while every list treats it as a root (it would be
+  # listed, and never archivable).
+  Scenario: an empty parent link is a root everywhere
+    Given a session created with:
+      """
+      { "title": "Imported", "metadata": { "parent_session_id": "", "side_chat_of": "" } }
+      """
+    When I call "session::archive" with:
+      """
+      { "session_id": "s_005" }
+      """
+    Then the response field "changed" is true
+    When I call "session::list" with:
+      """
+      { "archived": "only", "roots": true, "side_chats": false, "limit": 0, "include_totals": true }
+      """
+    Then the response field "totals.count" is 1

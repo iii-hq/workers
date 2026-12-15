@@ -45,6 +45,9 @@ pub const LIST_ATTACHMENTS: &str = "session::store::list-attachments";
 pub const DELETE_ATTACHMENT: &str = "session::store::delete-attachment";
 pub const DELETE_ATTACHMENTS: &str = "session::store::delete-attachments";
 pub const STORED_SIZES: &str = "session::store::stored-sizes";
+/// The most ids one [`STORED_SIZES`] call takes (as `session::sizes`); a
+/// bridge asks for a larger set page by page.
+pub const STORED_SIZES_MAX_IDS: usize = 500;
 pub const PUBLISH_EVENTS: &str = "session::store::publish-events";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -150,6 +153,7 @@ pub struct DeletedResponse {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct StoredSizesRequest {
+    /// At most 500 ids (`session/invalid_request` otherwise).
     pub session_ids: Vec<String>,
 }
 
@@ -528,6 +532,14 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
             let st = st.clone();
             async move {
                 let store = fs_store(&st).await?;
+                if req.session_ids.len() > STORED_SIZES_MAX_IDS {
+                    return Err(Error::from(crate::error::SessionError::InvalidRequest(
+                        format!(
+                            "{STORED_SIZES} takes at most {STORED_SIZES_MAX_IDS} session ids, got {}",
+                            req.session_ids.len()
+                        ),
+                    )));
+                }
                 let sizes = store
                     .stored_sizes(&req.session_ids)
                     .await
