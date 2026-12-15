@@ -68,19 +68,15 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(rowOf(5)?.textContent).toContain('3 min 12 s')
     expect(rowOf(3)?.textContent).toContain('2 min 50 s')
     expect(rowOf(2)?.textContent).toContain('2 min 26 s')
-    // A bar on each row, to one scale; the stop is the only red one.
-    expect(el.querySelectorAll('li.iii-cloud-dep .iii-cloud-sbar[data-size="row"]')).toHaveLength(4)
-    expect(rowOf(2)?.querySelector('[data-state=failed]')).not.toBeNull()
-    expect(rowOf(6)?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(false)
-    expect(rowOf(5)?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(true)
-    // Every row has Open; "Roll back" sits beside it on the previous deploy that went live, and only there.
-    expect([...el.querySelectorAll('li.iii-cloud-dep button')].map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Open deployment #6',
-      'Open deployment #5',
-      'Roll back to #5',
-      'Open deployment #3',
-      'Open deployment #2',
-    ])
+    // A meter on each row, to one scale; the stop is the only red one.
+    expect(el.querySelectorAll('li.iii-cloud-dep .iii-cloud-meter')).toHaveLength(4)
+    expect(el.querySelectorAll('li.iii-cloud-dep .iii-cloud-meter[data-tone=alert]')).toHaveLength(1)
+    expect(rowOf(2)?.querySelector('.iii-cloud-meter')?.getAttribute('data-tone')).toBe('alert')
+    // "Roll back" sits on the previous deploy that went live, and only there; a failed one has its Diagnosis.
+    const labels = [...el.querySelectorAll('li.iii-cloud-dep button')]
+      .map((b) => b.getAttribute('aria-label'))
+      .filter((l) => l && !l.startsWith('More for'))
+    expect(labels).toEqual(['Roll back to #5', 'Diagnosis of #2'])
     await click(tab('Overview'))
     await settle()
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
@@ -201,12 +197,14 @@ describe('board 4: a deployment that did not start here', () => {
     await settle()
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#8', '#7', '#6', '#5'])
     expect(rowOf(8)?.textContent).toContain('Deploying')
-    expect(rowOf(8)?.textContent).toContain('16:10 · a push to GitHub by bruno')
+    expect(rowOf(8)?.textContent).toContain('Push to dev')
+    expect(rowOf(8)?.textContent).toContain('bruno')
+    expect(rowOf(8)?.textContent).toContain('16:10')
     expect(rowOf(8)?.textContent).toContain('2 min 40 s')
     expect(rowOf(7)?.textContent).toContain('Rolled back to #5')
-    expect(rowOf(7)?.textContent).toContain('14:41 · you, from this page · nothing built')
+    expect(rowOf(7)?.textContent).toContain('nothing built')
     expect(rowOf(7)?.textContent).toContain('58 s')
-    expect(rowOf(5)?.textContent).toContain('02:18 · you, from this machine · live again as #7')
+    expect(rowOf(5)?.textContent).toContain('live again as #7')
     await click(tab('Overview'))
     await settle()
 

@@ -346,15 +346,15 @@ describe('Deployments rows (UX-11)', () => {
     expect(row?.querySelector('a[aria-label="Open deployment #6 in iii cloud"]')).not.toBeNull()
   })
 
-  it('Roll back sits beside Open, not in its place; the bars come from the cloud stages; no caption without bars', async () => {
+  it('Roll back is the row\'s action on the previous live one; the stages are dots; the footer counts what shows', async () => {
     await mount(envPageStatus, ctx({ at: 'deployments', env: DEV.id }), cloud)
     await settle()
     const row = [...el.querySelectorAll('li.iii-cloud-dep')].find((r) => r.textContent?.startsWith('#5'))
-    expect(row?.querySelector('button[aria-label="Open deployment #5"]')).not.toBeNull()
     expect(row?.querySelector('button[aria-label="Roll back to #5"]')).not.toBeNull()
+    expect(row?.querySelector('.cl-pips')).not.toBeNull()
     await mount({ ...envPageStatus, deploys: [] }, ctx({ at: 'deployments', env: DEV.id }, 2), cloud)
     await settle()
-    expect(text()).not.toContain('Bars: each deploy')
+    expect(text()).toContain('Showing 6 of 6')
   })
 })
 

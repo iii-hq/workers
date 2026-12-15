@@ -2,6 +2,7 @@
 // the same here as everywhere (deployOrigin, deployState), a failed one opens its record, whose action hands off.
 import { describe, expect, it } from 'vitest'
 import { agent, apiPath, T } from '../fixtures/base'
+import { deploymentStats } from '../fixtures/cloud-data'
 import { DEV, devDeploys, devList } from '../fixtures/deploys'
 import { envPageStatus } from '../fixtures/overview'
 import { deployOrigin, deployState, servingId, when } from '../model'
@@ -93,18 +94,21 @@ describe('Deployments', () => {
     for (const d of devDeploys) {
       const row = rowOf(d.number)
       // The word is deployState's (never Ready or Superseded), the line is deployOrigin's.
-      expect(row?.querySelector('[data-chip]')?.textContent).toBe(deployState(d, live).label)
+      expect(row?.querySelector('.iii-cloud-dstate-word')?.textContent).toBe(deployState(d, live).label)
       const o = deployOrigin(envPageStatus, d, devList.deployments.find((x) => x.id === d.id) as never)
-      // "not checked" is said once, in how the environment deploys; a checked deployment says so on its row.
-      expect(row?.textContent).toContain(`${when(d.created_at)} · ${o.origin}${o.checked ? ' · checked' : ''}`)
-      expect(row?.textContent).not.toContain('not checked')
+      // The source column says where it came from and whether this machine checked it; the last column who and when.
+      expect(row?.textContent).toContain(o.checked ? 'checked here' : 'not checked here')
+      expect(row?.textContent).toContain(when(d.created_at))
+      if (o.by) expect(row?.textContent).toContain(o.by)
     }
     expect(rowOf(6)?.textContent).toContain('Live')
     expect(rowOf(6)?.textContent).toContain('Search: rank by stars')
     expect(rowOf(5)?.textContent).toContain('Replaced')
     expect(rowOf(2)?.textContent).toContain('Failed')
     // iii cloud's words for a deployment never show; Data's "Ready" is a resource's.
-    const deployments = el.querySelector('[aria-label="Deployments"]')?.textContent ?? ''
+    const deployments = [...el.querySelectorAll('[aria-label="Deployments"] .iii-cloud-dstate-word')]
+      .map((n) => n.textContent)
+      .join(' ')
     expect(deployments).not.toMatch(/Ready|Superseded|Cancelled/)
     expect(el.querySelector('[aria-label="dev deployment"]')?.textContent ?? '').not.toMatch(
       /Ready|Superseded|Cancelled/,
@@ -117,8 +121,9 @@ describe('Deployments', () => {
     expect(rowOf(2)?.textContent).toContain(
       'Your app starts its own web server; iii cloud only sends traffic to its http package',
     )
-    expect(rowOf(2)?.querySelector('button')?.textContent).toBe('Open')
-    expect(rowOf(1)?.querySelector('button')?.textContent).toBe('Open')
+    expect(rowOf(2)?.querySelector('button')?.textContent).toBe('Diagnosis')
+    // Every record of this machine opens from its menu, the live one too.
+    for (const n of [1, 2, 6]) expect(rowOf(n)?.textContent).toContain(`Open #${n}'s record`)
   })
 
   it('says "your agent fixed 2" only where the worker records the check came from a hand-off', async () => {
@@ -157,13 +162,13 @@ describe('Deployments', () => {
     }
     await mount(status, ctx({ at: 'deployments', env: DEV.id }), cloud)
     await settle()
-    expect(rowOf(6)?.textContent).toContain('you, from this machine · checked, your agent fixed 2')
-    expect(rowOf(5)?.textContent).toContain('you, from this machine · checked')
+    expect(rowOf(6)?.textContent).toContain('checked here, your agent fixed 2')
+    expect(rowOf(5)?.textContent).toContain('checked here')
     expect(rowOf(5)?.textContent).not.toContain('your agent')
     // A check of a hand-off that is no longer on file: said without a count.
     await mount({ ...status, handoff_brief: null }, ctx({ at: 'deployments', env: DEV.id }, 2), cloud)
     await settle()
-    expect(rowOf(6)?.textContent).toContain("checked, with your agent's fixes")
+    expect(rowOf(6)?.textContent).toContain("checked here, with your agent's fixes")
   })
 
   it('a canceled one names the deployment that replaced it', async () => {
@@ -193,14 +198,16 @@ describe('Deployments', () => {
       cloud,
     )
     await settle()
-    expect(el.querySelector('.iii-cloud-placetitle h2')?.textContent).toBe('Deployments')
-    expect(el.querySelector('.iii-cloud-placetitle')?.textContent).toContain("dev's deployments, newest first")
-    expect([...el.querySelectorAll('.iii-cloud-dephead > span')].map((s) => s.textContent)).toEqual([
+    expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe('Deployments')
+    expect(el.querySelector('.cl-pagehead')?.textContent).toContain('dev')
+    expect([...el.querySelectorAll('.iii-cloud-dephead > *')].map((s) => s.textContent)).toEqual([
       '#',
-      'State',
-      'What and who',
+      'Status',
+      'Commit',
+      'Source',
+      'Duration',
       'Stages',
-      'Took',
+      'Started',
       '',
     ])
     const all = envPageStatus.deploys.filter((d) => d.environment_id === DEV.id).length + old.length
@@ -215,7 +222,7 @@ describe('Deployments', () => {
   it('its header goes to iii cloud for the full list and the logs; with none yet it says so', async () => {
     await board('env-page', ctx({ at: 'deployments', env: DEV.id }))
     await settle()
-    expect(byText('a', 'All, with their logs, in iii cloud')?.getAttribute('href')).toBe(
+    expect(byText('.cl-pagehead a', 'Open in iii cloud')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/deployments',
     )
     await mount(
@@ -454,11 +461,97 @@ describe('Open on a row', () => {
     expect(btn('Check dev here')).toBeTruthy()
     await mount(envPageStatus, ctx({ at: 'deployments', env: DEV.id }, 2), cloud)
     await settle()
-    await click(btn('Open deployment #2'))
+    // A failed one opens its diagnosis in place; its record is in its menu.
+    await click(btn('Diagnosis of #2'))
+    await settle()
+    expect(el.querySelector('.cl-peek')).not.toBeNull()
+    await click(byText('[role=menuitem]', "Open #2's record"))
     await settle()
     expect(path()).toBe('Home / registry · dev / Deployment #2')
     // Its title leads with the way back to the Deployments place (canvas Ov6).
     await click(byText('button', 'Deployments'))
     expect(path()).toBe('Home / registry · dev / Deployments')
+  })
+})
+
+describe("Deployments in the cloud's look", () => {
+  // dev's newest deployment is a failure: #2's record as #7.
+  const two = devDeploys.find((d) => d.number === 2) as Status['deploys'][number]
+  const newest = { ...two, id: 'dep-7', number: 7, created_at: T(1), finished_at: T(0) }
+  const status: Status = { ...envPageStatus, deploys: [newest, ...envPageStatus.deploys] }
+  const answers = cloudAnswers({
+    [apiPath('/deployments', DEV.id)]: devList,
+    [apiPath('/deployments/stats', DEV.id)]: deploymentStats,
+  })
+
+  it('a failed newest deployment is a red notice with its ways on, and its row is open as a peek', async () => {
+    await mount(status, ctx({ at: 'deployments', env: DEV.id }), answers, )
+    await settle()
+    const notice = el.querySelector('[role=alert]')?.textContent ?? ''
+    expect(notice).toContain('#7 failed at')
+    expect(notice).toContain('#6 is still live')
+    expect(notice).toContain('Ask your agent to fix it')
+    expect(notice).toContain('Roll back to #5')
+    // The peek: why, the stages, the lines from the error; the actions under it.
+    const peek = rowOf(7)?.querySelector('.cl-peek')
+    expect(peek?.textContent).toContain('Why it failed')
+    expect(peek?.textContent).toContain('Stages')
+    expect(peek?.textContent).toContain('The lines from the error')
+    const acts = [...(rowOf(7)?.querySelectorAll('.cl-peek-actions button, .cl-peek-actions a') ?? [])].map((b) =>
+      b.textContent?.replace(' (opens in a new tab)', ''),
+    )
+    expect(acts).toEqual(['Ask your agent to fix it', 'Logs around it', 'Retry #7', 'Roll back to #5', 'Open in iii cloud'])
+    // Diagnosis closes it.
+    await click(btn('Diagnosis of #7'))
+    expect(rowOf(7)?.querySelector('.cl-peek')).toBeNull()
+  })
+
+  it("Retry opens the dialog from the peek, and Cancel leaves everything as it was", async () => {
+    const h = await mount(status, ctx({ at: 'deployments', env: DEV.id }, 3), answers)
+    await settle()
+    await click(btn('Retry #7'))
+    await settle()
+    expect(document.body.textContent).toContain('Retry #7 on dev?')
+    await click([...document.querySelectorAll('button')].find((b) => b.textContent === 'Cancel'))
+    expect(document.body.textContent).not.toContain('Retry #7 on dev?')
+    expect(h.calls.some((c) => c.id === 'iii-cloud::api::write')).toBe(false)
+  })
+
+  it('the numbers over the list come from the stats; the tabs count and filter; Source and Started by filter too', async () => {
+    await mount(envPageStatus, ctx({ at: 'deployments', env: DEV.id }, 2), answers)
+    await settle()
+    const kpis = el.querySelector('.cl-kpis')?.textContent ?? ''
+    expect(kpis).toContain('Deployments · 7 days')
+    expect(kpis).toContain('Success rate')
+    expect(kpis).toContain('89%')
+    expect(kpis).toContain('Median duration')
+    expect(kpis).toContain('1 min 47 s')
+    expect(kpis).toContain('p90 2 min 40 s')
+    expect(kpis).toContain('Checked here')
+    expect(kpis).toContain('#6')
+    const tab = (t: string) => [...el.querySelectorAll('.cl-ftab')].find((b) => b.textContent?.startsWith(t)) as HTMLElement
+    expect(tab('All').textContent).toBe('All6')
+    const bad = devDeploys.filter((d) => d.outcome === 'failed' || d.outcome === 'no_route')
+    expect(tab('Failed').textContent).toBe(`Failed${bad.length}`)
+    await click(tab('Failed'))
+    expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(bad.map((d) => `#${d.number}`))
+    await click(tab('Needs your action'))
+    expect(text()).toContain('No deployment matches these filters')
+    await click(tab('All'))
+    expect(rows()).toHaveLength(6)
+    // Days: one heading per day with its count.
+    expect(el.querySelectorAll('.iii-cloud-dday').length).toBeGreaterThan(0)
+  })
+
+  it('a deployment iii cloud holds is an amber notice with Review', async () => {
+    const held = { ...devDeploys[0], status: 'needs_action' as const, outcome: 'running' as const, finished_at: null }
+    await mount(
+      { ...envPageStatus, deploys: [held, ...devDeploys.slice(1)] },
+      ctx({ at: 'deployments', env: DEV.id }, 4),
+      answers,
+    )
+    await settle()
+    expect(el.querySelector('[role=status]')?.textContent).toContain(`#${held.number} waits for you`)
+    expect(btn('Review')).toBeTruthy()
   })
 })
