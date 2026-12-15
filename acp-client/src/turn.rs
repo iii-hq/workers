@@ -122,7 +122,7 @@ enum Ended {
     Idle(Result<Value, RpcError>),
     /// The cancel grace ran out.
     Killed,
-    /// The agent closed its output with no cancel pending.
+    /// v2: the agent closed its output, after every frame it sent before was read.
     Closed,
     /// The agent sent nothing for the turn-idle timeout.
     Quiet,
@@ -1086,8 +1086,12 @@ impl Turn {
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
                 () = quiet, if kill_at.is_none() && self.question.is_none() && preparing.is_none() => break Ended::Quiet,
-                // A v1 stopped turn reads the exit from its prompt's answer; v2 polls none.
-                () = rpc.closed(), if kill_at.is_none() || v2 => break Ended::Closed,
+                // v1 ends on its prompt's answer, failed at EOF; v2 once the queue is read (ready till then).
+                () = rpc.closed(), if v2 && preparing.is_none() => {
+                    if live.inbound.is_empty() {
+                        break Ended::Closed;
+                    }
+                }
                 () = sleep(batch) => {
                     self.writer.tick().await;
                     live.tick().await;

@@ -39,7 +39,8 @@
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
 //!   after sending `permission_after_cancel` as a request and waiting for
 //!   its answer, when set) or
-//!   `exit` (exits with `exit_code`, default 1, without answering). After
+//!   `exit` (exits with `exit_code`, default 1, without answering);
+//!   `exit_after_end` exits with that code right after an `end`. After
 //!   the answer, `later`: updates sent with `later_delay_ms` before each,
 //!   as an agent whose sub-agents work on after its turn.
 //! - `ignore_cancel`: a stalled prompt never answers, and stdin EOF does not
@@ -585,6 +586,9 @@ impl Agent {
                     _ => step["stop_reason"].as_str().unwrap_or("end_turn"),
                 };
                 end(stop_reason, error);
+                if let Some(code) = step["exit_after_end"].as_i64() {
+                    std::process::exit(code as i32);
+                }
             }
         }
         let later = Duration::from_millis(step["later_delay_ms"].as_u64().unwrap_or(0));

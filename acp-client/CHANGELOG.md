@@ -66,3 +66,5 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 - The README says that listing an agent's sessions records whether the
   built-in Codex refused ACP version 2.
+- A turn no longer fails as `agent_exited` when the agent exits right after
+  its final answer or idle state.

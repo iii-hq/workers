@@ -13,7 +13,7 @@ use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::wire::{self, Wire};
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
-use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run, wants_v2};
+use support::{SLOW, Started, ask_open_echo, boot, boot_with, eventually, fast_run, wants_v2};
 
 fn says_ok() -> Value {
     let ok =
@@ -1716,4 +1716,28 @@ async fn a_stop_that_ends_on_an_idle_from_before_the_prompt_keeps_the_context_ow
     s.agent.rewrite(v2_steps(json!([{"updates": [msg("ok")]}])));
     assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "completed");
     assert_eq!(prompted(&s)[1], json!([ctx("EARLIER"), ctx("hi")]));
+}
+
+#[tokio::test]
+async fn a_v2_agent_that_exits_right_after_its_idle_completes_the_turn() {
+    use base64::Engine;
+    // A PNG signature and the start of its header: enough to sniff.
+    let png = base64::engine::general_purpose::STANDARD
+        .encode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01");
+    let picture = json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "image", "mimeType": "image/png", "data": png}});
+    let steps = json!([{"updates": [msg("done"), picture], "exit_after_end": 0}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    // The picture is still being prepared when the idle and the exit come.
+    s.host
+        .answer_with("session::put-attachment", |_| Err(SLOW.into()));
+    let completed = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(completed["status"], "completed", "{completed}");
+    assert!(completed.get("error_kind").is_none(), "{completed}");
+    let reply = &entry(&s, "e_t1_1_assistant").unwrap()["message"];
+    assert_eq!(reply["stop_reason"], "end", "{reply}");
+    assert_eq!(reply["content"][0], json!({"type": "text", "text": "done"}));
+    assert_eq!(reply["content"][1]["type"], "image", "{reply}");
+    let text = Value::Array(s.host.transcript("s1")).to_string();
+    assert!(!text.contains("exited"), "{text}");
 }
