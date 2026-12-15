@@ -106,6 +106,22 @@ impl From<StoreError> for SessionError {
     }
 }
 
+/// [`EntrySummary`] of each of `entries`.
+pub(crate) fn summaries_of(entries: &[SessionEntry]) -> Vec<EntrySummary> {
+    entries.iter().map(EntrySummary::of).collect()
+}
+
+/// The entries of `entries` named by `entry_ids`, in that order; an
+/// unknown id is left out.
+pub(crate) fn pick_entries(entries: &[SessionEntry], entry_ids: &[String]) -> Vec<SessionEntry> {
+    let by_id: std::collections::HashMap<&str, &SessionEntry> =
+        entries.iter().map(|e| (e.id(), e)).collect();
+    entry_ids
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()).map(|e| (*e).clone()))
+        .collect()
+}
+
 /// Persistence interface for sessions.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
@@ -136,12 +152,7 @@ pub trait SessionStore: Send + Sync {
         &self,
         session_id: &str,
     ) -> Result<Vec<EntrySummary>, StoreError> {
-        Ok(self
-            .list_entries(session_id)
-            .await?
-            .iter()
-            .map(EntrySummary::of)
-            .collect())
+        Ok(summaries_of(&self.list_entries(session_id).await?))
     }
     /// The entries named by `entry_ids`, in that order; an unknown id is
     /// left out.
@@ -150,19 +161,16 @@ pub trait SessionStore: Send + Sync {
         session_id: &str,
         entry_ids: &[String],
     ) -> Result<Vec<SessionEntry>, StoreError> {
-        let entries = self.list_entries(session_id).await?;
-        let by_id: std::collections::HashMap<&str, &SessionEntry> =
-            entries.iter().map(|e| (e.id(), e)).collect();
-        Ok(entry_ids
-            .iter()
-            .filter_map(|id| by_id.get(id.as_str()).map(|e| (*e).clone()))
-            .collect())
+        Ok(pick_entries(
+            &self.list_entries(session_id).await?,
+            entry_ids,
+        ))
     }
     /// How many bytes of entries (by [`EntrySummary::size`]) a whole-session
     /// pass (search text, fork, an attachment check) asks for per
     /// [`Self::get_entries`] call. The default reads everything in one call,
     /// for a backend where a call is costly (the bridge's is a round trip
-    /// that lists the whole session).
+    /// to the main instance).
     fn entry_read_chunk_bytes(&self) -> u64 {
         u64::MAX
     }
