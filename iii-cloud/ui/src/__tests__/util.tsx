@@ -68,7 +68,7 @@ export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r
 export const where = () => {
   const top = el.querySelector('nav[aria-label="Location"]')
   if (!top?.querySelector('[aria-label^="Project:"]'))
-    return el.querySelector('[role=toolbar] nav, [role=toolbar] h2')?.textContent
+    return el.querySelector('[role=toolbar] nav, [role=toolbar] h2, .cl-pagehead h2')?.textContent
   const name = (label: string) => top.querySelector(`[aria-label^="${label}"] .iii-cloud-topname`)?.textContent
   // A place's title: the bar's, or a title row of its own (Deployments, canvas Ov6).
   const place = el.querySelector(
@@ -86,22 +86,40 @@ export const envItem = (name: string) =>
 /** The scope tabs (Overview, Check, Logs, Secrets & variables ..): the one that is the page, by its word. */
 export const place = () =>
   [...(el.querySelector('.cl-tabs [role=tab][aria-selected=true]')?.childNodes ?? [])][0]?.textContent
-/** Home's table (canvas Home4): the projects in order, a project's group, an environment's row and its cells. */
+/** Home's table (canvas b01): the projects in order, a project's group, an environment's chip and its words. */
 export const homeNames = () =>
-  [...el.querySelectorAll('[role=table][aria-label="Projects on this machine"] [role=rowgroup]')].map((g) =>
-    g.getAttribute('aria-label'),
+  [...el.querySelectorAll('[role=table][aria-label="Projects on this machine"] [role=rowgroup]:not([hidden])')].map(
+    (g) => g.getAttribute('aria-label'),
   )
 export const homeGroup = (name: string) =>
   el.querySelector(`[role=table][aria-label="Projects on this machine"] [role=rowgroup][aria-label="${name}"]`)
+/** An environment's chip of a project. */
 export const homeRow = (name: string, env: string) =>
-  [...(homeGroup(name)?.querySelectorAll('.iii-cloud-home-row') ?? [])].find(
-    (r) => r.querySelector('.iii-cloud-home-env')?.textContent === env,
+  [...(homeGroup(name)?.querySelectorAll('.iii-cloud-prow-chip') ?? [])].find(
+    (r) => r.querySelector('.cl-envchip-name')?.textContent === env,
   )
-export const homeCell = (name: string, env: string, cell: 'now' | 'last') =>
-  homeRow(name, env)?.querySelector(`.iii-cloud-home-${cell}`)?.textContent
-/** The button that opens an environment from its row (the whole row is it). */
+/** The chip's own tone (ok, warn, alert, info, idle). */
+export const homeTone = (name: string, env: string) =>
+  homeRow(name, env)?.querySelector('.cl-envchip')?.getAttribute('data-tone')
+/** What a chip says: `now` its number ("#40"), `line` the words under its name ("ready · 12:00"), `last` the whole of it (its tooltip: "1 value iii cloud doesn't have yet. · since 14:20"). */
+export const homeCell = (name: string, env: string, cell: 'now' | 'last' | 'line') => {
+  const chip = homeRow(name, env)
+  if (cell === 'last') return chip?.getAttribute('title') ?? chip?.querySelector('.cl-envchip-line')?.textContent
+  return chip?.querySelector(cell === 'now' ? '.cl-envchip-num' : '.cl-envchip-line')?.textContent
+}
+/** A project's ⋮ menu opened, and one of its items by its words. */
+export const openMenu = (name: string) =>
+  act(
+    async () =>
+      void homeGroup(name)?.querySelector<HTMLButtonElement>(`button[aria-label="More for ${name}"]`)?.click(),
+  )
+export const menuItem = (name: string, label: string) =>
+  [...(homeGroup(name)?.querySelectorAll('[role=menuitem]') ?? [])].find((b) => b.textContent === label) as
+    | HTMLButtonElement
+    | undefined
+/** The chip that opens an environment from its row. */
 export const homeOpen = (name: string, env: string) =>
-  el.querySelector(`button[aria-label="Open ${name} · ${env}"]`) as HTMLButtonElement | null
+  homeRow(name, env)?.querySelector('button.cl-envchip') as HTMLButtonElement | null
 
 /** Types into a controlled input the way React sees it. */
 export async function type(input: Element | null, value: string) {

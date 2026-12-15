@@ -280,7 +280,7 @@ describe('sign-in words', () => {
       device: { user_code: 'WXYZ-1234', verification_uri: 'https://cloud.iii.dev/device', expires_at: T(-9) },
     }
     let s: Status = startStatus
-    await mount(() => s, ctx({ at: 'start' }), {
+    await mount(() => s, ctx({ at: 'start', tab: 'account' }), {
       'iii-cloud::disconnect': () => ({}),
       'iii-cloud::connect': () => {
         s = { ...s, connection: waiting }

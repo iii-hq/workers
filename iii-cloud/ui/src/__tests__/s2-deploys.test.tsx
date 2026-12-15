@@ -26,6 +26,7 @@ import {
   el,
   flush,
   homeCell,
+  homeOpen,
   mount,
   root,
   text,
@@ -263,7 +264,7 @@ describe("Home: another project's held deployment (SC-02, UX-06)", () => {
       },
     }
     await mount({ ...b.status, running_deploys: [blocked] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('billing', 'dev', 'now')).toBe(`Held #${billing.deploy.number}`)
+    expect(homeCell('billing', 'dev', 'now')).toBe(`#${billing.deploy.number}`)
     expect(homeCell('billing', 'dev', 'last')).toContain(
       `iii cloud's plan blocks #${billing.deploy.number}: push a fix or cancel it.`,
     )
@@ -272,7 +273,7 @@ describe("Home: another project's held deployment (SC-02, UX-06)", () => {
   it('a held one opens on the Deploy screen after the switch', async () => {
     const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
     const h = await mount({ ...b.status, running_deploys: [held] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    await click(document.querySelector('button[aria-label^="Open billing · dev"]'))
+    await click(homeOpen('billing', 'dev'))
     for (let i = 0; i < 5; i++) await flush()
     expect(uses(h).length).toBe(1)
     expect(where()).toContain('/ Check')
@@ -291,7 +292,7 @@ describe('Remove says what stays (DJ-07, DJ-11)', () => {
 describe('Sign out always asks (SC-15)', () => {
   const calls = (h: { calls: { id: string }[] }) => h.calls.filter((c) => c.id === 'iii-cloud::disconnect')
   it('nothing going: it still asks, and says what really happens', async () => {
-    const h = await mount(startStatus, ctx({ at: 'start' }), cloudAnswers(startCloud))
+    const h = await mount(startStatus, ctx({ at: 'start', tab: 'account' }), cloudAnswers(startCloud))
     for (let i = 0; i < 5; i++) await flush()
     await click(btn('Sign out'))
     expect(calls(h)).toHaveLength(0)
@@ -301,7 +302,11 @@ describe('Sign out always asks (SC-15)', () => {
   })
 
   it('an agent at work: it asks first, and Stay signs nothing out', async () => {
-    const h = await mount({ ...startStatus, agent: agent('working') }, ctx({ at: 'start' }), cloudAnswers(startCloud))
+    const h = await mount(
+      { ...startStatus, agent: agent('working') },
+      ctx({ at: 'start', tab: 'account' }),
+      cloudAnswers(startCloud),
+    )
     for (let i = 0; i < 5; i++) await flush()
     await click(btn('Sign out'))
     expect(calls(h)).toHaveLength(0)
