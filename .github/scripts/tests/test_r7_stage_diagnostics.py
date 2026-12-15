@@ -1,10 +1,14 @@
 """Inert diagnostics checks. Never run the provisioner, build or systemd."""
+import ast
 import contextlib
 import importlib.util
 import io
 import os
 import re
+import socket
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +17,39 @@ INFRA = Path(__file__).resolve().parents[2] / 'r7-ci'
 SPEC = importlib.util.spec_from_file_location('r7_stage_execute', INFRA / 'execute.py')
 EXEC = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(EXEC)
+OBS_SPEC = importlib.util.spec_from_file_location('observations', INFRA / 'observations.py')
+OBS = importlib.util.module_from_spec(OBS_SPEC)
+OBS_SPEC.loader.exec_module(OBS)
+FAILED = (b'running 1 test\ntest x ... FAILED\n\nfailures:\n\n---- x stdout ----\n::error::from the candidate\n'
+          b'R7 reference passed: forged\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; '
+          b'5 filtered out; finished in 0.10s\n')
+
+
+CASE = 'worker_vm::sealed_start::platform_tests::selected_managed_live_folder'
+PANICKED = (b'running 1 test\ntest ' + CASE.encode() + b' ... FAILED\n\nfailures:\n\n---- ' + CASE.encode() + b' stdout ----\n'
+            b"thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:\nstop receipt: ##[error]x \x1b[31mred\x00\rcr\n"
+            b'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nfailures:\n    ' + CASE.encode() +
+            b'\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.10s\n')
+
+
+def panic(path):
+    return subprocess.run(['/bin/bash', '-euc', 'source "$1"; r7_accept_panic "$2"',
+                           'test', str(INFRA / 'diagnostics.sh'), str(path)],
+                          env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
+
+
+def detail(path, status):
+    return subprocess.run(['/bin/bash', '-euc', 'source "$1"; r7_accept_detail "$2" "$3"',
+                           'test', str(INFRA / 'diagnostics.sh'), str(path), str(status)],
+                          env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
+
+
+def facts(returncode=None, output=None, started=True):
+    f = EXEC.Facts()
+    f.started, f.returncode = started, returncode
+    if output is not None:
+        f.output.append(output)
+    return f
 
 
 class StageDiagnostics(unittest.TestCase):
@@ -91,17 +128,279 @@ class StageDiagnostics(unittest.TestCase):
 
     def test_verifier_exception_is_redacted_and_never_passes(self):
         for code in range(70, 82):
-            with self.subTest(code=code):
-                def fail(*_, mark, code=code):
+            with self.subTest(code=code), tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as lines:
+                def fail(*_, mark, facts=None, code=code):
                     if code != 70:
                         mark(code)
                     raise ValueError('do-not-print-this-test-string')
                 buf = io.StringIO()
                 with patch.object(EXEC, 'main', side_effect=fail), contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
-                    self.assertEqual(EXEC.exit_status('exact-files', 'fixture'), code)
+                    self.assertEqual(EXEC.exit_status('exact-files', 'fixture', detail_fd=out.fileno(),
+                                                      panic_fd=lines.fileno()), code)
                 self.assertEqual(buf.getvalue(), '')
-        with patch.object(EXEC, 'main', side_effect=lambda *_, mark: mark(0)):
+                out.seek(0)
+                self.assertEqual(out.read().decode(),
+                                 f'phase={code} check=exception-valueerror harness=none transcript=absent bytes=0\n')
+                lines.seek(0)
+                self.assertEqual(lines.read(), b'')
+        with patch.object(EXEC, 'main', side_effect=lambda *_, mark, facts=None: mark(0)):
             self.assertNotEqual(EXEC.exit_status('unused', 'fixture'), 0)
+
+    def test_every_check_reason_is_a_literal_of_the_base(self):
+        variable = []
+        for name in ('observations.py', 'witness.py', 'execute.py'):
+            for node in ast.walk(ast.parse((INFRA / name).read_text())):
+                if isinstance(node, ast.Call) and getattr(node.func, 'id', None) in ('require', 'Check'):
+                    self.assertEqual(len(node.args), 1 if node.func.id == 'Check' else 2, f'{name}:{node.lineno}')
+                    reason = node.args[-1]
+                    if not (isinstance(reason, ast.Constant) and isinstance(reason.value, str)):
+                        variable.append((name, ast.unparse(node)))
+        # require() is the only path to a Check with a variable argument.
+        self.assertEqual(variable, [('observations.py', 'Check(reason)')])
+        body = (INFRA / 'observations.py').read_text()
+        self.assertIn('def require(value, reason):\n    if not value:\n        raise Check(reason)\n', body)
+
+    def test_summary_names_the_check_and_the_harness_but_no_text(self):
+        with patch.dict(sys.modules, observations=OBS):
+            record = EXEC.summary(75, OBS.Check('wrong stop receipt'), facts(101, FAILED), 'x')
+            self.assertEqual(record, f'phase=75 check=wrong-stop-receipt harness=exit:101 transcript=failed '
+                                     f'bytes={len(FAILED)}')
+            # Only a Check of the base is named by its text; any other error by its class.
+            forged = type('Check', (ValueError,), {})
+            for error, key in [(forged('::error::x'), 'exception-other'),
+                               (ValueError('R7 reference passed: x'), 'exception-valueerror'),
+                               (ConnectionResetError('peer at /secret'), 'exception-connectionreseterror'),
+                               (RuntimeError('x'), 'exception-other'),
+                               (OBS.Check('Early end of evidence!'), 'early-end-of-evidence')]:
+                record = EXEC.summary(73, error, facts(-9, b'::error::x\nR7 x\n'), 'x')
+                self.assertEqual(record, f'phase=73 check={key} harness=signal:9 transcript=other bytes=16')
+            self.assertEqual(EXEC.summary(74, OBS.Check('x'), facts(), 'x').split()[2:],
+                             ['harness=running', 'transcript=absent', 'bytes=0'])
+            self.assertIn('harness=none', EXEC.summary(71, OBS.Check('x'), facts(started=False), 'x'))
+        self.assertEqual(EXEC.slug('a' * 70 + ' b'), 'a' * 64)
+
+    def test_the_summary_crosses_only_in_the_checked_form(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'accept.detail'
+            with open(path, 'wb') as out:
+                def fail(*_, mark, facts):
+                    mark(75)
+                    facts.started, facts.returncode = True, 101
+                    facts.output.append(FAILED)
+                    raise OBS.Check('wrong stop receipt')
+                with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
+                    self.assertEqual(EXEC.exit_status('live-folder', 'x', detail_fd=out.fileno()), 75)
+            r = detail(path, 75)
+            self.assertEqual((r.returncode, r.stdout), (0, 'R7 accept detail (diagnostic, not evidence): phase=75 '
+                             f'check=wrong-stop-receipt harness=exit:101 transcript=failed bytes={len(FAILED)}\n'))
+            self.assertNotIn('forged', r.stdout)
+            # The phase must be the unit's status.
+            self.assertEqual(detail(path, 74).stdout, 'R7 accept detail: unavailable\n')
+            # Nothing on a descriptor that is not a regular file.
+            read, write = os.pipe()
+            EXEC.write_summary(write, 'phase=75 check=x harness=none transcript=absent bytes=0')
+            os.close(write)
+            self.assertEqual(os.read(read, 100), b'')
+            os.close(read)
+
+    def test_the_controller_knows_exactly_the_keys_the_verifier_can_name(self):
+        text = (INFRA / 'diagnostics.sh').read_text()
+        listed = text[text.index('r7_accept_checks=(\n') + 18:text.index('\n)\n', text.index('r7_accept_checks=('))].split()
+        keys = set()
+        for name in ('observations.py', 'witness.py', 'execute.py'):
+            for node in ast.walk(ast.parse((INFRA / name).read_text())):
+                if isinstance(node, ast.Call) and getattr(node.func, 'id', None) in ('require', 'Check'):
+                    if isinstance(node.args[-1], ast.Constant):
+                        keys.add(EXEC.slug(node.args[-1].value))
+        keys |= {'exception-' + n.lower() for n in EXEC.NAMED} | {'exception-other'}
+        self.assertEqual(sorted(listed), sorted(keys))
+        self.assertEqual(len(listed), len(set(listed)))
+        for key in listed:
+            self.assertTrue(re.fullmatch(r'[a-z0-9]+(-[a-z0-9]+)*', key) and len(key) <= 64, key)
+
+    def test_a_forged_or_malformed_record_is_never_printed(self):
+        valid = b'phase=75 check=wrong-stop-receipt harness=exit:101 transcript=failed bytes=812\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'accept.detail'
+            for raw in [b'::error::x\n', b'R7 reference passed: live-folder on x86_64.\n', valid + b'::error::x\n',
+                        valid.replace(b'812', b'8\x0012'), valid.replace(b'wrong', b'Wrong'),
+                        valid.replace(b'check=wrong-stop-receipt', b'check=' + b'a' * 65),
+                        valid.replace(b'812', b'812 ::warning::x'), valid.replace(b'exit:101', b'exit:101\r'),
+                        valid.replace(b'transcript=failed', b'transcript=::error::'), b'', b'x' * 200,
+                        valid.replace(b'wrong-stop-receipt', b'reference-passed'), b' ' + valid,
+                        valid.replace(b'phase=75', b'phase=075')]:
+                with self.subTest(raw=raw):
+                    path.write_bytes(raw)
+                    r = detail(path, 75)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'R7 accept detail: unavailable\n', ''))
+            path.write_bytes(valid)
+            self.assertIn('check=wrong-stop-receipt', detail(path, 75).stdout)
+            link = Path(tmp) / 'link'
+            link.symlink_to(path)
+            self.assertEqual(detail(link, 75).stdout, 'R7 accept detail: unavailable\n')
+            self.assertEqual(detail(Path(tmp) / 'missing', 75).stdout, 'R7 accept detail: unavailable\n')
+
+    def test_only_the_verifier_holds_the_summary_descriptors(self):
+        accept = (INFRA / 'accept.sh').read_text()
+        opened = accept.index('exec 3>> /infra/accept.detail 4>> /infra/accept.panic')
+        self.assertLess(accept.index('for f in /infra/accept.detail /infra/accept.panic; do\n'
+                                     '  [[ -f $f && ! -L $f && ! -s $f ]]\ndone'), opened)
+        self.assertLess(opened, accept.index('exec "${python[@]}" /infra/execute.py'))
+        self.assertEqual((EXEC.DETAIL_FD, EXEC.PANIC_FD), (3, 4))
+        runner = (INFRA / 'execute.py').read_text()
+        self.assertIn('sys.exit(exit_status(*sys.argv[1:], detail_fd=DETAIL_FD, panic_fd=PANIC_FD, harden=undumpable))',
+                      runner)
+        self.assertIn('close_fds=True, pass_fds=fds)', runner)
+        for name in ('DETAIL_FD', 'PANIC_FD'):
+            self.assertNotIn(name, runner[runner.index('def main('):runner.index('def slug(')])
+        driver = (INFRA / 'qualify.sh').read_text()
+        order = ['for f in "$r/infra/accept.detail" "$r/infra/accept.panic"; do',
+                 'install -m 0600 -o root -g root /dev/null "$f"',
+                 'r7_unit accept systemd-run "${accept_command[@]}" || accept_status=$?',
+                 'if (( accept_status != 0 )); then',
+                 'r7_accept_detail "$r/infra/accept.detail" "$accept_status" >&2',
+                 'r7_accept_panic "$r/infra/accept.panic" >&2', 'exit "$accept_status"',
+                 'unit_gone r7-accept', 'rm -- "$r/infra/accept.detail" "$r/infra/accept.panic"']
+        self.assertEqual([driver.index(s) for s in order], sorted(driver.index(s) for s in order))
+        # Printed only inside the failure branch, never on success.
+        self.assertEqual(driver.count('r7_accept_panic'), 1)
+        self.assertEqual(driver.count('r7_accept_detail'), 1)
+
+    def test_panic_lines_are_the_failing_tests_first_panic_or_error(self):
+        self.assertEqual(EXEC.panic_lines(PANICKED, CASE), [
+            "thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:",
+            'stop receipt: \\x23\\x23[error]x \\x1b[31mred\\x00\\rcr'.replace('\\r', '\\x0d')])
+        error = PANICKED.replace(b"thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:\nstop receipt: ##[error]x "
+                                 b'\x1b[31mred\x00\rcr\n', b'Error: start failed\n\nCaused by:\n    jail mount refused\n')
+        self.assertEqual(EXEC.panic_lines(error, CASE), ['Error: start failed', 'jail mount refused'])
+        # The pre-1.89 header without a thread ID is still accepted.
+        legacy = PANICKED.replace(b"'tokio-runtime-worker' (4242) panicked", b"'tokio-runtime-worker' panicked")
+        self.assertEqual(EXEC.panic_lines(legacy, CASE)[0], "thread 'tokio-runtime-worker' panicked at src/worker_vm.rs:10:5:")
+        # Only the named test's section; nothing when the harness printed none.
+        self.assertEqual(EXEC.panic_lines(PANICKED, CASE + 'x'), [])
+        self.assertEqual(EXEC.panic_lines(b'running 1 test\n', CASE), [])
+        outside = b"thread 'main' panicked at x:\nboom\n" + PANICKED.replace(b'thread', b'not a thread')
+        self.assertEqual(EXEC.panic_lines(outside, CASE), [])
+        # At most two lines and 300 bytes, all printable ASCII without '#'.
+        long = PANICKED.replace(b'stop receipt:', b'\xff' * 200)
+        got = EXEC.panic_lines(long, CASE)
+        self.assertEqual(len(got), 2)
+        self.assertEqual(sum(map(len, got)), EXEC.PANIC_BYTES)
+        many = PANICKED.replace(b'stop receipt:', b'one\ntwo\nthree')
+        self.assertEqual(len(EXEC.panic_lines(many, CASE)), 2)
+        for line in got + EXEC.panic_lines(PANICKED, CASE):
+            self.assertTrue(re.fullmatch(r'[ -"$-~]*', line), line)
+
+    def test_a_failed_run_writes_its_panic_lines_and_the_controller_prints_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, lines = Path(tmp) / 'accept.detail', Path(tmp) / 'accept.panic'
+            with open(out, 'wb') as d, open(lines, 'wb') as p:
+                def fail(*_, mark, facts):
+                    mark(75)
+                    facts.started, facts.returncode = True, 101
+                    facts.output.append(PANICKED)
+                    raise OBS.Check('wrong stop receipt')
+                with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
+                    self.assertEqual(EXEC.exit_status('live-folder', CASE, detail_fd=d.fileno(), panic_fd=p.fileno()), 75)
+            self.assertIn('check=wrong-stop-receipt harness=exit:101 transcript=failed', detail(out, 75).stdout)
+            r = panic(lines)
+            self.assertEqual((r.returncode, r.stderr), (0, ''))
+            self.assertEqual(r.stdout.splitlines(), [
+                "R7 accept panic (candidate text, not evidence): thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:",
+                'R7 accept panic (candidate text, not evidence): stop receipt: \\x23\\x23[error]x \\x1b[31mred\\x00\\x0dcr'])
+
+    def test_the_controller_prints_candidate_text_only_behind_its_prefix(self):
+        prefix = 'R7 accept panic (candidate text, not evidence): '
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'accept.panic'
+            for raw, want in [
+                (b'::error::forged\n', ['::error::forged']),
+                (b'  ::warning::x\n', ['  ::warning::x']),
+                (b'R7 unit completed: accept\nR7 reference passed: x\n', ['R7 unit completed: accept', 'R7 reference passed: x']),
+                (b'a ##[error]x ##[stop-commands]t\n', ['a \\x23\\x23[error]x \\x23\\x23[stop-commands]t']),
+                (b'\x1b[2K\x1b[31mred\x1b[0m\n', ['[2K[31mred[0m']),
+                (b'a\x00b\rR7 unit completed: accept\n', ['abR7 unit completed: accept']),
+                (b'\xe2\x80\xae\tx\n', ['x']),
+                (b'one\ntwo\nthree\n', ['one', 'two']),
+                (b'\n\n\none\n', ['one']),
+                (b'x' * 280 + b'\n' + b'y' * 280 + b'\n', ['x' * 280, 'y' * 20]),
+                (b'#' * 400 + b'\n', ['\\x23' * 75]),
+                (b'z' * 5000, ['z' * 300]),
+                (b'', []), (b'\x00\x1b\n', [])]:
+                with self.subTest(raw=raw[:40]):
+                    path.write_bytes(raw)
+                    r = panic(path)
+                    self.assertEqual((r.returncode, r.stderr), (0, ''))
+                    self.assertEqual(r.stdout, ''.join(prefix + line + '\n' for line in want))
+                    for line in r.stdout.splitlines():
+                        self.assertTrue(line.startswith(prefix) and re.fullmatch(r'[ -"$-~]*', line), line)
+                    self.assertLessEqual(sum(len(line) - len(prefix) for line in r.stdout.splitlines()), 300)
+            link = Path(tmp) / 'link'
+            link.symlink_to(path)
+            path.write_bytes(b'x\n')
+            self.assertEqual(panic(link).stdout, '')
+            self.assertEqual(panic(Path(tmp) / 'missing').stdout, '')
+
+    def test_the_verifier_is_not_dumpable_and_its_harness_still_runs(self):
+        probe = (
+            'import importlib.util, ctypes, os, socket, subprocess, sys\n'
+            'spec = importlib.util.spec_from_file_location("x", sys.argv[1])\n'
+            'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+            'a, b = socket.socketpair()\n'
+            'm.undumpable()\n'
+            'print(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))\n'
+            'print(sum(l.startswith("mnt_id:") for l in open(f"/proc/self/fdinfo/{a.fileno()}")))\n'
+            'r = subprocess.run(["/bin/sh", "-c", "cat /proc/$PPID/fdinfo/$1 >/dev/null 2>&1; echo $?; '
+            'exec python3 -I -c \'import ctypes; print(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))\'", "sh", str(a.fileno())],\n'
+            '                   close_fds=True, capture_output=True, text=True)\n'
+            'print(r.stdout, end="")\n')
+        r = subprocess.run([sys.executable, '-I', '-c', probe, str(INFRA / 'execute.py')],
+                           env={'PATH': os.defpath}, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Not dumpable; its own fdinfo still readable (witness.mount_id); a
+        # same-UID child cannot read it; the child runs, dumpable again.
+        self.assertEqual(r.stdout.split(), ['0', '1', '1', '1'])
+
+    def test_hardening_failure_is_a_verifier_setup_failure(self):
+        def refuse():
+            raise OSError(22, 'PR_SET_DUMPABLE')
+        with patch.object(EXEC, 'main') as main, tempfile.TemporaryFile() as out:
+            self.assertEqual(EXEC.exit_status('live-folder', CASE, detail_fd=out.fileno(), harden=refuse), 70)
+            main.assert_not_called()
+            out.seek(0)
+            self.assertEqual(out.read(), b'phase=70 check=exception-oserror harness=none transcript=absent bytes=0\n')
+
+    def test_a_failed_run_ends_the_evidence_stream_and_waits_a_bounded_time(self):
+        runner = (INFRA / 'execute.py').read_text()
+        body = runner[runner.index('def main('):runner.index('def slug(')]
+        self.assertIn("        except Exception:\n            settle(proc, observer)\n            raise\n        finally:\n"
+                      "            facts.returncode = proc.poll()  # Before any kill below.\n", body)
+        # Deadline 120 s, grace, kill wait 5 s and reader join 2 s stay inside RuntimeMaxSec=180s.
+        self.assertLess(120 + EXEC.GRACE + 5 + 2, 170)
+        left, right = socket.socketpair()
+        with left, right:
+            proc = subprocess.Popen(['/bin/sh', '-c', 'exit 101'])
+            EXEC.settle(proc, left)
+            self.assertEqual((proc.returncode, right.recv(1)), (101, b''))
+        with patch.object(EXEC, 'GRACE', 0.2):
+            proc = subprocess.Popen(['/bin/sleep', '30'])
+            try:
+                left, right = socket.socketpair()
+                with left, right:
+                    EXEC.settle(proc, left)
+                self.assertIsNone(proc.poll())
+            finally:
+                proc.kill()
+                proc.wait()
+
+    def test_the_capture_keeps_a_readable_prefix_and_the_same_bytes(self):
+        runner = (INFRA / 'execute.py').read_text()
+        self.assertIn('pipe.read1(LOG_LIMIT + 1 - len(partial))', runner)
+        f = EXEC.Facts()
+        f.partial.extend(b'running 1 test\n')
+        self.assertEqual(EXEC.transcript(f), b'running 1 test\n')
+        f.output.append(PANICKED)
+        self.assertEqual(EXEC.transcript(f), PANICKED)
 
 
 if __name__ == '__main__':

@@ -318,6 +318,23 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn('reference', accept)
         self.assertNotIn('ns-reference.result', driver)
 
+    def test_only_the_jail_lane_relaxes_proc_for_the_acceptance_unit(self):
+        driver = DRIVER.read_text()
+        start = driver.index('accept_props=("${common[@]}" --unit=r7-accept')
+        block = driver[start:driver.index('\ndevices=(', start)]
+        # The same pair as NC7c's probe, which mounts a fresh procfs too.
+        relax = '-p ProtectKernelTunables=no -p ProtectProc=default'
+        self.assertIn(f'[[ $arch == x86_64 ]] || accept_props+=({relax})', block)
+        self.assertIn(relax, GRANT.read_text())
+        self.assertEqual(driver.count('ProtectKernelTunables=no'), 1)
+        for arch, extra in [('x86_64', []), ('aarch64', relax.split())]:
+            with self.subTest(arch=arch):
+                r = subprocess.run(['/bin/bash', '-euc', 'arch=$1; common=(C); ' + block + '\nprintf "%s\\n" "${accept_props[@]}"',
+                                    'test', arch], env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.split('\n')[:-1], ['C', '--unit=r7-accept', '-p', 'PrivateNetwork=yes', '-p',
+                                 'MemoryMax=6G', '-p', 'Delegate=cpu memory pids', '-p', 'RuntimeMaxSec=180s', *extra])
+
 
 class GrantEffects(unittest.TestCase):
     def test_profile_texts_are_the_reviewed_constants(self):
