@@ -539,7 +539,15 @@ When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the
 Chat shows its limit card: continue in another account (the conversation
 moves to that account's folder), or try again once the limit resets
-(`harness::retry`, which tells Claude Code to continue).
+(`harness::retry`, which tells Claude Code to continue). The account named
+is the one the request went out as: a pinned account the proxy signed it
+for, else the one the folder Claude Code runs in holds (the global account
+for `~/.claude`, else the account whose folder it is), which after a switch
+may not be the turn's yet; when that cannot be told, the failure names no
+account. Claude Code lists a session that shows its limit as a `blocked`
+job, but it waits on nobody: once the proxy saw the limit in the folder it
+runs in (and no request went through since), a session Claude Code lists
+`idle`, with no card open, does not hold the move to another account.
 
 ## Configuration
 

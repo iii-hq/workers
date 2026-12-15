@@ -102,7 +102,8 @@ impl Worker {
     /// stops idle ones after a while) is continued as it was. A session
     /// whose account runs in another folder now moves there (`folder.rs`).
     /// None of these restarts stops a session Claude Code is busy in: the
-    /// turn types into it as it is, and the restart waits.
+    /// turn types into it as it is, and the restart waits. A session that
+    /// only shows its account's usage limit is not busy (`accounts.rs`).
     pub async fn ensure_claude(
         self: &Arc<Self>,
         id: &str,
@@ -169,10 +170,12 @@ impl Worker {
         // Restarting (for another folder, model, effort or setup) stops the
         // session: never while Claude Code is busy in it.
         // A session held by Claude Code's account question never started
-        // anything: it moves (`owner.rs`).
+        // anything: it moves (`owner.rs`). One that only shows its account's
+        // usage limit waits on nobody: it moves too (`accounts.rs`).
         let busy = match &bg_id {
             Some(bg_id) if running && !fits => {
                 self.claude_busy(&config, bg_id).await
+                    && !self.held_by_usage_limit(id, &config, bg_id).await
                     && !self.held_by_account_question(id, bg_id).await
             }
             _ => false,
@@ -830,6 +833,11 @@ impl Worker {
             .flatten()
         else {
             return;
+        };
+        // A limit names the account the request went out as.
+        let failure = match failure {
+            Some(failure) if status != "cancelled" => Some(self.name_limit(id, failure).await),
+            _ => None,
         };
         // A limit, an account without a token, an API error: the turn fails,
         // with the row the Chat draws (its limit card, for a limit). Stopped,

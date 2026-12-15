@@ -29,9 +29,27 @@
 //!
 //! The proxy also reads every answer: a 429 the subscription backend
 //! rejected (the account's usage limit, [`crate::limits`]) ends the turn as
-//! failed with `llm.usage_limit` and the account, which the Chat shows as its
-//! limit card ("continue in another account", "try again").
+//! failed with `llm.usage_limit` and the account the request went out as,
+//! which the Chat shows as its limit card ("continue in another account",
+//! "try again"). That is the pinned account when the proxy signed the
+//! request with its token; else the account the folder Claude Code runs in
+//! holds, which is not always the turn's: a session moves to its account's
+//! folder only at a turn that may restart it, so after a switch it still
+//! sends from the old account's folder. The turn's end names it
+//! ([`Worker::name_limit`]): the global account for the slot, else the
+//! account whose own folder it is (`tmux::accounts::list`). When that
+//! cannot be told, the failure names no account, never a wrong one.
+//!
+//! A refusal also marks the folder it came from on the conversation
+//! (`limit_seen_in`), until a request of the conversation goes through or it
+//! moves to another folder. Claude Code lists a session that shows its
+//! limit as `blocked`, which reads as busy, so the move to another account
+//! the limit card offers would wait for ever while every message went to
+//! the exhausted account again. A session in the marked folder that Claude
+//! Code lists `idle`, with no card of the worker's open, is therefore not
+//! busy for a restart ([`Worker::held_by_usage_limit`], `ensure_claude`).
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -40,7 +58,9 @@ use llm_router::types::events::UsageWindow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounts::{AccountError, AccountSource};
+use crate::accounts::{AccountError, AccountSource, same_folder};
+use crate::cli::bg;
+use crate::cli::config::Config;
 use crate::cli::proxy::{Headers, Signer, Signing};
 use crate::cli::worker::Worker;
 
@@ -93,7 +113,13 @@ impl SessAccount {
 pub enum Failure {
     /// The subscription backend refused: the account's usage limit.
     Limit {
+        /// The account the request went out as: the pinned one the proxy
+        /// signed it for, else the one `folder` holds, named at the turn's
+        /// end ([`Worker::name_limit`]). None names no account.
         account: Option<String>,
+        /// The folder Claude Code sent it from, for a request the proxy let
+        /// out as Claude Code signed it.
+        folder: Option<PathBuf>,
         window: Option<&'static str>,
         resets_at_ms: Option<u64>,
     },
@@ -154,6 +180,7 @@ impl Failure {
                 account,
                 window,
                 resets_at_ms,
+                ..
             } => {
                 let mut details = json!({ "usage_limit": true });
                 if let Some(window) = window {
@@ -293,11 +320,27 @@ impl Signer for AccountSigner {
             "the Messages API answered"
         );
         if let Some(details) = crate::limits::usage_limit_details(status, response) {
-            tracing::info!(session = %id, account = ?account.as_ref().map(|a| &a.id), "the Claude Code account reached its usage limit");
+            // The folder Claude Code runs in sent it: the conversation's
+            // folder changes only once its session stopped for a move.
+            let folder = self.worker.claude_config(&id).config_dir;
+            // A pinned account's requests go out with its token (`sign`);
+            // any other as the folder's sign-in, named at the turn's end.
+            let signed = account.filter(SessAccount::pinned).map(|a| a.id);
+            match &signed {
+                Some(account) => {
+                    tracing::info!(session = %id, %account, "the Claude Code account reached its usage limit")
+                }
+                None => {
+                    tracing::info!(session = %id, folder = %folder.display(), "the Claude Code account of the folder Claude Code runs in reached its usage limit")
+                }
+            }
+            self.worker
+                .with(&id, |s| s.limit_seen_in = Some(folder.clone()));
             self.fail(
                 &id,
                 Failure::Limit {
-                    account: account.as_ref().map(|a| a.id.clone()),
+                    folder: signed.is_none().then_some(folder),
+                    account: signed,
                     window: window_name(details.window),
                     resets_at_ms: details.resets_at_ms,
                 },
@@ -314,6 +357,7 @@ impl Signer for AccountSigner {
         if (200..300).contains(&status) {
             // A later request went through: no limit stands in the way now.
             self.worker.with(&id, |s| {
+                s.limit_seen_in = None;
                 if matches!(s.failure, Some(Failure::Limit { .. })) {
                     s.failure = None;
                 }
@@ -322,9 +366,94 @@ impl Signer for AccountSigner {
     }
 }
 
+impl Worker {
+    /// The account whose sign-in the Claude Code folder `dir` holds now:
+    /// the global account for the slot (`~/.claude`, which is also the
+    /// worker's own folder with `CLAUDE_CONFIG_DIR` unset), else the account
+    /// whose own folder it is, as tmux lists them. None when tmux cannot
+    /// say, or it is no account's own folder (the global account's, a
+    /// `harness.config_dir` of its own): never a guess.
+    pub async fn folder_account(&self, dir: &Path) -> Option<String> {
+        let slot = crate::cli::folder::is_slot(dir)
+            || (self.config.config_dir_env.is_none() && same_folder(dir, &self.config.config_dir));
+        let named = if slot {
+            self.accounts.global().await.map(Some)
+        } else {
+            self.accounts.account_in(dir).await
+        };
+        named
+            .inspect_err(|error| {
+                tracing::debug!(folder = %dir.display(), %error, "the account of a Claude Code folder could not be named")
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// `failure` as the end of the conversation `id`'s turn reports it: a
+    /// usage limit the proxy let out as Claude Code signed it names the
+    /// account of the folder it was sent from.
+    pub async fn name_limit(&self, id: &str, failure: Failure) -> Failure {
+        let Failure::Limit {
+            account: None,
+            folder: Some(dir),
+            window,
+            resets_at_ms,
+        } = failure
+        else {
+            return failure;
+        };
+        let account = self.folder_account(&dir).await;
+        tracing::info!(
+            session = %id, account = account.as_deref().unwrap_or("-"), folder = %dir.display(),
+            "the usage limit is the account's that the folder Claude Code ran in holds"
+        );
+        Failure::Limit {
+            account,
+            folder: Some(dir),
+            window,
+            resets_at_ms,
+        }
+    }
+
+    /// Whether the background session `bg` of the conversation `id`, in
+    /// the folder of `config`, only shows its account's usage limit: the
+    /// proxy saw a request of the conversation from that folder refused for
+    /// it (and none go through since), Claude Code lists it `idle` (not
+    /// working, nor busy in a turn), and no card of the worker's (a hook's
+    /// question or permission, a terminal dialog) waits on the person.
+    /// Claude Code lists it `blocked` then, which waits on nobody: a restart
+    /// may stop it (a move to the account the person picked, say).
+    pub async fn held_by_usage_limit(&self, id: &str, config: &Config, bg: &str) -> bool {
+        let limited = self.with(id, |s| {
+            s.limit_seen_in
+                .as_deref()
+                .is_some_and(|dir| same_folder(dir, &config.config_dir))
+                && s.asks.is_empty()
+                && s.term_card.is_none()
+                && s.hooks_in_flight == 0
+        });
+        if limited != Some(true) {
+            return false;
+        }
+        // Listed again only for a marked session: its status, which the
+        // busy check does not keep.
+        match bg::find(config, bg).await {
+            Ok(Some(row)) if row.status.as_deref() == Some("idle") => {
+                tracing::info!(session = %id, bg, "Claude Code only shows the account's usage limit: the session does not hold a restart");
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::TmuxAccounts;
+    use crate::accounts::testing::{FakeEngine, in_one_hour, tmux_error};
+    use crate::cli::worker::tests_support::{calls, record_calls};
+    use hyper::header::HeaderValue;
 
     #[test]
     fn a_turn_names_its_account_and_whether_it_is_the_global_one() {
@@ -351,6 +480,7 @@ mod tests {
     fn a_limit_row_is_the_one_the_chat_draws_its_limit_card_from() {
         let row = Failure::Limit {
             account: Some("work".into()),
+            folder: None,
             window: Some("five_hour"),
             resets_at_ms: Some(1_900_000_000_000),
         }
@@ -384,6 +514,7 @@ mod tests {
     fn the_failed_report_carries_the_code_and_the_details_the_row_has() {
         let limit = Failure::Limit {
             account: Some("work".into()),
+            folder: None,
             window: Some("week"),
             resets_at_ms: None,
         };
@@ -407,11 +538,198 @@ mod tests {
         };
         let limit = Failure::Limit {
             account: None,
+            folder: None,
             window: None,
             resets_at_ms: None,
         };
         assert!(api.yields_to(&limit));
         assert!(!limit.yields_to(&api));
         assert!(limit.yields_to(&limit.clone()));
+    }
+
+    /// A worker on `root` whose tmux lists `personal` (global) and `team`,
+    /// each with its folder under `root/accounts`, and serves a token for
+    /// any account: or, `down`, answers nothing.
+    fn limit_worker(root: &Path, down: bool) -> Arc<Worker> {
+        let accounts = root.join("accounts");
+        let engine = FakeEngine::new(move |function_id, payload| {
+            if down {
+                return Err(tmux_error("failed"));
+            }
+            match function_id {
+                crate::accounts::ACCOUNTS_LIST_FN => {
+                    let rows: Vec<Value> = ["personal", "team"]
+                        .iter()
+                        .map(|id| json!({ "id": id, "dir": accounts.join(id), "signed_in": true }))
+                        .collect();
+                    Ok(json!({ "global": "personal", "accounts": rows }))
+                }
+                crate::accounts::CREDENTIAL_FN => Ok(json!({
+                    "account": payload["account"], "access_token": "t", "expires_at_ms": in_one_hour()
+                })),
+                other => panic!("unexpected call {other}"),
+            }
+        });
+        let config = crate::cli::worker::tests_support::worker(root)
+            .config
+            .clone();
+        Worker::with_accounts(
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            config,
+            Arc::new(TmuxAccounts::new(engine)),
+        )
+    }
+
+    /// Conversation `c1` (Claude session `u1`), its turn `t1` on `account`,
+    /// Claude Code running in `folder` (none: the worker's own).
+    fn conversation(w: &Worker, account: (&str, &str), folder: Option<PathBuf>) {
+        let mut s = crate::cli::sess::Sess::new("c1", "/home/dev/app");
+        s.claude_session_id = Some("u1".into());
+        s.account = Some(SessAccount {
+            id: account.0.into(),
+            source: account.1.into(),
+        });
+        s.config_dir = folder;
+        s.turn = Some(crate::cli::sess::Turn::new("t1", 1));
+        w.world().sessions.insert("c1".into(), s);
+    }
+
+    fn request() -> Headers {
+        Headers::from([("x-claude-code-session-id".to_string(), "u1".to_string())])
+    }
+
+    /// A 429 the subscription backend rejected: the weekly limit.
+    fn limit_answer() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            (crate::limits::UNIFIED_STATUS, "rejected"),
+            (crate::limits::UNIFIED_CLAIM, "seven_day"),
+        ] {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    /// What the turn's end reported: its reason, the failure's details, and
+    /// the row's.
+    async fn ended(w: &Arc<Worker>) -> (String, Value, Value) {
+        record_calls(w);
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let calls = calls(w);
+        let find = |function: &str| {
+            calls
+                .iter()
+                .find(|(f, _)| f == function)
+                .map(|(_, p)| p.clone())
+                .unwrap_or_else(|| panic!("no {function} in {calls:?}"))
+        };
+        let report = find("harness::turn::report");
+        let row = find("session::append");
+        assert_eq!(report["status"], "failed");
+        (
+            report["reason"].as_str().unwrap().to_string(),
+            report["failure"]["details"].clone(),
+            row["custom"]["data"]["details"].clone(),
+        )
+    }
+
+    // Prevents: the turn of a conversation switched to the global account,
+    // still running in another account's folder (its move waits for a turn
+    // that may restart it), blaming the global account for the folder's
+    // limit, and the Chat offering to leave the one account that was fine.
+    #[tokio::test]
+    async fn a_limit_names_the_account_of_the_folder_claude_code_sent_it_from() {
+        let root = tempfile::tempdir().unwrap();
+        let w = limit_worker(root.path(), false);
+        let team = root.path().join("accounts/team");
+        conversation(&w, ("personal", "global"), Some(team.clone()));
+        let signer = AccountSigner::new(w.clone(), w.accounts.clone());
+        // Not pinned: sent as Claude Code signed it, in team's folder.
+        assert_eq!(signer.sign(&request()).await, Signing::AsSent);
+        signer.answered(&request(), 429, &limit_answer());
+        assert_eq!(
+            w.with("c1", |s| s.limit_seen_in.clone()).flatten(),
+            Some(team.clone())
+        );
+        let (reason, details, row) = ended(&w).await;
+        assert_eq!(
+            reason,
+            "The Claude Code account team reached its usage limit."
+        );
+        assert_eq!(details["account"], "team");
+        assert_eq!(details["window"], "week");
+        assert_eq!(row["account"], "team");
+
+        // In the worker's own folder (the slot): the account global now.
+        conversation(&w, ("personal", "global"), None);
+        signer.answered(&request(), 429, &limit_answer());
+        let (reason, details, _) = ended(&w).await;
+        assert_eq!(
+            reason,
+            "The Claude Code account personal reached its usage limit."
+        );
+        assert_eq!(details["account"], "personal");
+    }
+
+    // Prevents: a request the proxy signed with the pinned account's token
+    // named after whichever account the folder holds.
+    #[tokio::test]
+    async fn a_limit_on_a_request_the_proxy_signed_names_the_pinned_account() {
+        let root = tempfile::tempdir().unwrap();
+        let w = limit_worker(root.path(), false);
+        // Pinned to team, Claude Code still in the slot (personal's sign-in).
+        conversation(&w, ("team", "project"), None);
+        let signer = AccountSigner::new(w.clone(), w.accounts.clone());
+        assert_eq!(signer.sign(&request()).await, Signing::Bearer("t".into()));
+        signer.answered(&request(), 429, &limit_answer());
+        // The folder is marked all the same: the session there shows a limit.
+        assert_eq!(
+            w.with("c1", |s| s.limit_seen_in.clone()).flatten(),
+            Some(w.config.config_dir.clone())
+        );
+        let (reason, details, row) = ended(&w).await;
+        assert_eq!(
+            reason,
+            "The Claude Code account team reached its usage limit."
+        );
+        assert_eq!(details["account"], "team");
+        assert_eq!(row["account"], "team");
+    }
+
+    // Prevents: a wrong name when nothing says which account the folder
+    // holds (a folder of its own, tmux away): the limit names none.
+    #[tokio::test]
+    async fn a_limit_from_a_folder_no_account_is_known_to_hold_names_none() {
+        for (down, folder) in [(false, "elsewhere"), (true, "accounts/team")] {
+            let root = tempfile::tempdir().unwrap();
+            let w = limit_worker(root.path(), down);
+            conversation(&w, ("personal", "global"), Some(root.path().join(folder)));
+            let signer = AccountSigner::new(w.clone(), w.accounts.clone());
+            signer.answered(&request(), 429, &limit_answer());
+            let (reason, details, row) = ended(&w).await;
+            assert_eq!(reason, "The Claude Code account reached its usage limit.");
+            assert_eq!(details, json!({ "usage_limit": true, "window": "week" }));
+            assert!(row.get("account").is_none(), "{row}");
+        }
+    }
+
+    // Prevents: a session held for ever by a limit that no longer stands.
+    #[tokio::test]
+    async fn a_request_that_goes_through_ends_the_limit_mark() {
+        let root = tempfile::tempdir().unwrap();
+        let w = limit_worker(root.path(), false);
+        conversation(&w, ("personal", "global"), None);
+        let signer = AccountSigner::new(w.clone(), w.accounts.clone());
+        signer.answered(&request(), 429, &limit_answer());
+        // A new turn starts afresh, but the folder's limit still stands.
+        w.with("c1", |s| s.failure = None);
+        assert!(w.with("c1", |s| s.limit_seen_in.is_some()).unwrap());
+        // A busy 429, or an error, changes nothing.
+        signer.answered(&request(), 429, &HeaderMap::new());
+        signer.answered(&request(), 500, &HeaderMap::new());
+        assert!(w.with("c1", |s| s.limit_seen_in.is_some()).unwrap());
+        signer.answered(&request(), 200, &HeaderMap::new());
+        assert!(w.with("c1", |s| s.limit_seen_in.is_none()).unwrap());
+        assert!(w.with("c1", |s| s.failure.is_none()).unwrap());
     }
 }
