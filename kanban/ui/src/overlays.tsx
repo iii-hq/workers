@@ -421,10 +421,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
 
   return (
     <>
-      <SettingsSection
-        description="Where the board file lives. A relative path resolves from the project root."
-        title="Storage"
-      >
+      <SettingsSection description="Relative paths start at the project root." title="Storage">
         <SettingsList>
           <SettingsField
             data-field="data_path"
@@ -456,7 +453,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="id_prefix"
-            description="Prefix for the human-readable key, for example KAN -> KAN-1."
+            description="For example, KAN gives keys like KAN-1."
             error={errors?.get('/id_prefix')}
             field={fieldFocus('id_prefix')}
             id="kanban-id-prefix"
@@ -488,7 +485,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="done_status"
-            description="Progress, subtask counts and releases count a ticket as done only in this column. In review is not done."
+            description="Only tickets here count as done."
             error={errors?.get('/done_status')}
             field={fieldFocus('done_status')}
             id="kanban-done-status"
@@ -507,7 +504,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="canceled_status"
-            description="Tickets here are canceled: they leave progress and release totals and never hold a release open."
+            description="Tickets here leave progress and release totals."
             error={errors?.get('/canceled_status')}
             field={fieldFocus('canceled_status')}
             id="kanban-canceled-status"
@@ -529,7 +526,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="priorities"
-            description="Comma-separated, lowest first. Offered on the ticket."
+            description="Comma-separated, lowest first."
             error={errors?.get('/priorities')}
             field={fieldFocus('priorities')}
             id="kanban-priorities"
@@ -552,7 +549,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="agents_path"
-            description="Folder of agent profiles read when iii-directory is not installed."
+            description="Agent profiles used when iii-directory isn’t installed."
             error={errors?.get('/agents_path')}
             field={fieldFocus('agents_path')}
             id="kanban-agents-path"
@@ -576,7 +573,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             Add column
           </Button>
         }
-        description="Left to right on the board. The id is what tickets store."
+        description="Left to right on the board."
         title="Columns"
       >
         <SettingsDeck
@@ -603,7 +600,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
                 />
                 <SettingsField
                   data-field={`columns.${activeColumn}.label`}
-                  description="Shown on the lane header."
+                  description="Shown on the board."
                   field={focusKey === `columns.${activeColumn}.label` ? focusKey : undefined}
                   id="kanban-column-label"
                   label="Column name"
@@ -664,28 +661,28 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
         />
       </SettingsSection>
 
-      <SettingsSection description="Read-only, resolved by the worker." title="Where it is stored">
+      <SettingsSection title="Where it is stored">
         <SettingsList>
           <SettingsRow
-            description={info?.data_path_resolved ?? 'Resolving…'}
+            description={info?.data_path_resolved ?? 'Loading'}
             label="Board folder"
             layout="stacked"
             meta="data_path_resolved"
           />
           <SettingsRow
-            description={info?.board_file ?? 'Resolving…'}
+            description={info?.board_file ?? 'Loading'}
             label="Board file"
             layout="stacked"
             meta="board_file"
           />
           <SettingsRow
-            description={info?.project_root ?? 'Resolving…'}
+            description={info?.project_root ?? 'Loading'}
             label="Project root"
             layout="stacked"
             meta="project_root"
           />
           <SettingsRow
-            description={info?.agents_path_resolved ?? 'Resolving…'}
+            description={info?.agents_path_resolved ?? 'Loading'}
             label="Agents folder"
             layout="stacked"
             meta="agents_path_resolved"
@@ -694,7 +691,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             description={
               info
                 ? `${info.columns.length} columns · ${info.priorities.length} priorities · done is ${statusLabel(info.columns, info.done_status)}${info.canceled_status ? ` · canceled is ${statusLabel(info.columns, info.canceled_status)}` : ' · no canceled column'}`
-                : 'Resolving…'
+                : 'Loading'
             }
             label="Effective board"
             layout="stacked"

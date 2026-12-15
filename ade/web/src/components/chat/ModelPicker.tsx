@@ -1083,7 +1083,9 @@ export function ModelPickerPanel({
 
   return (
     <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
-      <div className="shrink-0 px-3 pb-2">
+      {/* Add a provider sits beside the search, always in view: at the foot
+ of a long catalog it was a scroll away and easy to miss on a phone. */}
+      <div className="flex shrink-0 items-center gap-2 px-3 pb-2">
         <input
           type="search"
           value={filter}
@@ -1106,8 +1108,22 @@ export function ModelPickerPanel({
           autoCorrect="off"
           autoComplete="off"
           spellCheck={false}
-          className="h-9 w-full rounded-md bg-surface px-3 font-inter text-sm text-ink outline-none placeholder:text-ink-faint focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          className="h-control-md min-w-0 flex-1 rounded-md bg-surface px-3 font-inter text-sm text-ink outline-none placeholder:text-ink-faint focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         />
+        {onAddProvider ? (
+          <Button
+            type="button"
+            // Same height and soft fill as the search beside it.
+            variant="muted"
+            aria-label="Add a provider"
+            disabled={disabled}
+            onClick={onAddProvider}
+            className="shrink-0"
+          >
+            <Plus aria-hidden />
+            Add provider
+          </Button>
+        ) : null}
       </div>
       <div
         id="model-picker-list"
@@ -1241,6 +1257,16 @@ export function ModelPickerPanel({
                             : highlighted && 'bg-surface-hover',
                         )}
                       >
+                        {/* The provider's mark on every row, as the
+                            desktop menu draws it. */}
+                        <ModelMark
+                          modelId={option.id}
+                          modelLabel={option.label}
+                          providerIconSvg={provider?.icon_svg}
+                          providerLabel={providerLabel}
+                          providerId={group.label}
+                          className="text-ink-faint"
+                        />
                         <span className="min-w-0 flex-1 truncate">
                           {formatModelLabel(option.label)}
                         </span>
@@ -1267,20 +1293,6 @@ export function ModelPickerPanel({
             )
           })
         )}
-        {onAddProvider ? (
-          <Pressable
-            aria-label="Add a provider"
-            disabled={disabled}
-            onClick={onAddProvider}
-            className={cn(
-              'flex min-h-11 w-full items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
-              groups.length > 0 && 'mt-2',
-            )}
-          >
-            <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">Add a provider</span>
-          </Pressable>
-        ) : null}
       </div>
 
       {showReasoningEffort ? (

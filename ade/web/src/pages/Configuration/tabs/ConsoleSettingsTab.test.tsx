@@ -88,7 +88,7 @@ describe('Settings › Chat › Auto-compact row', () => {
 
   it('says what applies once the settings are read', () => {
     expect(row()?.textContent).toContain(
-      "At 400k, or at the model's limit when it comes first.",
+      "At 400k, or the model's limit if sooner.",
     )
   })
 
@@ -103,7 +103,7 @@ describe('Settings › Chat › Auto-compact row', () => {
       }),
     )
     expect(row()?.textContent).toContain(
-      "Off: conversations compact at the model's limit, as today.",
+      "Off. Chats compact at the model's limit.",
     )
   })
 })

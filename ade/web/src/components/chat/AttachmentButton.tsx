@@ -6,7 +6,11 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
-import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import {
+  attachmentsFromFiles,
+  formatMegabytes,
+  MAX_ATTACHMENT_BYTES,
+} from '@/lib/attachments/from-files'
 import type { Attachment } from '@/types/chat'
 
 // viewport: phone chrome — the one sm utility here tightens the 48px touch
@@ -49,7 +53,9 @@ export function AttachmentButton({
             </Pressable>
           }
         />
-        <TooltipContent side="top">Attach files</TooltipContent>
+        <TooltipContent side="top">
+          Attach files, up to {formatMegabytes(MAX_ATTACHMENT_BYTES)} each
+        </TooltipContent>
       </Tooltip>
       <input
         ref={inputRef}

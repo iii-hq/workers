@@ -48,8 +48,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Voice",
-        "description": "Speech-to-text engine and model, utterance endpointing, read-aloud \
-                        engine, and the size and session limits of the voice worker.",
+        "description": "Dictation, read aloud and limits.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });

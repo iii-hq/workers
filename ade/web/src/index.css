@@ -1917,6 +1917,81 @@
   }
 }
 
+/* A file still on its way to the store: a soft band of light crosses the
+   chip, left to right, until it lands. Sanctioned exception to the
+   no-gradients rule, like the shimmers above; reduced motion gets a steady
+   dimmer chip instead. */
+@utility upload-shine {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image: linear-gradient(
+      100deg,
+      transparent 20%,
+      color-mix(in oklab, var(--color-ink) 14%, transparent) 50%,
+      transparent 80%
+    );
+    background-size: 200% 100%;
+    animation: thinking-shimmer 1.6s linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    opacity: 0.7;
+
+    &::after {
+      animation: none;
+      background-image: none;
+    }
+  }
+}
+
+/* A progress bar with no value (a sent message's files being read for the
+   model): no count to report, so a short segment slides across the track
+   instead of filling it. */
+@keyframes progress-indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@utility progress-indeterminate {
+  width: 40%;
+  animation: progress-indeterminate 1.2s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    width: 100%;
+    animation: none;
+    opacity: 0.5;
+  }
+}
+
+/* The upload line under a sent message waits a beat before it shows, so a
+   file that lands at once never flashes it. */
+@keyframes upload-status-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+.upload-status {
+  animation: upload-status-in 180ms ease-out 300ms both;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: upload-status-in 1ms linear 300ms both;
+  }
+}
+
 /* A quieter shimmer for an in-flight function description. Its resting tone
    sits one step below muted foreground while the sweep supplies the motion. */
 @utility function-call-shimmer {
@@ -2207,82 +2282,32 @@
   user-select: none;
 }
 
-/* The project chip stays inside the composer. During a conversation on
-   mobile the blurred composer is a one-line field, like a text input: the
-   toolbar folds away with the extra lines, and focusing it grows the
-   writing surface (and its buttons) back. */
-/* viewport: phone chrome — the one-line phone composer */
+/* The phone composer looks the same focused or blurred. It used to fold
+   to a one-line field on blur (toolbar hidden, editor clamped), but iOS
+   blurs the editor on the tap that lands on a toolbar button: the card
+   folded under the finger and the model, agent, mic and send taps landed on
+   nothing. Nothing on the card may move when focus does. */
+/* viewport: phone chrome — the phone composer */
 @media (max-width: 639px) {
-  /* Blurred: exactly one line (top padding + line-height), no bottom
-     padding, so the next line never peeks in. The measured content height
-     stays in the inline custom property, so focus animates straight back
-     to it; the measuring pass keeps `height: auto`. */
-  .composer-shell:not(:focus-within):not([data-composer-welcome])
-  .composer-editor {
-    min-height: 36px;
-    padding-bottom: 0;
-    overflow-y: hidden;
-  }
-
-  .composer-shell:not(:focus-within):not([data-composer-welcome])
-    .composer-editor[data-composer-height-ready]:not(
-      [data-composer-height-measuring]
-    ) {
-    height: 36px;
-  }
-
   .composer-editor[data-composer-height-ready] {
     transition-property: height, min-height, padding-bottom;
   }
 
-  /* Blurred: no toolbar, and the slot takes over the editor's bottom
-     padding so the single line sits centred in the card. */
-  .composer-shell:not(:focus-within):not([data-composer-welcome]):not(
-    [data-composer-streaming]
-  )
-  .composer-mobile-toolbar {
-    display: none;
-  }
-
-  .composer-shell:not(:focus-within):not([data-composer-welcome]):not(
-      [data-composer-streaming]
-    )
-    .composer-editor-slot {
-    padding-bottom: 12px;
+  /* In a conversation the field rests at one line (focused or not, so
+     nothing moves) and grows as the draft does; the welcome screen keeps
+     the roomier two. */
+  .composer-shell:not([data-composer-welcome]) .composer-editor {
+    min-height: 44px;
   }
 
   /* The compact row (a side chat's composer) keeps its buttons beside the
-     field: one 44px line, focused or not, that grows as the text does. */
+     field: one 44px line that grows as the text does. */
   .composer-shell[data-composer-compact] .composer-editor-slot {
     padding-bottom: 0;
   }
 
   .composer-shell[data-composer-compact] .composer-editor {
     min-height: 44px;
-  }
-
-  .composer-shell[data-composer-compact]:not(:focus-within)
-    .composer-editor[data-composer-height-ready]:not(
-      [data-composer-height-measuring]
-    ) {
-    height: 44px;
-  }
-
-  /* While a turn runs the send/stop button is the only way to stop it on
-     a phone, so it alone survives the blur, parked at the card's edge. */
-  .composer-shell:not(:focus-within):not(
-    [data-composer-welcome]
-  )[data-composer-streaming]
-  .composer-mobile-toolbar {
-    justify-content: flex-end;
-  }
-
-  .composer-shell:not(:focus-within):not(
-      [data-composer-welcome]
-    )[data-composer-streaming]
-    .composer-mobile-toolbar
-    > :not(.composer-action) {
-    display: none;
   }
 }
 

@@ -155,7 +155,7 @@ describe('SystemNotice · turn failure', () => {
       'It wasn’t ready for a message yet. Send your message again in a moment.',
     )
     expect(out).toContain('Temporary')
-    expect(out).toContain('lucide-clock')
+    expect(out).toContain('data-iii-icon="clock"')
     expect(out).not.toContain('data-step')
     expect(out).not.toContain('What you can do')
     expect(out).toMatch(

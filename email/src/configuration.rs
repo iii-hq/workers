@@ -144,8 +144,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Email",
-        "description": "Email worker settings: the SMTP / IMAP accounts (host, port, TLS, \
-                        sender, optional login) and the send / attachment / recipient limits.",
+        "description": "Email accounts and sending limits.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

@@ -827,6 +827,38 @@
   color: var(--color-alert);
 }
 
+/* ── microphone help (src/lib/mic-help.tsx) ────────────────────────── */
+[data-iii-ui='voice'] .voice-mic-help {
+  max-width: 26rem;
+  font-family: var(--font-sans);
+}
+
+[data-iii-ui='voice'] .voice-mic-help-steps {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  list-style: decimal;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--color-ink);
+}
+
+[data-iii-ui='voice'] .voice-mic-help-steps li::marker {
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='voice'] .voice-mic-help-steps b {
+  font-weight: var(--font-weight-medium);
+}
+
+[data-iii-ui='voice'] .voice-mic-help-note {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--color-ink-faint);
+}
+
 /* ── live transcript row above the composer (src/live) ─────────────── */
 
 [data-iii-ui='voice'] .voice-live {

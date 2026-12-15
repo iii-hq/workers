@@ -1214,6 +1214,7 @@ export function ChatAside({
       {openChat && lock ? (
         <>
           <SideChatForkStrip
+            compact={phone}
             text={forkStripText({
               at: forkEntry?.createdAt ?? openSince,
               fromUser: forkEntry?.role === 'user',

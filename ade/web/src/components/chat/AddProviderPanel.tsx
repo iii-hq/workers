@@ -73,6 +73,16 @@ const SEARCH_ACTION_CLASS =
  */
 export const AUTO_CONFIGURE_TIMEOUT_MS = 5_000
 
+/** Every label a row's button can show, for its fixed width. */
+const ROW_ACTION_LABELS = [
+  'Add',
+  'Adding',
+  'Starting',
+  'Installed',
+  'Configure',
+  'Retry',
+] as const
+
 /** Base id for the browser-local `engine::on-workers-changed` handler. */
 const PROVIDER_ADD_WATCH_FN = 'ade::provider-add-watch'
 
@@ -281,7 +291,7 @@ export function AddProviderPanel({
 
   /**
    * One row's action. It is always the same button whatever the state (Add,
-   * Adding…, Configure, Retry), so the focus stays on it through an add:
+   * Adding, Configure, Retry), so the focus stays on it through an add:
    * swapping it for a label dropped the focus, and the menu's focus trap then
    * moved it to the list's last button, scrolling the added row off screen.
    */
@@ -306,7 +316,7 @@ export function AddProviderPanel({
     if (adding || waiting) {
       const starting = !adding && row.installed
       return {
-        label: starting ? 'Starting…' : 'Adding…',
+        label: starting ? 'Starting' : 'Adding',
         ariaLabel: `${starting ? 'Starting' : 'Adding'} ${row.label}`,
         icon: 'spin' as const,
         pending: true,
@@ -331,7 +341,7 @@ export function AddProviderPanel({
         }
       }
       return {
-        label: row.present ? 'Installed' : 'Starting…',
+        label: row.present ? 'Installed' : 'Starting',
         ariaLabel: `${row.label} ${row.present ? 'installed' : 'starting'}`,
         icon: 'check' as const,
         pending: false,
@@ -424,8 +434,26 @@ export function AddProviderPanel({
                       if (!action.inert) action.run()
                     }}
                   >
-                    {actionIcon(action.icon)}
-                    {action.label}
+                    {/* Every label the button can wear sits stacked and
+                        hidden under the shown one, so the button is as wide
+                        as its widest state and Add → Adding → Configure never
+                        moves the row. */}
+                    <span className="grid">
+                      {ROW_ACTION_LABELS.map((ghost) => (
+                        <span
+                          key={ghost}
+                          aria-hidden
+                          className="invisible col-start-1 row-start-1 flex items-center justify-center gap-1.5"
+                        >
+                          <span className="size-4" />
+                          {ghost}
+                        </span>
+                      ))}
+                      <span className="col-start-1 row-start-1 flex items-center justify-center gap-1.5">
+                        {actionIcon(action.icon)}
+                        {action.label}
+                      </span>
+                    </span>
                   </Button>
                 )
               })()}
@@ -570,12 +598,9 @@ export function AddProviderPanel({
           providerList
         )}
       </div>
-      <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-xs leading-relaxed text-ink-faint">
-        Adding a provider runs <span className="font-mono">compose::add</span> —
-        the same as{' '}
-        <span className="font-mono">iii call compose::add worker=…</span> in
-        your terminal. New providers still need credentials: configure them once
-        they appear in the list.
+      <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-body text-pretty text-ink-faint">
+        Adds the provider as a worker in your project. Set its credentials once
+        it&apos;s added.
       </p>
     </div>
   )

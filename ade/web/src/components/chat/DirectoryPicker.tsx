@@ -7,7 +7,6 @@ import {
   GitBranch,
   Pencil,
   Plus,
-  Save,
   Search,
   X,
 } from '@iii-workers/icons'
@@ -153,18 +152,19 @@ function NoProjectRow({
         disabled={disabled}
         onClick={onSelect}
         aria-current={selected ? 'true' : undefined}
-        className="flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2.5 text-left md:min-h-8 md:gap-2 md:px-2 md:py-1"
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-left md:min-h-8 md:gap-2 md:px-2 md:py-1"
       >
         <FolderX aria-hidden className="size-4 shrink-0 text-ink-faint" />
         <span className="min-w-0 truncate font-inter text-base font-medium text-ink md:text-sm">
           {NO_PROJECT_LABEL}
         </span>
       </Pressable>
-      {selected ? (
-        <span className="flex size-12 shrink-0 items-center justify-center md:size-7">
+      {/* The check's column is kept on every row, so the actions line up. */}
+      <span className="flex size-8 shrink-0 items-center justify-center md:size-7">
+        {selected ? (
           <Check className="size-4 shrink-0 text-ink" aria-hidden />
-        </span>
-      ) : null}
+        ) : null}
+      </span>
     </div>
   )
 }
@@ -214,7 +214,7 @@ function ProjectRow({
   if (renaming) {
     return (
       <form
-        className="flex min-h-14 min-w-0 items-center gap-2 rounded-md bg-surface-selected p-1.5 md:min-h-8 md:p-1"
+        className="flex min-h-11 min-w-0 items-center gap-2 rounded-md bg-surface-selected p-1 md:min-h-8 md:p-1"
         onSubmit={(event) => {
           event.preventDefault()
           onSaveRename()
@@ -238,7 +238,7 @@ function ProjectRow({
           aria-label={`save name for ${project.path}`}
           className="relative"
         >
-          <Save className="size-4 shrink-0" aria-hidden />
+          <Check className="size-4 shrink-0" aria-hidden />
           <span
             className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
             aria-hidden="true"
@@ -272,7 +272,7 @@ function ProjectRow({
         disabled={disabled}
         onClick={onSelect}
         aria-current={selected ? 'true' : undefined}
-        className="flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2.5 text-left md:min-h-8 md:gap-2 md:px-2 md:py-1"
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-left md:min-h-8 md:gap-2 md:px-2 md:py-1"
         title={project.path}
       >
         <FolderGlyph />
@@ -317,13 +317,21 @@ function ProjectRow({
             />
             <X className="size-4 shrink-0" aria-hidden />
           </Button>
+        ) : (
+          // A row that cannot be forgotten keeps the slot, so every
+          // rename button sits in one column.
+          <span
+            aria-hidden
+            className="size-control-sm shrink-0 pointer-coarse:size-control-touch"
+          />
+        )}
+      </span>
+      {/* The check's column is kept on every row, so the actions line up. */}
+      <span className="flex size-8 shrink-0 items-center justify-center md:size-7">
+        {selected ? (
+          <Check className="size-4 shrink-0 text-ink" aria-hidden />
         ) : null}
       </span>
-      {selected ? (
-        <span className="flex size-12 shrink-0 items-center justify-center md:size-7">
-          <Check className="size-4 shrink-0 text-ink" aria-hidden />
-        </span>
-      ) : null}
     </div>
   )
 }
@@ -688,6 +696,7 @@ export function DirectoryPicker({
         triggerRef={triggerRef}
         alignToInlineTrigger={triggerAppearance === 'inline'}
         align={popoverAlign}
+        heading={view === 'browse' ? 'Add folder' : 'Choose a folder'}
       >
         {/* section tabs (only with the worktree worker present) */}
         {worktrees?.enabled ? (
@@ -733,7 +742,7 @@ export function DirectoryPicker({
  magnifier on desktop where the popover itself is the box;
  FolderBrowser brings its own */}
         {view === 'browse' ? null : (
-          <div className="mx-4 mb-3 flex min-h-12 shrink-0 items-center gap-2 rounded-md bg-surface px-3 py-2 focus-within:ring-3 focus-within:ring-ring/50 md:mx-0 md:mb-1 md:min-h-8 md:rounded-none md:border-b md:border-border md:bg-transparent md:px-2 md:py-1 md:focus-within:ring-0">
+          <div className="mx-4 mb-2 flex min-h-11 shrink-0 items-center gap-2 rounded-md bg-surface px-3 py-2 focus-within:ring-3 focus-within:ring-ring/50 md:mx-0 md:mb-1 md:min-h-8 md:rounded-none md:border-b md:border-border md:bg-transparent md:px-2 md:py-1 md:focus-within:ring-0">
             <Search className="size-4 shrink-0 text-ink-ghost" aria-hidden />
             <input
               // biome-ignore lint/a11y/noAutofocus: desktop popovers keep keyboard-first filtering; mobile avoids opening the keyboard on entry
@@ -757,7 +766,7 @@ export function DirectoryPicker({
         {view === 'worktrees' ? (
           <div
             className={cn(
-              'min-w-0 space-y-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-2 md:px-0',
+              'min-w-0 space-y-0.5 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-2 md:px-0',
               embedded || mobileSheet ? 'min-h-0 flex-1' : 'max-h-55',
             )}
           >
@@ -791,7 +800,7 @@ export function DirectoryPicker({
                           ? `${wt.path} — land in progress; not retargetable`
                           : `${wt.path} — claim and use this worktree`
                     }
-                    className="flex min-h-14 w-full items-center gap-3 rounded-md px-3 py-2.5 text-left hover:bg-surface-hover md:min-h-9 md:gap-2 md:py-1.5"
+                    className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left hover:bg-surface-hover md:min-h-9 md:gap-2 md:py-1.5"
                   >
                     <GitBranch
                       className="size-4 shrink-0 text-ink-faint"
@@ -857,7 +866,7 @@ export function DirectoryPicker({
         ) : view === 'projects' ? (
           <div
             className={cn(
-              'min-w-0 space-y-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-2 md:px-0',
+              'min-w-0 space-y-0.5 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-2 md:px-0',
               embedded || mobileSheet ? 'min-h-0 flex-1' : 'max-h-55',
             )}
           >
@@ -866,7 +875,7 @@ export function DirectoryPicker({
               <Pressable
                 disabled={validating !== null}
                 onClick={() => void validateAndSelect(query)}
-                className="flex min-h-14 w-full items-center gap-3 rounded-md bg-surface-selected px-3 py-2.5 text-left font-inter text-base text-ink hover:bg-surface-active md:min-h-9 md:gap-2 md:py-1.5 md:text-sm"
+                className="flex min-h-11 w-full items-center gap-3 rounded-md bg-surface-selected px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-active md:min-h-9 md:gap-2 md:py-1.5 md:text-sm"
               >
                 <CornerDownLeft className="size-4 shrink-0" aria-hidden />
                 <span className="truncate font-mono">Use {query.trim()}</span>
@@ -975,7 +984,7 @@ export function DirectoryPicker({
           <div className="mx-4 mt-1 shrink-0 border-t border-border pt-1 md:mx-0">
             <Pressable
               onClick={addProject}
-              className="flex min-h-14 w-full items-center gap-3 rounded-md px-3 py-2.5 text-left font-inter text-base font-medium text-ink hover:bg-surface-hover md:min-h-8 md:gap-2 md:px-2 md:py-1 md:text-sm"
+              className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left font-inter text-base font-medium text-ink hover:bg-surface-hover md:min-h-8 md:gap-2 md:px-2 md:py-1 md:text-sm"
             >
               <Plus className="size-4 shrink-0 text-ink-faint" aria-hidden />
               Add folder
@@ -1011,6 +1020,7 @@ function DirectoryPickerSurface({
   triggerRef,
   alignToInlineTrigger,
   align,
+  heading,
   children,
 }: {
   open: boolean
@@ -1020,6 +1030,8 @@ function DirectoryPickerSurface({
   triggerRef: RefObject<HTMLButtonElement | null>
   alignToInlineTrigger: boolean
   align: 'start' | 'end'
+  /** The sheet's title: "Add folder" while browsing for a new one. */
+  heading: string
   children: ReactNode
 }) {
   if (embedded) {
@@ -1039,7 +1051,7 @@ function DirectoryPickerSurface({
     return (
       <BottomSheet open={open} onOpenChange={onOpenChange}>
         <BottomSheetContent
-          heading="Choose a folder"
+          heading={heading}
           closeLabel="Close folder picker"
           className="h-[min(36rem,calc(100dvh-1.5rem))]"
         >

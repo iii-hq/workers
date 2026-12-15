@@ -1,11 +1,4 @@
-import {
-  Menu,
-  Plus,
-  Search,
-  Settings,
-  SquareHelp,
-  SquarePen,
-} from '@iii-workers/icons'
+import { Menu, Search, Settings, SquareHelp } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Kbd } from '@/components/shadcn/kbd'
@@ -15,6 +8,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { KeyHint } from '@/components/ui/KeyHint'
+import { Pressable } from '@/components/ui/Pressable'
 import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
@@ -24,18 +18,12 @@ import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
-import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutChord } from '@/lib/keybindings/chord'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
-import {
-  CHAT_SCREEN,
-  isChatScreen,
-  type TabScreen,
-  tabColumns,
-} from '@/lib/workspace-tabs'
+import { tabColumns } from '@/lib/workspace-tabs'
 
 // viewport: phone chrome — the two sm utilities here swap the phone header
 // (menu, panel dots, 48px touch targets) for the desktop menu bar.
@@ -44,8 +32,9 @@ export interface WorkspaceHeaderProps {
   workspace: UseWorkspaceTabsReturn
   /** Close a workspace after the dirty-work guard has had its say. */
   onCloseTab: (id: string) => void
-  onOpenScreen: (screen: TabScreen) => void
   mobilePanelIndex: number
+  /** Show another panel on a phone (the header dots). */
+  onMobilePanelIndexChange: (index: number) => void
   settingsOpen: boolean
   onToggleSettings: () => void
   onOpenPalette: () => void
@@ -58,9 +47,11 @@ export interface WorkspaceHeaderProps {
  *
  * Desktop (640px and up) is a 48px menu bar: the wordmark, the workspace
  * tab strip, then the control cluster — search (spelling its own chord),
- * the theme, help and the settings toggle. Phones get a 56px header with the workspace menu, the
- * panel position dots, search and a new-chat/new-workspace action at 48px
- * touch targets; the menu itself is a bottom sheet (`MobileWorkspaceMenu`).
+ * the theme, help and the settings toggle. Phones get a 56px header on the
+ * page canvas (so it and the pane header below read as one block) with the
+ * workspace menu, the mark (or the panel position dots when the workspace
+ * has several panels) and search; the menu itself is a bottom sheet
+ * (`MobileWorkspaceMenu`).
  *
  * The `onboarding-*` classes are tour anchors read by the onboarding
  * worker, never styling; keep them on the same elements.
@@ -68,8 +59,8 @@ export interface WorkspaceHeaderProps {
 export function WorkspaceHeader({
   workspace,
   onCloseTab,
-  onOpenScreen,
   mobilePanelIndex,
+  onMobilePanelIndexChange,
   settingsOpen,
   onToggleSettings,
   onOpenPalette,
@@ -81,21 +72,15 @@ export function WorkspaceHeader({
     () => new Map(screenOptions.map((option) => [option.value, option.icon])),
     [screenOptions],
   )
-  const { createNew } = useConversationsCtx()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const columns = tabColumns(workspace.activeTab)
-  const mobileScreen = workspace.activeTab.screens[mobilePanelIndex] ?? null
-  const mobileIsChat = mobileScreen !== null && isChatScreen(mobileScreen)
   const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
   const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)
-  // The phone's trailing button is "new chat" on a chat panel and "new
-  // workspace" elsewhere; only the latter is subject to the tab limit.
-  const mobileCreateBlocked = !mobileIsChat && !workspace.canCreateTab
 
   return (
     <>
-      <header className="app-safe-top grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center bg-sidebar px-2 font-inter text-foreground sm:hidden">
+      <header className="app-safe-top grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center bg-background px-3 font-inter text-foreground sm:hidden">
         <div className="flex items-center">
           <Button
             variant="quiet"
@@ -113,35 +98,51 @@ export function WorkspaceHeader({
 
         <div className="flex h-12 min-w-12 items-center justify-center">
           {columns > 1 ? (
-            <span
-              className="flex items-center gap-1.5"
-              role="status"
+            // Phones show one panel at a time: tap a dot to switch panels.
+            <nav
+              className="flex items-center"
               aria-label={`panel ${mobilePanelIndex + 1} of ${columns}`}
             >
               {columns <= 7 ? (
                 Array.from({ length: columns }, (_, index) => (
-                  <span
+                  <Pressable
                     // biome-ignore lint/suspicious/noArrayIndexKey: panel dots are positional
                     key={index}
-                    className={cn(
-                      'size-1.5 rounded-full transition-colors duration-(--motion-duration-control)',
-                      index === mobilePanelIndex
-                        ? 'bg-primary '
-                        : 'bg-secondary ',
-                    )}
-                    aria-hidden
-                  />
+                    aria-label={`show panel ${index + 1}`}
+                    aria-current={
+                      index === mobilePanelIndex ? 'true' : undefined
+                    }
+                    onClick={() => onMobilePanelIndexChange(index)}
+                    className="flex h-control-touch w-6 items-center justify-center rounded-md"
+                  >
+                    <span
+                      className={cn(
+                        'size-1.5 rounded-full transition-colors duration-(--motion-duration-control)',
+                        index === mobilePanelIndex
+                          ? 'bg-primary'
+                          : 'bg-secondary',
+                      )}
+                      aria-hidden
+                    />
+                  </Pressable>
                 ))
               ) : (
-                <span
-                  className="font-mono text-body text-muted-foreground tabular-nums"
-                  aria-hidden
+                <Pressable
+                  aria-label="show next panel"
+                  onClick={() =>
+                    onMobilePanelIndexChange((mobilePanelIndex + 1) % columns)
+                  }
+                  className="flex h-control-touch items-center rounded-md px-2 font-mono text-body text-muted-foreground tabular-nums"
                 >
                   {mobilePanelIndex + 1} / {columns}
-                </span>
+                </Pressable>
               )}
-            </span>
-          ) : null}
+            </nav>
+          ) : (
+            // One panel: the bar's middle carries the mark, as the desktop
+            // bar does, so the header reads as the app's and not as a gap.
+            <Wordmark appearance="live" className="h-[1.2rem] w-auto" />
+          )}
         </div>
 
         <div className="flex items-center justify-end">
@@ -159,37 +160,6 @@ export function WorkspaceHeader({
               className="icon-motion icon-motion--search size-5"
               aria-hidden
             />
-          </Button>
-          <Button
-            variant="quiet"
-            size="icon-touch"
-            onClick={() => {
-              if (mobileScreen === CHAT_SCREEN) {
-                createNew()
-              } else if (mobileIsChat) {
-                createNew()
-                onOpenScreen(CHAT_SCREEN)
-              } else {
-                workspace.createTab({ columns: 1 })
-              }
-            }}
-            aria-label={mobileIsChat ? 'new chat' : 'new workspace'}
-            aria-disabled={mobileCreateBlocked || undefined}
-            disabled={mobileCreateBlocked}
-            title={mobileCreateBlocked ? limitTitle : undefined}
-            className="icon-host"
-          >
-            {mobileIsChat ? (
-              <SquarePen
-                className="icon-motion icon-motion--pen size-5"
-                aria-hidden
-              />
-            ) : (
-              <Plus
-                className="icon-motion icon-motion--plus size-5"
-                aria-hidden
-              />
-            )}
           </Button>
         </div>
       </header>

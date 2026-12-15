@@ -41,7 +41,8 @@ test('the catalogue’s mark draws a harness this console has no entry for, in i
     mark: 'claude-code',
   })
   expect(tmux).toEqual(markup({ id: 'acp-claude', name: 'Claude Code' }))
-  expect(tmux).toContain('data-provider-brand=""')
+  // Claude Code's logo is a colour one: drawn as an image, as its maker drew it.
+  expect(tmux).toContain('data-harness-mark="logo"')
 })
 
 test('the catalogue’s mark wins over this console’s map', () => {

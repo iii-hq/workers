@@ -91,8 +91,8 @@
 }
 
 /* shadcn's Input sets `md:text-sm`; the list face is 13px at any width.
-   When the sidebar is the whole pane (a phone), the box grows to a 48px
-   touch target at 16px so iOS does not zoom into it. */
+   When the sidebar is the whole pane (a phone), the box grows to the 36px
+   touch size at 16px so iOS does not zoom into it. */
 .wk-surface .wk-search {
   height: 2.25rem;
   font-family: var(--font-inter);
@@ -100,7 +100,7 @@
 }
 
 .wk-sidebar[data-narrow] .wk-search {
-  height: 48px;
+  height: var(--spacing-control-lg);
   font-size: 16px;
 }
 
@@ -289,7 +289,7 @@
 }
 
 /* A relationship pill stays a compact 28px chip on a desktop, touch screen
-   or not; the phone layout below gives it the 48px target instead. */
+   or not; under a finger the Button adds its own invisible 44px hit area. */
 .wk-relations .wk-pills > button {
   height: var(--spacing-control-sm);
 }
@@ -1058,13 +1058,6 @@
     min-height: 48px;
   }
 
-  .wk-settings button[data-icon-button] {
-    width: 48px;
-    min-width: 48px;
-    height: 48px;
-    min-height: 48px;
-  }
-
   .wk-suggestion {
     flex-direction: column;
     align-items: flex-start;
@@ -1096,7 +1089,6 @@
 
   .wk-save-notice > .ml-auto > button {
     width: 100%;
-    min-height: 48px;
   }
 
   .wk-applybar {
@@ -1159,13 +1151,11 @@
     flex-shrink: 0;
   }
 
+  /* Phone buttons keep the shared Button's touch size (36px, with its
+     own invisible 44px hit area) instead of 48px slabs. */
   .wk-activity-complete button,
   .wk-actions > button[aria-haspopup] {
     flex-shrink: 0;
-    width: 48px;
-    min-width: 48px;
-    height: 48px;
-    min-height: 48px;
   }
 
   .wk-applybar {
@@ -1179,16 +1169,10 @@
 
   .wk-applybar > .ml-auto > button {
     flex: 1 1 auto;
-    min-height: 48px;
   }
 
   .wk-env-value {
     width: 100%;
-  }
-
-  .wk-relations .wk-pills > button {
-    min-width: 48px;
-    min-height: 48px;
   }
 
   .wk-log-tab > [role="toolbar"] {
@@ -1204,7 +1188,7 @@
   }
 
   .wk-log-filter input[type="search"] {
-    height: 48px;
+    height: var(--spacing-control-lg);
     padding-right: 60px;
     font-size: 16px;
   }
@@ -1212,10 +1196,6 @@
   .wk-log-filter button,
   .wk-log-tab > [role="toolbar"] > .ml-auto > button {
     flex-shrink: 0;
-    width: 48px;
-    min-width: 48px;
-    height: 48px;
-    min-height: 48px;
   }
 
   .wk-log-tab > [role="toolbar"] > .ml-auto > .wk-follow {
@@ -1238,10 +1218,12 @@
     padding: 12px;
   }
 
+  /* A label column sized to its words, so "Starts after" sits beside
+     its answer on one line instead of stacking above it. */
   .wk-wave,
   .wk-relations {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 16px;
   }
 
   /* Phone: tabs share the width, Restart/Stop sit side by side, Follow is an icon. */
@@ -1262,7 +1244,6 @@
 
   .wk-actions > button:not([aria-haspopup]) {
     flex: 1 1 0;
-    min-height: 48px;
     background: var(--color-surface);
     color: var(--color-ink);
   }
@@ -1397,9 +1378,9 @@
   }
 
   .wk-add-worker {
-    width: 48px;
-    min-width: 48px;
-    height: 48px;
+    width: var(--spacing-control-lg);
+    min-width: var(--spacing-control-lg);
+    height: var(--spacing-control-lg);
   }
 }
 

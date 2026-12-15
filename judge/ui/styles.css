@@ -1072,10 +1072,10 @@
   color: var(--color-ink);
 }
 
-/* The help card renders inside the host's tooltip, which inverts the
-   theme (a light card in dark mode, a dark one in light mode). So every
-   colour here derives from the tooltip's own text colour (inherited), never
-   from the page's ink tokens, which would vanish against the inverted fill. */
+/* The help card renders inside the host's tooltip, whose surface the host
+   owns (older consoles invert it). So every colour here derives from the
+   tooltip's own text colour (inherited), never from the page's ink tokens,
+   which would vanish against an inverted fill. */
 [data-iii-ui='judge'] .judge-ui-session-help {
   display: flex;
   width: min(18rem, calc(100vw - 3rem));

@@ -106,9 +106,28 @@ async function storySearchFiles(query: string): Promise<FileHit[]> {
   return STORY_FILES.filter((hit) => isSubsequence(q, hit.path.toLowerCase()))
 }
 
+/** A stand-in picture, so the image chips have bytes to preview. */
+const sampleShot = `data:image/svg+xml;utf8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#2b6cb0"/><circle cx="90" cy="100" r="44" fill="#f6ad55"/></svg>',
+)}`
+
 const sampleAttachments: Attachment[] = [
   { id: 'spec', name: 'spec.md', size: 4_312, type: 'text/markdown' },
   { id: 'arch', name: 'architecture.svg', size: 18_440, type: 'image/svg+xml' },
+  {
+    id: 'shot-1',
+    name: 'Screenshot 2026-12-14 at 7.07.51 PM.png',
+    size: 182_330,
+    type: 'image/png',
+    dataUrl: sampleShot,
+  },
+  {
+    id: 'shot-2',
+    name: 'Screenshot 2026-12-14 at 6.56.24 PM.png',
+    size: 164_902,
+    type: 'image/png',
+    dataUrl: sampleShot,
+  },
 ]
 
 /** Seed the editor with a sentence containing a function mention. */

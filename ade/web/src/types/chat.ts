@@ -181,6 +181,21 @@ export interface UserMessage extends BaseMessage {
    * the session working or seed its title.
    */
   command?: boolean
+  /**
+   * Client-only, never persisted: the send is still storing the message's
+   * files (`uploading`, `done` of `total`) or reading them for the model
+   * (`reading`). The bubble shows it so a slow upload never looks like a
+   * dropped message; cleared the moment the turn starts or the send fails.
+   */
+  upload?: UploadProgress
+}
+
+export interface UploadProgress {
+  phase: 'uploading' | 'reading'
+  done: number
+  total: number
+  /** The attachment ids not stored yet: their chips shimmer. */
+  pendingIds?: string[]
 }
 
 export interface AssistantMessage extends BaseMessage {
@@ -541,6 +556,8 @@ export type Message =
 export interface MessagePatch {
   content?: string
   attachments?: Attachment[]
+  /** UserMessage variant; `undefined` clears it. */
+  upload?: UploadProgress
   model?: ModelId
   streaming?: boolean
   durationMs?: number

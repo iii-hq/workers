@@ -99,7 +99,9 @@ export function GroupArrangeMenu({
             </DropdownMenuTrigger>
           }
         />
-        <TooltipContent side="bottom">More</TooltipContent>
+        <TooltipContent side="bottom" sideOffset={8}>
+          More
+        </TooltipContent>
       </Tooltip>
       <ChatMenuContent align="end" sideOffset={6} className="min-w-44">
         <ArrangeMenuItems {...actions} noun="project" />

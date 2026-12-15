@@ -20,10 +20,12 @@ import { cn } from '@/lib/utils'
  *          icon-xs icon-sm icon icon-lg     square icon buttons
  *          icon-touch                       an icon under a finger
  * Heights come from `--spacing-control-*` (24 / 28 / 32 / 36 / 44), so a
- * button lines up with an input or a select of the same size. Under a
- * finger (pointer-coarse) every size but `xs` / `icon-xs` grows to the
- * 44px touch height on its own; inline xs actions keep their row's
- * hit-span. `ghost` and `quiet` show `aria-pressed` as the selected wash,
+ * button lines up with an input or a select of the same size. A phone
+ * draws the same heights as the desktop (a touch step-up made Cancel/Save
+ * pairs look like slabs): the 44px a thumb needs is an invisible ::after
+ * around the button instead, so it looks the same and still takes a
+ * thumb. Pick `touch` / `icon-touch` only where a 44px face is meant. Inline xs actions
+ * keep their row's hit-span. `ghost` and `quiet` show `aria-pressed` as the selected wash,
  * so a toggle is the same Button with `aria-pressed`. `outline` is a
  * legacy alias of `secondary`.
  */
@@ -33,7 +35,7 @@ const secondary =
   'border-border bg-background text-foreground shadow-xs hover:bg-surface-hover aria-expanded:bg-surface-selected dark:border-input dark:bg-input/30 dark:hover:bg-input/50'
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-field border border-transparent bg-clip-padding font-inter text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,translate,scale] duration-150 ease-out outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button relative inline-flex shrink-0 items-center justify-center rounded-field border border-transparent bg-clip-padding font-inter text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,translate,scale] duration-150 ease-out outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 pointer-coarse:after:absolute pointer-coarse:after:top-1/2 pointer-coarse:after:left-1/2 pointer-coarse:after:h-[max(100%,var(--spacing-control-touch))] pointer-coarse:after:w-[max(100%,var(--spacing-control-touch))] pointer-coarse:after:-translate-1/2",
   {
     variants: {
       variant: {
@@ -60,18 +62,18 @@ const buttonVariants = cva(
       },
       size: {
         default:
-          'h-control-md gap-1.5 px-3 pointer-coarse:h-control-touch has-data-[icon=inline-end]:pr-2.5 has-data-[icon=inline-start]:pl-2.5',
+          'h-control-md gap-1.5 px-3 has-data-[icon=inline-end]:pr-2.5 has-data-[icon=inline-start]:pl-2.5',
         // Toolbar-only: 12px labels never carry an action.
         xs: "h-control-xs gap-1 rounded-sm px-2 text-xs in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-control-sm gap-1 px-2.5 pointer-coarse:h-control-touch text-body has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
-        lg: 'h-control-lg gap-1.5 px-4 pointer-coarse:h-control-touch has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
+        sm: "h-control-sm gap-1 px-2.5 text-body has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
+        lg: 'h-control-lg gap-1.5 px-4 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
         touch:
           'h-control-touch gap-2 px-4 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
-        icon: 'size-control-md pointer-coarse:size-control-touch',
+        icon: 'size-control-md',
         'icon-xs':
           "size-control-xs rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
-        'icon-sm': 'size-control-sm pointer-coarse:size-control-touch',
-        'icon-lg': 'size-control-lg pointer-coarse:size-control-touch',
+        'icon-sm': 'size-control-sm',
+        'icon-lg': 'size-control-lg',
         'icon-touch': 'size-control-touch',
       },
     },

@@ -272,6 +272,9 @@ const OPEN_SETTLE_QUIET_MS = 120
 const OPEN_SETTLE_MAX_MS = 800
 /** How long a landed row flashes (chat-projects §1.3.6). */
 const JUMP_FLASH_MS = 1200
+/** How long after a jump to the latest message the tail is pinned by direct
+ *  writes while the rows it landed on mount and measure. */
+const JUMP_LANDING_MS = 600
 
 /** A fast open shows nothing rather than a flash of the loading line. */
 const OPEN_INDICATOR_DELAY_MS = 150
@@ -587,6 +590,10 @@ export function MessageList({
   // putting it back; set means this list follows by direct writes instead.
   const lastGlideWriteRef = useRef<TailGlideWrite | null>(null)
   const glideOverriddenRef = useRef(false)
+  /** Until this time (performance.now()) the tail is pinned by direct
+   *  writes, not glided to: a jump to the latest message lands at once and
+   *  stays down while the rows it landed on mount and measure. */
+  const landingUntilRef = useRef(0)
   const lastScrollTopRef = useRef(0)
   const lastTouchYRef = useRef<number | null>(null)
   // A mouse button held on the list: a scrollbar drag or a selection
@@ -873,6 +880,48 @@ export function MessageList({
     renderedRowKeysRef.current =
       virtualItems?.map((item) => String(item.key)) ?? []
   })
+  /* A height floor under the window. When the window moves (the open, a
+ jump to the latest message, rows streaming in) React removes every row
+ that leaves before it inserts the ones that arrive, so for a moment the
+ stack holds little more than the spacers that are going. WebKit (every
+ browser on an iPhone) clamps the offset to that short stack and never
+ gives it back: the list landed at the top on open and snapped away from
+ the latest message right after a jump, and only in a chat long enough to
+ window, so the longer the chat the more it broke. The stack keeps a
+ min-height of its height at the last commit, so nothing in a commit can
+ shrink it; after the commit the floor drops to the rows' real extent,
+ measured from the children so the floor itself never counts, and it
+ follows any child that resizes between commits. */
+  const floorObserverRef = useRef<ResizeObserver | null>(null)
+  const applyHeightFloor = useCallback(() => {
+    const content = contentRef.current
+    if (!content) return
+    const top = content.getBoundingClientRect().top
+    let bottom = top
+    for (const child of content.children) {
+      const rect = child.getBoundingClientRect()
+      if (rect.height > 0 && rect.bottom > bottom) bottom = rect.bottom
+    }
+    const extent = Math.ceil(bottom - top)
+    content.style.minHeight = extent > 0 ? `${extent}px` : ''
+  }, [])
+  useLayoutEffect(() => {
+    const content = contentRef.current
+    if (!windowed || !content) return
+    applyHeightFloor()
+    if (typeof ResizeObserver === 'undefined') return
+    floorObserverRef.current ??= new ResizeObserver(applyHeightFloor)
+    const observer = floorObserverRef.current
+    observer.disconnect()
+    for (const child of content.children) observer.observe(child)
+  })
+  useEffect(
+    () => () => {
+      floorObserverRef.current?.disconnect()
+      floorObserverRef.current = null
+    },
+    [],
+  )
   // A hidden tab runs no ResizeObserver: a row growing there would leave the
   // window with the height it had when it mounted.
   useLayoutEffect(() => {
@@ -991,7 +1040,11 @@ export function MessageList({
     if (!container || tailStateRef.current !== 'following') return
 
     const target = tailScrollTarget(container)
-    if (reducedMotionRef.current || glideOverriddenRef.current) {
+    if (
+      reducedMotionRef.current ||
+      glideOverriddenRef.current ||
+      performance.now() < landingUntilRef.current
+    ) {
       cancelTailAnimation()
       writeScrollTop(container, target)
       return
@@ -1186,6 +1239,7 @@ export function MessageList({
       // than this growth, with no glide of ours running, the reader went there.
       if (
         animationFrameRef.current === null &&
+        performance.now() >= landingUntilRef.current &&
         tailDistanceFromBottom(container) - growth > container.clientHeight
       ) {
         transitionTailState('paused')
@@ -1399,20 +1453,29 @@ export function MessageList({
     lastTouchYRef.current = null
   }, [])
 
+  /* "latest" lands at once, from any distance, even mid-fling. A glide down
+ would race the momentum a phone is still applying (WebKit puts written
+ offsets back while it runs) and judder short of the end; so the fling is
+ stopped first (a scroller with no overflow has nothing to fling, and the
+ overflow comes back next frame), the offset is written outright, and for
+ a moment after the tail is pinned by direct writes while the rows it
+ landed on mount and their real heights move the end. */
   const handleJumpToLatest = useCallback(() => {
     didInitialScrollRef.current = true
+    cancelTailAnimation()
     transitionTailState('following')
     const container = containerRef.current
-    container?.focus({ preventScroll: true })
-    // A far jump skips the rows in between instead of mounting each on the way.
-    if (
-      container &&
-      tailDistanceFromBottom(container) > container.clientHeight * 2
-    ) {
+    if (!container) return
+    container.focus({ preventScroll: true })
+    landingUntilRef.current = performance.now() + JUMP_LANDING_MS
+    container.style.overflowY = 'hidden'
+    writeScrollTop(container, tailScrollTarget(container))
+    requestAnimationFrame(() => {
+      container.style.overflowY = ''
+      if (tailStateRef.current !== 'following') return
       writeScrollTop(container, tailScrollTarget(container))
-    }
-    scheduleTailFollow()
-  }, [scheduleTailFollow, transitionTailState, writeScrollTop])
+    })
+  }, [cancelTailAnimation, transitionTailState, writeScrollTop])
 
   const handleJumpToAction = useCallback(() => {
     const container = containerRef.current

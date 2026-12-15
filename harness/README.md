@@ -1816,7 +1816,7 @@ answers the harnesses a conversation can run in:
   "harnesses": [
     {
       "id": "iii", "name": "iii", "worker": "harness", "state": "ready",
-      "description": "Built in: any model, this engine’s functions, profiles",
+      "description": "Built in: any model, your functions and agents",
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "compact": true, "stop": true,
                         "switch_from": false, "switch_to": false,

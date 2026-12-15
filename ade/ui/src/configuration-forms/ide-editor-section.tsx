@@ -4,6 +4,7 @@
    screen, so they are kept in this browser (the same stores the IDE page
    reads) and apply as soon as they change, with no Save. */
 
+import { Select, SettingsField, SettingsList, SettingsSection, Switch } from '@iii-dev/console-ui'
 import {
   DEFAULT_EDITOR_FONT_SIZE,
   EDITOR_FONT_FAMILIES,
@@ -12,7 +13,6 @@ import {
   useEditorPrefs,
 } from '@iii-workers/editor-prefs'
 import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, useTerminalFontSize } from '@iii-workers/terminal-font'
-import { Select, SettingsField, SettingsList, SettingsSection, Switch } from '@iii-dev/console-ui'
 
 const SAVE_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘S' : 'Ctrl+S'
 
@@ -29,11 +29,11 @@ export function IdeEditorSection() {
   const [prefs, setPrefs] = useEditorPrefs()
   const [terminalSize, setTerminalSize] = useTerminalFontSize()
   return (
-    <SettingsSection title="Editor" description="Kept in this browser and applied as soon as you change them.">
+    <SettingsSection title="Editor">
       <SettingsList>
         <SettingsField
           label="Code font"
-          description="The face for code in the editor, diffs and the terminal. A font not installed on this machine falls back to Geist Mono."
+          description="For code in the editor, diffs and terminal. Falls back to Geist Mono."
           controlSize="default"
           renderControl={(c) => (
             <Select
@@ -46,33 +46,43 @@ export function IdeEditorSection() {
         />
         <SettingsField
           label="Editor text size"
-          description="Code in the editor, diffs and older versions of a file."
+          description="Code in the editor and diffs."
           controlSize="compact"
           renderControl={(c) => (
             <Select
               id={c.id}
               value={String(prefs.fontSize)}
               onChange={(next) => setPrefs({ fontSize: Number(next) })}
-              options={sizeOptions(MIN_EDITOR_FONT_SIZE, MAX_EDITOR_FONT_SIZE, prefs.fontSize, DEFAULT_EDITOR_FONT_SIZE)}
+              options={sizeOptions(
+                MIN_EDITOR_FONT_SIZE,
+                MAX_EDITOR_FONT_SIZE,
+                prefs.fontSize,
+                DEFAULT_EDITOR_FONT_SIZE,
+              )}
             />
           )}
         />
         <SettingsField
           label="Terminal text size"
-          description="Every terminal in the console follows this size."
+          description="Applies to every terminal."
           controlSize="compact"
           renderControl={(c) => (
             <Select
               id={c.id}
               value={String(terminalSize)}
               onChange={(next) => setTerminalSize(Number(next))}
-              options={sizeOptions(Math.max(MIN_FONT_SIZE, 10), Math.min(MAX_FONT_SIZE, 24), terminalSize, DEFAULT_FONT_SIZE)}
+              options={sizeOptions(
+                Math.max(MIN_FONT_SIZE, 10),
+                Math.min(MAX_FONT_SIZE, 24),
+                terminalSize,
+                DEFAULT_FONT_SIZE,
+              )}
             />
           )}
         />
         <SettingsField
           label="Show file size and line count"
-          description="Beside the file path above the editor. The line count opens Go to line."
+          description="Beside the file path. Click the line count to jump to a line."
           controlSize="fit"
           renderControl={(c) => (
             <Switch
@@ -84,7 +94,7 @@ export function IdeEditorSection() {
         />
         <SettingsField
           label="Show a Save button"
-          description={`At the end of the editor header. ${SAVE_KEY} saves either way.`}
+          description={`In the editor header. ${SAVE_KEY} saves either way.`}
           controlSize="fit"
           renderControl={(c) => (
             <Switch

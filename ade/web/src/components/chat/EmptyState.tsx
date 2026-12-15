@@ -201,7 +201,8 @@ function ReadyBody() {
       <Wordmark appearance="inset" className="size-10 fill-ink-faint/60" />
       <div className="flex max-w-full flex-col items-center gap-3">
         <h1 className={HEADING_CLASS}>What would you like to build?</h1>
-        <p className={BODY_CLASS}>
+        {/* Phones drop the subline: the heading and starters say enough. */}
+        <p className={cn(BODY_CLASS, 'hidden sm:block')}>
           Explore your project, fix an issue, or start something new.
         </p>
       </div>

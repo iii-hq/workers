@@ -142,7 +142,7 @@ const INACTIVE_WASH =
  * (overflow clips at the padding edge) and fades there. The negative
  * margin folds that padding into the gap before the close.
  */
-const TAB_LABEL =
+export const TAB_LABEL =
   '-mr-2 min-w-0 flex-1 overflow-hidden whitespace-nowrap pr-3 [mask-image:linear-gradient(to_right,black,black_calc(100%-0.75rem),transparent)]'
 
 /**

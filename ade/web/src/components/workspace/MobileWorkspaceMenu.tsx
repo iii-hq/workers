@@ -34,6 +34,12 @@ interface MobileWorkspaceMenuProps {
   onOpenPalette: () => void
 }
 
+/**
+ * The phone's workspace drawer, laid out like a settings list rather than
+ * a stack of boxes: search first, then the workspaces as one grouped card
+ * (a hairline between rows, the current one ticked, New workspace as its
+ * last row), and a footer with the engine's status and Settings.
+ */
 export function MobileWorkspaceMenu({
   open,
   onOpenChange,
@@ -45,96 +51,97 @@ export function MobileWorkspaceMenu({
   onToggleSettings,
   onOpenPalette,
 }: MobileWorkspaceMenuProps) {
+  const closable = workspace.tabs.length > 1
+
   return (
     <BottomSheet open={open} onOpenChange={onOpenChange}>
       <BottomSheetContent>
         <SheetPage
-          title="Workspace"
-          description="Choose a workspace, then swipe between its panels."
+          title="Workspaces"
           contentClassName="flex flex-col overflow-hidden"
         >
-          <div className="min-h-0 flex-1 overflow-y-auto px-3">
-            {/* The phone header has no room for the engine: it is named
- here, where a phone goes looking for everything else. */}
-            <EngineIndicator variant="row" className="mb-2" />
-            {/* The same search the header opens, repeated here because this
- sheet is where a phone goes looking for everything else. */}
-            <Button
-              variant="muted"
-              size="touch"
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-2">
+            {/* The same search the header opens: this sheet is where a phone
+ goes looking for everything else. */}
+            <Pressable
               onClick={() => {
                 onOpenChange(false)
                 onOpenPalette()
               }}
-              className="mb-3 w-full justify-start"
+              className="flex h-control-touch w-full shrink-0 items-center gap-2.5 rounded-lg bg-muted px-3.5 text-left font-sans text-base text-ink-faint transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              <Search className="size-5" aria-hidden />
-              Search the ADE
-            </Button>
+              <Search className="size-4.5 shrink-0" aria-hidden />
+              Search pages, chats and workers
+            </Pressable>
 
-            <ul className="space-y-1" aria-label="Workspaces">
+            <ul
+              aria-label="Workspaces"
+              className="shrink-0 divide-y divide-border overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
+            >
               {workspace.tabs.map((tab) => {
                 const active = tab.id === workspace.activeTabId
+                const name = tabLabel(tab, extPageTitles)
                 const panels = Array.from(
                   { length: tabColumns(tab) },
                   (_, column) => tab.screens[column] ?? null,
+                ).map((screen, column) =>
+                  screen
+                    ? screenLabel(screen as TabScreen, extPageTitles)
+                    : `empty panel ${column + 1}`,
                 )
+                // The panels line says something only when it adds to the
+                // name: a one-panel "chat" workspace is just "chat".
+                const detail =
+                  panels.length > 1 || panels[0] !== name
+                    ? panels.join(' · ')
+                    : null
 
                 return (
-                  <li
-                    key={tab.id}
-                    className={cn(
-                      'group flex min-h-16 items-stretch rounded-sm',
-                      active
-                        ? 'bg-surface-selected hover:bg-surface-active'
-                        : 'hover:bg-surface-hover',
-                    )}
-                  >
+                  <li key={tab.id} className="flex min-h-14 items-center">
                     <Pressable
+                      aria-current={active ? 'true' : undefined}
                       onClick={() => {
                         onActivate(tab.id)
                         onOpenChange(false)
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left focus-visible:ring-2 focus-visible:ring-inset"
+                      className="flex min-h-14 min-w-0 flex-1 items-center gap-3 self-stretch pr-2 pl-3 text-left transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
                     >
-                      <PanelsTopLeft
-                        className={cn(
-                          'size-5 shrink-0',
-                          active ? 'text-ink' : 'text-ink-faint',
-                        )}
+                      <span
                         aria-hidden
-                      />
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        className={cn(
+                          'flex size-8 shrink-0 items-center justify-center rounded-md',
+                          active
+                            ? 'bg-surface-selected text-ink'
+                            : 'bg-muted text-ink-faint',
+                        )}
+                      >
+                        <PanelsTopLeft className="size-4" />
+                      </span>
+                      <span className="flex min-w-0 flex-1 flex-col">
                         <span className="truncate font-sans text-base font-medium text-ink">
-                          {tabLabel(tab, extPageTitles)}
+                          {name}
                         </span>
-                        <span className="truncate font-sans text-base text-ink-faint">
-                          {panels
-                            .map((screen, column) =>
-                              screen
-                                ? screenLabel(
-                                    screen as TabScreen,
-                                    extPageTitles,
-                                  )
-                                : `empty panel ${column + 1}`,
-                            )
-                            .join(' · ')}
-                        </span>
+                        {detail ? (
+                          <span className="truncate font-sans text-sm text-ink-faint">
+                            {detail}
+                          </span>
+                        ) : null}
                       </span>
                       {active ? (
                         <Check
-                          className="size-5 shrink-0 text-ink"
+                          className="size-4.5 shrink-0 text-ink"
                           aria-hidden
                         />
                       ) : null}
                     </Pressable>
-                    {workspace.tabs.length > 1 ? (
+                    {closable ? (
                       <IconButton
                         size="touch"
+                        variant="quiet"
                         tooltip={false}
                         onClick={() => onCloseTab(tab.id)}
-                        label={`Close ${tabLabel(tab, extPageTitles)}`}
-                        className="self-center"
+                        label={`Close ${name}`}
+                        className="mr-1 shrink-0"
                       >
                         <X className="size-4" aria-hidden />
                       </IconButton>
@@ -142,47 +149,41 @@ export function MobileWorkspaceMenu({
                   </li>
                 )
               })}
+              <li>
+                <Pressable
+                  onClick={() => {
+                    workspace.createTab({ columns: 1 })
+                    onOpenChange(false)
+                  }}
+                  aria-disabled={!workspace.canCreateTab || undefined}
+                  disabled={!workspace.canCreateTab}
+                  title={
+                    workspace.canCreateTab
+                      ? undefined
+                      : tabLimitReachedTitle(workspace.tabLimit)
+                  }
+                  className="flex min-h-14 w-full items-center gap-3 px-3 text-left font-sans text-base text-ink-faint transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <span
+                    aria-hidden
+                    className="flex size-8 shrink-0 items-center justify-center rounded-md border border-dashed border-border"
+                  >
+                    <Plus className="size-4" />
+                  </span>
+                  {workspace.canCreateTab
+                    ? 'New workspace'
+                    : `New workspace · limit of ${workspace.tabLimit} reached`}
+                </Pressable>
+              </li>
             </ul>
-
-            <Button
-              variant="muted"
-              size="touch"
-              onClick={() => {
-                workspace.createTab({ columns: 1 })
-                onOpenChange(false)
-              }}
-              aria-disabled={!workspace.canCreateTab || undefined}
-              disabled={!workspace.canCreateTab}
-              title={
-                workspace.canCreateTab
-                  ? undefined
-                  : tabLimitReachedTitle(workspace.tabLimit)
-              }
-              className="mt-2 w-full justify-start"
-            >
-              <Plus className="size-5 text-ink-faint" aria-hidden />
-              {workspace.canCreateTab
-                ? 'New workspace'
-                : `New workspace · limit of ${workspace.tabLimit} reached`}
-            </Button>
           </div>
 
-          <div className="mt-3 grid shrink-0 grid-cols-2 gap-2 border-t border-border px-3 pt-3">
-            <Button
-              variant="quiet"
-              size="touch"
-              onClick={() => {
-                onOpenChange(false)
-                onOpenPalette()
-              }}
-              className="justify-start"
-            >
-              <Search className="size-5" aria-hidden />
-              Search
-            </Button>
+          {/* Which engine this runs on, and the way to Settings. */}
+          <div className="mt-2 flex shrink-0 items-center gap-3 border-t border-border px-4 pt-2">
+            <EngineIndicator variant="row" className="min-w-0 flex-1" />
             <Button
               // An open settings page reads as pressed (aria-pressed paints
-              // the selected wash, as before).
+              // the selected wash).
               variant="quiet"
               size="touch"
               aria-pressed={settingsOpen}
@@ -190,9 +191,9 @@ export function MobileWorkspaceMenu({
                 onOpenChange(false)
                 onToggleSettings()
               }}
-              className="justify-start"
+              className="-mr-2 shrink-0"
             >
-              <Settings className="size-5" aria-hidden />
+              <Settings className="size-4.5" aria-hidden />
               Settings
             </Button>
           </div>

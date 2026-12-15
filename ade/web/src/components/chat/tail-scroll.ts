@@ -6,9 +6,15 @@ export const TAIL_REARM_DISTANCE_PX = 2
 /** Ignore browser rounding noise when comparing consecutive scroll positions. */
 export const TAIL_DIRECTION_EPSILON_PX = 0.5
 
-/** A short continuous glide follows streaming layout without lagging behind it. */
-export const TAIL_GLIDE_TIME_CONSTANT_MS = 90
-export const TAIL_GLIDE_SETTLE_DISTANCE_PX = 1
+/** A short continuous glide follows streaming layout without lagging behind
+ *  it. The trail it leaves is about the reveal's speed times this constant:
+ *  at 90ms the newest line of a paced reply sat 10–35px under the fold (half
+ *  hidden behind a phone's composer); at 50ms it stays in view. */
+export const TAIL_GLIDE_TIME_CONSTANT_MS = 50
+/** The glide lands outright this close to the tail: an exponential step over
+ *  the last few pixels rounds to a pixel a frame, a crawl that held the list
+ *  short of the latest line for seconds after a reply finished. */
+export const TAIL_GLIDE_SETTLE_DISTANCE_PX = 6
 
 export interface TailScrollMetrics {
   scrollTop: number

@@ -1,14 +1,4 @@
-import {
-  BookOpen,
-  ChevronDown,
-  ChevronUp,
-  ClipboardCheck,
-  Hammer,
-  Loader2,
-  Plus,
-  Sparkles,
-  Square,
-} from '@iii-workers/icons'
+import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
 import {
   $getNodeByKey,
   $getRoot,
@@ -48,7 +38,12 @@ import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
-import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import {
+  attachmentsFromFiles,
+  formatMegabytes,
+  MAX_ATTACHMENT_BYTES,
+  splitOversized,
+} from '@/lib/attachments/from-files'
 import { promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
@@ -64,10 +59,8 @@ import type { ProjectColor } from '@/lib/backend/projects'
 import {
   markComposerUsed,
   onComposerAttach,
-  onComposerFocusRequest,
   onComposerInsert,
   registerComposer,
-  requestComposerFocus,
 } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
@@ -101,6 +94,7 @@ import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
   Tooltip,
@@ -143,30 +137,6 @@ import { useFileDrop } from './use-file-drop'
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
-
-const STARTER_PROMPTS = [
-  {
-    label: 'Explain this project',
-    detail: 'Get a map of the architecture and where to start.',
-    prompt: "Explain this project's architecture and where I should start.",
-    icon: BookOpen,
-    tone: 'text-glyph-blue',
-  },
-  {
-    label: 'Review my changes',
-    detail: "Find bugs and risky spots in what you've changed.",
-    prompt: 'Review my current changes and identify issues I should fix.',
-    icon: ClipboardCheck,
-    tone: 'text-glyph-green',
-  },
-  {
-    label: 'Build a feature',
-    detail: 'Plan it with the agent, then build it step by step.',
-    prompt: 'Help me plan and build a new feature: ',
-    icon: Hammer,
-    tone: 'text-glyph-amber',
-  },
-]
 
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
 function sendShortcutLabel(sendKey: SendKey): string {
@@ -705,24 +675,11 @@ export function Composer({
   }, [])
   const [clearToken, setClearToken] = useState(0)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
-  // Phone only: the chevron on the project strip folds the whole card away,
-  // leaving the strip as the session's one-line footer. Wider layouts ignore
-  // the flag (the chevron is hidden there), so a fold made on a phone never
-  // strands a resized window without a composer.
-  const [collapsed, setCollapsed] = useState(false)
-  const collapsedRef = useRef(false)
-  const setFolded = useCallback((next: boolean) => {
-    collapsedRef.current = next
-    setCollapsed(next)
-  }, [])
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
   const workingDirShown = Boolean(
     (showWorkingDir || workingDirPending) && onWorkingDirChange,
   )
-  const hasProjectStrip = workingDirShown
-  const cardHidden = collapsed && mobileLayout && hasProjectStrip
-  const cardId = useId()
   const lexicalEditorRef = useRef<LexicalEditor | null>(null)
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
@@ -982,8 +939,15 @@ export function Composer({
     if (decided?.trim() && decided === textRef.current) handleSubmit()
   }, [submitDisabled, model, claimDraftSend, handleSubmit])
 
+  // Files over the size limit never become chips: they would only fail at
+  // send, after the message is in the transcript. What was turned away, and
+  // why, shows at the top of the card until the next attach or a dismiss.
+  const [attachNotice, setAttachNotice] = useState<string | null>(null)
   const handleAttach = useCallback(
-    (next: Attachment[], placement: AttachmentPlacement = 'caret') => {
+    (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
+      if (picked.length === 0) return
+      const { fit: next, notice } = splitOversized(picked)
+      setAttachNotice(notice)
       if (next.length === 0) return
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
@@ -993,10 +957,8 @@ export function Composer({
       lexicalEditorRef.current?.update(() => {
         $insertAttachmentNodes(next, placement)
       })
-      // Chips land in the card; a fold would hide what was just added.
-      if (collapsedRef.current) setFolded(false)
     },
-    [setFolded, updateAttachments],
+    [updateAttachments],
   )
 
   // The chips in the editor and the list here are one thing seen twice.
@@ -1214,14 +1176,13 @@ export function Composer({
       updateAttachmentsRef.current([...attachmentsRef.current, ...back], {
         reason: 'attach',
       })
-      if (collapsedRef.current) setFolded(false)
     }
     return mergeRegister(
       editor.registerCommand(COPY_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
       editor.registerCommand(CUT_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
       editor.registerCommand(PASTE_COMMAND, onPaste, COMMAND_PRIORITY_CRITICAL),
     )
-  }, [setFolded])
+  }, [])
 
   const attachFiles = useCallback(
     async (files: File[]) => {
@@ -1245,11 +1206,6 @@ export function Composer({
     [attachFiles, externalInput, composerId],
   )
 
-  // A folded card can neither take the caret nor show what lands in it, so
-  // anything reaching for the composer from outside unfolds it first. The
-  // focus request is then replayed: the editor's own listener already ran
-  // against a hidden node.
-  const refocusAfterUnfoldRef = useRef(false)
   // An insert that asked to be sent. The text arrives through Lexical, so the
   // send waits for the editor's own change to land in `textRef` — see the
   // `onChange` below. Held in a ref because the insert and the change are two
@@ -1261,13 +1217,7 @@ export function Composer({
   const [heldToken, setHeldToken] = useState(0)
   useEffect(() => {
     if (!externalInput) return
-    const unfold = () => {
-      if (!collapsedRef.current) return
-      refocusAfterUnfoldRef.current = true
-      setFolded(false)
-    }
-    const offFocus = onComposerFocusRequest(unfold, composerId)
-    const offInsert = onComposerInsert((insert) => {
+    return onComposerInsert((insert) => {
       if (insert.submit) {
         const drafting =
           textRef.current.trim().length > 0 || attachmentsRef.current.length > 0
@@ -1278,18 +1228,8 @@ export function Composer({
         }
         pendingSubmitRef.current = true
       }
-      unfold()
     }, composerId)
-    return () => {
-      offFocus()
-      offInsert()
-    }
-  }, [setFolded, externalInput, composerId])
-  useEffect(() => {
-    if (collapsed || !refocusAfterUnfoldRef.current) return
-    refocusAfterUnfoldRef.current = false
-    requestComposerFocus(composerId)
-  }, [collapsed, composerId])
+  }, [externalInput, composerId])
   // Sends held off a draft go, in order, as soon as the composer can send;
   // the editor is never touched.
   // biome-ignore lint/correctness/useExhaustiveDependencies: heldToken marks a new held send
@@ -1505,9 +1445,10 @@ export function Composer({
   const compactRow = compact && mobileLayout
   const attachInputRef = useRef<HTMLInputElement>(null)
 
-  /* The tray above the card (wider panes): the folder, the branch and,
-     at its right end, the harness. */
-  const showTray = !mobileLayout && !cardHidden && workingDirShown
+  /* The tray above the card, at every width: the folder, the branch and,
+     at its right end, the harness. A phone gets the same layout as the
+     desktop, so its toolbar row keeps room for the agent and the model. */
+  const showTray = workingDirShown
 
   return (
     <div
@@ -1521,8 +1462,8 @@ export function Composer({
       className="learn-iii-composer composer-shell relative"
       data-composer-welcome={showSuggestions || undefined}
     >
-      {/* The tray above the card (wider panes): where the message runs —
- the folder and a worker's project controls (the branch). */}
+      {/* The tray above the card: where the message runs — the folder and
+ a worker's project controls (the branch). */}
       {showTray ? (
         <div className="composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint">
           <div className="flex min-w-0 flex-1 items-center gap-0.5">
@@ -1563,52 +1504,33 @@ export function Composer({
           dragging && 'ring-3 ring-ring/50',
         )}
       >
-        {/* Phone: the folder strip leads the card. Wider panes carry it in
- the tray under the card instead (below). */}
-        {mobileLayout && workingDirShown ? (
-          <div className="composer-project-context flex min-w-0 flex-nowrap items-center gap-0.5 px-2 pt-2 pb-0.5 font-inter text-xs text-ink-faint">
-            <DirectoryPicker
-              value={workingDir ?? null}
-              color={projectColor}
-              onChange={(dir) => onWorkingDirChange?.(dir)}
-              locked={workingDirLocked}
-              disabled={optionsDisabled || workingDirPending}
-              externalError={workingDirError}
-              defaultDir={defaultWorkingDir}
-              worktrees={worktreePicker}
-              noProject={workingDirNoProject}
-              triggerAppearance="chip"
-              popoverAlign="start"
-              className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-xs [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
-            />
-            {projectControls}
-            <IconButton
-              label={collapsed ? 'Expand composer' : 'Collapse composer'}
-              tooltipSide="top"
-              size="touch"
-              onClick={() => setFolded(!collapsedRef.current)}
-              aria-label={collapsed ? 'expand composer' : 'collapse composer'}
-              aria-expanded={!collapsed}
-              aria-controls={cardId}
-              className="relative ml-auto shrink-0 sm:hidden"
-            >
-              <span
-                className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                aria-hidden="true"
-              />
-              {collapsed ? (
-                <ChevronUp className="size-4 shrink-0" aria-hidden />
-              ) : (
-                <ChevronDown className="size-4 shrink-0" aria-hidden />
-              )}
-            </IconButton>
-          </div>
-        ) : null}
-
-        <div id={cardId} hidden={cardHidden}>
+        <div>
           {dragging ? (
             <div className="flex items-center justify-center border-b border-border px-3 py-2 font-mono text-xs text-ink-faint">
-              drop to attach
+              drop to attach · up to {formatMegabytes(MAX_ATTACHMENT_BYTES)}{' '}
+              each
+            </div>
+          ) : attachNotice ? (
+            <div
+              role="alert"
+              data-attach-notice=""
+              className="flex items-start gap-2 border-b border-border py-1.5 pr-1.5 pl-3 font-inter text-sm text-ink"
+            >
+              <TriangleAlert
+                aria-hidden
+                className="mt-1 size-4 shrink-0 text-warn"
+              />
+              <p className="min-w-0 flex-1 py-0.5 text-pretty">
+                {attachNotice}
+              </p>
+              <IconButton
+                label="Dismiss notice"
+                tooltip={false}
+                size="sm"
+                onClick={() => setAttachNotice(null)}
+              >
+                <X aria-hidden />
+              </IconButton>
             </div>
           ) : null}
 
@@ -1650,19 +1572,20 @@ export function Composer({
  truncates first. Trailing: mic and send together, where the
  thumb lands. */}
               <div
-                className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-1 px-2 pb-2 sm:hidden"
+                className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2 sm:hidden"
                 onPointerDown={(event) => event.preventDefault()}
               >
+                {/* The desktop's outlined +, as big as send beside it. */}
                 <Button
-                  variant="quiet"
-                  size="icon-touch"
+                  variant="secondary"
+                  size="icon"
                   onClick={() => setMobileSettingsOpen(true)}
                   aria-label="attach files, model and settings"
                   className="relative"
                 >
-                  <Plus className="size-5 shrink-0" aria-hidden />
+                  <Plus className="size-4 shrink-0" aria-hidden />
                 </Button>
-                {harnessPicker}
+                {showTray ? null : harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
                 </ComposerActionsSlot>
@@ -1823,66 +1746,24 @@ export function Composer({
       {/* The prompts stay mounted while a draft exists — faded and inert —
  because the welcome stack is centred: unmounting them on the first
  keystroke would shrink the stack and drop the composer mid-type. */}
-      {showSuggestions && !inputDisabled && !isStreaming && !cardHidden ? (
-        <section
-          className="composer-suggestions mt-6 flex flex-col gap-3"
-          aria-label="Suggested prompts"
-          data-dormant={hasText || attachments.length > 0 || undefined}
-          inert={hasText || attachments.length > 0}
-        >
-          <p className="flex items-center gap-2 px-1 font-inter text-sm text-ink-faint">
-            <Sparkles aria-hidden className="size-4 text-glyph-amber" />
-            See what iii can do
-          </p>
-          {/* One card per starting point, as in a launcher: the mark and a
- Try pill on top, then what it is and what it does. The whole card is
- the button; the pill only says so. */}
-          <div className="composer-starters grid gap-3">
-            {STARTER_PROMPTS.map(
-              ({ label, detail, prompt, icon: Icon, tone }) => (
-                <Pressable
-                  key={label}
-                  aria-label={label}
-                  aria-description={detail}
-                  data-starter=""
-                  className="group/starter flex min-w-0 flex-col gap-3 rounded-2xl bg-card p-4 text-left ring-1 ring-card-edge transition-colors duration-150 hover:bg-surface-hover"
-                  onClick={() => {
-                    if (textRef.current.trim()) return
-                    const target = lexicalEditorRef.current
-                    // Commit the content before focus adds a history-merge tag,
-                    // which the editor's draft-change listener deliberately skips.
-                    target?.update(
-                      () => {
-                        $fillComposerMarkdown(prompt)
-                        $getRoot().getLastChild()?.selectEnd()
-                      },
-                      { discrete: true },
-                    )
-                    target?.focus()
-                  }}
-                >
-                  <span className="flex items-center justify-between gap-2">
-                    <Icon aria-hidden className={cn('size-5', tone)} />
-                    <span
-                      aria-hidden
-                      className="inline-flex h-7 items-center rounded-full px-3 font-inter text-sm text-ink ring-1 ring-border transition-colors duration-150 group-hover/starter:bg-surface-selected"
-                    >
-                      Try
-                    </span>
-                  </span>
-                  <span className="flex min-w-0 flex-col gap-1 font-inter">
-                    <span className="text-sm font-medium text-ink">
-                      {label}
-                    </span>
-                    <span className="text-pretty text-sm text-ink-faint">
-                      {detail}
-                    </span>
-                  </span>
-                </Pressable>
-              ),
-            )}
-          </div>
-        </section>
+      {showSuggestions && !inputDisabled && !isStreaming ? (
+        <StarterPrompts
+          dormant={hasText || attachments.length > 0}
+          onPick={(prompt) => {
+            if (textRef.current.trim()) return
+            const target = lexicalEditorRef.current
+            // Commit the content before focus adds a history-merge tag,
+            // which the editor's draft-change listener deliberately skips.
+            target?.update(
+              () => {
+                $fillComposerMarkdown(prompt)
+                $getRoot().getLastChild()?.selectEnd()
+              },
+              { discrete: true },
+            )
+            target?.focus()
+          }}
+        />
       ) : null}
 
       <ChatSettingsSheet

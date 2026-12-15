@@ -448,7 +448,7 @@ export function Configuration({
                 <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
                   <SettingsPageHeader
                     title="General"
-                    description="ADE appearance, permissions, providers, and filesystem access."
+                    description="Appearance, chat, permissions and providers."
                     onBack={narrow ? showMobileNavigation : undefined}
                   />
                   <ConsoleSettingsTab

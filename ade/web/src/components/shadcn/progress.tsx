@@ -43,7 +43,8 @@ function ProgressIndicator({
     <ProgressPrimitive.Indicator
       data-slot="progress-indicator"
       className={cn(
-        'h-full bg-primary transition-[width,transform] duration-200 ease-out motion-reduce:transition-none',
+        // No value: a short segment slides across instead (`progress-indeterminate`).
+        'h-full bg-primary transition-[width,transform] duration-200 ease-out motion-reduce:transition-none data-indeterminate:progress-indeterminate',
         className,
       )}
       {...props}

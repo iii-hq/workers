@@ -142,6 +142,25 @@
   color: var(--color-ink);
 }
 
+/* Phone chat header: it continues the app bar above it on the same canvas,
+   closed by one hairline, rather than sitting in a boxed slab. */
+.conversation-surface[data-phone-chrome] > header {
+  border-inline-width: 0;
+  background-color: var(--color-panel);
+}
+
+/* Phone chat header: the harness worker's context chip keeps its ring and
+   drops the `used / window` counts, as the built-in meter does. A count on
+   an empty chat ("0 / 1m") is noise beside the title; the ring and the
+   chip's sheet still say everything. */
+@media (pointer: coarse) {
+  @container (max-width: 30rem) {
+    .conversation-surface header .harness-ui-chip-counts {
+      display: none;
+    }
+  }
+}
+
 .chat-user-copy {
   position: absolute;
   top: -12px;
@@ -180,6 +199,15 @@
   .chat-message[data-message-role="user"]:focus-within .chat-user-copy {
     opacity: 1;
     transform: none;
+  }
+}
+
+/* A finger has no hover to reveal it, so on a phone or tablet the copy
+   would sit on every sent bubble for good. It stays off there; a long
+   press still selects the text. */
+@media not ((hover: hover) and (pointer: fine)) {
+  .chat-user-copy {
+    display: none;
   }
 }
 
@@ -946,6 +974,25 @@
   }
 }
 
+/* The arrows step through the swipe row; a wide pane shows every card. */
+.composer-starters-nav {
+  display: none;
+}
+
+/* The mic matches send's glyph beside it (the voice worker's own 16px
+   reads small in the composer), and grows under a finger. */
+.composer-shell .voice-composer-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+@media (pointer: coarse) {
+  .composer-shell .voice-composer-btn svg {
+    width: 22px;
+    height: 22px;
+  }
+}
+
 /* Starter prompts fade out under a draft rather than unmount (see Composer):
    their row keeps its height so the centred composer never shifts. */
 .composer-suggestions {
@@ -1065,6 +1112,93 @@
     .chat-conversation-body[data-welcome] {
       justify-content: safe center;
       padding-block: 16px 48px;
+    }
+  }
+}
+
+/* A phone's new chat reads like a launcher held in the hand: the heading
+   sits in the middle of the free space, the composer docks at the bottom
+   where the thumb is (and where it stays once the chat starts), and the
+   starter prompts are a row you swipe, just above the folder tray. Typing
+   puts the row away. */
+@container (max-width: 480px) {
+  @media (pointer: coarse) {
+    .chat-conversation-body[data-welcome] {
+      justify-content: flex-end;
+      padding-block: 0;
+    }
+
+    .chat-conversation-body[data-welcome] .chat-welcome-heading {
+      flex: 1 1 auto;
+    }
+
+    .composer-shell[data-composer-welcome] {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .composer-shell[data-composer-welcome] .composer-suggestions {
+      display: flex;
+      order: -1;
+      margin: 0 0 1rem;
+    }
+
+    .composer-shell[data-composer-welcome] .composer-suggestions[data-dormant] {
+      display: none;
+    }
+
+    /* The row runs to the screen's edges (out through the footer's
+       px-3), so a card slides off the glass rather than clipping at the
+       margin; it still snaps to the margin. */
+    .composer-shell[data-composer-welcome] .composer-starters {
+      display: flex;
+      gap: 0.75rem;
+      /* Room for the cards' outline ring, which the scroller would clip. */
+      margin: -2px calc(var(--spacing) * -3);
+      padding: 2px calc(var(--spacing) * 3);
+      scroll-padding-inline: calc(var(--spacing) * 3);
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x mandatory;
+      scrollbar-width: none;
+    }
+
+    .composer-shell[data-composer-welcome]
+      .composer-starters::-webkit-scrollbar {
+      display: none;
+    }
+
+    /* A card fills most of the row and snaps to its middle, so the ones
+       either side peek in at the edges: the row reads as one you swipe. */
+    .composer-shell[data-composer-welcome] .composer-starters > * {
+      flex: 0 0 80%;
+      scroll-snap-align: center;
+    }
+
+    .composer-shell[data-composer-welcome] .composer-starters-nav {
+      display: flex;
+    }
+  }
+}
+
+/* Under a finger the agent is a full 44px target with room either side,
+   not a bare glyph squeezed between + and the model. Where the row has the
+   room (a 420px+ pane) it also carries its name, as on the desktop; the
+   model's name wins anything narrower. */
+@container (max-width: 480px) {
+  @media (pointer: coarse) {
+    .composer-shell .composer-mobile-toolbar .composer-agent-trigger {
+      flex-shrink: 0;
+      min-width: 44px;
+    }
+  }
+}
+
+@container (420px <= width <= 480px) {
+  @media (pointer: coarse) {
+    .composer-shell .composer-mobile-toolbar .composer-agent-label {
+      display: block;
+      max-width: 6rem;
     }
   }
 }

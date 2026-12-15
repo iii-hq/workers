@@ -1,4 +1,4 @@
-import { Plus } from '@iii-workers/icons'
+import { AppWindow } from '@iii-workers/icons'
 import {
   type CSSProperties,
   Fragment,
@@ -32,6 +32,7 @@ import {
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
+import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
   PanelDragHandle,
@@ -46,7 +47,10 @@ import {
   type PanelMotionDirection,
   panelMotionDirection,
 } from '@/components/workspace/panel-motion'
-import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import {
+  type ScreenOption,
+  useScreenOptions,
+} from '@/components/workspace/use-screen-options'
 import { WorkspaceHeader } from '@/components/workspace/WorkspaceHeader'
 import {
   hashForSettingsLanding,
@@ -82,6 +86,7 @@ import {
   requestPaneFocus,
   takePaneFocusRequest,
 } from '@/lib/pane-focus'
+import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
@@ -110,6 +115,7 @@ import {
   MAX_COLUMNS,
   MIN_COLUMN_FRACTION,
   type ScreenPlacement,
+  screenLabel,
   sessionIdForChatScreen,
   swappedPlacement,
   type TabScreen,
@@ -196,8 +202,15 @@ export function usePaneCommandsApi(
   return api
 }
 
+/** Every key unsaved work may be registered under: each pane, and each of
+ *  its tabs (`lib/pane-tabs.ts`). */
 function paneIdsByTab(tabs: WorkspaceTab[]): Map<string, Set<string>> {
-  return new Map(tabs.map((tab) => [tab.id, new Set(tabPaneIds(tab))]))
+  return new Map(
+    tabs.map((tab) => [
+      tab.id,
+      new Set([...tabPaneIds(tab), ...paneTabIds(tab)]),
+    ]),
+  )
 }
 
 interface WorkspacePanelCommands {
@@ -280,7 +293,7 @@ export function App({
     })
   }, [])
   const layoutSignature = JSON.stringify(
-    workspace.tabs.map((tab) => [tab.id, tabPaneIds(tab)]),
+    workspace.tabs.map((tab) => [tab.id, tabPaneIds(tab), paneTabIds(tab)]),
   )
   // biome-ignore lint/correctness/useExhaustiveDependencies: the layout signature is the trigger, not a value read here.
   useEffect(() => {
@@ -335,11 +348,17 @@ export function App({
   const requestClosePanes = useCallback(
     (tabId: string, paneIds: readonly string[], close: () => void) => {
       if (discardPromptRef.current) return
-      const reasons = paneIds.flatMap((paneId) =>
-        dirtyReasonsForPane(tabId, paneId),
+      // A pane's unsaved work is its own and every tab's it holds.
+      const tab = workspaceRef.current.tabs.find((entry) => entry.id === tabId)
+      const keys = paneIds.flatMap((paneId) => [
+        paneId,
+        ...(tab ? paneTabsOf(tab, paneId).map((entry) => entry.id) : []),
+      ])
+      const reasons = [...new Set(keys)].flatMap((key) =>
+        dirtyReasonsForPane(tabId, key),
       )
       const proceed = () => {
-        for (const paneId of paneIds) setPaneDirty(tabId, paneId, false)
+        for (const key of keys) setPaneDirty(tabId, key, false)
         close()
       }
       if (reasons.length === 0) {
@@ -353,6 +372,22 @@ export function App({
             : `Close ${paneIds.length} panels?`,
         proceed,
       })
+    },
+    [],
+  )
+  /** Close one of a pane's tabs, asking first when it holds unsaved work. */
+  const requestClosePaneTab = useCallback(
+    (tabId: string, paneTabId: string, close: () => void) => {
+      if (discardPromptRef.current) return
+      const proceed = () => {
+        setPaneDirty(tabId, paneTabId, false)
+        close()
+      }
+      if (dirtyReasonsForPane(tabId, paneTabId).length === 0) {
+        proceed()
+        return
+      }
+      setDiscardPrompt({ title: 'Close this tab?', proceed })
     },
     [],
   )
@@ -610,8 +645,8 @@ export function App({
       <Sheet>
         <WorkspaceHeader
           workspace={workspace}
-          onOpenScreen={openWorkspaceScreen}
           mobilePanelIndex={mobilePanelIndex}
+          onMobilePanelIndexChange={setMobilePanelIndex}
           onCloseTab={requestCloseTab}
           settingsOpen={view === 'configuration'}
           onToggleSettings={toggleSettings}
@@ -629,6 +664,7 @@ export function App({
           mobilePanelIndex={mobilePanelIndex}
           onMobilePanelIndexChange={setMobilePanelIndex}
           onRequestClosePanes={requestClosePanes}
+          onRequestClosePaneTab={requestClosePaneTab}
           onPaneInteraction={(paneId) => {
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
@@ -685,6 +721,12 @@ interface WorkspacePanesProps {
     paneIds: readonly string[],
     close: () => void,
   ) => void
+  /** Close one of a pane's tabs after the dirty-work guard. */
+  onRequestClosePaneTab: (
+    tabId: string,
+    paneTabId: string,
+    close: () => void,
+  ) => void
 }
 
 interface PanelPresence {
@@ -730,9 +772,10 @@ function WorkspacePanes({
   mobilePanelIndex,
   onMobilePanelIndexChange,
   onRequestClosePanes,
+  onRequestClosePaneTab,
   onPaneInteraction,
 }: WorkspacePanesProps) {
-  const { screenOptions } = useScreenOptions()
+  const { screenOptions, extPageTitles } = useScreenOptions()
   const { activeTab } = workspace
   const columns = tabColumns(activeTab)
   const containerRef = useRef<HTMLElement>(null)
@@ -907,22 +950,6 @@ function WorkspacePanes({
     [activeTab.id],
   )
 
-  const addMobileColumn = useCallback(() => {
-    if (
-      columns >= MAX_COLUMNS ||
-      pendingMobileColumnRef.current ||
-      enteringPanel ||
-      exitingPanelRef.current
-    )
-      return
-    pendingMobileColumnRef.current = {
-      tabId: activeTab.id,
-      index: columns,
-      armed: false,
-    }
-    addEdgeColumn('right', columns)
-  }, [activeTab.id, addEdgeColumn, columns, enteringPanel])
-
   // A tab switch restores the panel that tab was last showing. An `open`
   // command takes precedence and reveals its exact target once committed.
   // Keeping both cases in one layout effect prevents the tab restoration
@@ -983,25 +1010,6 @@ function WorkspacePanes({
     const container = containerRef.current
     if (container) container.scrollTo({ left: container.clientWidth * next })
   }, [activeTab.id, columns, mobilePanelIndex, onMobilePanelIndexChange])
-
-  const handleMobileScroll = useCallback(
-    (element: HTMLElement) => {
-      if (window.matchMedia('(min-width: 640px)').matches) return
-      const width = element.clientWidth
-      if (width <= 0) return
-      const position = element.scrollLeft / width
-      // The extra snap page after the last real panel is a creation gesture.
-      // Wait until it is effectively reached so an ordinary partial drag does
-      // not create panels accidentally.
-      if (columns < MAX_COLUMNS && position >= columns - 0.05) {
-        addMobileColumn()
-        return
-      }
-      const next = Math.max(0, Math.min(columns - 1, Math.round(position)))
-      if (next !== mobilePanelIndex) onMobilePanelIndexChange(next)
-    },
-    [addMobileColumn, columns, mobilePanelIndex, onMobilePanelIndexChange],
-  )
 
   // Fractions while a divider drag is live. Committing does NOT clear
   // them: the store notifies through useSyncExternalStore, which doesn't
@@ -1561,6 +1569,8 @@ function WorkspacePanes({
     [clearPanelDrag, requestPanelReorder],
   )
 
+  const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
+
   return (
     // The edge add zones are absolutely positioned siblings of the scroller,
     // not children: their nudge/preview transforms push past the scroller's
@@ -1569,8 +1579,7 @@ function WorkspacePanes({
     <div className="relative flex min-h-0 flex-1">
       <section
         ref={containerRef}
-        onScroll={(event) => handleMobileScroll(event.currentTarget)}
-        className="relative flex min-h-0 min-w-0 flex-1 snap-x snap-mandatory overflow-x-auto overflow-y-hidden pb-0 sm:snap-none sm:px-1 sm:pb-1.5"
+        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5"
         aria-label="workspace panels"
       >
         {Array.from({ length: columns }, (_, column) => {
@@ -1615,7 +1624,10 @@ function WorkspacePanes({
                 } as CSSProperties
               }
               className={cn(
-                'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 snap-center flex-col overflow-hidden [scroll-snap-stop:always]',
+                'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
+                // A phone shows one panel at a time, picked with the header
+                // dots; no sideways swiping.
+                column !== shownMobilePanel && 'max-sm:hidden',
                 'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
                 'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
                 isDragged && 'opacity-60',
@@ -1697,8 +1709,10 @@ function WorkspacePanes({
               {/* On desktop the header's foot hairline is the pane's top
                   edge: the active tab paints over it to open into the pane.
                   A top border of the pane's own would run under that tab as
-                  a second line, so the surface draws its sides and foot. */}
-              <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-y border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
+                  a second line, so the surface draws its sides and foot.
+                  A phone draws none: the pane fills the screen and its own
+                  header's hairline is the only line under the app bar. */}
+              <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
                 {screen === null ? (
                   <EmptyPane
                     screenOptions={emptyPaneOptions}
@@ -1736,13 +1750,33 @@ function WorkspacePanes({
                         : undefined
                     }
                   >
-                    <ScreenBody
-                      key={screen}
+                    <PaneScreens
+                      tab={activeTab}
+                      paneId={paneId}
                       screen={screen}
                       panelSide={panelSide}
-                      tabId={activeTab.id}
-                      paneId={paneId}
-                      onClose={closePane}
+                      screenOptions={screenOptions}
+                      extPageTitles={extPageTitles}
+                      onClosePane={closePane}
+                      onActivate={(paneTabId) =>
+                        workspace.activatePaneTab(
+                          activeTab.id,
+                          paneId,
+                          paneTabId,
+                        )
+                      }
+                      onCloseTab={(paneTabId) =>
+                        onRequestClosePaneTab(activeTab.id, paneTabId, () =>
+                          workspace.closePaneTab(
+                            activeTab.id,
+                            paneId,
+                            paneTabId,
+                          ),
+                        )
+                      }
+                      onMove={(from, to) =>
+                        workspace.movePaneTab(activeTab.id, paneId, from, to)
+                      }
                     />
                   </PaneActionsProvider>
                 )}
@@ -1777,23 +1811,6 @@ function WorkspacePanes({
             </Fragment>
           )
         })}
-
-        {columns < MAX_COLUMNS ? (
-          <section
-            aria-label="swipe to split right"
-            className="flex min-h-0 min-w-full basis-full shrink-0 snap-center items-center justify-center border-y border-dashed border-edge bg-panel/60 px-6 text-center [scroll-snap-stop:always] sm:hidden"
-          >
-            <div className="flex flex-col items-center gap-2 font-sans text-ink-faint">
-              <span className="flex size-12 items-center justify-center rounded-sm bg-surface">
-                <Plus className="size-5 shrink-0" aria-hidden />
-              </span>
-              <span className="text-base">Split right</span>
-              <span className="text-base text-ink-ghost">
-                Keep swiping to add it
-              </span>
-            </div>
-          </section>
-        ) : null}
       </section>
 
       {columns < MAX_COLUMNS ? (
@@ -1907,6 +1924,98 @@ function ScreenBody({
       />
     )
   return <TracesV2 onRequestClose={onClose} commands={commands} />
+}
+
+interface PaneScreensProps {
+  tab: WorkspaceTab
+  paneId: string
+  /** The screen the pane shows. */
+  screen: TabScreen
+  panelSide: PanelSide
+  screenOptions: readonly ScreenOption[]
+  extPageTitles: ReadonlyMap<string, string>
+  /** Close the whole pane (its last tab, or its page's own close). */
+  onClosePane: () => void
+  onActivate: (paneTabId: string) => void
+  /** Close one tab of a pane that has several. */
+  onCloseTab: (paneTabId: string) => void
+  onMove: (from: number, to: number) => void
+}
+
+/**
+ * A pane's screens: the one on show, and any it keeps open behind it as
+ * browser-style tabs (`lib/pane-tabs.ts`). Every tab stays mounted, hidden
+ * but laid out at the pane's size, so switching back finds it as it was:
+ * its scroll, its selection, its unsaved work. Each tab is its own pane
+ * root for focus and keyboard commands, with its own unsaved-work key.
+ */
+function PaneScreens({
+  tab,
+  paneId,
+  screen,
+  panelSide,
+  screenOptions,
+  extPageTitles,
+  onClosePane,
+  onActivate,
+  onCloseTab,
+  onMove,
+}: PaneScreensProps) {
+  const entries = paneTabsOf(tab, paneId)
+  const several = entries.length > 1
+  const active = entries.find((entry) => entry.screen === screen)
+  const closeEntry = (id: string) => (several ? onCloseTab(id) : onClosePane())
+  return (
+    <>
+      {several && active ? (
+        <PaneTabStrip
+          tabs={entries.map((entry) => {
+            const option = screenOptions.find(
+              (candidate) => candidate.value === entry.screen,
+            )
+            return {
+              id: entry.id,
+              label: option?.label ?? screenLabel(entry.screen, extPageTitles),
+              icon: option?.icon ?? AppWindow,
+            }
+          })}
+          activeId={active.id}
+          onActivate={onActivate}
+          onClose={closeEntry}
+          onMove={onMove}
+        />
+      ) : null}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {entries.map((entry) => {
+          const shown = entry.screen === screen
+          return (
+            <div
+              key={entry.id}
+              data-workspace-pane-id={entry.id}
+              data-pane-tab-shown={shown || undefined}
+              inert={!shown || undefined}
+              aria-hidden={!shown || undefined}
+              className={cn(
+                'flex min-h-0 min-w-0 flex-1 flex-col',
+                // Behind: laid out at full size (so its scroll and layout
+                // hold), never painted or reachable.
+                !shown && 'invisible absolute inset-0',
+              )}
+            >
+              <ScreenBody
+                key={entry.screen}
+                screen={entry.screen}
+                panelSide={panelSide}
+                tabId={tab.id}
+                paneId={entry.id}
+                onClose={() => closeEntry(entry.id)}
+              />
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
 }
 
 interface ConfigurationOverlayProps {

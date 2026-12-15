@@ -362,6 +362,7 @@ export const {
   ShieldCheck,
   ShieldOff,
   ShieldQuestion,
+  Sidebar,
   SignalHigh,
   SkipForward,
   SlidersHorizontal,

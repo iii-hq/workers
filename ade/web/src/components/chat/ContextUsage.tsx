@@ -130,12 +130,12 @@ export function ContextUsage({
         >
           <RingGauge ratio={ratio} size={16} stroke={2.5} tick={tick} />
         </span>
-        {/* Under 24rem the counts give way to the chat's title too; the
- ring stays and the trigger's label still says everything. */}
+        {/* Under 24rem (and on a phone) the counts give way to the chat's
+ title; the ring stays and the trigger's label still says everything. */}
         {hasCapacity ? (
           <span
             className={cn(
-              'tabular-nums whitespace-nowrap @max-[24rem]:hidden',
+              'tabular-nums whitespace-nowrap @max-[24rem]:hidden pointer-coarse:@max-[30rem]:hidden',
               tone !== 'normal' && TEXT_TONE[tone],
             )}
           >
@@ -144,7 +144,7 @@ export function ContextUsage({
             {formatTokenCount(capacity)}
           </span>
         ) : (
-          <span className="tabular-nums text-ink @max-[24rem]:hidden">
+          <span className="tabular-nums text-ink @max-[24rem]:hidden pointer-coarse:@max-[30rem]:hidden">
             {formatTokenCount(tokens)}
           </span>
         )}

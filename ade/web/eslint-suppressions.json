@@ -43,7 +43,7 @@
   },
   "src/components/chat/AttachmentChip.tsx": {
     "shadcn/no-restyle": {
-      "count": 3
+      "count": 1
     }
   },
   "src/components/chat/ChatAside.tsx": {
@@ -126,7 +126,7 @@
   },
   "src/components/chat/FolderBrowser.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 8
+      "count": 7
     },
     "shadcn/no-restyle": {
       "count": 49

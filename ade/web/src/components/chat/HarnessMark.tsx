@@ -56,7 +56,12 @@ export function HarnessMark({
   className?: string
 }) {
   if (harness.id === 'iii') return <IiiMark className={className} />
-  const logo = harnessLogo(harness.id)
+  // The catalogue row's own `mark` first (a harness this console has no
+  // entry for names the logo it shares), then the harness id.
+  const logo = [harness.mark, harness.id]
+    .filter((key): key is string => Boolean(key))
+    .map(harnessLogo)
+    .find(Boolean)
   // A colour logo is drawn as its maker drew it; a mask would flatten it
   // to one colour (and a mark on its own tile to a square).
   if (logo?.colour) {
@@ -64,7 +69,7 @@ export function HarnessMark({
       <img
         alt=""
         aria-hidden
-        data-harness-mark={harness.id}
+        data-harness-mark="logo"
         src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(logo.svg)}`}
         className={cn('size-4 shrink-0', className)}
         draggable={false}
@@ -79,8 +84,7 @@ export function HarnessMark({
   return (
     <ProviderIcon
       iconSvg={
-        logo?.svg ??
-        (markId ? bundledProviderMark(markId) : harness.icon_svg)
+        logo?.svg ?? (markId ? bundledProviderMark(markId) : harness.icon_svg)
       }
       label={harness.name || harness.id}
       providerId={markId}

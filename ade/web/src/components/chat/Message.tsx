@@ -76,6 +76,7 @@ import { ModelMark } from './ModelMark'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
+import { UploadStatus } from './UploadStatus'
 import { useSmoothText } from './use-smooth-text'
 import './streaming-message.css'
 import { takeComposerHandoff } from './composer-handoff'
@@ -696,6 +697,7 @@ function UserMessage({
                       key={a.id}
                       attachment={a}
                       sessionId={sessionId}
+                      uploading={message.upload?.pendingIds?.includes(a.id)}
                       className="bg-background"
                     />
                   ))}
@@ -725,6 +727,7 @@ function UserMessage({
           </div>
         </div>
       ) : null}
+      {message.upload ? <UploadStatus upload={message.upload} /> : null}
       {blocks.length > 0 ? (
         <div
           data-message-blocks=""

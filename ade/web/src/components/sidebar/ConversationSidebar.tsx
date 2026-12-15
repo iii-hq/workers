@@ -5,6 +5,7 @@ import {
   MessageSquareText,
   Plus,
   Search,
+  Sidebar,
 } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
@@ -95,6 +96,12 @@ interface ConversationSidebarProps {
   toggleGutter?: boolean
   /** Start a conversation — the New chat row at the top of the sidebar. */
   onCreate?: () => void
+  /**
+   * Close the list when it is the whole narrow page (back to the open chat).
+   * Draws the same sidebar glyph the chat header uses to open it, at the end
+   * of the New chat row.
+   */
+  onClose?: () => void
   /** Browse for a folder to remember in the folder catalogue — the Add folder row. */
   onAddProject?: () => void
   /** Import conversations from a file — a quiet action beside the list title. */
@@ -255,6 +262,7 @@ export function ConversationSidebar({
   narrow = false,
   toggleGutter = false,
   onCreate,
+  onClose,
   onAddProject,
   onImport,
   onCreateInProject,
@@ -1121,21 +1129,39 @@ export function ConversationSidebar({
           toggleGutter ? 'pt-3' : 'pt-2.5',
         )}
       >
-        {onCreate ? (
-          <Pressable
-            onClick={onCreate}
-            title={hoverTitle('New chat', 'chat.new')}
-            className={cn(
-              NAV_ROW,
-              narrow ? 'h-12 text-base' : 'h-8 text-sm',
-              toggleGutter && 'mr-8 w-auto',
+        {onCreate || onClose ? (
+          <div className="flex items-center gap-1">
+            {onCreate ? (
+              <Pressable
+                onClick={onCreate}
+                title={hoverTitle('New chat', 'chat.new')}
+                className={cn(
+                  NAV_ROW,
+                  'min-w-0 flex-1',
+                  narrow ? 'h-12 text-base' : 'h-8 text-sm',
+                  toggleGutter && 'mr-8 w-auto',
+                )}
+              >
+                {/* The chat mark the workspace tabs wear for a chat. */}
+                <MessageSquareText className="size-4 shrink-0" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">New chat</span>
+                {narrow ? null : <ShortcutHint id="chat.new" />}
+              </Pressable>
+            ) : (
+              <span className="flex-1" />
             )}
-          >
-            {/* The chat mark the workspace tabs wear for a chat. */}
-            <MessageSquareText className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">New chat</span>
-            {narrow ? null : <ShortcutHint id="chat.new" />}
-          </Pressable>
+            {onClose ? (
+              <IconButton
+                label="Hide chats"
+                tooltip={false}
+                size="touch"
+                onClick={onClose}
+                className="shrink-0"
+              >
+                <Sidebar className="size-5" aria-hidden />
+              </IconButton>
+            ) : null}
+          </div>
         ) : null}
         {onNewProject && projectsMode ? (
           <Pressable

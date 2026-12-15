@@ -1,4 +1,4 @@
-import { Check, Copy, Server } from '@iii-workers/icons'
+import { Check, Copy } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -220,21 +220,19 @@ export function EngineIndicator({
   )
 
   if (variant === 'row') {
+    // A footnote, not a control: the dot, the state, then where.
     return (
       <div
         role="status"
         className={cn(
-          'flex min-h-12 items-center gap-3 rounded-sm bg-surface px-3 font-sans text-base text-ink-faint',
+          'flex min-w-0 items-center gap-2 font-sans text-sm text-ink-faint',
           className,
         )}
         aria-label={`Engine: ${label}, ${status}`}
       >
-        <Server className="size-5 shrink-0" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="text-sm font-medium text-ink">{label}</span>
-          <span className="ml-2 text-sm">{status}</span>
-        </span>
         {dot}
+        <span className="shrink-0 text-ink">{status}</span>
+        <span className="min-w-0 truncate tabular-nums">{label}</span>
       </div>
     )
   }

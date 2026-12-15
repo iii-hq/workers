@@ -387,6 +387,18 @@ function EditableAttachmentChip({
 
   if (!attachment) return null
 
+  // A picture reads `Image #n`, numbered by its place among the draft's
+  // pictures (the composer's list order), not by its file name.
+  let label: string | undefined
+  if (attachment.type.startsWith('image/')) {
+    let n = 0
+    for (const entry of byId.values()) {
+      if (entry.type.startsWith('image/')) n += 1
+      if (entry.id === id) break
+    }
+    label = `Image #${n}`
+  }
+
   const remove = () => {
     editor.update(() => {
       $getNodeByKey(nodeKey)?.remove()
@@ -398,12 +410,15 @@ function EditableAttachmentChip({
       ref={ref}
       contentEditable={false}
       data-attachment-node={id}
-      className="inline-flex select-none align-middle"
+      // A little air around each chip, so a run of them (or a wrapped
+      // line) never sits edge to edge.
+      className="mx-0.5 my-0.5 inline-flex select-none align-middle"
     >
       <AttachmentPreview attachment={attachment}>
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
+          label={label}
           onRemove={remove}
           className={cn(isSelected && 'ring-ring/50')}
         />

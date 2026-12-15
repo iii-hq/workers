@@ -32,10 +32,9 @@ import {
   ChatMenuSubTrigger,
 } from '@/components/ui/ChatMenu'
 import { DotMatrix } from '@/components/ui/DotMatrix'
-import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { type ChatProject, NO_PROJECT, tildePath } from '@/lib/backend/projects'
+import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
   isAttentionActivity,
@@ -54,6 +53,7 @@ import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
+import { FolderHoverCard } from './FolderHoverCard'
 import { MarqueeLabel } from './MarqueeLabel'
 
 interface ConversationRowProps {
@@ -117,7 +117,7 @@ interface ConversationRowProps {
   onToggleArchive?: () => void
   /**
    * The chat's folder, for a chat with a folder but no project (under No
-   * project): a small mono line above the title, the one place it shows.
+   * project): in a card while the title is hovered.
    */
   folder?: string
 }
@@ -226,7 +226,6 @@ export function ConversationRow({
       data-pinned={pinned || undefined}
       data-inactive={inactive || undefined}
       data-archived={archived || undefined}
-      data-folder={folder ? '' : undefined}
       data-depth={depth}
       data-activity={activity}
       data-attention={attention || undefined}
@@ -277,19 +276,17 @@ export function ConversationRow({
  row is hovered (MarqueeLabel), so the whole name is readable
  without widening the sidebar. */}
       {folder ? (
-        /* A chat with a folder but no project says where it lives: the
- folder, shortened in the middle, in a small mono line above the title. */
-        <span className="conversation-row__text">
-          <MiddleTruncatePath
-            keepMono
-            path={tildePath(folder)}
-            title={folder}
-            variant="caption"
-          />
-          <MarqueeLabel className={uiClasses.treeItemLabel}>
-            {conversation.title}
-          </MarqueeLabel>
-        </span>
+        /* A chat with a folder but no project names it on hover. */
+        <FolderHoverCard
+          folders={[folder]}
+          trigger={
+            <span data-chat-folder="" className="flex min-w-0 flex-1">
+              <MarqueeLabel className={uiClasses.treeItemLabel}>
+                {conversation.title}
+              </MarqueeLabel>
+            </span>
+          }
+        />
       ) : (
         <MarqueeLabel className={uiClasses.treeItemLabel}>
           {conversation.title}
@@ -335,7 +332,7 @@ export function ConversationRow({
                 </TreeItemAction>
               }
             />
-            <TooltipContent side="bottom">
+            <TooltipContent side="bottom" sideOffset={8}>
               {pinned ? 'Unpin' : 'Pin'}
             </TooltipContent>
           </Tooltip>
@@ -371,7 +368,9 @@ export function ConversationRow({
                     </DropdownMenuTrigger>
                   }
                 />
-                <TooltipContent side="bottom">More</TooltipContent>
+                <TooltipContent side="bottom" sideOffset={8}>
+                  More
+                </TooltipContent>
               </Tooltip>
               <ChatMenuContent
                 align="end"

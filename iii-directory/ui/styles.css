@@ -3847,8 +3847,14 @@
   }
 }
 @container (max-width: 480px) {
+  /* Stacked, the fields take the full width; flex-start kept them at
+     their content width, so the inputs sat narrow beside empty space. */
   [data-iii-ui="iii-directory"] .dir-create-identity {
     flex-direction: column;
+    align-items: stretch;
+  }
+  [data-iii-ui="iii-directory"] .dir-create-identity > :first-child {
+    align-self: flex-start;
   }
 }
 

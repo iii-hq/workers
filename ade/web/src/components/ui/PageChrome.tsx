@@ -186,13 +186,16 @@ export function PageHeader({
           type="button"
           onClick={onClose}
           aria-label="close panel"
-          className="relative flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:size-7"
+          className="relative flex size-control-touch shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:size-7"
         >
           <span
             className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
             aria-hidden="true"
           />
-          <X aria-hidden className="size-4 shrink-0" />
+          {/* Phone: the app bar's 44px column, so the ✕ lines up under
+ search, and its 20px glyph under a finger; the hit area above
+ still reaches 48px. */}
+          <X aria-hidden className="size-4 shrink-0 pointer-coarse:size-5" />
         </button>
       ) : null}
     </header>

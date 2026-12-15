@@ -12,7 +12,9 @@ import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { KeyCombo } from '@/components/ui/KeyCombo'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
+import { tildePath } from '@/lib/backend/projects'
 import { getIiiClient } from '@/lib/iii-client'
 import { cn } from '@/lib/utils'
 import {
@@ -266,7 +268,7 @@ export function FolderBrowser({
  wash when open or highlighted, the glyph in the muted ink. */
   const rowClass = cn(
     'group/row flex w-full min-w-0 items-center gap-2 rounded-md text-left font-inter transition-colors duration-[var(--motion-duration-control)]',
-    wide ? 'min-h-8 px-2 py-1 text-body' : 'min-h-12 px-3 py-2 text-base',
+    wide ? 'min-h-8 px-2 py-1 text-body' : 'min-h-11 gap-3 px-3 py-2 text-base',
   )
   const noteClass = cn(
     'px-3 py-8 text-center font-inter text-muted-foreground',
@@ -283,11 +285,13 @@ export function FolderBrowser({
       className="flex min-h-0 min-w-0 flex-1 flex-col font-inter"
       onKeyDown={onKeyDown}
     >
-      {/* The search box: a bordered field, the only input on the surface. */}
+      {/* The search box: a bordered field in the dialog, the same filled
+ field as the folder list on the phone sheet. The back arrow's glyph
+ lines up with the sheet title. */}
       <div
         className={cn(
-          'flex shrink-0 items-center gap-1.5 px-4',
-          wide ? 'pt-4 pb-3' : 'pt-3 pb-2',
+          'flex shrink-0 items-center px-4',
+          wide ? 'gap-1.5 pt-4 pb-3' : 'gap-1 pb-1',
         )}
       >
         {onBack ? (
@@ -297,7 +301,7 @@ export function FolderBrowser({
             tooltip={keyboard ? undefined : false}
             size={iconSize}
             onClick={onBack}
-            className="shrink-0"
+            className={cn('shrink-0', !wide && '-ml-3.5')}
           >
             <ArrowLeft className="size-4" aria-hidden />
           </IconButton>
@@ -316,8 +320,10 @@ export function FolderBrowser({
         ) : null}
         <div
           className={cn(
-            'flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-input bg-transparent px-3 shadow-xs dark:bg-input/30 transition-[border-color,box-shadow] duration-[var(--motion-duration-control)] focus-within:border-foreground/40 focus-within:ring-3 focus-within:ring-foreground/10',
-            wide ? 'h-9' : 'min-h-12',
+            'flex min-w-0 flex-1 items-center gap-2 px-3',
+            wide
+              ? 'h-9 rounded-lg border border-input bg-transparent shadow-xs dark:bg-input/30 transition-[border-color,box-shadow] duration-[var(--motion-duration-control)] focus-within:border-foreground/40 focus-within:ring-3 focus-within:ring-foreground/10'
+              : 'min-h-11 rounded-md bg-surface focus-within:ring-3 focus-within:ring-ring/50',
           )}
         >
           <Search
@@ -351,7 +357,12 @@ export function FolderBrowser({
       </div>
 
       {/* Where you are: the path as crumbs, each ancestor a button. */}
-      <div className="flex min-w-0 shrink-0 items-center px-4 pb-3">
+      <div
+        className={cn(
+          'flex min-w-0 shrink-0 items-center',
+          wide ? 'px-4 pb-3' : 'px-5.5 pt-1 pb-1',
+        )}
+      >
         {crumbs.length > 0 ? (
           <nav
             aria-label="Breadcrumb"
@@ -360,7 +371,7 @@ export function FolderBrowser({
             <ol className="flex items-center gap-0.5">
               {crumbs.map((p, index, all) => {
                 const last = index === all.length - 1
-                const label = p === root ? p : basename(p)
+                const label = p === root ? tildePath(p) : basename(p)
                 return (
                   <li key={p} className="flex min-w-0 items-center gap-0.5">
                     {index > 0 ? (
@@ -375,7 +386,6 @@ export function FolderBrowser({
                         className={cn(
                           'inline-flex h-6 max-w-[20rem] items-center truncate rounded-md px-1.5 font-medium text-foreground',
                           wide ? 'text-xs' : 'text-sm',
-                          p === root && 'font-mono',
                         )}
                       >
                         {label}
@@ -389,7 +399,6 @@ export function FolderBrowser({
                         className={cn(
                           'inline-flex h-6 max-w-[14rem] items-center truncate rounded-md px-1.5 text-muted-foreground transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-hover hover:text-foreground',
                           wide ? 'text-xs' : 'text-sm',
-                          p === root && 'font-mono',
                         )}
                       >
                         {label}
@@ -401,7 +410,12 @@ export function FolderBrowser({
             </ol>
           </nav>
         ) : (
-          <span className="inline-flex h-6 items-center px-1.5 text-xs font-medium text-muted-foreground">
+          <span
+            className={cn(
+              'inline-flex h-6 items-center px-1.5 font-medium text-muted-foreground',
+              wide ? 'text-xs' : 'text-sm',
+            )}
+          >
             Workspace roots
           </span>
         )}
@@ -424,7 +438,7 @@ export function FolderBrowser({
         ref={bodyRef}
         className={cn(
           'flex min-h-0 min-w-0 flex-1',
-          wide ? 'border-t border-border' : 'border-t border-border',
+          wide && 'border-t border-border',
         )}
       >
         {trail.slice(0, -1).map((dir, index) => {
@@ -468,7 +482,7 @@ export function FolderBrowser({
         <div
           className={cn(
             'min-w-0 flex-1 space-y-px overflow-y-auto overscroll-contain',
-            wide ? 'p-1.5' : 'px-3 pb-2',
+            wide ? 'p-1.5' : 'space-y-0.5 px-4 pb-2',
           )}
         >
           {isAbsPath(query) ? (
@@ -530,16 +544,22 @@ export function FolderBrowser({
                 ) : (
                   <FolderGlyph />
                 )}
-                <span
-                  className={cn(
-                    'min-w-0 flex-1 truncate',
-                    path === null && 'font-mono text-[0.95em]',
-                  )}
-                >
-                  {e.name}
-                </span>
+                {path === null ? (
+                  <MiddleTruncatePath
+                    path={tildePath(e.name)}
+                    title={e.path}
+                    className="min-w-0 flex-1"
+                  />
+                ) : (
+                  <span className="min-w-0 flex-1 truncate">{e.name}</span>
+                )}
+                {/* Touch has no hover: the drill-in arrow always shows there. */}
                 <ChevronRight
-                  className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-[var(--motion-duration-control)] group-hover/row:opacity-100"
+                  className={cn(
+                    'size-4 shrink-0 text-muted-foreground',
+                    wide &&
+                      'opacity-0 transition-opacity duration-[var(--motion-duration-control)] group-hover/row:opacity-100',
+                  )}
                   aria-hidden
                 />
               </Pressable>
@@ -595,7 +615,7 @@ export function FolderBrowser({
             </Button>
           ) : null}
           <Button
-            size={wide ? 'default' : 'touch'}
+            size={wide ? 'default' : 'lg'}
             disabled={busy || !target}
             onClick={() => use(target)}
             title={target ?? undefined}

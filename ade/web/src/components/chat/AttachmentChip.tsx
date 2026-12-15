@@ -59,6 +59,16 @@ interface AttachmentChipProps {
    * thumbnail, size and download.
    */
   appearance?: 'default' | 'composer'
+  /**
+   * What the composer chip reads instead of the file name: a picture is
+   * `Image #2`, its full name kept for the viewer and the hover title.
+   */
+  label?: string
+  /**
+   * The send is still storing this file: a light sweeps across the chip
+   * until it lands (transcript chips only).
+   */
+  uploading?: boolean
   className?: string
 }
 
@@ -94,6 +104,8 @@ export function AttachmentChip({
   onRemove,
   sessionId,
   appearance = 'default',
+  label,
+  uploading = false,
   className,
 }: AttachmentChipProps) {
   const lazy = isLazyImage(attachment, sessionId)
@@ -135,12 +147,20 @@ export function AttachmentChip({
       >
         {viewable ? (
           <>
+            {/* The whole chip but its X opens the picture: a tap on the
+                name is the only way to see it on a phone, which has no
+                hover preview. */}
             <ImageThumbnailButton
               title={thumbnailTitle}
               onClick={onThumbnailClick}
-              className="flex size-8 shrink-0 items-center justify-center rounded-none border-r border-edge"
+              className="h-full min-w-0 justify-start rounded-none"
             >
-              {glyph}
+              <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
+                {glyph}
+              </span>
+              <span className="min-w-0 truncate px-2.5" title={attachment.name}>
+                {label ?? chipName(attachment)}
+              </span>
             </ImageThumbnailButton>
             <ImageViewer
               open={viewer.open}
@@ -152,13 +172,15 @@ export function AttachmentChip({
             />
           </>
         ) : (
-          <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
-            {glyph}
-          </span>
+          <>
+            <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
+              {glyph}
+            </span>
+            <span className="min-w-0 truncate px-2.5" title={attachment.name}>
+              {label ?? chipName(attachment)}
+            </span>
+          </>
         )}
-        <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-          {chipName(attachment)}
-        </span>
         {onRemove ? (
           <Pressable
             onClick={() => onRemove(attachment.id)}
@@ -176,9 +198,11 @@ export function AttachmentChip({
       ref={lazy ? stored.ref : undefined}
       className={cn(
         'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-xs text-ink max-w-65',
+        uploading && 'upload-shine',
         className,
       )}
       {...(lazy ? { 'data-lazy-image': stored.state.phase } : {})}
+      {...(uploading ? { 'data-uploading': '', 'aria-busy': true } : {})}
     >
       {viewable ? (
         <>

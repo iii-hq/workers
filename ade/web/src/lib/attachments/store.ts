@@ -161,9 +161,17 @@ export async function uploadAttachments(
   sessionId: string,
   attachments: Attachment[],
   invoke?: CallFn,
+  /**
+   * Called before each new file goes to the store and once after the last:
+   * `done` of `total` files are stored. Files already stored (they carry an
+   * `attachmentId`) are not counted — there is nothing to wait for.
+   */
+  onProgress?: (progress: { done: number; total: number; id?: string }) => void,
 ): Promise<UploadedAttachments> {
   const storable = attachments.filter((a) => a.file || a.attachmentId)
   if (storable.length === 0) return EMPTY_UPLOAD
+  const total = storable.filter((a) => !a.attachmentId).length
+  let done = 0
 
   const blocks: PlacedFileBlock[] = []
   const place = (block: FileBlock, attachment: Attachment): PlacedFileBlock =>
@@ -189,6 +197,7 @@ export async function uploadAttachments(
       })
       continue
     }
+    onProgress?.({ done, total, id: attachment.id })
     try {
       const data = await fileToBase64(attachment.file as File)
       const request = {
@@ -220,7 +229,9 @@ export async function uploadAttachments(
         reason: describeStoreFailure(err),
       })
     }
+    done += 1
   }
+  if (total > 0) onProgress?.({ done, total })
 
   return { blocks, uploaded, failures }
 }

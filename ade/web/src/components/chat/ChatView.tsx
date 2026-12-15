@@ -1,8 +1,8 @@
 import {
-  ArrowLeft,
   Info,
   PanelRight,
   PanelRightClose,
+  Sidebar,
   TriangleAlert,
 } from '@iii-workers/icons'
 import {
@@ -85,11 +85,7 @@ import {
   setGlobalAccount,
   useClaudeAccounts,
 } from '@/lib/backend/claude-accounts'
-import {
-  badgeCount,
-  contextItemCount,
-  useContextItems,
-} from '@/lib/backend/context-items'
+import { contextItemCount, useContextItems } from '@/lib/backend/context-items'
 import {
   getTurnStatus,
   type HarnessImageBlock,
@@ -2845,72 +2841,105 @@ export function ChatView({
         // could not. The `file` blocks this yields ADD to the expansions on
         // the message; the harness strips them before the model sees it. A
         // store failure is a notice, never a blocked send.
-        const stored = await uploadAttachments(sessionId, payload.attachments)
-        if (stored.blocks.length > 0) attachedFiles = stored.blocks
-        for (const failure of stored.failures) {
-          onAppendMessage(
-            conversationId,
-            makeSystemNotice(
-              `could not store ${failure.name} — ${failure.reason}`,
-              'warn',
-            ),
-          )
+        // The bubble is already in the transcript; until the turn starts it
+        // says what the send is doing — storing each file, then reading them
+        // for the model — so a slow upload never reads as a dropped message.
+        // A queued send has no bubble yet (its draft chip stands in).
+        const newIds = payload.attachments
+          .filter((a) => a.file && !a.attachmentId)
+          .map((a) => a.id)
+        const showUpload = (upload: MessagePatch['upload']) => {
+          if (!willQueue) onPatchMessage(conversationId, userMsg.id, { upload })
         }
-        // The stored ids go onto the chips BEFORE the expansion so a picture's
-        // inline image block names its original. That link is what lets a
-        // later transcript read leave the bytes out and fetch them when the
-        // chip scrolls into view, instead of pulling every past screenshot
-        // on open.
-        const expanded = await expandAttachments(
-          linkStoredAttachments(payload.attachments, stored.uploaded),
-          {
-            vision: visionRef.current.supports,
-            model: visionRef.current.model,
-          },
-        )
-        if (expanded.blocks.length > 0) {
-          attachedBlocks = [...(attachedBlocks ?? []), ...expanded.blocks]
-        }
-        if (expanded.images.length > 0) attachedImages = expanded.images
-        // Drop the source bytes and relabel the chip with what the expansion
-        // made of each attachment. The relabel runs before the model is called,
-        // so it never shows up as a function call — without it a person has no
-        // way to tell the document was read at all.
-        //
-        // The `file` removal is NOT conditional on anything having been read:
-        // an attachment that failed, or an image refused for a model that
-        // cannot see, has finished its job too, and keeping its bytes would
-        // hold the whole file in memory for as long as the conversation stays
-        // open. Only the label depends on a matching entry.
-        //
-        // The stored id rides along on the same patch: it is what lets the
-        // chip hand the original back out once the bytes are gone from here.
-        if (!willQueue) {
-          const byId = new Map(expanded.read.map((r) => [r.id, r.label]))
-          const storedById = new Map(
-            stored.uploaded.map((u) => [u.id, u.attachmentId]),
+        let uploadSettled = false
+        try {
+          const stored = await uploadAttachments(
+            sessionId,
+            payload.attachments,
+            undefined,
+            ({ done, total }) =>
+              showUpload({
+                phase: 'uploading',
+                done,
+                total,
+                pendingIds: newIds.slice(done),
+              }),
           )
-          onPatchMessage(conversationId, userMsg.id, {
-            attachments: (userMsg.attachments ?? []).map(({ file, ...a }) => {
-              void file
-              const label = byId.get(a.id)
-              const attachmentId = storedById.get(a.id)
-              return {
-                ...a,
-                ...(label ? { name: label } : {}),
-                ...(attachmentId ? { attachmentId } : {}),
-              }
-            }),
+          showUpload({
+            phase: 'reading',
+            done: newIds.length,
+            total: newIds.length,
           })
-        }
-        for (const failure of expanded.failures) {
-          onAppendMessage(
-            conversationId,
-            makeSystemNotice(
-              `could not read ${failure.name} — ${failure.reason}`,
-              'warn',
-            ),
+          if (stored.blocks.length > 0) attachedFiles = stored.blocks
+          for (const failure of stored.failures) {
+            onAppendMessage(
+              conversationId,
+              makeSystemNotice(
+                `could not store ${failure.name} — ${failure.reason}`,
+                'warn',
+              ),
+            )
+          }
+          // The stored ids go onto the chips BEFORE the expansion so a picture's
+          // inline image block names its original. That link is what lets a
+          // later transcript read leave the bytes out and fetch them when the
+          // chip scrolls into view, instead of pulling every past screenshot
+          // on open.
+          const expanded = await expandAttachments(
+            linkStoredAttachments(payload.attachments, stored.uploaded),
+            {
+              vision: visionRef.current.supports,
+              model: visionRef.current.model,
+            },
           )
+          if (expanded.blocks.length > 0) {
+            attachedBlocks = [...(attachedBlocks ?? []), ...expanded.blocks]
+          }
+          if (expanded.images.length > 0) attachedImages = expanded.images
+          // Drop the source bytes and relabel the chip with what the expansion
+          // made of each attachment. The relabel runs before the model is called,
+          // so it never shows up as a function call — without it a person has no
+          // way to tell the document was read at all.
+          //
+          // The `file` removal is NOT conditional on anything having been read:
+          // an attachment that failed, or an image refused for a model that
+          // cannot see, has finished its job too, and keeping its bytes would
+          // hold the whole file in memory for as long as the conversation stays
+          // open. Only the label depends on a matching entry.
+          //
+          // The stored id rides along on the same patch: it is what lets the
+          // chip hand the original back out once the bytes are gone from here.
+          if (!willQueue) {
+            const byId = new Map(expanded.read.map((r) => [r.id, r.label]))
+            const storedById = new Map(
+              stored.uploaded.map((u) => [u.id, u.attachmentId]),
+            )
+            onPatchMessage(conversationId, userMsg.id, {
+              attachments: (userMsg.attachments ?? []).map(({ file, ...a }) => {
+                void file
+                const label = byId.get(a.id)
+                const attachmentId = storedById.get(a.id)
+                return {
+                  ...a,
+                  ...(label ? { name: label } : {}),
+                  ...(attachmentId ? { attachmentId } : {}),
+                }
+              }),
+              upload: undefined,
+            })
+            uploadSettled = true
+          }
+          for (const failure of expanded.failures) {
+            onAppendMessage(
+              conversationId,
+              makeSystemNotice(
+                `could not read ${failure.name} — ${failure.reason}`,
+                'warn',
+              ),
+            )
+          }
+        } finally {
+          if (!uploadSettled) showUpload(undefined)
         }
       }
 
@@ -4451,6 +4480,7 @@ export function ChatView({
       ref={viewRef}
       data-chat-session-id={conversation.id}
       data-chat-session-hydrated={conversation.hydrated}
+      data-phone-chrome={phoneViewport ? '' : undefined}
       className="conversation-surface @container flex-1 flex flex-col min-w-0 min-h-0"
     >
       {side ? null : (
@@ -4488,7 +4518,10 @@ export function ChatView({
                 {asideEnabled ? (
                   /* The pane button (§1.3.4): panel-right, panel-right-close
                      while the pane is open beside the chat; on a phone it
-                     opens the drawer and carries the item count. */
+                     opens the drawer. No item count on it: a filled number
+                     on an icon reads as something waiting to be handled,
+                     and these are just what the chat has touched. The
+                     count lives on the pane's Context tab. */
                   <IconButton
                     label={
                       asideVisible ? 'Hide context pane' : 'Show context pane'
@@ -4510,15 +4543,6 @@ export function ChatView({
                     ) : (
                       <PanelRight aria-hidden />
                     )}
-                    {phoneViewport && contextCount > 0 ? (
-                      <span
-                        data-context-badge=""
-                        data-keep-mono=""
-                        className="absolute top-1 right-0.5 min-w-4 rounded-full bg-ink px-1 font-mono text-meta leading-4 text-background tabular-nums"
-                      >
-                        {badgeCount(contextCount)}
-                      </span>
-                    ) : null}
                   </IconButton>
                 ) : null}
                 {/* Status sits OUTSIDE the group — it is state, not a control.
@@ -4567,22 +4591,27 @@ export function ChatView({
           <div className="flex min-w-0 flex-1 items-center gap-2 font-sans text-sm text-ink-faint">
             {onBack ? (
               <IconButton
-                label="Back to chats"
-                aria-label="back to chats"
-                size="sm"
+                label="Show chats"
+                aria-label="show chats"
+                // Phone: the app bar's 44px column, so this icon sits
+                // straight under the workspace menu's.
+                size={phoneViewport ? 'touch' : 'sm'}
                 onClick={onBack}
-                className="relative -ml-1"
+                className={phoneViewport ? 'relative' : 'relative -ml-1'}
               >
                 {/* Under a finger the hit area grows to 48px. */}
                 <span
                   className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
                   aria-hidden="true"
                 />
-                <ArrowLeft aria-hidden className="size-4 shrink-0" />
+                <Sidebar aria-hidden className="size-5 shrink-0" />
               </IconButton>
             ) : null}
-            {/* Who runs this chat (D7): the harness's mark before the title. */}
-            {harnessUi ? (
+            {/* Who runs this chat (D7): the harness's mark before the title.
+ A phone's app bar already carries iii's mark, so there it shows
+ only for another harness. */}
+            {harnessUi &&
+            !(phoneViewport && harness.id === DEFAULT_HARNESS_ID) ? (
               <span
                 role="img"
                 aria-label={`Harness: ${harness.name}`}
@@ -4594,7 +4623,11 @@ export function ChatView({
               </span>
             ) : null}
             <h2
-              className="min-w-0 truncate font-medium text-ink"
+              className={cn(
+                'min-w-0 truncate font-medium text-ink',
+                // Phone: the chat's name is the screen's title.
+                phoneViewport && 'text-base font-semibold',
+              )}
               title={panelTitle ?? 'Chat'}
             >
               {canEditDetails ? (

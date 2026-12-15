@@ -752,6 +752,11 @@ export function ChatPanel({
               narrow={narrow}
               toggleGutter={!narrow}
               onCreate={openNewChat}
+              onClose={
+                narrow && !pinned && displayedConversation
+                  ? () => setNarrowView('chat')
+                  : undefined
+              }
               onAddProject={() => setAddProjectOpen(true)}
               onCreateInProject={handleProjectAdded}
               onImport={() => setImportOpen(true)}

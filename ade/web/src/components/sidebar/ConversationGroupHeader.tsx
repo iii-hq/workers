@@ -20,6 +20,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
 import { cn } from '@/lib/utils'
 import type { ReorderHandlers } from './ConversationSidebar'
+import { FolderHoverCard } from './FolderHoverCard'
 
 interface ConversationGroupHeaderProps {
   label: string
@@ -211,50 +212,49 @@ function ChatProjectHeader({
       {...dragProps(reorder)}
       data-archived={archived || undefined}
       className={cn(
-        // The actions line up with the name row, under the folder line.
-        'conversation-project-header group/project flex w-full min-w-0 items-end gap-0.5 rounded-sm pt-1 pr-1',
+        'conversation-project-header group/project flex w-full min-w-0 items-center gap-0.5 rounded-sm pr-1',
         narrow ? 'min-h-12' : 'min-h-8',
       )}
     >
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      <Pressable
-        aria-expanded={!collapsed}
-        title={project.folders.map(tildePath).join('\n')}
-        onClick={onToggle}
-        className="flex min-w-0 flex-1 flex-col self-stretch rounded-sm border-0 bg-transparent pl-3 text-left font-inter"
-      >
-        <HeaderFolders folders={project.folders} />
-        <span
-          className={cn(
-            'flex min-w-0 items-center gap-2.5',
-            narrow ? 'min-h-11' : 'min-h-7',
-          )}
-        >
-          <ProjectDot color={project.color} />
-          <span
-            className={cn(
-              'min-w-0 truncate font-medium text-ink',
-              narrow ? 'text-base' : 'text-sm',
-            )}
+      <FolderHoverCard
+        name={project.name}
+        folders={project.folders}
+        color={project.color}
+        count={count}
+        disabled={narrow}
+        trigger={
+          <Pressable
+            aria-expanded={!collapsed}
+            onClick={onToggle}
+            className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-3 text-left font-inter"
           >
-            {project.name}
-          </span>
-          {/* The name gets the width; the folder sits above it. A phone row
-              has room for the chat count. */}
-          {narrow ? (
-            <span className="shrink-0 text-xs text-ink-faint tabular-nums">
-              {count}
+            <ProjectDot color={project.color} />
+            <span
+              className={cn(
+                'min-w-0 truncate font-medium text-ink',
+                narrow ? 'text-base' : 'text-sm',
+              )}
+            >
+              {project.name}
             </span>
-          ) : null}
-          <ChevronRight
-            aria-hidden
-            className={cn(
-              'iii-ui-motion-control size-4 shrink-0 text-ink-ghost transition-transform',
-              !collapsed && 'rotate-90',
-            )}
-          />
-        </span>
-      </Pressable>
+            {/* The name gets the width; the folders are in the tooltip. A phone
+                row has room for the chat count. */}
+            {narrow ? (
+              <span className="shrink-0 text-xs text-ink-faint tabular-nums">
+                {count}
+              </span>
+            ) : null}
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                'iii-ui-motion-control size-4 shrink-0 text-ink-ghost transition-transform',
+                !collapsed && 'rotate-90',
+              )}
+            />
+          </Pressable>
+        }
+      />
       {onCreateIn && folders === 1 ? (
         <Tooltip disabled={narrow}>
           <TooltipTrigger
@@ -270,7 +270,9 @@ function ChatProjectHeader({
               </Button>
             }
           />
-          <TooltipContent side="bottom">{plusLabel}</TooltipContent>
+          <TooltipContent side="bottom" sideOffset={8}>
+            {plusLabel}
+          </TooltipContent>
         </Tooltip>
       ) : onCreateIn && folders > 1 ? (
         <DropdownMenu>
@@ -282,7 +284,9 @@ function ChatProjectHeader({
                 </DropdownMenuTrigger>
               }
             />
-            <TooltipContent side="bottom">{plusLabel}</TooltipContent>
+            <TooltipContent side="bottom" sideOffset={8}>
+              {plusLabel}
+            </TooltipContent>
           </Tooltip>
           <ChatMenuContent align="end" sideOffset={6} className="min-w-56">
             <DropdownMenuGroup>
@@ -330,8 +334,7 @@ function ProjectHeader({
       {...dragProps(reorder)}
       data-archived={archived || undefined}
       className={cn(
-        'conversation-project-header group/project flex w-full min-w-0 items-end gap-1 rounded-sm pr-1',
-        title ? 'pt-1' : null,
+        'conversation-project-header group/project flex w-full min-w-0 items-center gap-1 rounded-sm pr-1',
         narrow ? 'min-h-12' : 'min-h-8',
       )}
     >
@@ -340,32 +343,24 @@ function ProjectHeader({
         aria-expanded={!collapsed}
         title={title}
         onClick={onToggle}
-        className="flex min-w-0 flex-1 flex-col self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
+        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
       >
-        {title ? <HeaderFolders folders={[title]} /> : null}
+        <span data-project-icon="" className="inline-flex">
+          <FolderGlyph />
+        </span>
         <span
           className={cn(
-            'flex min-w-0 items-center gap-2.5',
-            narrow ? 'min-h-11' : 'min-h-7',
+            'min-w-0 truncate font-medium text-ink',
+            narrow ? 'text-base' : 'text-sm',
           )}
         >
-          <span data-project-icon="" className="inline-flex">
-            <FolderGlyph />
-          </span>
-          <span
-            className={cn(
-              'min-w-0 truncate font-medium text-ink',
-              narrow ? 'text-base' : 'text-sm',
-            )}
-          >
-            {label}
-          </span>
-          <span
-            aria-hidden
-            className="shrink-0 text-xs text-ink-faint tabular-nums"
-          >
-            {count}
-          </span>
+          {label}
+        </span>
+        <span
+          aria-hidden
+          className="shrink-0 text-xs text-ink-faint tabular-nums"
+        >
+          {count}
         </span>
       </Pressable>
       {onCreate ? (
@@ -383,39 +378,14 @@ function ProjectHeader({
               </Button>
             }
           />
-          <TooltipContent side="bottom">{`New chat in ${label}`}</TooltipContent>
+          <TooltipContent
+            side="bottom"
+            sideOffset={8}
+          >{`New chat in ${label}`}</TooltipContent>
         </Tooltip>
       ) : null}
       {menu}
     </div>
-  )
-}
-
-/**
- * Where a project lives, above its name: the first folder in Geist Mono,
- * shortened in the middle so its own name stays, and "+N" for the others
- * (all of them are in the header's tooltip). Indented to the name, past the
- * 16px glyph and its gap.
- */
-function HeaderFolders({ folders }: { folders: readonly string[] }) {
-  const [first] = folders
-  if (!first) return null
-  const more = folders.length - 1
-  return (
-    <span
-      data-project-folders=""
-      className="flex min-w-0 items-baseline gap-1 pl-6.5 font-mono text-meta text-ink-faint"
-    >
-      <MiddleTruncatePath
-        keepMono
-        path={tildePath(first)}
-        title={folders.map(tildePath).join('\n')}
-        variant="caption"
-      />
-      {more > 0 ? (
-        <span className="shrink-0 tabular-nums">{`+${more}`}</span>
-      ) : null}
-    </span>
   )
 }
 

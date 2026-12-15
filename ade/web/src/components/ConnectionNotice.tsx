@@ -84,7 +84,6 @@ export function ConnectionNotice({
         <p className="text-ink-faint">{detail}</p>
       </div>
       <Button
-        size="touch"
         type="button"
         variant="secondary"
         onClick={() => window.location.reload()}

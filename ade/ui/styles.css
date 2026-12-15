@@ -2673,11 +2673,13 @@
   }
 }
 @container fn-doc (max-width: 560px) {
+  /* The ⋯ menu stays at the end of the title row: the title wraps inside
+     head-copy, so dropping the actions to their own row only orphaned it. */
   [data-iii-ui="console"] .console-catalog-head .head-row {
-    flex-wrap: wrap;
+    align-items: flex-start;
   }
   [data-iii-ui="console"] .console-catalog-head .head-actions {
-    width: 100%;
+    margin-block-start: 2px;
   }
   [data-iii-ui="console"] .console-catalog-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));

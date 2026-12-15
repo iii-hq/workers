@@ -51,7 +51,7 @@ pub async fn register_config(iii: &IIIClient) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
         "name": "xAI Provider",
-        "description": "xAI provider behaviour: enable Agent Tools (live X / web search via the /v1/responses API) and pick which server-side tools to offer. Credentials and endpoints are managed by the llm-router configuration entry, not here.",
+        "description": "Search options for Grok. Keys live in LLM Router.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

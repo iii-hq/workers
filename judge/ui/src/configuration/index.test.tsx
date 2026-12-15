@@ -134,7 +134,7 @@ describe('JudgeRoutingForm', () => {
     expect(description(container, 'missing')).toBe('missing is not running')
     const alert = container.querySelector('[role="alert"][data-variant="warn"]')
     expect(alert?.textContent).toContain('missing is not running')
-    expect(alert?.textContent).toContain('provider_unavailable')
+    expect(alert?.textContent).toContain('Calls fail until it starts')
   })
 
   it('treats an empty entry as the built-in default and reports it against the registry', async () => {
