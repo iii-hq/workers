@@ -13,7 +13,9 @@ import {
   type Checklist,
   type ChecklistGroup,
   type ChecklistItem,
+  type ChecklistState,
   checklistProgress,
+  checklistShown,
 } from './checklist'
 
 // viewport: phone chrome — the one sm utility here is the 48px phone touch
@@ -111,6 +113,31 @@ export function ChecklistGroups({
       </ul>
     </div>
   ))
+}
+
+/**
+ * What a screen reader hears as the list moves: the strip is not announced
+ * by itself, and it leaves the page once the list is done.
+ */
+export function ChecklistStatus({ lists }: { lists: ChecklistState }) {
+  const { list, finished } = lists
+  const open = checklistShown(list)
+  const newest = finished[0]?.finishedAt ?? 0
+  // The newest finished list while a step was open: a newer one, once no step is, is this list done (a cleared list adds none).
+  const [whileOpen, setWhileOpen] = useState<number | null>(null)
+  if (open && whileOpen !== newest) setWhileOpen(newest)
+  let text = ''
+  if (open) {
+    const { total, completed, current } = checklistProgress(list)
+    text = `Checklist: ${completed} of ${total} completed${current ? `. ${current.label}` : ''}`
+  } else if (whileOpen !== null && newest !== whileOpen) {
+    text = 'Checklist completed'
+  }
+  return (
+    <span role="status" className="sr-only">
+      {text}
+    </span>
+  )
 }
 
 /**
