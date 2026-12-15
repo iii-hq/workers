@@ -134,15 +134,24 @@ pub struct StopOutput {
 /// The proxy a `sessions::start` call asked for, checked: only an incognito
 /// tab takes one (a regular tab shares the profile and network path of every
 /// other regular tab), only on Chromium, and only one the operator listed in
-/// `allowed_proxies`. An empty `proxy` is no proxy. Errors never repeat a
-/// refused value, which may carry a password.
+/// `allowed_proxies`. A `proxy` that is present but blank (an empty
+/// configuration variable) is refused, never read as no proxy: the tab would
+/// otherwise open on the host's own network. Errors never repeat a refused
+/// value, which may carry a password.
 pub fn check_proxy(
     cfg: &WorkerConfig,
     incognito: bool,
     proxy: Option<&str>,
     bypass: Option<&str>,
 ) -> Result<Option<TabProxy>, String> {
-    let proxy = proxy.map(str::trim).filter(|p| !p.is_empty());
+    if proxy.is_some_and(|p| p.trim().is_empty()) {
+        return Err(
+            "proxy is empty; leave it out to use the browser's own network, or name a proxy \
+             from allowed_proxies"
+                .to_string(),
+        );
+    }
+    let proxy = proxy.map(str::trim);
     let bypass = bypass.map(str::trim).filter(|b| !b.is_empty());
     let Some(proxy) = proxy else {
         if bypass.is_some() {
@@ -239,7 +248,18 @@ mod tests {
         let cfg = WorkerConfig::default();
         assert_eq!(check_proxy(&cfg, false, None, None), Ok(None));
         assert_eq!(check_proxy(&cfg, true, None, None), Ok(None));
-        assert_eq!(check_proxy(&cfg, false, Some("  "), None), Ok(None));
+    }
+
+    #[test]
+    fn a_blank_proxy_is_refused_not_read_as_none() {
+        // An empty configuration variable must not open the tab on the host's network.
+        let cfg = with_proxies(&["socks5://127.0.0.1:1080"]);
+        for blank in ["", "  "] {
+            for incognito in [true, false] {
+                let error = check_proxy(&cfg, incognito, Some(blank), None).unwrap_err();
+                assert!(error.starts_with("proxy is empty"), "{error}");
+            }
+        }
     }
 
     #[test]
