@@ -689,7 +689,16 @@ When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the
 Chat shows its limit card: continue in another account (the conversation
 moves to that account's folder), or try again once the limit resets
-(`harness::retry`, which tells Claude Code to continue).
+(`harness::retry`, which tells Claude Code to continue). The account named
+is the one the request went out as: a pinned account the proxy signed it
+for, else the one the folder Claude Code runs in holds as tmux lists it
+when the turn ends (the global account for `~/.claude`, else the account
+whose folder it is), which after a switch may not be the turn's yet. When
+that cannot be told, the failure names no account; so does a limit in a
+`harness.config_dir` of its own, which may hold any sign-in. Claude Code
+lists a session that shows its limit as an `idle`, `blocked` job waiting on
+nothing, which is not busy, so the next turn on another account moves it to
+that account's folder.
 
 ## Configuration
 

@@ -110,7 +110,9 @@ impl Worker {
     /// otherwise than it started continues under the same Claude session id
     /// with the new flags (`skip.rs`). None of these restarts stops a session
     /// Claude Code is busy in: the turn types into it as it is, and the
-    /// restart waits.
+    /// restart waits. One that only shows its account's usage limit (an
+    /// `idle`, `blocked` job waiting on nothing) is not busy: a move to the
+    /// account the person picked happens at the next turn.
     pub async fn ensure_claude(
         self: &Arc<Self>,
         id: &str,
@@ -1026,9 +1028,14 @@ impl Worker {
         else {
             return;
         };
+        // A limit names the account the request went out as; a "Not logged
+        // in" after the account became global says where its sign-in went.
         let failure = match failure {
-            Some(failure) if status != "cancelled" => Some(self.turn_failure(id, failure).await),
-            other => other,
+            Some(failure) if status != "cancelled" => {
+                let failure = self.name_limit(id, failure).await;
+                Some(self.turn_failure(id, failure).await)
+            }
+            _ => None,
         };
         // A limit, an account without a token, an API error: the turn fails,
         // with the row the Chat draws (its limit card, for a limit). Stopped,
