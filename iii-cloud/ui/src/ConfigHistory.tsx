@@ -2,13 +2,14 @@
 // settings, newest first, each opening its diff. Reads only; restoring is a link to iii cloud's website.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Badge, Button, Chip, IconButton, Panel, Select, Skeleton } from '@iii-dev/console-ui'
+import { Badge, Chip, IconButton, Panel, Select, Skeleton } from '@iii-dev/console-ui'
 import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react'
 import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'
 import { envPageUrl, plainMessage, plural } from './model'
-import { Dot, NewTabHint, Notice, SectionCard } from './parts'
+import * as cl from './cloud'
+import { Dot, NewTabHint, Notice } from './parts'
 import type { Route } from './route'
 import type { Status } from './types'
 
@@ -36,12 +37,21 @@ const shown = (v: unknown) =>
 
 type Ctx = { host: Host; status: Status; envId: string; envName: string; narrow: boolean }
 
-export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx & { go: (r: Route) => void }) {
-  const list = useCloud<{ versions: ConfigVersion[] }>(host, status, envId, '/config/versions')
+/** What the History tab reads, once, so the tab can wear its count. */
+export const useConfigVersions = (host: Host, status: Status, envId: string) =>
+  useCloud<{ versions: ConfigVersion[] }>(host, status, envId, '/config/versions')
+
+export function ConfigHistory({
+  host,
+  status,
+  envId,
+  envName,
+  narrow,
+  go,
+  list,
+}: Ctx & { go: (r: Route) => void; list: ReturnType<typeof useConfigVersions> }) {
   const deploys = useDeployments(host, status, envId)
   const [opened, setOpened] = useState<number | null | undefined>(undefined)
-  // Folded until the person asks: a place on the way to something else, not the thing they came for.
-  const [unfolded, setUnfolded] = useState(false)
   const versions = list.data?.versions ?? []
   const console_ = envPageUrl(status, 'config', envName)
   const me = status.connection.user?.id
@@ -68,13 +78,6 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
   const summary = now_
     ? `v${now_.number} is in ${envName} · applied ${clock(now_.applied_at)}${now_.applied_by === null ? '' : ` by ${now_.applied_by === me ? 'you' : 'a teammate'}`}`
     : null
-  const fold = (
-    <Button size="sm" variant="ghost" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
-      {unfolded ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
-      {unfolded ? 'Hide' : 'Show'}
-    </Button>
-  )
-
   const row = (v: ConfigVersion) => {
     const s = STATUS[v.status]
     const isOpen = openN === v.number
@@ -179,46 +182,35 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
   ) : null
 
   return (
-    <SectionCard
-      title="Configuration history"
-      flush
-      sub={summary}
-      end={
-        <>
-          {link('In iii cloud')}
-          {fold}
-        </>
-      }
-    >
-      {!unfolded
-        ? null
-        : (body ??
-          (narrow ? (
-            <div className="iii-cloud-hist">
-              {versions.map(row)}
-              <p className="iii-cloud-desc iii-cloud-set-note">
-                Restoring applies a Good version's values again as a new version, on iii cloud's website.
-              </p>
+    <cl.Panel title="Configuration history" role="region" aria-label="Configuration history" end={link('In iii cloud')} flush>
+      {summary ? <p className="iii-cloud-desc iii-cloud-hist-foot">{summary}</p> : null}
+      {body ??
+        (narrow ? (
+          <div className="iii-cloud-hist">
+            {versions.map(row)}
+            <p className="iii-cloud-desc iii-cloud-set-note">
+              Restoring applies a Good version's values again as a new version, on iii cloud's website.
+            </p>
+          </div>
+        ) : (
+          <div className="iii-cloud-hist">
+            <div className="iii-cloud-vrow iii-cloud-vhead" aria-hidden>
+              <span>Version</span>
+              <span>Status</span>
+              <span>Deploy</span>
+              <span>Applied by</span>
+              <span>When</span>
+              <span>Restarted</span>
+              <span />
             </div>
-          ) : (
-            <div className="iii-cloud-hist">
-              <div className="iii-cloud-vrow iii-cloud-vhead" aria-hidden>
-                <span>Version</span>
-                <span>Status</span>
-                <span>Deploy</span>
-                <span>Applied by</span>
-                <span>When</span>
-                <span>Restarted</span>
-                <span />
-              </div>
-              {versions.map(row)}
-              <p className="iii-cloud-desc iii-cloud-hist-foot">
-                Restoring a Good version applies its values again as a new version, on iii cloud's website
-                {production ? `; ${envName} needs an Owner or Admin` : ''}. A failed version can't be restored.
-              </p>
-            </div>
-          )))}
-    </SectionCard>
+            {versions.map(row)}
+            <p className="iii-cloud-desc iii-cloud-hist-foot">
+              Restoring a Good version applies its values again as a new version, on iii cloud's website
+              {production ? `; ${envName} needs an Owner or Admin` : ''}. A failed version can't be restored.
+            </p>
+          </div>
+        ))}
+    </cl.Panel>
   )
 }
 

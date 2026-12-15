@@ -695,7 +695,7 @@ function KindOf({
     <SegmentedControl
       variant="radio"
       aria-label={`Kind of ${i.name}`}
-      className="iii-cloud-val-kind"
+      className="iii-cloud-val-kind cl-seg"
       value={(fixed ? fixed.kind : kind) as Kind}
       onChange={(k) => {
         if (!fixed) onKind(k)
