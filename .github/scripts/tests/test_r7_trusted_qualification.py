@@ -227,6 +227,7 @@ class ControllerTests(unittest.TestCase):
                    'r7_snapshot "$base/s0"', 'r7_control NC1 denied', 'r7_control NC2 denied', 'r7_control NC2v denied',
                    "systemctl stop '*.timer'", 'r7_baseline "$base/b0"', 'r7_root_step', "r7_nothing_new 'after the root step' \"$base/b0\"",
                    'r7_snapshot "$base/s1"', 'r7_effects "$role" "$base/s0" "$base/s1"',
+                   'r7_namespace_control "$role" "$base/s0" "$base/s1"',
                    'r7_control PC3 granted', 'r7_control NC4 denied', 'r7_control NC5 no-grant',
                    'r7_control PC3v granted', 'r7_control NC2w denied', 'r7_survivor_control',
                    'r7_unit accept systemd-run "${accept_command[@]}"', 'unit_gone r7-accept',
@@ -237,6 +238,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(driver.count('r7_unit accept '), 1)
         self.assertEqual(driver.count('r7_root_step'), 1)
+        self.assertEqual(driver.count('r7_namespace_control'), 1)
         # Gone means no cgroup and no transient unit file left.
         self.assertIn('while [[ -e /sys/fs/cgroup/system.slice/$1.service || -e /run/systemd/transient/$1.service ]]; do',
                       driver)
@@ -255,7 +257,20 @@ class ControllerTests(unittest.TestCase):
                              'complain', 'continue-on-error', 'retry', '|| true'):
                     self.assertNotIn(word, text)
                 self.assertEqual(re.findall(r'apparmor_parser[^\n]*', text),
-                                 [] if path == DRIVER else ['apparmor_parser -S "$base/expected/$name" | sha256sum)'])
+                                 [] if path == DRIVER else ['apparmor_parser -S "$base/expected/$name" | sha256sum)',
+                                                            'apparmor_parser -K -a "$base/nc9.profile"'])
+        # The only load and removal: NC9's own namespace, a fixed path, in one function.
+        text = GRANT.read_text()
+        body = text[text.index('r7_namespace_control() {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('ns=/sys/kernel/security/apparmor/policy/namespaces/r7-nc9 ', body)
+        self.assertEqual(re.findall(r'\b(?:mkdir|rmdir)\b[^\n]*', text), ['mkdir -- "$ns"', 'rmdir -- "$ns"'])
+        self.assertLess(body.index('mkdir -- "$ns"'), body.index('apparmor_parser -K -a'))
+        self.assertLess(body.index('apparmor_parser -K -a'), body.index('r7_snapshot "$base/s1.nc9"'))
+        self.assertLess(body.index('r7_snapshot "$base/s1.nc9"'), body.index('rmdir -- "$ns"'))
+        self.assertLess(body.index('rmdir -- "$ns"'), body.index('r7_snapshot "$base/s1.after-nc9"'))
+        self.assertTrue(body.rstrip().endswith('r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9"'))
+        self.assertNotIn('apparmor_parser -K -a', text.replace(body, ''))
 
     def test_root_step_unit_is_the_product_command_under_fixed_limits(self):
         text = GRANT.read_text()
@@ -413,6 +428,89 @@ class GrantEffects(unittest.TestCase):
                     self.assertEqual(r.returncode, 1)
                     self.assertEqual(r.stderr, f'R7 root step effects: differ; {counts} value=0 tree=0\n')
                     self.assertNotIn('extra', r.stdout + r.stderr)
+
+    def test_tree_records_link_targets_and_quotes_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'etc'
+            (root / 'force-complain').mkdir(parents=True)
+            (root / 'usr.sbin.a').write_text('a')
+            (root / 'usr.sbin.b').write_text('b')
+            link = root / 'force-complain/usr.sbin.a'
+            link.symlink_to('../usr.sbin.a')
+            (root / 'we\nird').write_text('')
+            (root / 'nl').symlink_to('t\n')
+
+            def tree():
+                r = grant('r7_tree "$1"', root)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return r.stdout.splitlines()
+            before = tree()
+            self.assertEqual(len(before), 7)
+            self.assertIn(f'{root}/force-complain/usr.sbin.a ../usr.sbin.a', ' '.join(before))
+            self.assertTrue(any(line.endswith(f"$'{root}/we\\nird' " + 'e3b0c442' + '98fc1c149afbf4c8996fb92427ae41e4'
+                                              '649b934ca495991b7852b855') for line in before))
+            self.assertTrue(any(line.endswith(f"{root}/nl $'t\\n'") for line in before))
+            # A retarget with the same owner, mode and link count changes the line.
+            link.unlink()
+            link.symlink_to('../usr.sbin.b')
+            after = tree()
+            self.assertEqual(len(set(before) ^ set(after)), 2)
+            # A listing error stops the walk.
+            (root / 'force-complain').chmod(0)
+            try:
+                self.assertNotEqual(grant('r7_tree "$1" > /dev/null', root).returncode, 0)
+            finally:
+                (root / 'force-complain').chmod(0o755)
+
+    def test_unchanged_links_match_the_expected_state_and_a_retarget_does_not(self):
+        launcher, raw = 'a' * 64, 'b' * 64
+        link = 'tree l 0:0 777 1 /etc/apparmor.d/force-complain/usr.sbin.sssd /etc/apparmor.d/usr.sbin.sssd'
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
+            s0.write_text(link + '\n')
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            self.assertIn(link + '\n', exact)
+            s1.write_text(exact)
+            self.assertEqual(grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw).returncode, 0)
+            s1.write_text(exact.replace(link, link.replace('usr.sbin.sssd /etc', 'usr.sbin.sssd /tmp')))
+            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+            self.assertEqual((r.returncode, r.stderr),
+                             (1, 'R7 root step effects: differ; namespace=0 profile=0 value=0 tree=2\n'))
+
+    def test_nc9_profile_attaches_to_nothing_in_its_own_namespace(self):
+        r = grant('r7_nc9_text')
+        self.assertEqual(r.stdout, 'abi <abi/4.0>,\n\nprofile :r7-nc9:r7-nc9-dummy {\n}\n')
+
+    def test_nc9_passes_only_when_the_check_sees_exactly_the_namespace_and_removal_restores_s1(self):
+        launcher, raw, sha = 'a' * 64, 'b' * 64, 'c' * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1, nc9, after = (Path(tmp) / n for n in ('s0', 's1', 'nc9', 'after'))
+            s0.write_text('value /x 1\n')
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            s1.write_text(exact)
+            after.write_text(exact)
+            # What the kernel shows with the NC9 profile loaded, in snapshot form.
+            r = grant('r7_nc9_text > /dev/null; printf "namespace %q\\nprofile %q enforce %s\\n" '
+                      '":r7-nc9:" ":r7-nc9:r7-nc9-dummy" "$1"', sha)
+            nc9.write_text(''.join(sorted((exact + r.stdout).splitlines(True), key=lambda x: x.encode())))
+            seen = grant('r7_effects_check "$@" 2>&1', 'reference', s0, nc9, launcher, raw)
+            self.assertEqual(seen.returncode, 1)
+            message = seen.stdout.rstrip('\n')
+            r = grant('r7_nc9_verdict "$@"', 1, message, s1, after)
+            self.assertEqual((r.returncode, r.stdout),
+                             (0, 'R7 control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'))
+            cases = [
+                (0, 'R7 root step effects: exact (reference)', after, 'seen=no; removed=yes'),
+                (1, 'R7 root step effects: differ; namespace=0 profile=1 value=0 tree=0', after, 'seen=no; removed=yes'),
+                (1, 'R7 root step effects: differ; namespace=1 profile=1 value=0 tree=1', after, 'seen=no; removed=yes'),
+                (2, message, after, 'seen=no; removed=yes'),
+                (1, message, nc9, 'seen=yes; removed=no'),
+            ]
+            for status, out, state, label in cases:
+                with self.subTest(label=label, out=out):
+                    r = grant('r7_nc9_verdict "$@"', status, out, s1, state)
+                    self.assertEqual((r.returncode, r.stdout), (1, ''))
+                    self.assertEqual(r.stderr, f'R7 control NC9: new namespace profile {label}; passed=false\n')
 
     def test_the_inventory_after_the_last_unit_must_equal_s1(self):
         with tempfile.TemporaryDirectory() as tmp:

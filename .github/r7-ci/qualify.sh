@@ -203,6 +203,8 @@ r7_nothing_new 'after the root step' "$base/b0"
 stage=effects
 r7_snapshot "$base/s1"
 r7_effects "$role" "$base/s0" "$base/s1"
+stage=effects-control
+r7_namespace_control "$role" "$base/s0" "$base/s1"
 stage=controls-after
 r7_control PC3 granted "$jail" jail iii-jail
 r7_control NC4 denied "$neutral" jail unconfined

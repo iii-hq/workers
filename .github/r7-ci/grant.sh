@@ -2,7 +2,8 @@
 # Trusted base only, sourced by qualify.sh as root. The product root step is
 # the only grant. Every check below fails the job at once; nothing is unloaded,
 # removed or retried. GitHub deletes the VM after the job (last cleanup).
-# Globals from qualify.sh: base, r, control_props, unit_gone.
+# Globals from qualify.sh: base, r, control_props, unit_gone. Set here:
+# r7_launcher, r7_hashes (by r7_effects).
 # shellcheck disable=SC2154
 
 # Reviewed constants: the profile names, files and texts that one root step
@@ -69,7 +70,7 @@ r7_policy() {
       sha=-
       if [[ -e $d/raw_sha256 ]]; then sha=$(< "$d/raw_sha256"); fi
       label=${parent:+$parent//}$name
-      printf 'profile %s%s %s %s\n' "$ns" "$label" "$mode" "$sha"
+      printf 'profile %q %s %s\n' "$ns$label" "$mode" "$sha"
       r7_policy "$d" "$ns" "$label"
     done
   fi
@@ -79,35 +80,49 @@ r7_policy() {
     for d in "${dirs[@]}"; do
       name=${d##*/}
       if [[ -z $ns ]]; then label=":$name:"; else label="${ns%:}//$name:"; fi
-      printf 'namespace %s\n' "$label"
+      printf 'namespace %q\n' "$label"
       r7_policy "$d" "$label" ''
     done
   fi
+}
+
+# Type, owner, mode and link count of everything under the given folders,
+# with the sha256 of a file and the target of a symbolic link. Names and
+# targets are shell-quoted, so each entry is one line.
+# usage: r7_tree <folder>...
+r7_tree() {
+  local path type meta sum paths=()
+  mapfile -d '' -t paths < <(find "$@" -xdev -print0)
+  wait "$!"
+  for path in "${paths[@]}"; do
+    if [[ -L $path ]]; then type=l; elif [[ -d $path ]]; then type=d; elif [[ -f $path ]]; then type=f; else type=o; fi
+    meta=$(stat -c '%u:%g %a %h' -- "$path")
+    sum=-
+    if [[ $type == f ]]; then sum=$(sha256sum < "$path"); sum=${sum%% *}; fi
+    if [[ $type == l ]]; then
+      # The trailing x keeps a target's own trailing newlines.
+      sum=$(readlink -- "$path"; printf x)
+      printf -v sum '%q' "${sum%$'\n'x}"
+    fi
+    # A directory's link count follows its subdirectories; it is not an effect.
+    if [[ $type == d ]]; then meta="${meta% *} -"; fi
+    printf 'tree %s %s %q %s\n' "$type" "$meta" "$path" "$sum"
+  done
 }
 
 # Step 2 and 5. Profile inventory, AppArmor and userns knobs, and the two
 # trees the root step may write. One sorted line per item; any read error
 # stops the job.
 r7_snapshot() {
-  local out=$1 list=$1.paths f value path type meta sum
-  find /usr/local/libexec /etc/apparmor.d -xdev -print0 > "$list"
+  local out=$1 f value
   {
     r7_policy /sys/kernel/security/apparmor/policy '' ''
     for f in /proc/sys/kernel/apparmor_* /proc/sys/user/* /sys/module/apparmor/parameters/*; do
       value=$(< "$f")
       printf 'value %s %s\n' "$f" "$value"
     done
-    while IFS= read -r -d '' path; do
-      if [[ -L $path ]]; then type=l; elif [[ -d $path ]]; then type=d; elif [[ -f $path ]]; then type=f; else type=o; fi
-      meta=$(stat -c '%u:%g %a %h' -- "$path")
-      sum=-
-      if [[ $type == f ]]; then sum=$(sha256sum < "$path"); sum=${sum%% *}; fi
-      # A directory's link count follows its subdirectories; it is not an effect.
-      if [[ $type == d ]]; then meta="${meta% *} -"; fi
-      printf 'tree %s %s %s %s\n' "$type" "$meta" "$path" "$sum"
-    done < "$list"
+    r7_tree /usr/local/libexec /etc/apparmor.d
   } | LC_ALL=C sort > "$out"
-  rm -- "$list"
 }
 
 # S1 as the reviewed root step must leave it: S0 plus exactly these lines.
@@ -161,17 +176,56 @@ r7_effects_check() {
 # Step 5. The kernel shows `<unknown>` as the attachment of a path profile on
 # 7.0, so the controller compiles each reviewed text itself (no load) and
 # requires the loaded raw_sha256 to equal that output.
+# Sets r7_launcher and r7_hashes for NC9.
 r7_effects() {
-  local role=$1 s0=$2 s1=$3 name out launcher hashes=()
+  local role=$1 s0=$2 s1=$3 name out
   out=$(sha256sum < "$base/adapter/iii-jail")
-  launcher=${out%% *}
+  r7_launcher=${out%% *}
+  r7_hashes=()
   install -d -m 0700 "$base/expected"
   for name in $(r7_expected_names "$role"); do
     r7_profile_text "$name" > "$base/expected/$name"
     out=$(apparmor_parser -S "$base/expected/$name" | sha256sum)
-    hashes+=("${out%% *}")
+    r7_hashes+=("${out%% *}")
   done
-  r7_effects_check "$role" "$s0" "$s1" "$launcher" "${hashes[@]}"
+  r7_effects_check "$role" "$s0" "$s1" "$r7_launcher" "${r7_hashes[@]}"
+}
+
+# NC9 profile: no attachment, so it confines nothing.
+r7_nc9_text() {
+  printf 'abi <abi/4.0>,\n\nprofile :r7-nc9:r7-nc9-dummy {\n}\n'
+}
+
+# NC9 verdict: the effects check failed for exactly the new namespace and
+# its profile, and after the removal the inventory equals S1 again.
+# usage: r7_nc9_verdict <effects status> <effects output> <S1> <inventory after removal>
+r7_nc9_verdict() {
+  local status=$1 out=$2 seen=no removed=no
+  if [[ $status == 1 && $out == 'R7 root step effects: differ; namespace=1 profile=1 value=0 tree=0' ]]; then seen=yes; fi
+  if cmp -s -- "$3" "$4"; then removed=yes; fi
+  if [[ $seen == yes && $removed == yes ]]; then
+    printf 'R7 control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'
+    return 0
+  fi
+  printf 'R7 control NC9: new namespace profile seen=%s; removed=%s; passed=false\n' "$seen" "$removed" >&2
+  return 1
+}
+
+# NC9, on this kernel: the trusted controller loads a profile into a fresh
+# child policy namespace, the effects check must fail for exactly that, and
+# the removal of the namespace must restore S1. This is the only policy the
+# controller loads or removes.
+# usage: r7_namespace_control <role> <S0> <S1>
+r7_namespace_control() {
+  local role=$1 s0=$2 s1=$3 ns=/sys/kernel/security/apparmor/policy/namespaces/r7-nc9 out status=0
+  r7_nc9_text > "$base/nc9.profile"
+  mkdir -- "$ns"
+  apparmor_parser -K -a "$base/nc9.profile"
+  r7_snapshot "$base/s1.nc9"
+  out=$(r7_effects_check "$role" "$s0" "$base/s1.nc9" "$r7_launcher" "${r7_hashes[@]}" 2>&1) || status=$?
+  rmdir -- "$ns"
+  r7_snapshot "$base/s1.after-nc9"
+  r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9"
 }
 
 # Step 7. Nothing in the inventory changed after S1: not in the controls,
