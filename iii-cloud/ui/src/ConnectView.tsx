@@ -1,5 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, IconButton, Input } from '@iii-dev/console-ui'
+import { Button, Eyebrow, IconButton, Input } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronRight, Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -190,7 +190,7 @@ export function ConnectView({
   return (
     <section className="iii-cloud-signin" aria-labelledby="iii-cloud-signin">
       <h2 id="iii-cloud-signin" className="iii-cloud-signin-head">
-        Sign in to iii cloud
+        <Eyebrow>Sign in to iii cloud</Eyebrow>
       </h2>
       <div className="iii-cloud-signin-body">
         {shown ? <ErrorPanel error={shown} /> : null}

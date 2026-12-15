@@ -1,12 +1,12 @@
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
-import { EmptyState, PageBody, PageHeader, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
+import { EmptyState, PageBody, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from 'lucide-react'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
 import { clearRefusal } from './asked'
 import { ConnectView } from './ConnectView'
-import { onSlash } from './cloud'
+import { CloudHeader, onSlash } from './cloud'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
@@ -255,11 +255,15 @@ export function CloudPage({
 
   return (
     <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
-      <PageHeader
-        icon={<Cloud />}
-        title="iii cloud"
-        // Every place, Home included, says who is signed in here: Home's Account panel can be below the fold.
-        description={status ? whoLine(status) : undefined}
+      {/* Signed out or on the first project: the cloud's header with the mark alone (no Home, no switchers, no tabs yet). */}
+      <CloudHeader
+        narrow={narrow}
+        switchers={null}
+        account={
+          status && status.connection.status === 'connected' ? (
+            <span className="cl-head-who">{whoLine(status)}</span>
+          ) : null
+        }
         onClose={onRequestClose}
       />
       {notes}

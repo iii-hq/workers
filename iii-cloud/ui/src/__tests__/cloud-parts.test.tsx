@@ -155,6 +155,24 @@ describe('the parts', () => {
   })
 })
 
+describe('the parts, part two', () => {
+  it('a Count of 0 stays neutral whatever the tone; StateWord is a dot and a word; Panel foot is the band', async () => {
+    await show(
+      <>
+        <cl.Count tone="warn">0</cl.Count>
+        <cl.StateWord tone="alert">Failed</cl.StateWord>
+        <cl.Panel title="List" foot="5 projects">
+          rows
+        </cl.Panel>
+      </>,
+    )
+    expect(el.querySelector('.cl-count')?.getAttribute('data-tone')).toBeNull()
+    expect(el.querySelector('.cl-state')?.textContent).toBe('Failed')
+    expect(el.querySelector('.cl-state .cl-dot')?.getAttribute('data-tone')).toBe('alert')
+    expect(el.querySelector('.cl-panel-foot')?.textContent).toBe('5 projects')
+  })
+})
+
 describe('the frame', () => {
   it('ScopeTabs: words with counts; a click says the tab', async () => {
     const pick = vi.fn()

@@ -12,6 +12,13 @@
   --cl-alert-ink: var(--color-alert-strong);
 }
 
+/* Inside the page every panel is var(--radius-md): the console's own parts (StatusPanel, cards) draw their corners
+   from the larger tokens (14.4 and 18.4 px), so on the page those two are the panel's. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell {
+  --radius-lg: var(--radius-md);
+  --radius-xl: var(--radius-md);
+}
+
 /* A state dot on the cloud's tone; hollow when nothing is there yet. */
 [data-iii-ui='iii-cloud'] .cl-dot {
   display: inline-block;
@@ -78,6 +85,19 @@
   gap: 12px;
   padding: 16px;
 }
+[data-iii-ui='iii-cloud'] .cl-panel-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 45px;
+  box-sizing: border-box;
+  padding: 8px 16px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
 [data-iii-ui='iii-cloud'] .cl-panel[data-flush] > .cl-panel-body {
   gap: 0;
   padding: 0;
@@ -113,6 +133,10 @@
 [data-iii-ui='iii-cloud'] .cl-count[data-tone='alert'] {
   background: var(--color-alert-muted);
   color: var(--cl-alert-ink);
+}
+
+[data-iii-ui='iii-cloud'] [role='tab'] .cl-count {
+  margin-left: 8px;
 }
 
 /* Stamp: outlined mono caps. */
@@ -158,19 +182,13 @@
   font-size: 12px;
   white-space: nowrap;
 }
-[data-iii-ui='iii-cloud'] .cl-pill[data-tone='ok'] {
-  border-color: var(--color-ok);
-}
-[data-iii-ui='iii-cloud'] .cl-pill[data-tone='warn'] {
-  border-color: var(--color-warn);
-  background: var(--color-warn-muted);
-}
-[data-iii-ui='iii-cloud'] .cl-pill[data-tone='alert'] {
-  border-color: var(--color-alert);
-  background: var(--color-alert-muted);
-}
-[data-iii-ui='iii-cloud'] .cl-pill[data-tone='info'] {
-  border-color: var(--cl-info);
+/* A pill is a hairline, a dot and a word: the tone lives in the dot alone. In a table or a list the state is the
+   dot and the word with no pill (`.cl-state`). */
+[data-iii-ui='iii-cloud'] .cl-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .cl-chip {
   height: 22px;
@@ -380,6 +398,7 @@
   border: 0;
   border-radius: 0;
   font-size: 14px;
+  font-weight: 400;
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab[aria-pressed='true'] {
@@ -412,12 +431,12 @@
 [data-iii-ui='iii-cloud'] .cl-bars {
   display: inline-flex;
   align-items: flex-end;
-  gap: 3px;
+  gap: 2px;
   height: 24px;
 }
 [data-iii-ui='iii-cloud'] .cl-bar {
   width: 12px;
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .cl-bar[data-tone='alert'] {
@@ -465,6 +484,12 @@
   gap: 8px;
   padding: 0 16px 16px;
   background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-peek-actions :is(button, a) {
+  height: 28px;
+  min-height: 28px;
+  padding-block: 0;
+  font-size: 13px;
 }
 
 /* Code. */
@@ -514,4 +539,12 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* A phone: the page title is 24/28. */
+@container iii-cloud (max-width: 640px) {
+  [data-iii-ui='iii-cloud'] .cl-pagehead-title > h2 {
+    font-size: 24px;
+    line-height: 28px;
+  }
 }

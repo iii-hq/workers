@@ -21,28 +21,36 @@ export function CloudHeader({
   narrow: boolean
   /** A deployment waits for the person on another screen: the mark wears an amber dot. */
   held?: boolean
-  onHome: () => void
+  /** None where there is no Home to go to (signed out): the mark is then a plain mark. */
+  onHome?: () => void
   switchers: ReactNode
   find?: ReactNode
   /** The link to the same place in iii cloud's console (a phone has it in the account menu). */
   open?: ReactNode
-  bell: ReactNode
-  account: ReactNode
+  bell?: ReactNode
+  account?: ReactNode
   /** Closes the pane, when the console gives the page one to close. */
   onClose?: () => void
 }) {
   return (
     <header className="cl-head" data-narrow={narrow ? '' : undefined}>
-      <button
-        type="button"
-        className="cl-mark"
-        aria-label={held ? 'Cloud, all projects. A deployment needs you' : 'Cloud, all projects'}
-        onClick={onHome}
-      >
-        <Wordmark className="cl-mark-glyph" />
-        {narrow ? null : <span className="cl-mark-word">Cloud</span>}
-        {held ? <span className="cl-dot" data-tone="warn" aria-hidden /> : null}
-      </button>
+      {onHome ? (
+        <button
+          type="button"
+          className="cl-mark"
+          aria-label={held ? 'Cloud, all projects. A deployment needs you' : 'Cloud, all projects'}
+          onClick={onHome}
+        >
+          <Wordmark className="cl-mark-glyph" />
+          {narrow ? null : <span className="cl-mark-word">Cloud</span>}
+          {held ? <span className="cl-dot" data-tone="warn" aria-hidden /> : null}
+        </button>
+      ) : (
+        <span className="cl-mark">
+          <Wordmark className="cl-mark-glyph" />
+          {narrow ? null : <span className="cl-mark-word">Cloud</span>}
+        </span>
+      )}
       <nav className="cl-switchers" aria-label="Location">
         {switchers}
       </nav>
