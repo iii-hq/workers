@@ -442,7 +442,9 @@ the entries it returns from the file (the OS page cache keeps hot files fast).
 `index_cache_mb` caps that cache in MiB of heap, counted per entry close to
 what the allocator holds (within a few percent on a 925-session data dir).
 Past it the least recently used sessions are dropped and read again on next
-use; the session in use always stays. It is not the whole process: request
+use; the session in use always stays, and a fork keeps its source cached until
+it finishes (past the cap if need be), so writing the copy never makes it read
+the source from disk again. It is not the whole process: request
 buffers, the search cache and the allocator's free memory come on top.
 
 **Whole-session passes.** With the `fs` adapter, building a session's search
@@ -458,7 +460,8 @@ heap, with the same speed.
 `session::search` keeps for per-session text; past it the least recently
 searched sessions are dropped and rebuilt from their transcripts on the next
 search. A search visits every session, so a cap below the text of all
-searchable sessions makes each search rebuild the ones that did not fit. On a
+searchable sessions makes each search rebuild the ones that did not fit. A
+lowered cap applies on the next search. On a
 925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
 64 MB and 1.3-1.6 s at 16 MB.
 

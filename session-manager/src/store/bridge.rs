@@ -16,12 +16,29 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
-use super::{CommitAppendResult, SessionStore, StoreError, StoredSize};
+use super::{
+    CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize, pick_entries,
+    summaries_of,
+};
 use crate::functions::store_protocol;
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
+/// What the bridge needs of its connection to the main: a call. A trait
+/// so tests can stand in for a main.
+#[async_trait]
+pub(crate) trait Remote: Send + Sync {
+    async fn call(&self, request: CallRequest) -> Result<Value, iii_sdk::errors::Error>;
+}
+
+#[async_trait]
+impl Remote for IIIClient {
+    async fn call(&self, request: CallRequest) -> Result<Value, iii_sdk::errors::Error> {
+        IIIClient::call(self, request).await
+    }
+}
+
 pub struct BridgeStore {
-    remote: Arc<IIIClient>,
+    remote: Arc<dyn Remote>,
     timeout_ms: u64,
 }
 
@@ -41,6 +58,28 @@ impl BridgeStore {
             })
             .await
             .map_err(|e| StoreError(format!("bridge {function_id} failed: {e}")))
+    }
+
+    /// [`Self::call`] for a protocol function an older main may not serve:
+    /// `None` when the main answers `function_not_found`.
+    async fn call_if_served(
+        &self,
+        function_id: &str,
+        payload: Value,
+    ) -> Result<Option<Value>, StoreError> {
+        let request = CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(self.timeout_ms),
+        };
+        match self.remote.call(request).await {
+            Ok(value) => Ok(Some(value)),
+            Err(iii_sdk::errors::Error::Remote { code, .. }) if code == "function_not_found" => {
+                Ok(None)
+            }
+            Err(e) => Err(StoreError(format!("bridge {function_id} failed: {e}"))),
+        }
     }
 
     fn parse<T: serde::de::DeserializeOwned>(
@@ -148,6 +187,56 @@ impl SessionStore for BridgeStore {
             .cloned()
             .ok_or_else(|| StoreError("bridge list_entries response missing `entries`".into()))?;
         Self::parse(store_protocol::LIST_ENTRIES, entries)
+    }
+
+    /// Summaries only, so a page read never downloads the whole
+    /// transcript; an older main without the function is asked for every
+    /// entry instead.
+    async fn list_entry_summaries(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<EntrySummary>, StoreError> {
+        let Some(v) = self
+            .call_if_served(
+                store_protocol::LIST_ENTRY_SUMMARIES,
+                json!({ "session_id": session_id }),
+            )
+            .await?
+        else {
+            return Ok(summaries_of(&self.list_entries(session_id).await?));
+        };
+        let summaries = v.get("summaries").cloned().ok_or_else(|| {
+            StoreError("bridge list_entry_summaries response missing `summaries`".into())
+        })?;
+        let summaries: Vec<store_protocol::StoredEntrySummary> =
+            Self::parse(store_protocol::LIST_ENTRY_SUMMARIES, summaries)?;
+        Ok(summaries.into_iter().map(EntrySummary::from).collect())
+    }
+
+    /// Only the entries asked for; an older main without the function is
+    /// asked for every entry instead.
+    async fn get_entries(
+        &self,
+        session_id: &str,
+        entry_ids: &[String],
+    ) -> Result<Vec<SessionEntry>, StoreError> {
+        let Some(v) = self
+            .call_if_served(
+                store_protocol::GET_ENTRIES,
+                json!({ "session_id": session_id, "entry_ids": entry_ids }),
+            )
+            .await?
+        else {
+            return Ok(pick_entries(
+                &self.list_entries(session_id).await?,
+                entry_ids,
+            ));
+        };
+        let entries = v
+            .get("entries")
+            .cloned()
+            .ok_or_else(|| StoreError("bridge get_entries response missing `entries`".into()))?;
+        Self::parse(store_protocol::GET_ENTRIES, entries)
     }
 
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError> {
@@ -309,5 +398,119 @@ mod tests {
         let session_err: crate::error::SessionError = err.into();
         assert_eq!(session_err.code(), "session/storage");
         remote.shutdown_async().await;
+    }
+
+    /// A main served by an [`crate::store::FsStore`]; `legacy` answers
+    /// `function_not_found` for the functions added after `list-entries`,
+    /// as a main from before them does. Records every function called.
+    struct FakeMain {
+        store: crate::store::FsStore,
+        legacy: bool,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl Remote for FakeMain {
+        async fn call(&self, request: CallRequest) -> Result<Value, iii_sdk::errors::Error> {
+            use iii_sdk::errors::Error;
+            let id = request.function_id;
+            self.calls.lock().unwrap().push(id.clone());
+            let failed = |e: StoreError| Error::Handler(e.0);
+            let session_id = request.payload["session_id"].as_str().unwrap().to_string();
+            let reply = match id.as_str() {
+                store_protocol::LIST_ENTRIES => json!({
+                    "entries": self.store.list_entries(&session_id).await.map_err(failed)?
+                }),
+                store_protocol::LIST_ENTRY_SUMMARIES if !self.legacy => serde_json::to_value(
+                    store_protocol::entry_summaries(&self.store, &session_id)
+                        .await
+                        .map_err(failed)?,
+                )
+                .unwrap(),
+                store_protocol::GET_ENTRIES if !self.legacy => {
+                    let req = serde_json::from_value(request.payload).unwrap();
+                    serde_json::to_value(
+                        store_protocol::entries_by_id(&self.store, &req)
+                            .await
+                            .map_err(failed)?,
+                    )
+                    .unwrap()
+                }
+                _ => {
+                    return Err(Error::Remote {
+                        code: "function_not_found".into(),
+                        message: "Function not found".into(),
+                        stacktrace: None,
+                    });
+                }
+            };
+            Ok(reply)
+        }
+    }
+
+    /// A page read (summaries, then the page's bodies) used to download the
+    /// whole transcript twice. Against a main serving the targeted
+    /// functions it downloads none of it; against an older main it falls
+    /// back to `list-entries` with the same result.
+    #[tokio::test]
+    async fn a_page_read_asks_the_main_for_only_what_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::FsStore::new(dir.path()).unwrap();
+        let meta: SessionMeta = serde_json::from_value(json!({
+            "session_id": "s_1", "title": "t", "description": "", "status": "idle",
+            "created_at": 1, "updated_at": 1, "message_count": 0
+        }))
+        .unwrap();
+        store.put_meta(&meta).await.unwrap();
+        for (id, parent) in [("e_1", None), ("e_2", Some("e_1")), ("e_3", Some("e_2"))] {
+            let entry: SessionEntry = serde_json::from_value(json!({
+                "kind": "message", "id": id, "parent_id": parent, "timestamp": 1,
+                "message": { "role": "user", "timestamp": 1,
+                    "content": [{ "type": "text", "text": id }] }
+            }))
+            .unwrap();
+            store.put_entry("s_1", &entry).await.unwrap();
+        }
+        let expected_summaries = {
+            let mut all = store.list_entry_summaries("s_1").await.unwrap();
+            all.sort_by(|a, b| a.id.cmp(&b.id));
+            all
+        };
+        drop(store);
+        let page = vec!["e_3".to_string(), "nope".to_string(), "e_1".to_string()];
+
+        for legacy in [false, true] {
+            let main = Arc::new(FakeMain {
+                store: crate::store::FsStore::new(dir.path()).unwrap(),
+                legacy,
+                calls: Default::default(),
+            });
+            let bridge = BridgeStore {
+                remote: main.clone(),
+                timeout_ms: 1_000,
+            };
+            let mut summaries = bridge.list_entry_summaries("s_1").await.unwrap();
+            summaries.sort_by(|a, b| a.id.cmp(&b.id));
+            let bodies = bridge.get_entries("s_1", &page).await.unwrap();
+
+            let ids: Vec<&str> = summaries.iter().map(|s| &*s.id).collect();
+            assert_eq!(ids, ["e_1", "e_2", "e_3"], "legacy: {legacy}");
+            assert_eq!(
+                bodies.iter().map(SessionEntry::id).collect::<Vec<_>>(),
+                ["e_3", "e_1"],
+                "legacy: {legacy}"
+            );
+            let calls = main.calls.lock().unwrap().clone();
+            let full_reads = calls
+                .iter()
+                .filter(|c| c.as_str() == store_protocol::LIST_ENTRIES)
+                .count();
+            if legacy {
+                assert_eq!(full_reads, 2, "{calls:?}");
+            } else {
+                assert_eq!(full_reads, 0, "{calls:?}");
+                assert_eq!(summaries, expected_summaries, "sizes come from the main");
+            }
+        }
     }
 }

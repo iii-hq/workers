@@ -28,7 +28,7 @@ in-process.
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
 | [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 32 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
-| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (17 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
+| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (19 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
 
 Layering rule that keeps everything testable: **handlers are thin, the service
@@ -187,10 +187,12 @@ Record per line, discriminated by `type`:
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
   update; there is **no compaction** today (see §11).
-- **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
-  `delete_meta` (the service calls all three when deleting a session) rewrite
+- **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
-  state becomes empty the file is removed.
+  state becomes empty the file is removed. `delete_active_leaf` appends a
+  `{"type":"leaf","entry_id":null}` line instead (nothing when there is no
+  leaf): deleting a session clears the leaf, then the entries, then the
+  meta, so no step copies the transcript it is about to remove.
 - **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
   replayed on first transcript access (read one line at a time, never whole), then kept
   in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
@@ -235,15 +237,19 @@ Implements the same trait by calling the **main** instance's
 `config.timeout_ms`. Failures (unreachable main, malformed replies)
 map to `StoreError` → `session/storage`; the bridged mutation fails cleanly.
 The bridged instance never caches — the main's store (and its cache) is the
-source of truth.
+source of truth. A transcript read asks for summaries
+(`list-entry-summaries`) and then only the bodies it returns
+(`get-entries`), never the whole session twice; against an older main that
+answers `function_not_found` for those two, it falls back to `list-entries`.
 
 ### 5.4 The store protocol (`session::store::*`, fs mode only)
 
-Twelve functions registered by `store_protocol::register_store_protocol`:
-the 11 trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
-`list_metas`, `get_entry`, `put_entry`, `list_entries`, `delete_entries`,
-`get_active_leaf`, `set_active_leaf`, `delete_active_leaf`) plus
-`publish_events` (§6.3). They bypass all domain logic by design — they are
+Twenty functions registered by `store_protocol::register_store_protocol`:
+the raw store trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
+`list_metas`, `get_entry`, `put_entry`, `commit_append`, `list_entries`,
+`list_entry_summaries`, `get_entries`, `delete_entries`, `get_active_leaf`,
+`set_active_leaf`, `delete_active_leaf`, the attachment calls and
+`stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
 deployment plumbing for bridges, not an app API. Bridge-mode instances never
 serve them (a bridge forwarding to itself would recurse; boot also fails when
 the bridge adapter's `config.url` equals the local `--url`). Deployments must

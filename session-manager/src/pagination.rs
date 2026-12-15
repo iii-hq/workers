@@ -235,11 +235,14 @@ pub fn elide_message(message: &mut AgentMessage) {
                     ..
                 } = block
                 {
-                    *arguments = if AGENT_CALL_WRAPPERS.contains(&function_id.as_str()) {
-                        agent_call_label(&arguments.to_value()).into()
-                    } else {
-                        Value::Object(JsonMap::new()).into()
-                    };
+                    // The label copies a few fields of readable arguments,
+                    // so it is no deeper than they are.
+                    *arguments = AGENT_CALL_WRAPPERS
+                        .contains(&function_id.as_str())
+                        .then(|| arguments.to_value().ok())
+                        .flatten()
+                        .and_then(|value| RawJson::from_value(&agent_call_label(&value)).ok())
+                        .unwrap_or_else(RawJson::empty_object);
                 }
             }
         }
