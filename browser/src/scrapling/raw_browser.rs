@@ -2284,6 +2284,21 @@ fn box_origin(quad: &Value) -> Option<(f64, f64)> {
     (max_x > min_x && max_y > min_y).then_some((min_x, min_y))
 }
 
+/// The first-use Chromium install (iii cloud) once, before a bulk fetch or a
+/// crawl fans out, so N pages do not each wait on or report it. A no-op
+/// when `options` attach to a remote browser.
+pub(crate) async fn ensure_chromium(
+    config: &WorkerConfig,
+    options: &RawBrowserOptions,
+) -> Result<(), String> {
+    if options.cdp_url.is_some() {
+        return Ok(());
+    }
+    chromium_executable(config, options.real_chrome)
+        .await
+        .map(|_| ())
+}
+
 async fn chromium_executable(config: &WorkerConfig, _real_chrome: bool) -> Result<PathBuf, String> {
     if !config.scrapling.chromium_executable.is_empty() {
         let path = PathBuf::from(&config.scrapling.chromium_executable);

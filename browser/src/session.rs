@@ -2102,7 +2102,7 @@ impl Sessions {
         headful: Option<bool>,
     ) -> Result<Arc<Session>, String> {
         // iii cloud: the first session of an environment installs Chromium.
-        // Before activate_lock and the browser slot, so the wait (up to 25 s)
+        // Before activate_lock and the browser slot, so the wait (up to 15 s)
         // blocks no other tab, `browser::doctor` or shutdown.
         {
             let cfg = self.config.load_full();

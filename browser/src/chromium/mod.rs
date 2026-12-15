@@ -176,43 +176,76 @@ const CLOUD_PROJECT_DIR: &str = "/project";
 
 /// On iii cloud `HOME` is the pod's own disk, wiped by every deploy, while
 /// `/project/data` is the environment's volume. `Some(<volume>/data/cache)`
-/// when `compose_dir` is that mount and its `data` directory exists.
-fn project_cache_dir(compose_dir: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    project_cache_under(compose_dir, CLOUD_PROJECT_DIR)
+/// when this is an iii cloud container (`III_CLOUD=1`, which iii cloud sets
+/// on every container; a local docker or devcontainer project at `/project`
+/// has none), `compose_dir` is that mount and its `data` directory exists.
+fn project_cache_dir(
+    compose_dir: Option<&std::ffi::OsStr>,
+    cloud: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    project_cache_under(compose_dir, cloud, CLOUD_PROJECT_DIR)
 }
 
-fn project_cache_under(compose_dir: Option<&std::ffi::OsStr>, mount: &str) -> Option<PathBuf> {
+fn project_cache_under(
+    compose_dir: Option<&std::ffi::OsStr>,
+    cloud: Option<&std::ffi::OsStr>,
+    mount: &str,
+) -> Option<PathBuf> {
+    if cloud? != "1" {
+        return None;
+    }
     let data = PathBuf::from(compose_dir.filter(|d| *d == mount)?).join("data");
     data.is_dir().then(|| data.join("cache"))
 }
 
+fn env_project_cache_dir() -> Option<PathBuf> {
+    project_cache_dir(
+        non_empty_env("III_COMPOSE_DIR").as_deref(),
+        non_empty_env("III_CLOUD").as_deref(),
+    )
+}
+
 /// Whether the worker runs in an iii cloud pod (see [`project_cache_dir`]).
 pub fn on_iii_cloud() -> bool {
-    project_cache_dir(non_empty_env("III_COMPOSE_DIR").as_deref()).is_some()
+    env_project_cache_dir().is_some()
 }
 
 /// The per-user cache base: `$XDG_CACHE_HOME`, else the iii cloud project
 /// volume, else `~/.cache` (Windows: `%LOCALAPPDATA%`).
 fn user_cache_dir() -> Option<PathBuf> {
+    user_cache_in(&non_empty_env, env_project_cache_dir())
+}
+
+type Env<'a> = &'a dyn Fn(&str) -> Option<std::ffi::OsString>;
+
+fn user_cache_in(env: Env, project_cache: Option<PathBuf>) -> Option<PathBuf> {
     if cfg!(windows)
-        && let Some(local) = non_empty_env("LOCALAPPDATA")
+        && let Some(local) = env("LOCALAPPDATA")
     {
         return Some(PathBuf::from(local));
     }
-    non_empty_env("XDG_CACHE_HOME")
+    env("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| project_cache_dir(non_empty_env("III_COMPOSE_DIR").as_deref()))
-        .or_else(|| home_dir().map(|h| h.join(".cache")))
+        .or(project_cache)
+        .or_else(|| {
+            env("HOME")
+                .or_else(|| env("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".cache"))
+        })
 }
 
-/// Root of the worker's own downloads: `$III_BROWSER_CACHE_DIR`, else
-/// `${XDG_CACHE_HOME:-~/.cache}/iii/browser`.
+/// Root of the worker's own downloads (Chromium, Obscura): `$III_BROWSER_CACHE_DIR`,
+/// else `${XDG_CACHE_HOME:-<project volume on iii cloud, else ~/.cache>}/iii/browser`.
 pub fn cache_root() -> PathBuf {
-    if let Some(dir) = non_empty_env(CACHE_DIR_ENV) {
+    cache_root_in(&non_empty_env, env_project_cache_dir())
+}
+
+fn cache_root_in(env: Env, project_cache: Option<PathBuf>) -> PathBuf {
+    if let Some(dir) = env(CACHE_DIR_ENV) {
         return iii_worker_paths::resolve_path(PathBuf::from(dir));
     }
-    user_cache_dir()
+    user_cache_in(env, project_cache)
         .unwrap_or_else(std::env::temp_dir)
         .join("iii")
         .join("browser")
@@ -643,17 +676,30 @@ pub const NO_SANDBOX_HOW: &str = "install Chromium or Google Chrome from your di
 /// a person can act on.
 pub fn install_advice() -> String {
     if on_iii_cloud() {
-        return format!(
-            "call browser::chromium::install (about {APPROX_DOWNLOAD_MB} MB, about a minute; it is \
-             kept on the project volume in {}, so deploys keep it) and retry",
-            install_dir().display()
-        );
+        let dir = install_dir();
+        let on_volume = dir.starts_with(CLOUD_PROJECT_DIR);
+        return cloud_install_advice(&dir, on_volume);
     }
     format!(
         "install it from the ADE (Set up the harness → Browser → Download Chromium), call \
          browser::chromium::install (about {APPROX_DOWNLOAD_MB} MB, kept in {}), install \
          Google Chrome or Chromium, or point the worker config `executable` at a browser binary",
         install_dir().display()
+    )
+}
+
+fn cloud_install_advice(dir: &Path, on_volume: bool) -> String {
+    let kept = if on_volume {
+        format!(
+            "kept on the project volume in {}, so deploys keep it",
+            dir.display()
+        )
+    } else {
+        format!("kept in {}", dir.display())
+    };
+    format!(
+        "call browser::chromium::install (about {APPROX_DOWNLOAD_MB} MB, about a minute; it is \
+         {kept}) and retry"
     )
 }
 
@@ -902,21 +948,80 @@ mod tests {
 
     #[test]
     fn iii_cloud_keeps_the_cache_on_the_project_volume() {
+        use std::ffi::OsStr;
         let tmp = Tmp::new("cloud");
-        // Not the cloud mount: nothing changes.
-        assert_eq!(project_cache_dir(None), None);
-        assert_eq!(project_cache_dir(Some(tmp.0.as_os_str())), None);
+        let (dir, one) = (Some(tmp.0.as_os_str()), Some(OsStr::new("1")));
         let mount = tmp.0.to_str().unwrap();
-        assert_eq!(project_cache_under(Some(tmp.0.as_os_str()), mount), None);
+        // Not the cloud mount: nothing changes.
+        assert_eq!(project_cache_dir(None, one), None);
+        assert_eq!(project_cache_dir(dir, one), None);
+        assert_eq!(project_cache_under(dir, one, mount), None);
         std::fs::create_dir(tmp.0.join("data")).unwrap();
+        let cache = Some(tmp.0.join("data").join("cache"));
+        assert_eq!(project_cache_under(dir, one, mount), cache);
+        assert_eq!(project_cache_under(dir, one, "/project"), None);
+        // A /project-like directory without III_CLOUD=1 (a local docker or
+        // devcontainer project) is local.
+        assert_eq!(project_cache_under(dir, None, mount), None);
         assert_eq!(
-            project_cache_under(Some(tmp.0.as_os_str()), mount),
-            Some(tmp.0.join("data").join("cache"))
-        );
-        assert_eq!(
-            project_cache_under(Some(tmp.0.as_os_str()), "/project"),
+            project_cache_under(dir, Some(OsStr::new("true")), mount),
             None
         );
+    }
+
+    #[test]
+    fn cache_base_precedence_is_explicit_then_xdg_then_project_then_home() {
+        let project = Some(PathBuf::from("/project/data/cache"));
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        let root = |e: Env, p: Option<PathBuf>| cache_root_in(e, p);
+        let tail = PathBuf::from("iii/browser");
+        // Nothing set: the cloud volume beats HOME.
+        let home = env(&[("HOME", "/home/u")]);
+        assert_eq!(
+            root(&home, project.clone()),
+            PathBuf::from("/project/data/cache").join(&tail)
+        );
+        assert_eq!(
+            root(&home, None),
+            PathBuf::from("/home/u/.cache").join(&tail)
+        );
+        // XDG_CACHE_HOME beats the project cache.
+        let xdg = env(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/xdg")]);
+        assert_eq!(
+            root(&xdg, project.clone()),
+            PathBuf::from("/xdg").join(&tail)
+        );
+        // III_BROWSER_CACHE_DIR beats everything and is used as given.
+        let own = env(&[
+            ("HOME", "/home/u"),
+            ("XDG_CACHE_HOME", "/xdg"),
+            ("III_BROWSER_CACHE_DIR", "/own"),
+        ]);
+        assert_eq!(root(&own, project), PathBuf::from("/own"));
+    }
+
+    #[test]
+    fn cloud_advice_names_the_install_call_and_not_the_ade() {
+        // Off cloud (this test process has no III_CLOUD) it is the local text.
+        assert!(!on_iii_cloud());
+        assert!(install_advice().contains("Set up the harness"));
+        let cloud = cloud_install_advice(Path::new("/project/data/cache/iii/browser/chrome"), true);
+        assert!(cloud.contains("browser::chromium::install"), "{cloud}");
+        assert!(cloud.contains("kept on the project volume"), "{cloud}");
+        assert!(
+            !cloud.contains("ADE") && !cloud.contains("Set up the harness"),
+            "{cloud}"
+        );
+        // A cache moved by III_BROWSER_CACHE_DIR is not "on the project volume".
+        let moved = cloud_install_advice(Path::new("/own/chrome"), false);
+        assert!(!moved.contains("project volume"), "{moved}");
     }
 
     #[test]

@@ -172,26 +172,38 @@ pub fn set_emitter(emitter: Arc<Emitter>) {
 
 /// How long a session start waits for the first-use install on iii cloud
 /// before answering "installing, retry after [`RETRY_AFTER_SECS`]".
-const FIRST_USE_WAIT: Duration = Duration::from_secs(25);
+const FIRST_USE_WAIT: Duration = Duration::from_secs(15);
 pub const RETRY_AFTER_SECS: u64 = 30;
 /// Start of the error when another worker (maybe another pod on the shared
 /// volume) holds the install lock.
 const INSTALL_BUSY: &str = "another browser worker";
 
-/// A failed first-use install is retried by the next call after this long
-/// (never more than one automatic attempt per cooldown).
+/// After a failed first-use install, the next call may start a new one once
+/// this long has passed (never more than one automatic attempt per
+/// cooldown); it doubles with each consecutive failure up to
+/// [`RETRY_COOLDOWN_MAX`] and resets on success.
 const RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+const RETRY_COOLDOWN_MAX: Duration = Duration::from_secs(30 * 60);
+/// Consecutive failed installs of this process (busy locks excluded).
+static FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn cooldown() -> Duration {
+    let n = FAILURES.load(std::sync::atomic::Ordering::Relaxed).max(1);
+    RETRY_COOLDOWN
+        .saturating_mul(2u32.saturating_pow((n - 1).min(16)))
+        .min(RETRY_COOLDOWN_MAX)
+}
 
 /// Seconds left of the cooldown that started when `job` failed.
 fn cooldown_left(job: &InstallProgress) -> Option<u64> {
-    let cooldown = RETRY_COOLDOWN.as_millis() as i64;
+    let cooldown = cooldown().as_millis() as i64;
     let age = (now_ms() - job.timestamp).max(0);
     (age < cooldown).then(|| ((cooldown - age) as u64).div_ceil(1000))
 }
 
 fn install_failed(job: &InstallProgress) -> String {
     let retry = match cooldown_left(job) {
-        Some(s) => format!("retrying automatically after {s} s, or call"),
+        Some(s) => format!("retrying on the next call after {s} s, or call"),
         None => "call".to_string(),
     };
     format!(
@@ -297,9 +309,14 @@ fn is_busy(job: &InstallProgress) -> bool {
         .is_some_and(|e| e.starts_with(INSTALL_BUSY))
 }
 
-/// Removes what an interrupted install left in `dir`. Called with the
-/// install lock held, so no live job owns any of it.
-fn clean_leftovers(dir: &Path) {
+/// Leftovers younger than this may belong to a live install on a volume that
+/// does not honour the lock.
+const LEFTOVER_MIN_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// Removes what an interrupted install left in `dir` and is at least
+/// `min_age` old. Called with the install lock held, so no live job owns
+/// any of it.
+fn clean_leftovers(dir: &Path, min_age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -310,7 +327,11 @@ fn clean_leftovers(dir: &Path) {
             || name.starts_with(".old-")
             || (name.starts_with(".chrome-")
                 && (name.ends_with(".zip.partial") || name.ends_with(".zip")));
-        if stale {
+        let old_enough = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= min_age));
+        if stale && old_enough {
             let path = entry.path();
             let _ = if path.is_dir() {
                 std::fs::remove_dir_all(&path)
@@ -399,6 +420,7 @@ async fn run(mut rep: Reporter, dir: PathBuf, platform: &'static str, force: boo
     match install(&mut rep, &dir, platform, force).await {
         Ok(path) => {
             rep.state.path = Some(path.display().to_string());
+            FAILURES.store(0, std::sync::atomic::Ordering::Relaxed);
             rep.phase(Phase::Done).await;
             tracing::info!(
                 version = rep.state.version.as_deref().unwrap_or(""),
@@ -410,6 +432,9 @@ async fn run(mut rep: Reporter, dir: PathBuf, platform: &'static str, force: boo
             tracing::warn!(error = %failure.error, "chromium install failed");
             rep.state.error = Some(failure.error);
             rep.state.hint = failure.hint;
+            if !is_busy(&rep.state) {
+                FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             rep.phase(Phase::Failed).await;
         }
     }
@@ -441,7 +466,9 @@ async fn install(
         .ok_or_else(|| format!("no Chrome for Testing build for platform {platform}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let _lock = InstallLock::acquire(dir)?;
-    clean_leftovers(dir);
+    if super::on_iii_cloud() {
+        clean_leftovers(dir, LEFTOVER_MIN_AGE);
+    }
     let client = http_client()?;
 
     let manifest_url = std::env::var(MANIFEST_URL_ENV).unwrap_or_else(|_| MANIFEST_URL.to_string());
@@ -904,10 +931,23 @@ pub fn deb_packages(deb_deps: &str) -> Vec<String> {
     out
 }
 
+/// Nobody can `apt-get` inside an iii cloud container.
+fn cloud_dependency_hint(libraries: &[String]) -> String {
+    format!(
+        "Chromium needs system libraries this environment's image does not have ({}); they \
+         cannot be installed from a running iii cloud container, so set the worker config \
+         `executable` to a browser that works here, or ask for an image that includes them.",
+        libraries.join(", ")
+    )
+}
+
 /// What to tell a person whose new Chromium cannot load its libraries.
 pub fn dependency_hint(libraries: &[String], deb_deps: Option<&str>) -> Option<String> {
     if libraries.is_empty() {
         return None;
+    }
+    if super::on_iii_cloud() {
+        return Some(cloud_dependency_hint(libraries));
     }
     let packages = deb_deps.map(deb_packages).unwrap_or_default();
     Some(if packages.is_empty() {
@@ -1213,6 +1253,7 @@ mod tests {
     async fn slot_guard() -> tokio::sync::MutexGuard<'static, ()> {
         let g = SLOT.lock().await;
         *job_slot() = None;
+        FAILURES.store(0, std::sync::atomic::Ordering::Relaxed);
         g
     }
 
@@ -1260,7 +1301,7 @@ mod tests {
         assert!(err.starts_with(super::super::MISSING_CODE), "{err}");
         assert!(err.contains("libglib-2.0.so.0"), "{err}");
         assert!(err.contains("browser::chromium::install"), "{err}");
-        assert!(err.contains("retrying automatically after"), "{err}");
+        assert!(err.contains("retrying on the next call after"), "{err}");
     }
 
     #[tokio::test]
@@ -1283,7 +1324,7 @@ mod tests {
             .unwrap();
         assert_eq!(starts.get(), 1);
         assert!(err.contains("504 again"), "{err}");
-        assert!(err.contains("retrying automatically after"), "{err}");
+        assert!(err.contains("retrying on the next call after"), "{err}");
         // Right after, inside the cooldown: no second download.
         let err = ensure_with(
             &cfg,
@@ -1296,7 +1337,7 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(starts.get(), 1);
-        assert!(err.contains("retrying automatically after"), "{err}");
+        assert!(err.contains("retrying on the next call after"), "{err}");
     }
 
     #[tokio::test]
@@ -1378,6 +1419,44 @@ mod tests {
         assert!(latest_job().is_none());
     }
 
+    #[tokio::test]
+    async fn ensure_off_cloud_never_starts_an_install() {
+        let _g = slot_guard().await;
+        // No III_CLOUD here: a machine without any Chromium gets main's
+        // error, and one with a Chromium gets it; either way no job exists.
+        let cfg = crate::config::WorkerConfig::default();
+        if let Err(e) = ensure(&cfg).await {
+            assert_eq!(e, super::super::missing_error(&cfg));
+        }
+        assert!(latest_job().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_cooldown_doubles_per_failure_up_to_thirty_minutes() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _g = slot_guard().await;
+        let secs = |n| {
+            FAILURES.store(n, Relaxed);
+            cooldown().as_secs()
+        };
+        assert_eq!([secs(0), secs(1), secs(2), secs(3)], [60, 60, 120, 240]);
+        assert_eq!([secs(6), secs(7), secs(1000)], [1800, 1800, 1800]);
+        // Two failures in a row: a 90 s old failure is still inside 120 s.
+        FAILURES.store(2, Relaxed);
+        let mut job = failed("504");
+        job.timestamp = now_ms() - 90_000;
+        assert!(cooldown_left(&job).is_some());
+        FAILURES.store(1, Relaxed);
+        assert!(cooldown_left(&job).is_none());
+    }
+
+    #[test]
+    fn on_cloud_the_dependency_hint_has_no_sudo() {
+        let hint = cloud_dependency_hint(&["libnss3.so".to_string()]);
+        assert!(hint.contains("libnss3.so"), "{hint}");
+        assert!(!hint.contains("sudo") && !hint.contains("apt"), "{hint}");
+    }
+
     #[test]
     fn leftovers_of_an_interrupted_install_are_cleaned() {
         let dir = std::env::temp_dir().join(format!("browser-clean-{}", uuid::Uuid::new_v4()));
@@ -1388,7 +1467,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("141.0.1")).unwrap();
         std::fs::write(dir.join("current.json"), b"{}").unwrap();
         std::fs::write(dir.join(LOCK_FILE), b"1").unwrap();
-        clean_leftovers(&dir);
+        // Fresh entries may belong to a live install: kept.
+        clean_leftovers(&dir, LEFTOVER_MIN_AGE);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 7);
+        clean_leftovers(&dir, Duration::ZERO);
         let mut left: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
