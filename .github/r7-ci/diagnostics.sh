@@ -53,3 +53,35 @@ r7_unit() {
     return "$status"
   fi
 }
+
+# The reference runs before the candidate exists in the image. Its status carries
+# two closed observations. A matching fixed record identifies measured outcomes.
+r7_reference_result() {
+  local status=$1 aa=$2 proof=$3 profile=unknown nnp=unconfirmed phase=unclassified ok=false
+  case $status in
+    7[0-5]) profile=expected;; 8[0-5]) profile=different;;
+    9[0-5]) profile=unreadable;; 10[0-5]) profile=inactive;;
+  esac
+  if [[ $profile != unknown ]] && { [[ ! -f $proof || -L $proof ]] || ! cmp -s -- "$proof" <(printf 'R7N1:%s' "$status"); }; then
+    profile=unknown
+    phase=reference-record-mismatch
+  elif [[ $profile != unknown ]]; then
+    nnp=confirmed
+    case ${status: -1} in
+      0) phase=namespace-create;; 1) phase=setgroups-deny;;
+      2) phase=uid-map;; 3) phase=gid-map;; 4) phase=map-readback;;
+      5) phase=maps-complete
+         if [[ $profile == expected && $aa == active || $profile == inactive && $aa == inactive ]]; then
+           ok=true
+         fi;;
+    esac
+  else
+    case $status in
+      51) phase=identity-or-invocation;; 52) phase=reference-exec;;
+      53) phase=scratch-cwd;; 54) phase=no-new-privileges;; 55) phase=result-marker;;
+      60|61|62|63) phase=unit-setup;;
+    esac
+  fi
+  printf 'R7 namespace reference: profile=%s; nnp=%s; phase=%s; passed=%s\n' "$profile" "$nnp" "$phase" "$ok"
+  [[ $ok == true ]]
+}
