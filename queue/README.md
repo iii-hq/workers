@@ -118,6 +118,10 @@ iii.observe_with(
   10 s); a job still running after that goes back to the queue with its
   attempt count and runs again on the next worker. Write targets so a second
   run of the same message is safe.
+- **Known limit.** A retry can wait behind a longer one in the same
+  subscription: RabbitMQ expires a message only at the head of its queue, so
+  the delay is at least the configured backoff and at most the longest pending
+  one. Jobs are late, never lost.
 - **Timeouts.** The worker calls each target through its observer, and the
   engine bounds every call through an observer by
   `observers.activation_timeout_ms` (30 s by default). A target that has not
