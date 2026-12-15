@@ -299,3 +299,53 @@ Feature: session::archive, session::unarchive and session::sizes
       { "archived": "only", "roots": true, "side_chats": false, "limit": 0, "include_totals": true }
       """
     Then the response field "totals.count" is 1
+
+  # Prevents: an archived conversation turning up in the apps' and the ADE's
+  # @session menus, which cannot filter it themselves (D18, contract §9.8).
+  Scenario: the @session mention search leaves archived conversations out
+    Given I call "session::archive" with:
+      """
+      { "session_id": "s_001" }
+      """
+    When I call "session::mention::search" with:
+      """
+      { "query": "", "limit": 50 }
+      """
+    Then the response field "items" has length 1
+    And the response field "items.0.id" is "s_004"
+    When I call "session::mention::search" with:
+      """
+      { "query": "s_00", "limit": 50 }
+      """
+    Then the response field "items" has length 1
+    When I call "session::unarchive" with:
+      """
+      { "session_id": "s_001" }
+      """
+    And I call "session::mention::search" with:
+      """
+      { "query": "", "limit": 50 }
+      """
+    Then the response field "items" has length 4
+
+  # Prevents: the files of an archived conversation offered in an
+  # @attachment menu (D18).
+  Scenario: the @attachment mention search offers nothing from an archived conversation
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_003", "name": "notes.txt", "mime": "text/plain", "data": "aGVsbG8=" }
+      """
+    When I call "session::attachments::mention::search" with:
+      """
+      { "query": "", "context": { "session_id": "s_003" } }
+      """
+    Then the response field "items" has length 1
+    When I call "session::archive" with:
+      """
+      { "session_id": "s_001" }
+      """
+    And I call "session::attachments::mention::search" with:
+      """
+      { "query": "", "context": { "session_id": "s_003" } }
+      """
+    Then the response field "items" has length 0

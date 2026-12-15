@@ -379,7 +379,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         mention::SEARCH_FN,
-        "Search sessions for the chat @session mention menu, by title words or session id; best match first.",
+        "Search sessions for the chat @session mention menu, by title words or session id; best match first. Archived conversations, their sub-agents and side chats are left out.",
         true,
         |d, r| async move { mention::search(&d, r).await },
     );
@@ -398,7 +398,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         attachment_mention::SEARCH_FN,
-        "Search the asking chat's attachments (context.session_id) for the @attachment mention menu, by name; newest first for an empty query.",
+        "Search the asking chat's attachments (context.session_id) for the @attachment mention menu, by name; newest first for an empty query. Nothing for a chat that counts as archived.",
         true,
         |d, r| async move { attachment_mention::search(&d, r).await },
     );

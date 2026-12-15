@@ -146,7 +146,9 @@ whatever map it is given, and `session::fork` drops it.
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still
-see every child). `session::list` also takes `order: "archived_desc"` (the
+see every child). The mention menus always leave archived conversations out:
+`session::mention::search` never offers a session that counts as archived,
+and `session::attachments::mention::search` offers nothing for one. `session::list` also takes `order: "archived_desc"` (the
 own `archived_at`, newest first, then `updated_at`, then id; the unarchived
 last) and `"size_desc"` (the tree size, largest first, then id),
 `include_size` (each row gets `size`; only the page's trees are read unless
