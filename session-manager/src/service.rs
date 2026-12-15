@@ -2188,6 +2188,9 @@ impl SessionService {
     pub async fn fork(&self, req: ForkRequest) -> ServiceResult<ForkResponse> {
         let _guard = self.lock_session(&req.session_id).await;
         let source = self.meta_or_not_found(&req.session_id).await?;
+        // Writing the copy must not evict the source from the store's cache:
+        // every chunk would then read it from disk again.
+        let _pin = PinnedSession::new(self.store.as_ref(), &req.session_id);
 
         let summaries = self.store.list_entry_summaries(&req.session_id).await?;
         let by_id: HashMap<&str, &EntrySummary> =
@@ -2509,6 +2512,28 @@ fn size_chunks(items: &[(String, u64)], budget: u64) -> Vec<Vec<String>> {
         chunks.push(current);
     }
     chunks
+}
+
+/// A [`SessionStore::pin_session`] held until dropped.
+struct PinnedSession<'a> {
+    store: &'a dyn SessionStore,
+    session_id: String,
+}
+
+impl<'a> PinnedSession<'a> {
+    fn new(store: &'a dyn SessionStore, session_id: &str) -> Self {
+        store.pin_session(session_id);
+        Self {
+            store,
+            session_id: session_id.to_string(),
+        }
+    }
+}
+
+impl Drop for PinnedSession<'_> {
+    fn drop(&mut self) {
+        self.store.unpin_session(&self.session_id);
+    }
 }
 
 /// A fork's copy of `entry`: its fresh id and parent from `id_map`, a

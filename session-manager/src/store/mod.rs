@@ -166,6 +166,14 @@ pub trait SessionStore: Send + Sync {
     fn entry_read_chunk_bytes(&self) -> u64 {
         u64::MAX
     }
+    /// Keep the session's cached state (an index) cached until the
+    /// matching [`Self::unpin_session`], even past the cache's cap: a pass
+    /// over one session that writes another (a fork, chunk by chunk) would
+    /// otherwise evict it and read it from disk again for every chunk.
+    /// Pins nest. The default, for a store with no cache, does nothing.
+    fn pin_session(&self, _session_id: &str) {}
+    /// Undo one [`Self::pin_session`].
+    fn unpin_session(&self, _session_id: &str) {}
     /// Remove every entry of the session.
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError>;
 

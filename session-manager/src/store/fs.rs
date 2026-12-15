@@ -492,6 +492,9 @@ struct Cache {
     /// reads the file after releasing it; it trusts what it read only if
     /// this did not change meanwhile (see [`FsStore::read_entries`]).
     rewrites: HashMap<String, u64>,
+    /// Sessions eviction leaves alone, with how many pins each holds (see
+    /// `SessionStore::pin_session`).
+    pinned: HashMap<String, usize>,
 }
 
 impl Cache {
@@ -503,6 +506,7 @@ impl Cache {
             clock: 0,
             evictions: HashMap::new(),
             rewrites: HashMap::new(),
+            pinned: HashMap::new(),
         }
     }
 
@@ -571,7 +575,7 @@ impl Cache {
     }
 
     /// Drop least recently used sessions until the budget holds, never
-    /// `keep` (the session its caller is about to use).
+    /// `keep` (the session its caller is about to use) nor a pinned one.
     // ponytail: linear scan per eviction; fine for thousands of sessions,
     // an ordered index if it ever shows in profiles.
     fn evict_over_budget(&mut self, keep: &str) {
@@ -579,7 +583,7 @@ impl Cache {
             let Some(victim) = self
                 .slots
                 .iter()
-                .filter(|(id, _)| id.as_str() != keep)
+                .filter(|(id, _)| id.as_str() != keep && !self.pinned.contains_key(id.as_str()))
                 .min_by_key(|(_, slot)| slot.used)
                 .map(|(id, _)| id.clone())
             else {
@@ -1606,6 +1610,27 @@ impl SessionStore for FsStore {
     /// session holds one 4 MiB chunk of them at a time.
     fn entry_read_chunk_bytes(&self) -> u64 {
         4 * 1024 * 1024
+    }
+
+    fn pin_session(&self, session_id: &str) {
+        *self
+            .lock()
+            .pinned
+            .entry(session_id.to_string())
+            .or_default() += 1;
+    }
+
+    /// The last unpin applies the cap again at once.
+    fn unpin_session(&self, session_id: &str) {
+        let mut cache = self.lock();
+        let Some(pins) = cache.pinned.get_mut(session_id) else {
+            return;
+        };
+        *pins -= 1;
+        if *pins == 0 {
+            cache.pinned.remove(session_id);
+            cache.evict_over_budget("");
+        }
     }
 
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError> {
@@ -3742,6 +3767,62 @@ mod tests {
             !dir.path()
                 .join(format!("{}.jsonl", encode_session_id("s_unknown")))
                 .exists()
+        );
+    }
+
+    /// A fork reads the source a chunk at a time and writes each copy to
+    /// the new session. With an index cache too small for both, every
+    /// write evicted the source and every chunk replayed it (and the
+    /// growing copy) from disk again. The fork now pins the source: it is
+    /// replayed once.
+    #[tokio::test]
+    async fn a_fork_replays_its_source_once_under_a_tiny_index_cache() {
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = FsStore::new(dir.path()).unwrap();
+            store.put_meta(&meta("s_1", "session")).await.unwrap();
+            // About 3 MiB each: every entry is a chunk of its own.
+            for id in ["e_1", "e_2", "e_3"] {
+                store
+                    .commit_append("s_1", &entry(id, None, &"x".repeat(3 << 20), 0), false)
+                    .await
+                    .unwrap();
+            }
+        }
+        let replays = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+        let mut store = FsStore::new(dir.path()).unwrap().with_index_cache_bytes(1);
+        store.after_replay = Some(Arc::new({
+            let replays = Arc::clone(&replays);
+            move |id: &str| *replays.lock().unwrap().entry(id.to_string()).or_default() += 1
+        }));
+        let store = Arc::new(store);
+        let service = crate::service::SessionService::new(
+            store.clone(),
+            &crate::config::WorkerConfig::default(),
+        );
+
+        let (forked, _) = service
+            .fork(crate::functions::fork::ForkRequest {
+                session_id: "s_1".into(),
+                entry_id: "e_3".into(),
+                title: None,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(forked.meta.message_count, 3);
+        let replays = replays.lock().unwrap().clone();
+        assert_eq!(replays.get("s_1"), Some(&1), "source replays: {replays:?}");
+        assert!(
+            replays.get(&forked.session_id).copied().unwrap_or(0) <= 1,
+            "copy replays: {replays:?}"
+        );
+        assert!(store.lock().pinned.is_empty(), "the fork left a pin behind");
+        assert_eq!(
+            store.list_entries(&forked.session_id).await.unwrap().len(),
+            3
         );
     }
 }
