@@ -129,6 +129,8 @@ def test_the_root_policy_and_the_gate_matcher_run_fp(
     payload = json.loads(capsys.readouterr().out)
     assert "fp" in payload["changed_workers"]
     assert "fp" not in payload["source_changed"]
+    if path == "iii-permissions.yaml":
+        assert {"a2ui", "approval-gate", "workflow"} <= set(payload["changed_workers"])
 
 
 @pytest.mark.parametrize("path", ["fp/Cargo.toml", "fp/src/util.rs"])

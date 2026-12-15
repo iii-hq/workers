@@ -9,7 +9,9 @@ use crate::{
     holds::{self, Holds, PendingCall},
     ids::split_uid,
     state,
-    types::{NodeDef, NodeState, RunStatus, Usage, WorkflowDef, WorkflowRunRecord},
+    types::{
+        Acceptance, LoopEnd, NodeDef, NodeState, RunStatus, Usage, WorkflowDef, WorkflowRunRecord,
+    },
 };
 
 use super::Deps;
@@ -100,6 +102,34 @@ pub struct StatusResponse {
     /// `reserved` and `remaining` tokens and US dollars, read live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<crate::budget::BudgetStatus>,
+    /// Once the run ended: why each loop ended, on its last pass. Only `condition`
+    /// passed; `max_repeats`, `stall`, `node_cap`, `pass_failed` and `run_ended`
+    /// gave up, whatever the last result says. Omitted for a run without a loop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loop_ends: Vec<LoopEnd>,
+    /// Once the run ended, for a request with `accept`: `accepted`,
+    /// `conditions_met` (no reviewer named) or `not_accepted` with `unmet`, and
+    /// `reviewed`, the passes the last verdict was about. A completed run can be
+    /// `not_accepted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Acceptance>,
+    /// Passes and retries beyond each node's first attempt, summed over the
+    /// run. Omitted when all are 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counters: Option<Counters>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Counters {
+    /// Loop passes after the first, of every loop node.
+    pub loop_repeats: u32,
+    /// New attempts the sweep started for nodes that timed out.
+    pub refires: u32,
+    /// Messages sent for a JSON answer that did not parse or match its schema,
+    /// in each node's latest attempt: a refire starts its count again.
+    pub corrections: u32,
+    /// Continues sent after a transient provider failure.
+    pub transient_retries: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -369,7 +399,7 @@ fn node_detail(
 
 /// The status snapshot of `record`. Without `def` (missing definition) it lists
 /// the checkpoints only, with no phases or definition fields. Pure.
-pub(crate) fn build_status(
+pub fn build_status(
     record: WorkflowRunRecord,
     def: Option<&WorkflowDef>,
     live: &BTreeMap<String, LiveNode>,
@@ -412,6 +442,7 @@ pub(crate) fn build_status(
         .filter(|(_, cp)| cp.reused)
         .map(|(uid, _)| uid.clone())
         .collect();
+    let counters = counters(&record, def);
 
     StatusResponse {
         run_id: record.run_id,
@@ -433,7 +464,29 @@ pub(crate) fn build_status(
         node_details,
         details_truncated,
         budget: None,
+        counters,
+        loop_ends: record.loop_ends,
+        acceptance: record.acceptance,
     }
+}
+
+/// The record's [`Counters`]; `None` when all are 0. Without the definition no
+/// loop node is known, so `loop_repeats` is 0. Pure.
+fn counters(record: &WorkflowRunRecord, def: Option<&WorkflowDef>) -> Option<Counters> {
+    let nodes = def.into_iter().flat_map(|def| &def.nodes);
+    let mut counters = Counters {
+        loop_repeats: nodes
+            .filter(|(_, node)| node.loop_spec.is_some())
+            .map(|(id, _)| crate::dag::last_pass(record, id))
+            .sum(),
+        ..Counters::default()
+    };
+    for cp in record.nodes.values() {
+        counters.refires += cp.retries;
+        counters.corrections += cp.corrections;
+        counters.transient_retries += cp.transient_retries;
+    }
+    (counters != Counters::default()).then_some(counters)
 }
 
 /// One attempt's usage from its live read: nothing counted and incomplete when
@@ -639,7 +692,7 @@ pub async fn handle(
     let budget = match &record.budget {
         Some(budget) => Some(crate::budget::status(
             budget,
-            crate::budget::read(deps, &record.run_id).await,
+            crate::budget::read(deps, &record).await,
         )),
         None => None,
     };
@@ -679,6 +732,9 @@ mod tests {
             node_details: BTreeMap::new(),
             details_truncated: false,
             budget: None,
+            loop_ends: Vec::new(),
+            acceptance: None,
+            counters: None,
         }
     }
 
@@ -738,10 +794,14 @@ mod tests {
         resp.from_run = Some("r_src".to_string());
         resp.reused_nodes = vec!["plan".to_string()];
         resp.budget = Some(crate::budget::BudgetStatus {
+            objective: None,
             max_total_tokens: Some(1000),
             max_cost_usd: None,
             tokens: None,
             cost_usd: None,
+            stranded: None,
+            max_parallel: None,
+            open: None,
         });
 
         let serialized = serde_json::to_string(&resp).expect("serialize StatusResponse");
@@ -791,11 +851,54 @@ mod tests {
             "reused_nodes",
             "budget",
             "paused",
+            "counters",
         ] {
             assert!(serialized.get(key).is_none(), "{key} omitted when empty");
         }
         assert_eq!(serialized["created_at"], json!(1));
         assert_eq!(serialized["updated_at"], json!(2));
+    }
+
+    #[test]
+    fn counters_sum_the_records_retries_and_repeats_and_are_absent_when_zero() {
+        // `v` loops over `w`; `x` stands alone.
+        let def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "w": {"agent": {"model": "m"}, "input": {"from": "run_input"}},
+                "v": {"agent": {"model": "m"}, "input": {"from": "node:w"}, "depends_on": ["w"],
+                      "loop": {"body": ["w"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 3}},
+                "x": {"agent": {"model": "m"}, "input": {"from": "run_input"}}
+            },
+            "output": {"from": "node:v"}
+        }))
+        .expect("def");
+        let first_pass = record(json!({"w": {"state": "done"}, "v": {"state": "running"}}));
+        let quiet = build_status(first_pass, Some(&def), &BTreeMap::new(), false, 100);
+        assert_eq!(quiet.counters, None);
+        assert!(
+            serde_json::to_value(&quiet)
+                .unwrap()
+                .get("counters")
+                .is_none()
+        );
+
+        // Two passes after the first; refires on a pass and on `x`; a correction
+        // and a transient retry.
+        let rec = record(json!({
+            "w": {"state": "done"},
+            "v": {"state": "done", "corrections": 1},
+            "w#it1": {"state": "done", "retries": 1, "transient_retries": 1},
+            "v#it1": {"state": "done"},
+            "w#it2": {"state": "running"},
+            "v#it2": {"state": "pending"},
+            "x": {"state": "running", "retries": 2}
+        }));
+        let resp = build_status(rec, Some(&def), &BTreeMap::new(), false, 100);
+        assert_eq!(
+            serde_json::to_value(&resp).unwrap()["counters"],
+            json!({"loop_repeats": 2, "refires": 3, "corrections": 1, "transient_retries": 1})
+        );
     }
 
     /// `plan` → fanout `read` over it → `sum`; `plan` and `read` in phase `code`.
@@ -1254,6 +1357,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 

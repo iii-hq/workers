@@ -82,6 +82,16 @@ pub fn def_key(run_id: &str) -> String {
     run_id.to_string()
 }
 
+/// 16 hex digits of FNV-1a 64 over `text`.
+// shortcut: detects a change, it does not resist a forger; take a cryptographic hash
+// if a digest must ever prove content to someone who could craft it.
+pub fn digest(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +178,13 @@ mod tests {
     #[test]
     fn test_def_key() {
         assert_eq!(def_key("r_1"), "r_1");
+    }
+
+    #[test]
+    fn digest_is_fnv1a_64() {
+        // Reference values of the FNV-1a 64 test suite.
+        assert_eq!(digest(""), "cbf29ce484222325");
+        assert_eq!(digest("a"), "af63dc4c8601ec8c");
+        assert_eq!(digest("foobar"), "85944171f73967e8");
     }
 }

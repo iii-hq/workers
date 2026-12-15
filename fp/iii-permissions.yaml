@@ -35,6 +35,7 @@ rules:
   - fp::uniq
   - fp::uniqBy
   - fp::differenceBy
+  - fp::coverage
   - fp::size
   - fp::compact
   - fp::nth

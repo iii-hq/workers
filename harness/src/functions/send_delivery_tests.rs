@@ -35,6 +35,9 @@ struct Data {
     /// The stored `harness` `session::get` and `session::ensure` answer;
     /// unset, the field is absent.
     harness: Value,
+    /// Budget-ledger writes to time out next: true, the write landed and only
+    /// its answer was lost.
+    time_out_ledger_sets: Vec<bool>,
     /// `router::models::get`'s model; unset, the lookup fails as before.
     model: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
@@ -76,9 +79,17 @@ impl Data {
                 if scope == SCOPE {
                     return Err("public receipt write denied".into());
                 }
-                self.state
-                    .insert((scope.into(), key.into()), p["value"].clone());
-                Ok(json!({}))
+                let timed_out = (scope == LEDGER_SCOPE)
+                    .then(|| self.time_out_ledger_sets.pop())
+                    .flatten();
+                if timed_out != Some(false) {
+                    self.state
+                        .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                match timed_out {
+                    Some(_) => Err("invocation timed out".into()),
+                    None => Ok(json!({})),
+                }
             }
             "state::delete" => {
                 self.state.remove(&(scope.into(), key.into()));
@@ -1426,6 +1437,7 @@ fn tokens_ledger(id: &str, tokens: u64) -> crate::types::turn::BudgetLedger {
         id: id.into(),
         max_total_tokens: Some(tokens),
         max_cost_usd: None,
+        max_parallel: None,
     }
 }
 
@@ -1978,6 +1990,7 @@ async fn budget_get_reads_a_ledger_and_only_the_workflow_worker_deletes_it() {
             "id": "wf:r1",
             "tokens": {"total": 100, "used": 0, "reserved": 0, "remaining": 100},
             "cost_usd": {"total": null, "used": 0.0, "reserved": 0.0, "remaining": null},
+            "stranded": {"tokens": 0, "cost_usd": 0.0},
         })
     );
 
@@ -2130,6 +2143,7 @@ async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
         id: "wf:usd".into(),
         max_total_tokens: None,
         max_cost_usd: Some(0.25),
+        max_parallel: None,
     };
     // A model without catalog pricing cannot be metered in USD.
     let mut options = crate::types::turn::tests::record().options;
@@ -2253,6 +2267,886 @@ async fn a_failed_session_settlement_still_settles_the_run_ledger() {
         .unwrap()
         .tokens;
     assert_eq!((tokens.used, tokens.reserved), (25, 0));
+}
+
+// ── MOT-6192: reservation ids, stranded reservations, raising a ledger ──
+
+/// What a harness process killed mid-generation leaves on ledger `id`: its
+/// open reservations, now another process's.
+fn strand(stack: &Stack, id: &str) {
+    let mut data = stack.data.lock().unwrap();
+    let row = data
+        .state
+        .get_mut(&(LEDGER_SCOPE.to_string(), id.to_string()))
+        .unwrap();
+    for entry in row["open"].as_object_mut().unwrap().values_mut() {
+        entry["boot"] = json!("an-earlier-process");
+    }
+}
+
+fn priced_model(stack: &Stack) {
+    // USD per million tokens.
+    stack.data.lock().unwrap().model = json!({
+        "id": "m", "provider": "p", "context_window": 1_000_000, "max_output_tokens": 1_000,
+        "pricing": {"input": 100.0, "output": 1_000.0},
+    });
+}
+
+async fn ledger_report(stack: &Stack, id: &str) -> super::super::budget::BudgetReport {
+    crate::budget::report(&stack.deps, id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// T8: two generations race on one ledger that has room for one of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_concurrent_300_reservations_against_400_grant_exactly_one() {
+    use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let ledger = tokens_ledger("wfo:o1", 400);
+    let mut racers = Vec::new();
+    for session in ["a", "b"] {
+        let turn = ledger_turn(&stack, session, None, &ledger).await;
+        let deps = stack.deps.clone();
+        racers.push(tokio::spawn(async move {
+            reserve(&deps, &turn, 200, 100).await.unwrap()
+        }));
+    }
+    let (first, _, mut rest) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        futures_util::future::select_all(racers),
+    )
+    .await
+    .expect("one is granted");
+    let ReserveOutcome::Reserved(granted) = first.unwrap() else {
+        panic!("the first to lock the ledger has room");
+    };
+    let waiting = rest.pop().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "the other waits on the reservation");
+    assert_eq!(ledger_report(&stack, "wfo:o1").await.tokens.reserved, 300);
+
+    // The granted generation spends its whole reservation: the other is
+    // refused, never granted.
+    reconcile(&stack.deps, &granted, None, None).await.unwrap();
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("refused once the holder settles")
+        .unwrap();
+    assert!(matches!(
+        refused,
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+    let tokens = ledger_report(&stack, "wfo:o1").await.tokens;
+    assert_eq!((tokens.used, tokens.reserved), (300, 0));
+}
+
+/// T9: a settle retried after it failed on the second ledger it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconcile_that_fails_on_the_second_of_two_ledgers_and_is_retried_charges_each_once() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let turn = ledger_turn(&stack, "own", Some(1_000), &tokens_ledger("wfo:o1", 100)).await;
+    let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 10, 5).await.unwrap() else {
+        panic!("both ledgers have room");
+    };
+    // The session's own ledger is held first, the objective's second: an
+    // unreadable row fails the second write.
+    let key = (LEDGER_SCOPE.to_string(), "wfo:o1".to_string());
+    let row = stack
+        .data
+        .lock()
+        .unwrap()
+        .state
+        .insert(key.clone(), json!("unreadable"))
+        .unwrap();
+    let usage = crate::types::event::Usage {
+        input: Some(20),
+        output: Some(5),
+        ..Default::default()
+    };
+    let error = reconcile(&stack.deps, &hold, Some(&usage), None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("left unsettled: harness_budget_ledger/wfo:o1:")
+            && !error.contains("harness_budget/own"),
+        "{error}"
+    );
+    stack.data.lock().unwrap().state.insert(key, row);
+
+    reconcile(&stack.deps, &hold, Some(&usage), None)
+        .await
+        .unwrap();
+    let own = stack.data.lock().unwrap().get("harness_budget", "own");
+    assert_eq!(
+        (own["used_tokens"].as_u64(), own["reserved_tokens"].as_u64()),
+        (Some(25), Some(0))
+    );
+    let tokens = ledger_report(&stack, "wfo:o1").await.tokens;
+    assert_eq!((tokens.used, tokens.reserved), (25, 0));
+}
+
+/// Prevents: the engine's `_caller_worker_id`, added to every payload a
+/// handler receives, refusing each raise the workflow worker makes.
+#[test]
+fn a_raise_parses_with_the_caller_the_engine_adds() {
+    let request: super::super::budget::BudgetRaiseRequest = serde_json::from_value(json!({
+        "id": "wfo:o1", "max_total_tokens": 300, "_caller_worker_id": "w_1",
+    }))
+    .unwrap();
+    assert_eq!(
+        (request.id.as_str(), request.max_total_tokens),
+        ("wfo:o1", Some(300))
+    );
+}
+
+/// What the workflow worker sends (`workflow/src/budget.rs`, `apply_to_send`):
+/// one key this struct does not know would refuse every node of a capped run.
+#[test]
+fn the_ledgers_the_workflow_worker_sends_parse() {
+    for sent in [
+        json!({"id": "wf:r1", "max_cost_usd": 1.5}),
+        json!({"id": "wfo:o", "max_total_tokens": 1000, "max_cost_usd": 0.5}),
+        json!({"id": "wfo:o", "max_total_tokens": 1000, "max_parallel": 2}),
+    ] {
+        let ledger: crate::types::turn::BudgetLedger =
+            serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(serde_json::to_value(ledger).unwrap(), sent);
+    }
+}
+
+/// A reservation left open holds an objective's slot until the hang guard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settle_whose_write_times_out_once_is_retried_and_charges_once() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    for landed in [false, true] {
+        let stack = Stack::new().await;
+        let turn = ledger_turn(&stack, "a", None, &tokens_ledger("wfo:o1", 100)).await;
+        let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 10, 5).await.unwrap()
+        else {
+            panic!("the ledger has room");
+        };
+        stack.data.lock().unwrap().time_out_ledger_sets = vec![landed];
+        let usage = crate::types::event::Usage {
+            input: Some(8),
+            output: Some(2),
+            ..Default::default()
+        };
+        reconcile(&stack.deps, &hold, Some(&usage), None)
+            .await
+            .unwrap();
+        let tokens = ledger_report(&stack, "wfo:o1").await.tokens;
+        assert_eq!((tokens.used, tokens.reserved), (10, 0), "landed: {landed}");
+    }
+}
+
+/// T10: the generation a restart cut off may have been billed, and nothing
+/// is left to settle it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reservation_stranded_by_a_restart_is_charged_in_full_on_an_objective_ledger_and_reported_apart()
+ {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    priced_model(&stack);
+    let ledger = crate::types::turn::BudgetLedger {
+        id: "wfo:o1".into(),
+        max_total_tokens: Some(1_000),
+        max_cost_usd: Some(1.0),
+        max_parallel: None,
+    };
+    let turn = ledger_turn(&stack, "a", None, &ledger).await;
+    // 100 in and 50 out cost at most $0.06.
+    let ReserveOutcome::Reserved(lost) = reserve(&stack.deps, &turn, 100, 50).await.unwrap() else {
+        panic!("the ledger has room");
+    };
+    strand(&stack, "wfo:o1");
+    let ReserveOutcome::Reserved(live) = reserve(&stack.deps, &turn, 10, 5).await.unwrap() else {
+        panic!("the ledger has room");
+    };
+    let report = serde_json::to_value(ledger_report(&stack, "wfo:o1").await).unwrap();
+    assert_eq!(
+        report["tokens"],
+        json!({"total": 1_000, "used": 150, "reserved": 15, "remaining": 835})
+    );
+    assert_eq!(report["stranded"], json!({"tokens": 150, "cost_usd": 0.06}));
+    assert_eq!(report["cost_usd"]["used"], json!(0.06));
+
+    // Were the cut-off generation's settle to arrive after all, it would
+    // charge nothing twice; the live one settles as usual.
+    reconcile(&stack.deps, &lost, None, None).await.unwrap();
+    reconcile(&stack.deps, &live, None, None).await.unwrap();
+    let report = ledger_report(&stack, "wfo:o1").await;
+    assert_eq!(
+        (
+            report.tokens.used,
+            report.tokens.reserved,
+            report.stranded.tokens
+        ),
+        (165, 0, 150)
+    );
+}
+
+/// `wf:` ledgers keep today's behaviour: a hold left by a restart stays
+/// until the run ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_ledger_ignores_entries_of_another_process() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let turn = ledger_turn(&stack, "a", None, &tokens_ledger("wf:r1", 100)).await;
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &turn, 30, 10).await.unwrap() else {
+        panic!("the ledger has room");
+    };
+    strand(&stack, "wf:r1");
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &turn, 10, 5).await.unwrap() else {
+        panic!("the ledger has room");
+    };
+    let report = ledger_report(&stack, "wf:r1").await;
+    assert_eq!(
+        (
+            report.tokens.used,
+            report.tokens.reserved,
+            report.stranded.tokens
+        ),
+        (0, 55, 0)
+    );
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wf:r1");
+    assert_eq!(row["open"].as_object().unwrap().len(), 2);
+}
+
+/// Prevents: an objective reading as not spent while a dead process's
+/// reservation still holds its room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spent_reading_sees_stranded_entries() {
+    use super::super::budget::{BudgetLedgerRequest, get};
+    use crate::budget::{BudgetRejection, ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let turn = ledger_turn(&stack, "a", None, &tokens_ledger("wfo:o1", 100)).await;
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &turn, 60, 40).await.unwrap() else {
+        panic!("100 of 100 fit");
+    };
+    strand(&stack, "wfo:o1");
+    let read = get(
+        &stack.deps,
+        BudgetLedgerRequest {
+            id: "wfo:o1".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let read = serde_json::to_value(read).unwrap();
+    assert_eq!(
+        read["tokens"],
+        json!({"total": 100, "used": 100, "reserved": 0, "remaining": 0})
+    );
+    assert_eq!(read["stranded"], json!({"tokens": 100, "cost_usd": 0.0}));
+    // The reading stored what it recovered.
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wfo:o1");
+    assert_eq!(
+        (row["used_tokens"].as_u64(), row["reserved_tokens"].as_u64()),
+        (Some(100), Some(0))
+    );
+    assert!(row["open"].as_object().unwrap().is_empty());
+    // Spent: the next generation is refused at once, not told to wait.
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        reserve(&stack.deps, &turn, 1, 1),
+    )
+    .await
+    .expect("refused without waiting")
+    .unwrap();
+    assert!(matches!(
+        refused,
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+}
+
+/// Prevents: a generation on a spent objective waiting for a dead process's
+/// reservation until its node times out, when nothing reads the ledger first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reserve_alone_charges_a_stranded_entry_and_refuses_a_spent_objective() {
+    use crate::budget::{BudgetRejection, ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let turn = ledger_turn(&stack, "a", None, &tokens_ledger("wfo:o1", 100)).await;
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &turn, 60, 40).await.unwrap() else {
+        panic!("100 of 100 fit");
+    };
+    strand(&stack, "wfo:o1");
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        reserve(&stack.deps, &turn, 1, 1),
+    )
+    .await
+    .expect("refused without waiting")
+    .unwrap();
+    assert!(matches!(
+        refused,
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wfo:o1");
+    assert_eq!(
+        (
+            row["used_tokens"].as_u64(),
+            row["reserved_tokens"].as_u64(),
+            row["stranded_tokens"].as_u64()
+        ),
+        (Some(100), Some(0), Some(100))
+    );
+}
+
+/// `harness::budget::raise` as the workflow worker calls it.
+async fn raise_as_workflow(
+    stack: &Stack,
+    request: Value,
+) -> Result<Option<super::super::budget::BudgetReport>, HarnessError> {
+    iii_sdk::scope(
+        invocation_from("workflow"),
+        super::super::budget::raise(&stack.deps, serde_json::from_value(request).unwrap()),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_raise_lifts_the_limit_and_a_session_frozen_before_it_still_reserves() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let before = ledger_turn(&stack, "a", None, &tokens_ledger("wfo:o1", 100)).await;
+    let join = |session: &'static str, tokens| {
+        let deps = stack.deps.clone();
+        async move {
+            let mut options = crate::types::turn::tests::record().options;
+            crate::budget::prepare_root(
+                &deps,
+                session,
+                &mut options,
+                None,
+                Some(&tokens_ledger("wfo:o1", tokens)),
+            )
+            .await
+            .map_err(|error| error.to_string())
+        }
+    };
+    // Never raised, a ledger's limits compare by equality, as today.
+    let lower = join("early", 50).await.unwrap_err();
+    assert!(
+        lower.contains("already exists with other limits"),
+        "{lower}"
+    );
+
+    let raised = raise_as_workflow(&stack, json!({"id": "wfo:o1", "max_total_tokens": 300}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (raised.tokens.total, raised.tokens.remaining),
+        (Some(300), Some(300))
+    );
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wfo:o1");
+    assert_eq!(
+        (row["max_total_tokens"].as_u64(), row["limits_rev"].as_u64()),
+        (Some(300), Some(1))
+    );
+
+    // Frozen at 100, the session draws on the raised 300.
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &before, 150, 50).await.unwrap() else {
+        panic!("200 fits under the raised cap");
+    };
+    // A session joins with limits at most the stored ones, never above.
+    join("b", 100).await.unwrap();
+    join("c", 300).await.unwrap();
+    join("early", 50).await.unwrap();
+    let above = join("d", 301).await.unwrap_err();
+    assert!(
+        above.contains("already exists with other limits"),
+        "{above}"
+    );
+
+    // The reply of a raise counts what a restart stranded.
+    strand(&stack, "wfo:o1");
+    let raised = raise_as_workflow(&stack, json!({"id": "wfo:o1", "max_total_tokens": 400}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((raised.tokens.used, raised.tokens.reserved), (200, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_raise_below_the_stored_limit_or_on_an_uncapped_dimension_is_refused() {
+    let stack = Stack::new().await;
+    priced_model(&stack);
+    let ledger = crate::types::turn::BudgetLedger {
+        id: "wfo:o1".into(),
+        max_total_tokens: None,
+        max_cost_usd: Some(0.25),
+        max_parallel: None,
+    };
+    ledger_turn(&stack, "a", None, &ledger).await;
+    for (request, text) in [
+        // $0.2499999 floors to 249,999 micro-dollars, below the stored 250,000.
+        (
+            json!({"id": "wfo:o1", "max_cost_usd": 0.249_999_9}),
+            "max_cost_usd cannot be lowered",
+        ),
+        (
+            json!({"id": "wfo:o1", "max_total_tokens": 1_000}),
+            "max_total_tokens cannot be raised: the ledger has no max_total_tokens cap",
+        ),
+        (
+            json!({"id": "wfo:o1", "max_cost_usd": 1.0, "max_total_tokens": 1_000}),
+            "max_total_tokens cannot be raised",
+        ),
+        (
+            json!({"id": "wfo:o1"}),
+            "a raise needs max_total_tokens, max_cost_usd or max_parallel",
+        ),
+    ] {
+        let error = raise_as_workflow(&stack, request)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("harness/invalid_request") && error.contains(text),
+            "{error}"
+        );
+    }
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wfo:o1");
+    assert_eq!(row["max_cost_microusd"].as_u64(), Some(250_000));
+    assert_eq!(row["limits_rev"].as_u64(), Some(0));
+    // $0.2500009 floors to the stored cap: not a lowering.
+    let same = raise_as_workflow(&stack, json!({"id": "wfo:o1", "max_cost_usd": 0.250_000_9}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(same.cost_usd.total, Some(0.25));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_raise_by_any_caller_but_the_workflow_worker_is_refused() {
+    use super::super::budget::{BudgetRaiseRequest, raise};
+    let stack = Stack::new().await;
+    ledger_turn(&stack, "a", None, &tokens_ledger("wfo:o1", 100)).await;
+    let request = || {
+        serde_json::from_value::<BudgetRaiseRequest>(
+            json!({"id": "wfo:o1", "max_total_tokens": 1_000}),
+        )
+        .unwrap()
+    };
+    let mut refusals = vec![raise(&stack.deps, request()).await.unwrap_err()];
+    for worker in ["harness", "approval-gate"] {
+        refusals.push(
+            iii_sdk::scope(invocation_from(worker), raise(&stack.deps, request()))
+                .await
+                .unwrap_err(),
+        );
+    }
+    for refused in refusals {
+        let refused = refused.to_string();
+        assert!(
+            refused.contains("harness::budget::raise is reserved for the workflow worker"),
+            "{refused}"
+        );
+    }
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wfo:o1");
+    assert_eq!(row["max_total_tokens"].as_u64(), Some(100));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_raise_of_a_missing_ledger_answers_null() {
+    let stack = Stack::new().await;
+    let answer = raise_as_workflow(&stack, json!({"id": "wfo:none", "max_total_tokens": 10}))
+        .await
+        .unwrap();
+    assert_eq!(answer, None);
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .get(LEDGER_SCOPE, "wfo:none")
+            .is_null()
+    );
+}
+
+/// Objective ledger `wfo:o1` that lets `max_parallel` generations run at once.
+fn parallel_ledger(tokens: Option<u64>, max_parallel: u32) -> crate::types::turn::BudgetLedger {
+    crate::types::turn::BudgetLedger {
+        id: "wfo:o1".into(),
+        max_total_tokens: tokens,
+        max_cost_usd: None,
+        max_parallel: Some(max_parallel),
+    }
+}
+
+/// Date every open reservation on `wfo:o1` `ago_ms` before now.
+fn age_open_entries(stack: &Stack, ago_ms: u64) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut data = stack.data.lock().unwrap();
+    let row = data
+        .state
+        .get_mut(&(LEDGER_SCOPE.to_string(), "wfo:o1".to_string()))
+        .unwrap();
+    for entry in row["open"].as_object_mut().unwrap().values_mut() {
+        entry["opened_ms"] = json!(now_ms - ago_ms);
+    }
+}
+
+const HOUR_MS: u64 = 3_600_000;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn max_parallel_makes_the_next_generation_wait_until_one_settles() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let ledger = parallel_ledger(Some(10_000), 1);
+    let a = ledger_turn(&stack, "a", None, &ledger).await;
+    let b = ledger_turn(&stack, "b", None, &ledger).await;
+    let ReserveOutcome::Reserved(first) = reserve(&stack.deps, &a, 10, 5).await.unwrap() else {
+        panic!("the slot is free");
+    };
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &b, 10, 5).await });
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(
+        !waiting.is_finished(),
+        "one generation is in flight: the limit"
+    );
+    let report = ledger_report(&stack, "wfo:o1").await;
+    assert_eq!((report.max_parallel, report.open), (Some(1), Some(1)));
+
+    reconcile(&stack.deps, &first, None, None).await.unwrap();
+    let granted = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("granted once the first settles")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(granted, ReserveOutcome::Reserved(_)));
+    let report = ledger_report(&stack, "wfo:o1").await;
+    assert_eq!(
+        (report.open, report.tokens.used, report.tokens.reserved),
+        (Some(1), 15, 15)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn max_parallel_counts_two_runs_of_one_objective_together() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let stack = Stack::new().await;
+    let ledger = parallel_ledger(None, 2);
+    let (held, peak) = (
+        std::sync::Arc::new(AtomicUsize::new(0)),
+        std::sync::Arc::new(AtomicUsize::new(0)),
+    );
+    let mut nodes = Vec::new();
+    // Two node sessions of each of two runs that name the same objective.
+    for session in ["run1-a", "run1-b", "run2-a", "run2-b"] {
+        let turn = ledger_turn(&stack, session, None, &ledger).await;
+        let (deps, held, peak) = (stack.deps.clone(), held.clone(), peak.clone());
+        nodes.push(tokio::spawn(async move {
+            for _ in 0..2 {
+                let ReserveOutcome::Reserved(hold) = reserve(&deps, &turn, 10, 5).await.unwrap()
+                else {
+                    panic!("no token cap: only slots make it wait");
+                };
+                peak.fetch_max(held.fetch_add(1, SeqCst) + 1, SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                // Counted out before the slot frees, so the count never runs ahead.
+                held.fetch_sub(1, SeqCst);
+                reconcile(&deps, &hold, None, None).await.unwrap();
+            }
+        }));
+    }
+    for node in tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        futures_util::future::join_all(nodes),
+    )
+    .await
+    .expect("every generation gets a slot")
+    {
+        node.unwrap();
+    }
+    assert_eq!(peak.load(SeqCst), 2, "never more than the limit at once");
+    let report = ledger_report(&stack, "wfo:o1").await;
+    assert_eq!((report.open, report.tokens.used), (Some(0), 120));
+}
+
+/// Prevents: a spent objective with a busy slot telling its generations to
+/// wait instead of failing them with the budget's reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reservation_over_the_limit_is_refused_before_it_waits_for_a_slot() {
+    use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let ledger = parallel_ledger(Some(100), 1);
+    let a = ledger_turn(&stack, "a", None, &ledger).await;
+    let b = ledger_turn(&stack, "b", None, &ledger).await;
+    let ReserveOutcome::Reserved(spent) = reserve(&stack.deps, &a, 50, 20).await.unwrap() else {
+        panic!("the slot is free");
+    };
+    reconcile(&stack.deps, &spent, None, None).await.unwrap();
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &a, 5, 5).await.unwrap() else {
+        panic!("80 of 100 fit");
+    };
+    // 70 used + 35 > 100: no settle can make room, whatever the slot does.
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        reserve(&stack.deps, &b, 25, 10),
+    )
+    .await
+    .expect("refused without waiting for the slot")
+    .unwrap();
+    let ReserveOutcome::Rejected(BudgetRejection::Exceeded(reason)) = refused else {
+        panic!("refused on the budget: {refused:?}");
+    };
+    assert!(reason.contains("100-token budget"), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_frees_the_slots_of_the_old_process() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let ledger = parallel_ledger(None, 1);
+    let a = ledger_turn(&stack, "a", None, &ledger).await;
+    let b = ledger_turn(&stack, "b", None, &ledger).await;
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &a, 100, 50).await.unwrap() else {
+        panic!("the slot is free");
+    };
+    strand(&stack, "wfo:o1");
+    let granted = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        reserve(&stack.deps, &b, 10, 5),
+    )
+    .await
+    .expect("the old process's slot is free")
+    .unwrap();
+    assert!(matches!(granted, ReserveOutcome::Reserved(_)));
+    let report = ledger_report(&stack, "wfo:o1").await;
+    assert_eq!(
+        (
+            report.open,
+            report.tokens.used,
+            report.tokens.reserved,
+            report.stranded.tokens
+        ),
+        (Some(1), 150, 15, 150)
+    );
+}
+
+/// Prevents: a reservation this process never settled (a settle that failed)
+/// holding an objective's slot for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_older_than_the_guard_frees_its_slot_and_is_charged() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let ledger = parallel_ledger(Some(1_000), 1);
+    let a = ledger_turn(&stack, "a", None, &ledger).await;
+    let b = ledger_turn(&stack, "b", None, &ledger).await;
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &a, 100, 50).await.unwrap() else {
+        panic!("the slot is free");
+    };
+    age_open_entries(&stack, 6 * HOUR_MS - 60_000);
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &b, 10, 5).await });
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(
+        !waiting.is_finished(),
+        "a younger entry still holds its slot"
+    );
+
+    age_open_entries(&stack, 6 * HOUR_MS + 60_000);
+    let granted = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("granted once the entry passes the guard")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(granted, ReserveOutcome::Reserved(_)));
+    let report = ledger_report(&stack, "wfo:o1").await;
+    assert_eq!(
+        (
+            report.open,
+            report.tokens.used,
+            report.tokens.reserved,
+            report.stranded.tokens
+        ),
+        (Some(1), 150, 15, 150)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn max_parallel_on_a_run_ledger_is_refused() {
+    let stack = Stack::new().await;
+    let (on_a_run, zero) = iii_sdk::scope(invocation_from("workflow"), async {
+        (
+            handle(
+                &stack.deps,
+                ledger_send(
+                    "node-a",
+                    json!({"id": "wf:r1", "max_total_tokens": 100, "max_parallel": 2}),
+                ),
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            handle(
+                &stack.deps,
+                ledger_send("node-b", json!({"id": "wfo:o1", "max_parallel": 0})),
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+        )
+    })
+    .await;
+    assert!(
+        on_a_run.contains("harness/invalid_request")
+            && on_a_run.contains(
+                "max_parallel is accepted only on an objective ledger (an id starting with wfo:)"
+            ),
+        "{on_a_run}"
+    );
+    assert!(zero.contains("max_parallel must be at least 1"), "{zero}");
+    for id in ["wf:r1", "wfo:o1"] {
+        assert!(stack.data.lock().unwrap().get(LEDGER_SCOPE, id).is_null());
+    }
+
+    ledger_turn(&stack, "a", None, &tokens_ledger("wf:r1", 100)).await;
+    let raise = raise_as_workflow(&stack, json!({"id": "wf:r1", "max_parallel": 2}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        raise.contains("max_parallel is accepted only on an objective ledger"),
+        "{raise}"
+    );
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wf:r1");
+    assert!(row.get("max_parallel").is_none(), "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ledger_with_only_max_parallel_caps_no_tokens() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    iii_sdk::scope(
+        invocation_from("workflow"),
+        handle(
+            &stack.deps,
+            ledger_send("node-a", json!({"id": "wfo:o1", "max_parallel": 2})),
+        ),
+    )
+    .await
+    .unwrap();
+    let turn = ledger_turn(&stack, "b", None, &parallel_ledger(None, 2)).await;
+    let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 5_000_000, 1_000_000)
+        .await
+        .unwrap()
+    else {
+        panic!("no token or cost cap");
+    };
+    reconcile(&stack.deps, &hold, None, None).await.unwrap();
+    let report = serde_json::to_value(ledger_report(&stack, "wfo:o1").await).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "id": "wfo:o1",
+            "tokens": {"total": null, "used": 6_000_000, "reserved": 0, "remaining": null},
+            "cost_usd": {"total": null, "used": 0.0, "reserved": 0.0, "remaining": null},
+            "stranded": {"tokens": 0, "cost_usd": 0.0},
+            "max_parallel": 2,
+            "open": 0,
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_raise_changes_max_parallel_up_and_down() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let frozen = ledger_turn(&stack, "a", None, &parallel_ledger(Some(1_000), 1)).await;
+    let join = |session: &'static str, max_parallel| {
+        let deps = stack.deps.clone();
+        async move {
+            let mut options = crate::types::turn::tests::record().options;
+            crate::budget::prepare_root(
+                &deps,
+                session,
+                &mut options,
+                None,
+                Some(&parallel_ledger(Some(1_000), max_parallel)),
+            )
+            .await
+            .map_err(|error| error.to_string())
+        }
+    };
+    // Never raised, max_parallel compares by equality like the other limits.
+    let other = join("early", 2).await.unwrap_err();
+    assert!(
+        other.contains("already exists with other limits"),
+        "{other}"
+    );
+
+    let up = raise_as_workflow(&stack, json!({"id": "wfo:o1", "max_parallel": 2}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((up.max_parallel, up.tokens.total), (Some(2), Some(1_000)));
+    // The session frozen with 1 runs two generations at once.
+    let mut holds = Vec::new();
+    for _ in 0..2 {
+        let ReserveOutcome::Reserved(hold) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            reserve(&stack.deps, &frozen, 10, 5),
+        )
+        .await
+        .expect("a slot is free")
+        .unwrap() else {
+            panic!("a slot is free");
+        };
+        holds.push(hold);
+    }
+    // After a raise, max_parallel is not compared: either value joins.
+    join("early", 2).await.unwrap();
+    join("b", 1).await.unwrap();
+
+    let down = raise_as_workflow(&stack, json!({"id": "wfo:o1", "max_parallel": 1}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((down.max_parallel, down.open), (Some(1), Some(2)));
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &frozen, 10, 5).await });
+    reconcile(&stack.deps, &holds.pop().unwrap(), None, None)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(
+        !waiting.is_finished(),
+        "one is still in flight: the new limit"
+    );
+    reconcile(&stack.deps, &holds.pop().unwrap(), None, None)
+        .await
+        .unwrap();
+    let granted = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("granted once both settle")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(granted, ReserveOutcome::Reserved(_)));
+
+    // An objective created without one gets one; zero is refused.
+    ledger_turn(&stack, "c", None, &tokens_ledger("wfo:o2", 100)).await;
+    let set = raise_as_workflow(&stack, json!({"id": "wfo:o2", "max_parallel": 3}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((set.max_parallel, set.tokens.total), (Some(3), Some(100)));
+    let zero = raise_as_workflow(&stack, json!({"id": "wfo:o2", "max_parallel": 0}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(zero.contains("max_parallel must be at least 1"), "{zero}");
 }
 
 /// The workflow worker's own delivery of a node message naming `id`.

@@ -12,6 +12,7 @@ pub mod inject_guidance;
 pub mod inject_result_contract;
 pub mod list;
 pub mod node_result;
+pub mod objective;
 pub mod stamp_reply;
 pub mod start;
 pub mod status;
@@ -300,8 +301,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         })
         .description(
             "Return a snapshot of a workflow run (status, per-node state with unstarted nodes as \
-             pending, node_errors, node_results, phases, result, result_error), or null if not \
-             found. `details: true` adds node_details: label, phase, model, session, timings, live \
+             pending, node_errors, node_results, phases, result, result_error, counters of \
+             loop repeats and retries; once ended, \
+             loop_ends and the `accept` verdict as acceptance), or null if not found. `details: true` adds node_details: label, phase, model, session, timings, live \
              usage, harness status and approval holds (waiting_approval) per node (at most 100 \
              nodes). Each call costs a turn: do not \
              poll in a loop; observe `workflow::on-run-completed` with args `{run_id}` (workers: \
@@ -369,6 +371,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
              copy), a loop pass '<id>#it<k>' (a bare id is the last pass) or a copy in a \
              pass '<id>#it<k>#<i>'. Returns {run_id, skipped}.",
         ),
+    );
+    let d = deps.clone();
+    iii.register_function(
+        objective::RAISE_ID,
+        RegisterFunction::new_async(move |req: objective::RaiseRequest| {
+            let d = d.clone();
+            async move { objective::handle(&d, req).await }
+        })
+        .description(objective::RAISE_DESC),
     );
     let d = deps.clone();
     iii.register_function(

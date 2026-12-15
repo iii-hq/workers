@@ -618,7 +618,7 @@ pub(crate) fn is_lost_prompt_body(error: &HarnessError) -> bool {
 /// Whether a state error is the caller-side invocation timeout (the SDK's
 /// wording, carried through [`state_set`]'s error mapping). String-matched
 /// because `HarnessError::State` flattens the SDK error to text.
-fn is_timeout(error: &HarnessError) -> bool {
+pub(crate) fn is_timeout(error: &HarnessError) -> bool {
     error.to_string().contains("timed out")
 }
 

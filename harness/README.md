@@ -687,17 +687,20 @@ the Observe v2 gate (the `Observed` envelope of `session::on-deleted`) and an
 older one (the bare `{ session_id }`) read. Unconfirmed work fails
 closed with data retained. See [recovery, safety boundaries and tests](architecture/session-tree-deletion.md).
 
-## Run budget ledgers (workflow runs)
+## Run budget ledgers (workflow runs and objectives)
 
 `options.max_total_tokens` and `options.max_cost_usd` on `harness::send` cap
 one root session and the sub-agents it spawns. A workflow run spans many root
 sessions, so the harness lets the workflow worker join each node session to
-one shared **run ledger** instead. This is the harness side only: the
-workflow worker's side ships separately (iii-hq/workers#2043), and until it
-does a workflow run joins no ledger. The request shape:
+one shared **ledger** instead. The workflow worker names it: `wf:<run_id>` is
+a **run ledger**, one per run, which the worker deletes when it collects the
+run; `wfo:<objective>` is an **objective ledger**, shared by every run that
+names the objective and kept across runs. The harness treats both alike,
+except for what a restart does (the table below). The request shape:
 
 ```json
 "options": { "budget_ledger": { "id": "wf:r_abc", "max_total_tokens": 200000, "max_cost_usd": 1.5 } }
+"options": { "budget_ledger": { "id": "wfo:audit", "max_total_tokens": 2000000, "max_parallel": 4 } }
 ```
 
 - Only the workflow worker may pass it: the harness reads the engine-stamped
@@ -707,8 +710,12 @@ does a workflow run joins no ledger. The request shape:
   the workflow worker (caller: <name>)`.
 - `id` is opaque, 1 to 128 characters. At least one limit is required; the
   limit rules are those of `max_total_tokens` and `max_cost_usd`.
+  `max_parallel` (an integer of at least 1) is accepted only on an objective
+  ledger, which may carry it alone, with no token or USD cap; on any other id
+  the send is refused (`max_parallel is accepted only on an objective ledger`).
 - The first send that names an id creates the ledger with its limits; a later
-  send naming the same id with other limits is refused. A session's ledger is
+  send naming the same id with other limits is refused (after a raise: with
+  a limit above the stored one, see below). A session's ledger is
   fixed by the first send that names one: later sends omit it (or repeat it)
   and inherit it, and a sub-agent charges its parent's. A side chat does not.
   A session whose finished turn charged no ledger joins one with its next
@@ -717,8 +724,8 @@ does a workflow run joins no ledger. The request shape:
   ledger, or none while it runs, and a spawn that re-tasks a session keeps
   that session's ledger.
 - Each generation reserves its worst case on the session's own budget (if
-  any) and on the run ledger; both must have room. A generation that does
-  not fit the run ledger only because of other sessions' reservations waits
+  any) and on the ledger; both must have room. A generation that does
+  not fit the ledger only because of other sessions' reservations waits
   for them to settle (a stop ends the wait), and is refused only when the
   ledger's used amount leaves no room for it. A refused generation fails
   the turn as any budget does: `harness::status` reports `status: "failed"`,
@@ -726,20 +733,89 @@ does a workflow run joins no ledger. The request shape:
   limit. A deleted ledger fails the next generation with
   `harness.budget_unavailable`; a generation already in flight still settles
   on the session's own budget.
+- Each reservation has an id and stays listed in the ledger row (`open`)
+  until it is settled. Settling it a second time, or releasing it after it
+  was charged, changes nothing: a completion delivered twice, or a settle
+  retried after it failed on another ledger, is charged once.
+- `max_parallel` caps the generations in flight at once on the objective:
+  every open reservation counts, whatever run, node session or sub-agent
+  made it. Under the ledger lock a reservation first charges stranded
+  entries (the table below), then is refused if the used amount leaves no
+  room for it, and only then waits when `max_parallel` reservations are
+  already open. That wait is the one above: the generation polls the ledger
+  every 250 ms, holding nothing, until a slot frees. A slot frees when a
+  generation settles, when a restart or the six-hour guard charges its
+  entry, or when a raise lifts `max_parallel`. The wait has no timeout of its
+  own: it ends with a slot, a refusal or a stop. Waiting counts against the
+  node's own timeout: the
+  workflow worker stops a node session that runs past it, and the stop ends
+  the wait. Only turn generations reserve: a compaction summary or any other
+  model call outside the turn loop is on no ledger and takes no slot.
+
+| | Run ledger (`wf:`) | Objective ledger (`wfo:`) |
+|---|---|---|
+| What is charged | Every generation of the sessions on it and their sub-agents: its worst case while in flight, then the usage the provider reported (the whole reservation when it reported none) | The same |
+| When | Reserved before the router call, settled after it | The same |
+| What a harness restart does | A generation that was in flight keeps its reservation until the run's ledger is deleted | The next reserve, `get` or `raise` charges it in full (its worst case), adds it to `stranded` and frees its slot |
+| A reservation open six hours | Kept | Charged and counted like a stranded one (a hang guard, see Risks) |
+| `max_parallel` | Refused | Optional, at least 1 |
+| Who may raise | The workflow worker (`harness::budget::raise`) | The same |
 
 `harness::budget::get { id }` returns `{ id, tokens: { total, used, reserved,
-remaining }, cost_usd: { … } }` (USD; `total` and `remaining` are null for a
-dimension without a cap), or `null` when the ledger does not exist. Any worker
-may read it. `harness::budget::delete { id }` returns `{ deleted }`; only the
+remaining }, cost_usd: { … }, stranded: { tokens, cost_usd }, max_parallel?,
+open? }` (USD; `total` and `remaining` are null for a dimension without a
+cap; `stranded` is the part of `used` charged for generations a restart cut
+off or the six-hour guard closed, a worst case rather than observed use, and
+always zero on a run ledger; `max_parallel` is absent without one; `open`,
+the number of generations in flight, is present on objective ledgers only),
+or `null` when the ledger does not exist. Any worker may read it.
+
+`harness::budget::raise { id, max_total_tokens?, max_cost_usd?, max_parallel? }`
+returns the ledger as `get` does, or `null` when it does not exist. Only the
+workflow worker may call it, and it needs at least one value. A token or USD
+value must be at least the stored one (USD compared in whole micro-dollars,
+rounded down) and its dimension must already be capped; otherwise
+`harness/invalid_request` names the field and nothing changes.
+`max_parallel` may be set to any value of at least 1, up or down, also on an
+objective ledger created without one; it is refused on any other ledger. A
+lower `max_parallel` lets the generations already in flight finish; new ones
+wait until fewer than the new limit are open. Every raise counts in the row's
+`limits_rev`. Once a ledger was raised, a send whose token and USD limits are
+each at most the stored ones joins it, whatever `max_parallel` it names, so a
+session that started before the raise keeps working, on the raised limits; a
+ledger never raised still needs the exact limits it was created with,
+`max_parallel` included. A send to an existing session still omits
+`budget_ledger` or repeats the limits that session first named.
+
+`harness::budget::delete { id }` returns `{ deleted }`; only the
 workflow worker may call it, since deleting a ledger resets its meter.
-`iii-permissions.yaml` denies both to agents. Its counters stay readable
-through `state::get` on scope `harness_budget_ledger`, like a session's
-`harness_budget` row: they are usage numbers, not secrets.
+`iii-permissions.yaml` denies `get`, `raise` and `delete` to agents. Its counters stay
+readable through `state::get` on scope `harness_budget_ledger`, like a
+session's `harness_budget` row: they are usage numbers, not secrets.
 
 Risks: every generation reserves its context plus the model's maximum output,
-so parallel sessions take turns once their reservations fill a ledger. A
-reservation left by a process killed mid-generation holds its room until the
-run ends, and its waiters wait for their node's timeout. A session's own
+so parallel sessions take turns once their reservations fill a ledger. On a
+run ledger, a reservation left by a process killed mid-generation holds its
+room until the run ends, and its waiters wait for their node's timeout. On
+an objective ledger, a restart charges the worst case of each generation
+that was in flight, since nothing can settle it and the provider may have
+billed it. That rule assumes one harness process per engine, as the
+in-process ledger lock already does: a second harness on the same engine
+would charge the first one's live generations as stranded. Rolling the
+harness back to a release without reservation ids over rows that hold open
+reservations is not supported: the older harness drops the `open` entries,
+so their amounts stay reserved for good, and compares a raised ledger's
+limits by equality; it also cannot read a turn record whose
+`budget_ledger` names `max_parallel`. A settle that times out is tried once
+more; one that fails again, or with another error, fails the turn, and its
+reservation stays open. On a run ledger it holds its room until the run
+ends. On an objective ledger the six-hour hang guard charges it in full and
+frees its slot: a generation's router call ends within `router_timeout_ms`
+(about 25 minutes by default), so a reservation that old is bookkeeping
+left behind, not work. Raising `router_timeout_ms` above six hours would let
+the guard close a live generation's entry, as a clock set forward by hours
+would; it is then charged in full and
+its late settle charges nothing more. A session's own
 budget does not wait: a generation it cannot fit fails at once. A provider
 call that fails in transport, or whose failed response reports no complete
 usage, charges its full reservation; a failed response that reports complete
