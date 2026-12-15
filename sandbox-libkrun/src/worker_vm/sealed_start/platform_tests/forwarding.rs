@@ -56,26 +56,65 @@ pub(super) async fn forward_start(
     Ok(ready)
 }
 
-pub(super) fn normal_exit(status: std::process::ExitStatus) -> Result<bool> {
-    Ok(status.code().context("manager did not exit normally")? == 0)
+/// The manager's last `Error: ` line (its `main` result), else its last
+/// line: one bounded, printable line, so a failed run names the manager's own
+/// reason, for example its `sealed-stop/*` stage.
+pub(super) fn last_line(said: &[u8]) -> String {
+    let said = String::from_utf8_lossy(said);
+    let lines = || said.lines().rev().map(str::trim);
+    lines()
+        .find(|l| l.starts_with("Error: "))
+        .or_else(|| lines().find(|l| !l.is_empty()))
+        .unwrap_or("no stderr")
+        .chars()
+        .map(|c| {
+            if c == ' ' || c.is_ascii_graphic() {
+                c
+            } else {
+                '?'
+            }
+        })
+        .take(200)
+        .collect()
+}
+
+/// None only for exit code 0; otherwise the exit and the manager's last line.
+pub(super) fn manager_failure(status: std::process::ExitStatus, said: &[u8]) -> Option<String> {
+    (status.code() != Some(0)).then(|| format!("{status}: {}", last_line(said)))
 }
 
 #[test]
 fn only_normal_exits_can_finish_a_session() {
     use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
-    assert!(normal_exit(ExitStatus::from_raw(0)).unwrap());
-    assert!(!normal_exit(ExitStatus::from_raw(1 << 8)).unwrap());
-    assert!(normal_exit(ExitStatus::from_raw(libc::SIGKILL)).is_err());
+    assert_eq!(manager_failure(ExitStatus::from_raw(0), b"warning\n"), None);
+    assert_eq!(
+        manager_failure(
+            ExitStatus::from_raw(1 << 8),
+            b"x\nError: sealed-stop/cgroup-witness\n\n"
+        ),
+        Some("exit status: 1: Error: sealed-stop/cgroup-witness".into())
+    );
+    assert_eq!(
+        manager_failure(ExitStatus::from_raw(libc::SIGKILL), b""),
+        Some("signal: 9 (SIGKILL): no stderr".into())
+    );
+    assert_eq!(
+        last_line(b"Error: sealed-stop/issuer-drain\n\nCaused by:\n    inner\n"),
+        "Error: sealed-stop/issuer-drain"
+    );
+    let noisy = [b"a\x1b[31m\tb\r\xff".as_slice(), &[b'z'; 300]].concat();
+    assert_eq!(last_line(&noisy), format!("a?[31m?b??{}", "z".repeat(190)));
 }
 
+// `cleanup` yields the manager's failure, if any (see `manager_failure`).
 pub(super) async fn finish(
     ctrl: &mut AsyncStream,
     deadline: Clock,
     pending: Option<StartCode>,
-    cleanup: impl std::future::Future<Output = Result<bool>>,
+    cleanup: impl std::future::Future<Output = Result<Option<String>>>,
     session: Result<Value>,
 ) -> Result<()> {
-    let success = timeout_at(deadline, cleanup).await??;
+    let failure = timeout_at(deadline, cleanup).await??;
     ensure!(Clock::now() < deadline, "cleanup deadline expired");
     if let Some(code) = pending {
         timeout_at(
@@ -85,7 +124,13 @@ pub(super) async fn finish(
         .await??;
         anyhow::bail!("sealed start failed");
     }
-    ensure!(success, "manager teardown failed");
+    // The manager's failure first and the session's own error as its cause, so
+    // the first lines of a failed run name both. Neither sends a receipt.
+    let session = match (session, failure) {
+        (Err(e), Some(m)) => return Err(e.context(format!("manager teardown failed: {m}"))),
+        (Ok(_), Some(m)) => anyhow::bail!("manager teardown failed: {m}"),
+        (session, None) => session,
+    };
     timeout_at(deadline, async {
         transmit(ctrl, session?).await?;
         expect(ctrl, json!({"stage":"verified"})).await
@@ -153,7 +198,7 @@ async fn forwarding_after_cleanup() -> Result<()> {
                 base.try_read(&mut [0]).unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
             );
-            Ok(false) // terminal nonzero, including a failure after readiness
+            Ok(Some("exit status: 1".into())) // terminal nonzero, including a failure after readiness
         };
         assert!(
             finish(
@@ -218,7 +263,7 @@ async fn lost_evidence_or_unconfirmed_cleanup_fails_closed() -> Result<()> {
     let cleaned = std::cell::Cell::new(false);
     let cleanup = async {
         cleaned.set(true);
-        Ok(false)
+        Ok(Some("exit status: 1".into()))
     };
     assert!(
         finish(
@@ -232,5 +277,56 @@ async fn lost_evidence_or_unconfirmed_cleanup_fails_closed() -> Result<()> {
         .is_err()
     );
     assert!(cleaned.get());
+    Ok(())
+}
+
+// R7 run 49629100227: the manager failed after a stop and the harness printed
+// only "manager teardown failed". The order is the same here: the session
+// lost its receipt, then the manager exited nonzero with its reason.
+#[tokio::test]
+async fn a_failed_teardown_names_the_managers_reason_and_the_session_error() -> Result<()> {
+    let deadline = Clock::now() + Duration::from_secs(1);
+    let stage = "exit status: 1: Error: Custom { kind: Other, error: BootFailed(\"sealed-stop/cgroup-witness\") }";
+    let (mut ctrl, mut base) = AsyncStream::pair()?;
+    let err = finish(
+        &mut ctrl,
+        deadline,
+        None,
+        async { Ok(Some(stage.to_string())) },
+        Err(anyhow::anyhow!("early eof").context("stop status unread")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.to_string(), format!("manager teardown failed: {stage}"));
+    assert_eq!(
+        err.chain().map(ToString::to_string).collect::<Vec<_>>()[1..],
+        ["stop status unread", "early eof"]
+    );
+    let shown = format!("{err:?}");
+    assert!(shown.starts_with(&format!("manager teardown failed: {stage}\n\nCaused by:\n")));
+    // A completed session with a failed manager sends no receipt either.
+    let err = finish(
+        &mut ctrl,
+        deadline,
+        None,
+        async { Ok(Some(stage.to_string())) },
+        Ok(json!({"stage":"stopped"})),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.to_string(), format!("manager teardown failed: {stage}"));
+    // Without a manager failure the session error is reported unchanged.
+    let err = finish(
+        &mut ctrl,
+        deadline,
+        None,
+        async { Ok(None) },
+        Err(anyhow::anyhow!("early eof")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(format!("{err:?}"), "early eof");
+    drop(ctrl);
+    assert_eq!(base.read(&mut [0]).await?, 0);
     Ok(())
 }

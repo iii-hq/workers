@@ -154,8 +154,27 @@ async fn drive(exact: bool) -> Result<()> {
             .env("III_SANDBOX_WORKER_TOKEN", &token)
             .stdin(OwnedFd::from(input))
             .stdout(OwnedFd::from(output))
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+    // Keep the manager's last 4 KiB of stderr, so its own failure reason can
+    // reach this test's error (see `manager_failure`).
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reader = manager.stderr.take().map(|mut pipe| {
+        let said = said.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut chunk = [0; 1024];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+                let mut said = said
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                said.extend_from_slice(&chunk[..n]);
+                let excess = said.len().saturating_sub(4096);
+                said.drain(..excess);
+            }
+        })
+    });
     let start = Clock::now();
     let deadline = start + Duration::from_secs(105);
     let mut pending = None;
@@ -194,12 +213,25 @@ async fn drive(exact: bool) -> Result<()> {
     let cleanup = async {
         let graceful =
             (Clock::now() + Duration::from_secs(15)).min(deadline - Duration::from_secs(2));
-        if let Ok(status) = timeout_at(graceful, manager.wait()).await {
-            return normal_exit(status?);
+        let status = match timeout_at(graceful, manager.wait()).await {
+            Ok(status) => Some(status?),
+            Err(_) => {
+                manager.start_kill()?;
+                manager.wait().await?;
+                None
+            }
+        };
+        // A descendant may hold the pipe; take what arrived within 2 s.
+        if let Some(reader) = reader {
+            let _ = timeout_at(Clock::now() + Duration::from_secs(2), reader).await;
         }
-        manager.start_kill()?;
-        manager.wait().await?;
-        anyhow::bail!("manager teardown timed out")
+        let said = said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(match status {
+            Some(status) => manager_failure(status, &said),
+            None => Some(format!("teardown timed out: {}", last_line(&said))),
+        })
     };
     finish(
         &mut ctrl,
