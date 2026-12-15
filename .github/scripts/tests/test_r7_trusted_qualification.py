@@ -3,6 +3,7 @@ import ipaddress
 import os
 import re
 import shlex
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -271,7 +272,8 @@ class ControllerTests(unittest.TestCase):
         self.assertLess(body.index('rmdir -- "$ns"'), body.index('r7_snapshot "$base/s1.after-nc9"'))
         self.assertLess(body.index('apparmor_parser -K -a'), body.index('if checks=$(r7_nc9_loaded "$ns"); then loaded=yes; fi'))
         self.assertLess(body.index('r7_nc9_loaded "$ns"'), body.index('r7_snapshot "$base/s1.nc9"'))
-        self.assertTrue(body.rstrip().endswith('r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9" "$loaded"'))
+        self.assertTrue(body.rstrip().endswith(
+            'r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9" "$loaded" "$base/s1.nc9"'))
         self.assertNotIn('apparmor_parser -K -a', text.replace(body, ''))
 
     def test_root_step_unit_is_the_product_command_under_fixed_limits(self):
@@ -515,7 +517,7 @@ class GrantEffects(unittest.TestCase):
             seen = grant('r7_effects_check "$@" 2>&1', 'reference', s0, nc9, launcher, raw)
             self.assertEqual(seen.returncode, 1)
             message = seen.stdout.rstrip('\n')
-            r = grant('r7_nc9_verdict "$@"', 1, message, s1, after, 'yes')
+            r = grant('r7_nc9_verdict "$@"', 1, message, s1, after, 'yes', nc9)
             self.assertEqual((r.returncode, r.stdout),
                              (0, 'R7 control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'))
             nc9_counts = 'namespace=1 profile=1 value=0 tree=0'
@@ -529,15 +531,81 @@ class GrantEffects(unittest.TestCase):
                 (1, message, nc9, 'yes', f'loaded=yes; seen=yes; removed=no; check={nc9_counts}'),
                 # The counts alone are not enough: the profile must be seen in its namespace.
                 (1, message, after, 'no', f'loaded=no; seen=no; removed=yes; check={nc9_counts}'),
-                # Anything but the fixed forms is never printed.
-                (1, message + '\n/etc/apparmor.d/secret', after, 'yes', 'loaded=yes; seen=no; removed=yes; check=other'),
+                # Any other output is `other`; it is printed only behind a prefix.
+                (1, message + '\n/etc/apparmor.d/x', after, 'yes', 'loaded=yes; seen=no; removed=yes; check=other'),
                 (1, '::error::x', after, 'yes', 'loaded=yes; seen=no; removed=yes; check=other'),
             ]
             for status, out, state, loaded, label in cases:
                 with self.subTest(label=label, out=out):
-                    r = grant('r7_nc9_verdict "$@"', status, out, s1, state, loaded)
+                    r = grant('r7_nc9_verdict "$@"', status, out, s1, state, loaded, nc9)
                     self.assertEqual((r.returncode, r.stdout), (1, ''))
-                    self.assertEqual(r.stderr, f'R7 control NC9: new namespace profile {label}; passed=false\n')
+                    lines = r.stderr.splitlines()
+                    self.assertEqual(lines[0], f'R7 control NC9: new namespace profile {label}; passed=false')
+                    changed = 2 if state == nc9 else 0
+                    self.assertEqual(lines[1], f'R7 control NC9: check status={status}; '
+                                               f'entries changed with the profile=2; after the removal={changed}')
+                    self.assertEqual(lines[2:2 + len(out.splitlines())],
+                                     [f'R7 control NC9 check output: {x}' for x in out.splitlines()])
+                    self.assertEqual([x for x in lines if 'with the profile:' in x],
+                                     ['R7 control NC9 with the profile: + namespace :r7-nc9:',
+                                      'R7 control NC9 with the profile: + profile :r7-nc9:r7-nc9-dummy'])
+                    self.assertTrue(all(x.startswith('R7 control NC9') for x in lines))
+
+    def test_nc9_failure_names_entries_and_prints_the_check_output_safely(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s1, nc9, after = (Path(tmp) / n for n in ('s1', 'nc9', 'after'))
+            sha, other = 'c' * 64, 'd' * 64
+            s1.write_text(f'profile a enforce {sha}\ntree f 0:0 644 1 /etc/apparmor.d/a {sha}\nvalue /proc/sys/x 1\n')
+            nc9.write_text(s1.read_text() + 'namespace :r7-nc9:\n')
+            after.write_text(f'profile a complain {other}\ntree f 0:0 644 1 /etc/apparmor.d/##[error]b {other}\n'
+                             'tree l 0:0 777 1 /etc/apparmor.d/a\\ b /x\\ y\nvalue /proc/sys/x 2\n')
+            out = 'line 169: printf: write error: Broken pipe\n\x1b[31m##[error]R7 root step effects: exact (reference)'
+            r = grant('r7_nc9_verdict "$@"', 0, out, s1, after, 'yes', nc9)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr.splitlines(), [
+                'R7 control NC9: new namespace profile loaded=yes; seen=no; removed=no; check=other; passed=false',
+                'R7 control NC9: check status=0; entries changed with the profile=1; after the removal=7',
+                'R7 control NC9 check output: line 169: printf: write error: Broken pipe',
+                'R7 control NC9 check output: ?[31m\\x23\\x23[error]R7 root step effects: exact (reference)',
+                'R7 control NC9 with the profile: + namespace :r7-nc9:',
+                'R7 control NC9 after the removal: - profile a',
+                'R7 control NC9 after the removal: - tree /etc/apparmor.d/a',
+                'R7 control NC9 after the removal: - value /proc/sys/x',
+                'R7 control NC9 after the removal: + profile a',
+                'R7 control NC9 after the removal: + tree /etc/apparmor.d/\\x23\\x23[error]b',
+                'R7 control NC9 after the removal: + link /etc/apparmor.d/a\\ b /x\\ y',
+                'R7 control NC9 after the removal: + value /proc/sys/x'])
+            # Names only: never a hash or a knob's value.
+            self.assertNotIn(sha, r.stderr)
+            self.assertNotIn(other, r.stderr)
+            self.assertNotIn('/proc/sys/x 2', r.stderr)
+
+    def test_the_effects_check_output_is_one_line_when_sigpipe_is_ignored(self):
+        # The runner (.NET) ignores SIGPIPE and its children inherit that. cmp
+        # stops at NC9's first differing byte; a producer still writing the
+        # expected state then printed `write error: Broken pipe` into the
+        # check output (run 49639464633: check=other).
+        launcher, raw, sha = 'a' * 64, 'b' * 64, 'c' * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1, nc9 = (Path(tmp) / n for n in ('s0', 's1', 'nc9'))
+            s0.write_text(''.join(f'profile /p{i:05} enforce {sha}\n' for i in range(9000)))  # Far above a pipe.
+            s1.write_text(grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout)
+            nc9.write_text(f'namespace :r7-nc9:\n{s1.read_text()}profile :r7-nc9:r7-nc9-dummy enforce {sha}\n')
+
+            def run(script):
+                return subprocess.run(
+                    ['/bin/bash', '-c', 'set -euo pipefail; shopt -s inherit_errexit; source "$1"; shift; ' + script,
+                     'test', str(GRANT), 'reference', s0, nc9, launcher, raw], env={'PATH': os.defpath},
+                    capture_output=True, text=True, timeout=30, restore_signals=False,
+                    preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_IGN))
+            # Control: the former producer fails under the same conditions.
+            old = run('expected=$(r7_expected_s1 "$1" "$2" "${@:4}"); '
+                      'out=$({ cmp -s -- <(printf "%s\\n" "$expected") "$3"; } 2>&1) || :; printf "%s" "$out"')
+            self.assertIn('write error', old.stdout)
+            for _ in range(3):
+                r = run('status=0; out=$(r7_effects_check "$@" 2>&1) || status=$?; printf "%s|%s" "$status" "$out"')
+                self.assertEqual((r.returncode, r.stdout, r.stderr),
+                                 (0, '1|R7 root step effects: differ; namespace=1 profile=1 value=0 tree=0', ''))
 
     def test_nc9_requires_its_profile_in_the_namespace_with_a_bounded_wait(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -668,6 +736,8 @@ class GrantEffects(unittest.TestCase):
         self.assertEqual(lines[:2], ['R7 x: 1', 'R7 x: 2'])
         self.assertEqual(lines[39:], ['R7 x: 40', 'R7 x: 5 more'])
         self.assertEqual(grant('seq 40 | r7_bounded "R7 x"').stdout.splitlines()[-1], 'R7 x: 40')
+        # The runner parses `##[` anywhere in a line.
+        self.assertEqual(grant('printf "a##[error]b\\n" | r7_bounded "R7 x"').stdout, 'R7 x: a\\x23\\x23[error]b\n')
 
     def test_a_survivor_is_named_with_its_uids_comm_and_cgroup(self):
         with tempfile.TemporaryDirectory() as tmp:
