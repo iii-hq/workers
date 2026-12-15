@@ -199,6 +199,19 @@ answers `{ meta }`. A call that changes nothing writes nothing.
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
 
+`session::messages { start_at }` opens the first page somewhere on the
+path other than its root: `{ "latest_custom_type": "compaction" }` (the
+latest entry of that custom type), `{ "first_custom_type": "…" }`, or
+`{ "entry_id": "…" }`. The start is found over the entry index, with no
+entry body read, and the page then reads only what it returns, so the
+harness builds a turn's context from its latest compaction record instead
+of paging the whole history. A type with no entry on the path starts at the
+root; an `entry_id` off the path is `session/invalid_cursor`. The first
+page answers `start_offset` (path entries before the start); later pages
+follow `next_cursor` as usual. An older session-manager ignores the field
+and sends no `start_offset`, which is how a caller knows it read from the
+root.
+
 `session::search` finds chats by what was said in them: every query word
 must land in the session's title or the text of its user/assistant messages
 (function calls, their results and thinking are not indexed), as a whole

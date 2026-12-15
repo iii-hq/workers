@@ -250,10 +250,17 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // bulk: assistant content is only its function_call blocks (arguments: null),
 // other roles' content is [] and details null, origin is left out — what
 // harness::metrics reads. kind:"custom" entries come back as stored.
+// start_at opens the first page at the latest / first entry of a custom
+// type (none on the path: the root) or at an entry (off the path:
+// session/invalid_cursor), found over summaries with no body read; that
+// page answers start_offset (path entries before it). Ignored with cursor
+// or after_entry_id; an older session-manager ignores it and omits
+// start_offset.
 { session_id, limit?, cursor?, after_entry_id?, roles?, from_entry_id?, include_custom?,
-  custom_types?, include_image_data?, content?: "full" | "usage" }
+  custom_types?, include_image_data?, content?: "full" | "usage",
+  start_at?: { latest_custom_type } | { first_custom_type } | { entry_id } }
   -> { messages: [{ entry_id, message?: AgentMessage,
-                    custom?: { custom_type, data } }], next_cursor? }
+                    custom?: { custom_type, data } }], next_cursor?, start_offset? }
 
 // session::get-message — null when session or entry is unknown.
 // include_image_data as for session::messages.
