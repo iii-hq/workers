@@ -159,11 +159,14 @@ export function cloudWrite<T = unknown>(
   path: string,
   body?: unknown,
   key: string = crypto.randomUUID(),
+  /** The plan's fingerprint when the change approves one (`deployments.create` with a confirmation): `If-Match`. */
+  ifMatch?: string,
 ): Promise<T> {
   const full = cloudPath(status, envId, path)
   if (!full) return Promise.reject(fail({ code: 'NO_TEAM', message: 'Choose a project first.' }))
   return send<T>(host, 'iii-cloud::api::write', {
     ...payload(method, full, body),
     idempotency_key: key,
+    ...(ifMatch === undefined ? {} : { if_match: ifMatch }),
   })
 }

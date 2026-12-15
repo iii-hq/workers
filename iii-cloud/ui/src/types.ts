@@ -861,3 +861,381 @@ export type FeedAsk = {
 }
 
 export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }
+
+// ---- Cloud data layer (`cloudData.ts`) ------------------------------------------------------------------------
+// Shapes of cloud-v1.yaml for the cloud-look screens (Projects, Overview, Deployments, Logs, Machines, Resources,
+// Config, Domains, the held plan). Written from the contract and checked against production's live answers.
+// Reuses `Health`, `PlanIssue`, `CloudDeployment` above; the others here are the whole contract shape, where the
+// hand-written ones above keep only what their first screen read.
+
+/** `projects.summary`'s and `traffic.get`'s period. */
+export type TrafficPeriod = '1h' | '24h' | '7d'
+
+/** Requests and 5xx per bar (oldest first) and, over the whole period, the timed requests under each bound. */
+export type TrafficSeries = {
+  requests: number[]
+  errors: number[]
+  timed: number
+  under_100ms: number
+  under_300ms: number
+  under_1200ms: number
+  under_5s: number
+}
+export type TrafficBucket = {
+  start: string
+  requests: number
+  errors: number
+  timed: number
+  under_100ms: number
+  under_300ms: number
+  under_1200ms: number
+  under_5s: number
+}
+/** `GET /traffic`: the environment's ingress counters in buckets of `step_seconds`. */
+export type EnvTraffic = {
+  period: TrafficPeriod
+  step_seconds: number
+  since: string
+  as_of: string | null
+  buckets: TrafficBucket[]
+}
+
+export type NeedKind = 'deployment_waits' | 'deployment_failed' | 'start_failed' | 'crash_loop' | 'included_use_spent'
+export type EnvironmentSummary = {
+  id: string
+  name: string
+  production: boolean
+  branch: string | null
+  deploy_trigger: 'push' | 'ci' | 'prebuilt'
+  status: 'active' | 'stopped' | 'deleting'
+  url: string | null
+  start_failure: { code: string; message: string; fix: string; retrying: boolean } | null
+  stopped_for: { code: string; message: string; fix: string; starts_on: string } | null
+  starting?: boolean
+  paused_idle?: boolean
+  /** Null when this server does not know its environments' health. */
+  health: { status: Health['status']; checked_at: string; crashlooping: string[] } | null
+  current: CloudDeployment | null
+  latest: CloudDeployment | null
+  waiting: number
+  needs: { kind: NeedKind; count: number }[]
+  traffic: TrafficSeries
+}
+export type ProjectSummary = {
+  id: string
+  name: string
+  endpoint_slug: string
+  repository: { id: number; full_name: string; default_branch: string } | null
+  created_at: string
+  needs: number
+  traffic: TrafficSeries
+  environments: EnvironmentSummary[]
+}
+/** `GET /teams/{team}/projects/summary`: the Projects board in one read. */
+export type ProjectsSummary = {
+  period: TrafficPeriod
+  step_seconds: number
+  since: string
+  as_of: string | null
+  team: {
+    traffic: TrafficSeries
+    environments: { total: number; live: number; not_live: number; stopped: number; paused_idle: number }
+    deployments: DeploymentCounts & { since: string; total: number }
+  }
+  projects: ProjectSummary[]
+}
+
+/** `GET /health` whole: `Health` with the engine's own state. */
+export type EnvHealth = Health & { engine: 'ready' | 'restarting' | 'down' | 'stopped' }
+
+export type MachineSize = '0.25x' | '0.5x' | '1x' | '2x' | '4x'
+export type MachineGroup = {
+  name: string
+  /** The saved selection, from the next deployment. */
+  workers: string[]
+  /** What the serving deployment runs; null when unknown or not serving. */
+  current_workers: string[] | null
+  size: MachineSize
+  /** What the serving replicas run; null when unknown. */
+  effective_size?: MachineSize | null
+  operation?: {
+    generation: string
+    state: 'queued' | 'applying' | 'ready' | 'failed'
+    requested_size: MachineSize
+    applied_size: MachineSize | null
+  } | null
+  waiting_for_machine?: boolean
+  replicas: { current: number }
+  fixed_reason: string | null
+  /** The release's own pods (`iii`, `iii-cron`): nothing to size or restart. */
+  platform?: boolean
+  pending: boolean
+}
+/** `GET /machines`: the engine, the groups and the plan's limits. Sizes are the customer's: read, never written here. */
+export type EnvMachines = {
+  groups_version?: string
+  status: 'running' | 'stopped'
+  current_deployment_id?: string | null
+  engine: { status: 'ready' | 'restarting' | 'down' | 'stopped'; version: string; restarted_at: string | null }
+  groups: MachineGroup[]
+  limits: { groups: number; sizes: MachineSize[]; default_size: MachineSize }
+}
+export type ScaleEvent = { at: string; group: string; from: number; to: number; reason: string }
+/** `GET /machines/scale-events`, newest first. */
+export type ScaleEvents = { events: ScaleEvent[]; next_cursor: string | null }
+export type MachineUsagePoint = {
+  at: string
+  cpu_millicores: number
+  replica_cpu_millicores: number
+  replica_memory_bytes: number | null
+  replicas: number
+}
+/** `GET /machines/usage`: 5-minute buckets of the last 48 hours, per group. */
+export type MachineUsage = {
+  step_seconds: number
+  since: string
+  groups: { name: string; points: MachineUsagePoint[] }[]
+}
+
+export type DeploymentCounts = {
+  queued: number
+  in_progress: number
+  needs_action: number
+  ready: number
+  failed: number
+  replaced: number
+  canceled: number
+}
+export type DeploymentSpread = { count: number; median_seconds: number; p90_seconds: number }
+/** `GET /deployments/stats`. */
+export type DeploymentStats = {
+  period: '7d' | '30d'
+  utc_offset: number
+  since: string
+  counts: DeploymentCounts
+  days: {
+    date: string
+    counts: DeploymentCounts
+    duration: DeploymentSpread | null
+    recovery: DeploymentSpread | null
+  }[]
+  summary: {
+    counts: DeploymentCounts
+    failed_at: {
+      validation: number
+      build: number
+      resources: number
+      config_secrets: number
+      workers: number
+      routes_tls: number
+    }
+    duration: DeploymentSpread | null
+    recovery: DeploymentSpread | null
+    last_failure: { number: number; fixed_by: number | null; recovery_seconds: number | null } | null
+  }
+}
+
+/** `GET /logs/facets`: the counts each filter would leave. */
+export type LogFacets = {
+  total: number
+  levels: { value: 'error' | 'warn' | 'info' | 'debug'; count: number }[]
+  sources: { value: string; count: number }[]
+  workers: {
+    values: {
+      value: string
+      count: number
+      errors: number
+      last_error: { time: string; message: string | null } | null
+    }[]
+    other: { values: number; count: number }
+  }
+  deployments: { values: { value: string; count: number }[]; other: { values: number; count: number } }
+}
+
+export type ConfigField = {
+  key: string
+  value: unknown
+  draft: unknown
+  source: 'default' | 'manifest' | 'managed' | 'ui'
+  editable: boolean
+  /** `live`, or `restart:<groups>`. */
+  applies: string
+}
+/** `GET /config`, and the answer of a draft edit. */
+export type ConfigView = {
+  version: number
+  draft_changed: boolean
+  source_commit?: string | null
+  workers: {
+    name: string
+    origin?: 'path' | 'registry' | null
+    role?: 'code' | 'http' | 'cron' | 'resource' | null
+    fields: ConfigField[]
+  }[]
+}
+export type ConfigVersion = {
+  number: number
+  status: 'pending' | 'good' | 'failed'
+  deployment_id: string | null
+  applied_by: string | null
+  applied_at: string
+  /** The groups the version restarted. */
+  restarts: string[]
+}
+export type ConfigVersionList = { versions: ConfigVersion[] }
+export type ConfigDiff = {
+  from: number
+  to: number
+  changes: { worker: string; key: string; before: unknown; after: unknown }[]
+}
+/** A draft edit: by worker, then by field key; `null` resets a field to its source. */
+export type ConfigDraftEdit = Record<string, Record<string, unknown>>
+
+export type Domain = {
+  id: string
+  hostname: string
+  status: 'pending_dns' | 'verifying' | 'active' | 'failed'
+  verification: { type: 'TXT'; name: string; value: string }
+  created_at: string
+}
+export type DomainList = { domains: Domain[] }
+
+export type ResourceKind = 'database' | 'storage' | 'queue' | 'state'
+export type PostgresPlacement = 'database' | 'same' | 'schema'
+export type PostgresTier = 'shared' | 'dedicated'
+export type PlanConnection = { name: string; status: 'set' | 'missing'; source: 'manifest' | 'ui'; required?: boolean }
+/** One resource of `GET /resources`: never a connection value, only names and state. */
+export type CloudResource = {
+  id: string
+  kind: ResourceKind
+  alias: string
+  mode: 'managed' | 'external'
+  status: 'planned' | 'provisioning' | 'ready' | 'unused' | 'deleting' | 'deleted' | 'failed'
+  used_by: string[]
+  size: string | null
+  tier?: PostgresTier
+  reading?: {
+    read_at: string
+    bytes: number
+    connections: number | null
+    busiest_login: { connections: number; limit: number } | null
+    messages_ready: number | null
+    messages_unacknowledged: number | null
+    objects: number | null
+    schemas?: { name: string; bytes: number }[] | null
+  } | null
+  read_only_since?: string | null
+  memory_mib?: number
+  memory_kept?: boolean
+  backup_retention_days: number | null
+  cors_origins: string[] | null
+  connection: PlanConnection[]
+  credentials: { rotated_at: string | null; rotating: boolean } | null
+  bindings?: { environment_id: string; alias: string; credential_id: string }[]
+  credential_options?: {
+    id: string
+    preset: 'owner' | 'read_write' | 'read_only'
+    status: string
+    schema?: string | null
+  }[]
+  rotation?: {
+    id: string
+    state: 'delivering' | 'delivered' | 'stalled' | 'done'
+    credential_id: string
+    generation: number
+    delivery_done: boolean
+    overlap_until: string | null
+    affected_deployment_ids: string[]
+  } | null
+  snapshot: { last_at: string | null } | null
+  delete_after: string | null
+  created_at: string
+}
+export type ResourceList = { resources: CloudResource[] }
+/** One alias's place in the project's Postgres layout; `anchor` for `same` and `schema`, never the alias itself. */
+export type PostgresLayoutEntry = { alias: string; placement: PostgresPlacement; anchor?: string }
+
+/** A plan issue as the plan carries it: `PlanIssue` with the sentence and the file lines around it. */
+export type PlanIssueFull = PlanIssue & { fix?: string; excerpt?: { start_line: number; lines: string[] } }
+export type PlanResource = {
+  kind: ResourceKind
+  alias: string
+  mode: 'managed' | 'external'
+  action: 'create' | 'reuse' | 'unused' | 'rename_candidate'
+  via: string
+  binding: string | null
+  connection?: PlanConnection[]
+  also_declared_by?: string[]
+  rename_from?: string
+  direct_binding?: string
+  schema_binding?: string
+  postgres?: {
+    database?: 'new' | 'attach'
+    tier?: PostgresTier
+    tier_fixed?: boolean
+    placement?: PostgresPlacement
+    anchor?: string
+    placement_fixed?: boolean
+    same_locally_as?: string
+  }
+}
+/** A setting the compose file would replace although the console changed it; the deployment waits for `confirm_overrides`. */
+export type PlanOverride = {
+  setting: 'web' | 'build' | 'runtimes' | 'release' | 'healthcheck' | 'groups'
+  console: unknown
+  file: unknown
+}
+export type SettingSource = 'ui' | 'file' | 'detected' | 'default'
+/** `plan` of `GET /plan`: what a deployment will create, reuse, change and block on. `settings` stays loose: it is shown, never edited, here. */
+export type FullPlan = {
+  overrides?: PlanOverride[]
+  environment: string
+  source: {
+    commit: string
+    branch: string | null
+    manifest: string | null
+    manifest_sha256?: string
+    lock_sha256?: string
+  }
+  settings: Record<string, unknown>
+  workers: {
+    name: string
+    kind: 'path' | 'binary' | 'bundle' | 'image'
+    runtime: string | null
+    runtime_source: string | null
+  }[]
+  groups: {
+    name: string
+    workers: string[]
+    size: MachineSize
+    fixed_reason: string | null
+    source: { workers: SettingSource; size: SettingSource }
+  }[]
+  resources: PlanResource[]
+  variables: {
+    name: string
+    type: 'secret' | 'variable' | 'builtin'
+    required_by: string[]
+    applies: string
+    status: 'set' | 'missing' | 'empty_default'
+    default?: string
+  }[]
+  issues: PlanIssueFull[]
+  deploy_issues: { code: string; step: string; context: Record<string, unknown>; outcome: 'failed' }[]
+}
+/** `POST /plan/*`'s answer: the recomputed plan, without the fingerprint (read `GET /plan` again to approve). */
+export type PlanResult = { plan: FullPlan; can_deploy: boolean }
+/** `GET /plan`: `PlanResult` and the fingerprint the approval sends as `If-Match`. */
+export type PlanReview = PlanResult & { fingerprint: string }
+/** The run of the team's CI that asked for a deployment (only shown; every field but `provider` is optional). */
+export type CiRun = {
+  provider: 'github_actions' | 'gitlab' | 'bitbucket' | 'jenkins' | 'azure_devops' | 'other'
+  provider_name?: string
+  run_id?: string
+  run_url?: string
+  repository?: string
+  commit?: string
+  message?: string
+  branch?: string
+  author?: string
+}
