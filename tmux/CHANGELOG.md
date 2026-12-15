@@ -61,12 +61,16 @@
   with "Not logged in · Please run /login". The worker now lists what runs there outside
   tmux with `claude agents --json --all` (`CLAUDE_CONFIG_DIR` = the folder; only on a folder
   with `jobs/`, a `daemon.lock` or a `sessions/<pid>.json`, that is signed in and holds its
-  `.claude.json`, and never starting Claude Code's background service): background sessions, and Claude Code in a terminal outside tmux (a
-  pane's own Claude Code is left to the panes). One working, or waiting on the person for a
-  permission or a dialog (`waitingFor`), makes the switch wait as a pane in a turn does, and
-  so does a listing that fails; one whose reply ended with a question (its job `blocked`,
-  idle, nothing in `waitingFor`) does not, nor does a row whose process is gone or whose pid
-  another program took since (not Claude Code, or started after the row's `startedAt`).
+  `.claude.json`, and never starting Claude Code's background service): background sessions,
+  and Claude Code in a terminal outside tmux (a pane's own Claude Code is left to the panes).
+  One working, or waiting on the person for a permission or a dialog (`waitingFor`), makes the
+  switch wait as a pane in a turn does, and so does an idle one whose job reads `working` while
+  a sub-agent of its runs (`local_agent` in its `jobs/<id>/state.json`), and a listing that
+  fails; one whose reply ended with a question (its job `blocked`, idle, nothing in
+  `waitingFor`) does not, nor does an idle one whose job reads `working` with only a shell or a
+  monitor in the background, or nothing (woken by `claude attach`, or a job whose summing up
+  failed), nor does a row whose process is gone or whose pid another program took since (not
+  Claude Code, or started after the row's `startedAt`).
   `tmux::accounts::global` and `pending_global` add `waiting_for_sessions`
   (`{id, name?, cwd?, session_id?, state: working|waiting}`) and `sessions_error`; while it
   waits, the worker lists them again every 10 seconds, before it takes the lock switches and

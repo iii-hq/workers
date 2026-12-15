@@ -575,9 +575,11 @@ snapshot). Pinned panes:
   another program took since: a process that is not Claude Code (by its
   name, its program, the script an interpreter runs or the native
   install's executable), or one that started more than 5 seconds after the
-  row's `startedAt`. One that is working (a status other than `idle`, or
-  its job `working`: a turn, its sub-agents included) or waiting on the
-  person for a permission or a dialog (`waitingFor`) makes the switch wait
+  row's `startedAt`. One that is working (a status other than `idle`: a
+  turn, its sub-agents included; or idle while its job reads `working` and
+  `jobs/<id>/state.json` lists a running sub-agent, `local_agent`, in
+  `inFlight`) or waiting on the person for a permission or a dialog
+  (`waitingFor`) makes the switch wait
   as a pane in a turn does: the answer and `pending_global` name each one
   in `waiting_for_sessions` (`id`, `pid-<pid>` for a terminal session;
   `name`, `cwd`, `session_id`, `state`: `working` or `waiting`). A listing
@@ -596,7 +598,12 @@ snapshot). Pinned panes:
   stopped panes back, and the switch waits for it. Idle ones don't hold
   it, nor does one whose reply ended with a question (Claude Code marks its
   job `blocked`, with an `idle` status and no `waitingFor`: the person's
-  turn). The Chat runs a conversation pinned to the global account on
+  turn), nor an idle one whose job reads `working` with no sub-agent
+  running (a session woken by `claude attach` that waits for the person, a
+  job whose summing up failed; a file that can't be read counts as none):
+  a shell or a monitor left running in the background does not hold it (a
+  monitor may run for good), and should one wake the session after the
+  swap, the Chat says the sign-in moved and the next message moves it. The Chat runs a conversation pinned to the global account on
   `~/.claude`, so each one moves there at its next message (one started by
   hand stops working there: resume it without `CLAUDE_CONFIG_DIR`). A
   conversation that keeps working, or starts again each time the last one

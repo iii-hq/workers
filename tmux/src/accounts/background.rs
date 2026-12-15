@@ -28,6 +28,13 @@
 //!   `busy`. A job reads `blocked` with an `idle` status and no `waitingFor`
 //!   also when the model ended its reply with a question: the person's turn,
 //!   nothing at work.
+//! - A job reads `working` with an `idle` status also when nothing runs: a
+//!   session woken by `claude attach` that waits for the person's first
+//!   message (its `jobs/<id>/state.json` says `running`), or one whose turn
+//!   ended while the small request that sums its job up failed (the job
+//!   keeps the `working` it had). What still runs for it is in that file's
+//!   `inFlight.kinds`: `local_agent` (a sub-agent), `local_bash` (a shell
+//!   in the background), `monitor`.
 //! - Claude Code in a terminal is a row of `kind: interactive` with no `id`:
 //!   its `pid`, `status` (`busy`, `idle`), `sessionId`, `name` and `cwd`,
 //!   no `state` and no `waitingFor`. One in a tmux pane is looked at with
@@ -90,6 +97,11 @@ pub struct Row {
     /// When its process took the session, in ms since the epoch.
     #[serde(default)]
     pub started_at: Option<u64>,
+    /// A sub-agent of its runs: an idle session whose job reads `working`
+    /// holds a `local_agent` task in `jobs/<id>/state.json` (read by
+    /// [`list`]).
+    #[serde(skip)]
+    pub sub_agent: bool,
 }
 
 impl Row {
@@ -107,10 +119,14 @@ impl Row {
     /// What it does that a swap would break, `None` while it sits idle or
     /// its process is gone: waiting on a permission or a dialog
     /// (`waitingFor` set, or status `waiting`), or working (any status but
-    /// `idle`, or its job `working`). An unknown status counts as working. A
-    /// job `blocked` alone (an `idle` status, no `waitingFor`) is a reply
-    /// that ended with a question, the person's turn: idle, or it could hold
-    /// a switch for good; the next message moves the conversation anyway.
+    /// `idle`, an unknown one included, or idle while its job reads
+    /// `working` with a sub-agent running). Idle with its job `working` and
+    /// no sub-agent is idle: a woken session that waits for the person, or
+    /// a job whose summing up failed; a shell or a monitor in the
+    /// background does not count (a monitor may run for good, and one that
+    /// wakes the session after the swap gets "Not logged in", which the Chat
+    /// explains, and its next message moves it). A job `blocked` alone is a
+    /// reply that ended with a question, the person's turn.
     pub fn busy(&self) -> Option<WaitingSessionState> {
         if self.pid.is_some_and(|pid| gone(pid, self.started_at)) {
             return None;
@@ -123,9 +139,17 @@ impl Row {
         if waiting {
             return Some(WaitingSessionState::Waiting);
         }
-        let idle =
-            self.status.as_deref() == Some("idle") && self.state.as_deref() != Some("working");
+        let idle = self.status.as_deref() == Some("idle")
+            && !(self.state.as_deref() == Some("working") && self.sub_agent);
         (!idle).then_some(WaitingSessionState::Working)
+    }
+
+    /// An idle background session whose job reads `working`: whether a
+    /// sub-agent of its runs is told by its job's file.
+    fn job_to_read(&self) -> bool {
+        !self.interactive()
+            && self.status.as_deref() == Some("idle")
+            && self.state.as_deref() == Some("working")
     }
 
     /// The session as the person reads it while a switch waits for it.
@@ -306,7 +330,35 @@ pub async fn list(
     }
     let rows: Vec<Value> = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("claude agents --json answered no JSON array ({error})."))?;
-    running(&rows)
+    let mut rows = running(&rows)?;
+    for row in rows.iter_mut().filter(|row| row.job_to_read()) {
+        row.sub_agent = sub_agent_runs(folder, &row.id);
+    }
+    Ok(rows)
+}
+
+/// Whether the job `id` on `folder` has a sub-agent running: its
+/// `jobs/<id>/state.json` lists a `local_agent` among `inFlight.kinds`. A
+/// file that can't be read says no (noted at debug level).
+fn sub_agent_runs(folder: &Path, id: &str) -> bool {
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+        tracing::debug!(%id, "a background session's id names no job folder");
+        return false;
+    }
+    let file = folder.join("jobs").join(id).join("state.json");
+    let job: Value = match std::fs::read(&file)
+        .map_err(|error| error.to_string())
+        .and_then(|raw| serde_json::from_slice(&raw).map_err(|error| error.to_string()))
+    {
+        Ok(job) => job,
+        Err(error) => {
+            tracing::debug!(file = %file.display(), %error, "a background job's state was not read; its session counts as idle");
+            return false;
+        }
+    };
+    job["inFlight"]["kinds"]
+        .as_array()
+        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "local_agent"))
 }
 
 /// The busy ones among `rows`, as the person reads them. A terminal
@@ -430,8 +482,11 @@ pub(crate) mod tests {
         assert_eq!(idle.busy(), None);
         let fresh = row(json!({"pid": 7, "id": "ee", "status": "idle"}));
         assert_eq!(fresh.busy(), None);
-        // Idle by its status while its job still works: not idle yet.
-        let job = row(json!({"pid": 7, "id": "ff", "status": "idle", "state": "working"}));
+        // Idle by its status while its job reads working: busy only while
+        // a sub-agent of its runs (told by its job's file, see below).
+        let mut job = row(json!({"pid": 7, "id": "ff", "status": "idle", "state": "working"}));
+        assert_eq!(job.busy(), None);
+        job.sub_agent = true;
         assert_eq!(job.busy(), Some(WaitingSessionState::Working));
         // A status this does not know: taken for work.
         let odd = row(json!({"pid": 7, "id": "gg", "status": "compacting"}));
@@ -682,6 +737,98 @@ pub(crate) mod tests {
             std::fs::read_to_string(dir.join("calls")).unwrap().trim(),
             format!("{} agents --json --all", folder.display())
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An idle session whose job reads `working`, with its job's file as
+    /// Claude Code 2.1.348 writes it: busy only while a sub-agent of its
+    /// runs.
+    #[tokio::test]
+    async fn an_idle_session_whose_job_works_is_busy_only_with_a_sub_agent() {
+        let dir = scratch("sub-agent");
+        let folder = dir.join("folder");
+        let pid = live();
+        let job = |id: &str, state: Value| {
+            let file = folder.join("jobs").join(id).join("state.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, state.to_string()).unwrap();
+        };
+        let in_flight = |tasks: u32, kinds: &[&str]| json!({"tasks": tasks, "queued": 0, "kinds": kinds, "drainableMonitors": 0});
+        // Woken by `claude attach`, waiting for the person's first message.
+        job(
+            "a1",
+            json!({"state": "running", "detail": "", "tempo": "idle", "inFlight": in_flight(0, &[])}),
+        );
+        // Its turn over, the request that sums its job up failed.
+        job(
+            "b2",
+            json!({"state": "working", "detail": "done", "tempo": "idle", "inFlight": in_flight(0, &[])}),
+        );
+        job(
+            "c3",
+            json!({"state": "working", "tempo": "idle", "inFlight": in_flight(2, &["local_bash", "local_agent"])}),
+        );
+        job(
+            "d4",
+            json!({"state": "working", "tempo": "idle", "inFlight": in_flight(1, &["monitor"])}),
+        );
+        job(
+            "e5",
+            json!({"state": "working", "tempo": "idle", "inFlight": in_flight(3, &["local_bash"])}),
+        );
+        // A file that can't be read, and none at all.
+        let broken = folder.join("jobs/f6/state.json");
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(&broken, "{").unwrap();
+        let rows: Vec<Value> = ["a1", "b2", "c3", "d4", "e5", "f6", "g7"]
+            .iter()
+            .map(|id| {
+                json!({"id": id, "pid": pid, "kind": "background", "status": "idle",
+                    "state": "working"})
+            })
+            .collect();
+        let answer = serde_json::to_string(&rows).unwrap();
+        let claude = fake_claude(&dir, &format!("echo '{answer}'"));
+        let listed = list(Some(claude), &dir, &folder, LIST_TIMEOUT)
+            .await
+            .unwrap();
+        let busy: Vec<String> = busy(&listed, &HashSet::new())
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        assert_eq!(busy, ["c3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only an idle session whose job reads `working` has its job's file
+    /// read; an id that names no folder of `jobs/` is never followed.
+    #[test]
+    fn only_an_idle_working_job_is_read_and_only_under_jobs() {
+        let read = |value: Value| row(value).job_to_read();
+        assert!(read(
+            json!({"pid": 7, "id": "aa", "kind": "background", "status": "idle", "state": "working"})
+        ));
+        assert!(!read(
+            json!({"pid": 7, "id": "aa", "kind": "background", "status": "busy", "state": "working"})
+        ));
+        assert!(!read(
+            json!({"pid": 7, "id": "aa", "kind": "background", "status": "idle", "state": "done"})
+        ));
+        assert!(!read(
+            json!({"pid": 7, "kind": "interactive", "status": "idle"})
+        ));
+        let dir = scratch("job-id");
+        let outside = dir.join("state.json");
+        std::fs::write(
+            &outside,
+            json!({"inFlight": {"kinds": ["local_agent"]}}).to_string(),
+        )
+        .unwrap();
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(folder.join("jobs")).unwrap();
+        assert!(!sub_agent_runs(&folder, "../.."));
+        assert!(!sub_agent_runs(&folder, ".."));
+        assert!(!sub_agent_runs(&folder, ""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
