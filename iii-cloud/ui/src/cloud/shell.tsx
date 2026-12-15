@@ -3,7 +3,7 @@
 
 import { IconButton, Kbd, SearchField, Tabs, TabsList, TabsTrigger, Wordmark } from '@iii-dev/console-ui'
 import { X } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Count } from './parts'
 
 /** The header: the mark and "Cloud" (a button to Home), the scope's `switchers`, then Find, Open in iii cloud, the bell and the account at the end. A phone keeps the mark, the switcher, the bell and the account. */
@@ -112,28 +112,36 @@ export function ScopeTabs<T extends string>({
 
 export type FindItem = { key: string; label: string; sub?: string; group: string; run: () => void }
 
-/** Find in the header: a search field that lists matches (projects, environments, deployments) under it; `/` focuses it from anywhere but a field. */
+/**
+ * `/` inside a page: the page root's `onKeyDown` (never a window or document listener) focuses the page's own search
+ * (`data-slash="own"`) else Find (`data-slash="find"`). It leaves the key alone in a field, in a dialog or a sheet
+ * (the page behind a scrim does not take focus), and in any other pane, which this root never hears.
+ */
+export function onSlash(e: KeyboardEvent<HTMLElement>) {
+  if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
+  const t = e.target as HTMLElement
+  if (/^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable) return
+  const modal = '[role=dialog],[role=alertdialog],[aria-modal=true]'
+  if (t.closest(modal) || e.currentTarget.querySelector(modal) || document.querySelector(modal)) return
+  const owner = e.currentTarget.querySelector('[data-slash=own]') ?? e.currentTarget.querySelector('[data-slash=find]')
+  const input = owner?.matches('input') ? owner : owner?.querySelector('input')
+  if (!(input instanceof HTMLElement)) return
+  e.preventDefault()
+  input.focus()
+}
+
+/** Find in the header: a search field that lists matches (projects, environments, deployments) under it; `/` focuses it when the page has no search of its own (see `onSlash`). */
 export function Find({ items }: { items: FindItem[] }) {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return
-      if (t && (/^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable)) return
-      e.preventDefault()
-      box.current?.querySelector('input')?.focus()
-    }
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
-  }, [])
   const word = q.trim().toLowerCase()
   const hits = word ? items.filter((i) => `${i.label} ${i.sub ?? ''}`.toLowerCase().includes(word)).slice(0, 8) : []
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: focus leaving the box closes its list
     <div
       className="cl-find"
+      data-slash="find"
       ref={box}
       onFocus={() => setOpen(true)}
       onBlur={(e) => {

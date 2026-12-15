@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
 import { clearRefusal } from './asked'
 import { ConnectView } from './ConnectView'
+import { onSlash } from './cloud'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
@@ -174,7 +175,7 @@ export function CloudPage({
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
     // Home is the cloud's frame too (its header and its tabs); the mini chat belongs to a project's places.
     return (
-      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
         <ProjectShell
           host={host}
           status={status}
@@ -196,7 +197,7 @@ export function CloudPage({
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
     const home: Route = { at: 'start' }
     return (
-      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
         <ProjectShell
           host={host}
           status={status}
@@ -219,7 +220,7 @@ export function CloudPage({
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
     // A project's places share its frame: the header, the scope tabs, the environments' deployments.
     return (
-      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
         <WithMiniChat host={host} status={status} go={go} narrow={narrow}>
           <ProjectShell
             host={host}
@@ -253,7 +254,7 @@ export function CloudPage({
   }
 
   return (
-    <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+    <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
       <PageHeader
         icon={<Cloud />}
         title="iii cloud"

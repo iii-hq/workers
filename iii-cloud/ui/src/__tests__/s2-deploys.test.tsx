@@ -458,3 +458,20 @@ describe('the phone account menu (UX-14)', () => {
     expect(out?.previousElementSibling?.tagName).toBe('HR')
   })
 })
+
+describe('`/` on Home', () => {
+  it("focuses Home's own filter when typed inside the page, and nowhere else", async () => {
+    await mount(startStatus, ctx({ at: 'start' }), cloudAnswers(startCloud))
+    for (let i = 0; i < 5; i++) await flush()
+    const field = el.querySelector('input[aria-label="Filter by project, folder or branch"]')
+    expect(field).not.toBeNull()
+    const press = async (from: Element) => {
+      const e = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+      await act(async () => void from.dispatchEvent(e))
+      return e
+    }
+    expect((await press(document.body)).defaultPrevented).toBe(false)
+    expect((await press(el.querySelector('header button') as Element)).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(field)
+  })
+})

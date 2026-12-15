@@ -2006,21 +2006,6 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
       }
     />
   ) : null
-  const field = useRef<HTMLInputElement>(null)
-  // `/` focuses this field, ahead of the header's Find (which would take the key on a page without one).
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return
-      if (t && (/^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable)) return
-      if (!field.current) return
-      e.preventDefault()
-      e.stopPropagation()
-      field.current.focus()
-    }
-    document.addEventListener('keydown', k, true)
-    return () => document.removeEventListener('keydown', k, true)
-  }, [])
   // Home's other tabs (the frame's scope tabs) show one thing each, made of what the Projects tab already reads.
   if (tab !== 'projects') {
     // biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the rows keep the table's roles; native table elements would change their layout
@@ -2298,7 +2283,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
             <div className="iii-cloud-filters">
               <div className="iii-cloud-filterfield">
                 <SearchField
-                  ref={field}
+                  data-slash="own"
                   aria-label="Filter by project, folder or branch"
                   placeholder="Filter by project, folder or branch"
                   value={filter}
