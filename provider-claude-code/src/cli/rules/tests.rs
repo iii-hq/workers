@@ -852,14 +852,37 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
     );
     w.with("c1", |s| s.launch = Some(launch(Some(false))));
     assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
-    // Started before the setting: as harness.claude_args started it.
+    // Started before the setting: only what its transcript proves, never
+    // what harness.claude_args say today (D9).
     w.with("c1", |s| s.launch = Some(launch(None)));
     assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
     let mut config = w.config.clone();
     config.claude_args = vec!["--dangerously-skip-permissions".into()];
     let with_args = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
-    let s = Sess::new("c2", &root.path().join("acme-web").to_string_lossy());
+    let cwd = root.path().join("acme-web").to_string_lossy().into_owned();
+    let mut s = Sess::new("c2", &cwd);
+    s.claude_session_id = Some("u2".into());
+    s.launch = Some(launch(None));
     with_args.world().sessions.insert("c2".into(), s);
+    assert_eq!(with_args.permissions_list("c2").unwrap()["mode"], "auto");
+    let transcript = with_args
+        .config
+        .config_dir
+        .join("projects")
+        .join(crate::cli::worker::slug_for(&cwd))
+        .join("u2.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(
+        &transcript,
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"auto\"}\n",
+    )
+    .unwrap();
+    assert_eq!(with_args.permissions_list("c2").unwrap()["mode"], "auto");
+    std::fs::write(
+        &transcript,
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n",
+    )
+    .unwrap();
     assert_eq!(
         with_args.permissions_list("c2").unwrap()["mode"],
         "bypassPermissions"

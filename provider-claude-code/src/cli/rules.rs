@@ -1234,13 +1234,16 @@ impl Worker {
             .with(&owner, |s| (s.delegated, s.launch.clone()))
             .unwrap_or_default();
         // Started with --dangerously-skip-permissions (the Chat's skip
-        // setting, or `harness.claude_args`): nothing is asked (D9).
-        let mode =
-            if crate::cli::skip::launched(launch.as_ref(), delegated, &self.config.claude_args) {
-                "bypassPermissions".to_string()
-            } else {
-                mode
-            };
+        // setting, or `harness.claude_args`), as its start recorded it or,
+        // for one started before the setting, its transcript proves it:
+        // nothing is asked (D9). What cannot be proven is not shown.
+        let mode = if crate::cli::skip::started_with(launch.as_ref(), delegated, || {
+            self.jsonl_path(&owner)
+        }) {
+            "bypassPermissions".to_string()
+        } else {
+            mode
+        };
         let mode = crate::cli::delegated::shown_mode(delegated, mode);
         let mut directories = self.added_dirs(&owner);
         for file in files.iter().flatten() {
@@ -1397,8 +1400,7 @@ impl Worker {
                         // a dialog), or here since the idle look (a turn the
                         // terminal started, which takes no launch lock): the
                         // next pass looks again.
-                        let busy = row.status.as_deref() == Some("working")
-                            || row.state.as_deref() == Some("blocked");
+                        let busy = row.busy();
                         let screen_busy = self
                             .pane(&id)
                             .is_some_and(|p| !crate::cli::pane::idle_screen(&p.screen()));
@@ -1450,8 +1452,8 @@ impl Worker {
     }
 
     /// Whether the conversation `id` is at an idle point a restart may take:
-    /// no turn, card, hook, terminal card or background shell or monitor
-    /// running (the launch lock aside, which the caller takes).
+    /// no turn, card, hook, terminal card, background shell or monitor, or
+    /// sub-agent running (the launch lock aside, which the caller takes).
     fn rules_idle(&self, id: &str) -> bool {
         self.with(id, |s| {
             s.turn.is_none()
@@ -1460,6 +1462,7 @@ impl Worker {
                 && s.term_card.is_none()
                 && !s.background.busy()
         }) == Some(true)
+            && self.running_subagents(id) == 0
     }
 }
 

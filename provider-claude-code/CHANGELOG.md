@@ -28,18 +28,28 @@
   forgets the background session first, so `--bg --resume` with the new
   flags continues it instead of starting a copy); a busy session takes the
   message as it is, and a turn that only follows what runs starts nothing.
+  A session `claude rm` must not forget (below) continues as a copy instead.
   Claude Code 2.1.347 refuses `--bg` with the flag until its Bypass
   Permissions warning was accepted, which it records as
   `skipDangerousModePermissionPrompt: true` in its folder's `settings.json`
-  (a `--settings` file does not count for `--bg`): the worker adds that one
-  key there (through a link to its target, the rest of the file byte for
-  byte) before such a start, and answers the warning "Yes, I accept" should
-  a session's terminal show it. As root (without `IS_SANDBOX=1`, now passed
-  on to `claude`), under a settings file with
-  `permissions.disableBypassPermissionsMode: "disable"`, or when Claude Code
-  refuses the flag, the turn fails with `harness.skip_permissions_refused`
-  before anything of the running session stops. The rules screen reports
-  `mode: "bypassPermissions"` for a conversation started with the flag.
+  (a `--settings` file does not count for `--bg`): the worker sets that one
+  key there (through a link to its target, so possibly in a dotfiles
+  repository; a new key as the first line, another value replaced in place,
+  every other byte as it was) before such a start, and answers the warning
+  "Yes, I accept" should a session's terminal show it, at most twice. As
+  root (without `IS_SANDBOX=1`, now passed on to `claude`), or under a
+  settings file with `permissions.disableBypassPermissionsMode: "disable"`
+  (managed, the folder's, or the conversation's folder's own project
+  settings), the turn fails with `harness.skip_permissions_refused` before
+  anything of the running session stops; when Claude Code refuses the flag
+  as it starts, with the same code, and the next turn starts it again. A
+  refusal of a flag only `harness.claude_args` add fails the start as before,
+  saying how to accept the warning once in that folder. The payload's
+  `source` is free text (the harness sends `unresolved` when it cannot read
+  the project's setting): only `on` decides. The rules screen reports
+  `mode: "bypassPermissions"` for a conversation started with the flag, and
+  for one started before the setting only when its transcript's last
+  `permission-mode` entry says so.
 - **A sub-agent's conversation** (chat-harnesses H32): a turn whose payload
   carries `parent_session_id` (an iii agent's `harness::spawn` with
   `harness: "claude-code"`) marks the conversation delegated, saved in
@@ -89,6 +99,24 @@
   "Trust folder" (v1 "Trust" still taken).
 
 ### Fixed
+
+- **A restart never cuts running work, and `claude rm` never deletes a
+  worktree.** Claude Code 2.1.347 lists a session that works on a turn as
+  `busy`, which the worker took for idle (it looked for `working`): a new
+  model, effort, account folder or removed permission rule could restart a
+  session in the middle of a turn. Any status but `idle`, a `blocked` job or
+  a `waitingFor` now counts as busy, and so does a running sub-agent (Agent
+  tool) of the session: the message goes to the running session, and the
+  restart waits for an idle turn (background shells and monitors do not hold
+  it; they end with it, logged). A stop that fails no longer starts a copy
+  beside a session that may still run. `claude rm` also deletes the git
+  worktree a session entered with EnterWorktree when it is clean; the worker
+  now forgets a background session (after a restart, a move to another
+  account's folder, a deleted conversation) only once the daemon lists it
+  ended in a readable row, started and last seen in the conversation's own
+  folder, with no worktree in its job record or transcript; otherwise it
+  stays in the daemon's list and a restart continues as a copy. A move waits
+  for a listing it can read before it takes the old session for ended.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next

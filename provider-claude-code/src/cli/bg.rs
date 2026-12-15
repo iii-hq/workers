@@ -59,6 +59,18 @@ impl AgentRow {
     pub fn running(&self) -> bool {
         self.pid.is_some() || self.status.is_some()
     }
+
+    /// Whether Claude Code is busy in the session, for a restart that would
+    /// cut what it does: any status but `idle` (2.1.347 lists `busy` while a
+    /// turn runs, older ones `working`; `waiting` on the person), a job
+    /// `blocked` on the person (a question, a permission: with an `idle`
+    /// status), or something it waits for (`waitingFor`, such as
+    /// `dialog open`). A row without a status says nothing.
+    pub fn busy(&self) -> bool {
+        self.status.as_deref().is_some_and(|s| s != "idle")
+            || self.state.as_deref() == Some("blocked")
+            || self.waiting_for.as_deref().is_some_and(|w| !w.is_empty())
+    }
 }
 
 /// How a background session was started.
@@ -154,11 +166,19 @@ pub async fn find(config: &Config, id: &str) -> Result<Option<AgentRow>> {
 /// permission rule): a row that may be about `id` and cannot be read is an
 /// error, never taken for the session being gone.
 pub async fn find_strict(config: &Config, id: &str) -> Result<Option<AgentRow>> {
-    pick_strict(agent_rows(config, false).await?, id)
+    Ok(pick_strict(agent_rows(config, false).await?, id)?.filter(AgentRow::running))
 }
 
+/// [`find_strict`], also for a session that ended and the daemon still
+/// lists (`claude agents --all`): its row as the daemon keeps it.
+pub async fn find_strict_all(config: &Config, id: &str) -> Result<Option<AgentRow>> {
+    pick_strict(agent_rows(config, true).await?, id)
+}
+
+/// The background row of `id` (running ones first), every row about it
+/// read; an error for one that cannot be.
 fn pick_strict(rows: Vec<serde_json::Value>, id: &str) -> Result<Option<AgentRow>> {
-    let mut found = None;
+    let mut found: Option<AgentRow> = None;
     for row in rows {
         match row.get("id").and_then(serde_json::Value::as_str) {
             Some(other) if other != id => continue,
@@ -168,11 +188,153 @@ fn pick_strict(rows: Vec<serde_json::Value>, id: &str) -> Result<Option<AgentRow
         let row: AgentRow = serde_json::from_value(row.clone()).with_context(|| {
             format!("claude agents --json listed {id} in a row it cannot read: {row}")
         })?;
-        if row.kind.as_deref() != Some("interactive") && row.running() {
+        if row.kind.as_deref() != Some("interactive") && found.as_ref().is_none_or(|f| !f.running())
+        {
             found = Some(row);
         }
     }
     Ok(found)
+}
+
+/// Why `claude rm` must leave the ended background session `id` (in the
+/// folder of `config`) of a conversation in `cwd` alone, if it must.
+///
+/// `claude rm` also deletes the git worktree a session entered with Claude
+/// Code's EnterWorktree tool (its job records `worktreePath`, and `claude
+/// stop` says "run 'claude rm <id>' to remove the worktree and session")
+/// when that worktree holds no uncommitted or unpushed work: checked on
+/// Claude Code 2.1.348. One started with `--worktree` keeps its worktree.
+/// The worker never lets it delete one, so it forgets only a session it
+/// knows ended, that ran (`ran_in`, its row's folder while it ran) and
+/// started in the conversation's own folder, and that has no worktree of
+/// its own as far as its job record and its transcript (`transcript`) say.
+/// A daemon that cannot say, or a record that cannot be read, is a reason.
+pub async fn rm_refusal(
+    config: &Config,
+    id: &str,
+    cwd: &str,
+    ran_in: Option<&str>,
+    transcript: Option<&Path>,
+) -> Option<String> {
+    match find_strict_all(config, id).await {
+        Err(error) => {
+            return Some(format!("the daemon could not say how it ended ({error:#})"));
+        }
+        Ok(Some(row)) if row.running() => return Some("it still runs".into()),
+        Ok(Some(row)) => {
+            if let Some(dir) = row.cwd.as_deref().filter(|d| !same_dir(d, cwd)) {
+                return Some(format!(
+                    "it started in {dir}, not in the conversation's folder"
+                ));
+            }
+        }
+        Ok(None) => {}
+    }
+    if let Some(dir) = ran_in.filter(|d| !same_dir(d, cwd)) {
+        return Some(format!("it ran in {dir}, not in the conversation's folder"));
+    }
+    match job_worktree(&config.config_dir, id, cwd) {
+        Err(why) => return Some(why),
+        Ok(Some(path)) => {
+            return Some(format!(
+                "it works in a worktree of its own ({path}), which claude rm would delete"
+            ));
+        }
+        Ok(None) => {}
+    }
+    if let Some(path) = transcript.and_then(transcript_worktree) {
+        return Some(format!(
+            "its transcript says it works in a worktree of its own ({path})"
+        ));
+    }
+    None
+}
+
+/// [`rm`], unless [`rm_refusal`] has a reason to leave the session alone:
+/// `Ok(None)` once forgotten, `Ok(Some(why))` when left in the daemon's
+/// list (started again with flags, it continues as a copy, a new id).
+pub async fn rm_safely(
+    config: &Config,
+    id: &str,
+    cwd: &str,
+    ran_in: Option<&str>,
+    transcript: Option<&Path>,
+) -> Result<Option<String>> {
+    if let Some(why) = rm_refusal(config, id, cwd, ran_in, transcript).await {
+        return Ok(Some(why));
+    }
+    rm(config, id).await.map(|()| None)
+}
+
+/// Whether two folders are the same one (links resolved where they exist).
+pub fn same_dir(a: &str, b: &str) -> bool {
+    let norm = |p: &str| {
+        std::fs::canonicalize(p).unwrap_or_else(|_| {
+            Path::new(p.trim_end_matches('/'))
+                .components()
+                .collect::<std::path::PathBuf>()
+        })
+    };
+    a == b || norm(a) == norm(b)
+}
+
+/// The worktree the daemon's job record of `id` names (`<config
+/// folder>/jobs/<id>/state.json`, `worktreePath`); an error when the record
+/// cannot be read, or names another folder than `cwd` for the session.
+fn job_worktree(config_dir: &Path, id: &str, cwd: &str) -> Result<Option<String>, String> {
+    let file = config_dir.join("jobs").join(id).join("state.json");
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "its record {} could not be read ({e})",
+                file.display()
+            ));
+        }
+    };
+    let record: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("its record {} is not JSON ({e})", file.display()))?;
+    if let Some(dir) = record["cwd"].as_str().filter(|d| !same_dir(d, cwd)) {
+        return Err(format!(
+            "its record says it started in {dir}, not in the conversation's folder"
+        ));
+    }
+    Ok(record["worktreePath"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .map(str::to_string))
+}
+
+/// The worktree a transcript's last `worktree-state` entry says the session
+/// works in (Claude Code writes one as it enters a worktree, and one with
+/// no `worktreeSession` as it leaves it).
+pub fn transcript_worktree(transcript: &Path) -> Option<String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(transcript).ok()?;
+    let mut last = None;
+    for line in std::io::BufReader::new(file).lines() {
+        let Ok(line) = line else { break };
+        if !line.contains("\"worktree-state\"") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if entry["type"] == "worktree-state" {
+            last = Some(
+                entry["worktreeSession"]["worktreePath"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| {
+                        entry["worktreeSession"]
+                            .is_object()
+                            .then(|| "a worktree".to_string())
+                    }),
+            );
+        }
+    }
+    last.flatten()
 }
 
 /// Starts a background session in `cwd`: a new one, or `resume` (a session
@@ -203,7 +365,7 @@ pub async fn start(
         Ok(session_id) => Ok(Started::Ok { id, session_id }),
         // Without its UUID the worker cannot follow the session, nor stop it
         // later: nobody would own it.
-        Err(error) => Err(abandon(config, &id, error).await),
+        Err(error) => Err(abandon(config, &id, cwd, error).await),
     }
 }
 
@@ -253,11 +415,18 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
     })
 }
 
-/// Stops and forgets the session `id`, which `start` launched but could not
-/// name: `error` says why, and also when stopping it failed.
-async fn abandon(config: &Config, id: &str, error: anyhow::Error) -> anyhow::Error {
+/// Stops and forgets the session `id`, which `start` launched in `cwd` but
+/// could not name: `error` says why, and also when stopping it failed. It
+/// is forgotten only as [`rm_safely`] allows.
+async fn abandon(config: &Config, id: &str, cwd: &Path, error: anyhow::Error) -> anyhow::Error {
     let cleanup = match stop(config, id).await {
-        Ok(()) => rm(config, id).await,
+        Ok(()) => rm_safely(config, id, &cwd.to_string_lossy(), None, None)
+            .await
+            .map(|kept| {
+                if let Some(why) = kept {
+                    tracing::warn!(bg = id, %why, "the session started but not named is left in the daemon's list");
+                }
+            }),
         Err(stop_error) => Err(stop_error),
     };
     match cleanup {
@@ -504,15 +673,159 @@ mod tests {
         // Another session's odd row says nothing about this one.
         let gone = rows(serde_json::json!([{ "id": "other", "pid": "x" }]));
         assert!(pick_strict(gone, "ab12cd34").unwrap().is_none());
+        // An ended row is the session's as the daemon keeps it (`--all`);
+        // `find_strict` keeps only a running one.
         let ended = rows(serde_json::json!([{ "id": "ab12cd34", "kind": "background" }]));
-        assert!(pick_strict(ended, "ab12cd34").unwrap().is_none());
+        assert!(
+            pick_strict(ended, "ab12cd34")
+                .unwrap()
+                .is_some_and(|r| !r.running())
+        );
         let running = rows(serde_json::json!([
             { "id": "ab12cd34", "pid": 7, "kind": "background", "status": "idle" },
+            { "id": "ab12cd34", "kind": "background", "state": "stopped" },
         ]));
         assert_eq!(
             pick_strict(running, "ab12cd34").unwrap().unwrap().pid,
             Some(7)
         );
+    }
+
+    fn row(v: serde_json::Value) -> AgentRow {
+        serde_json::from_value(v).unwrap()
+    }
+
+    // Prevents: a session restarted while Claude Code works on a turn
+    // (2.1.347 lists `busy` there, not `working`) or waits on the person.
+    #[test]
+    fn a_row_says_when_claude_code_is_busy() {
+        for busy in [
+            serde_json::json!({ "id": "a", "pid": 1, "status": "busy", "state": "working" }),
+            serde_json::json!({ "id": "a", "pid": 1, "status": "working" }),
+            serde_json::json!({ "id": "a", "pid": 1, "status": "waiting", "waitingFor": "permission prompt" }),
+            serde_json::json!({ "id": "a", "pid": 1, "status": "idle", "state": "blocked" }),
+            serde_json::json!({ "id": "a", "pid": 1, "status": "idle", "waitingFor": "dialog open" }),
+        ] {
+            assert!(row(busy.clone()).busy(), "{busy}");
+        }
+        for idle in [
+            serde_json::json!({ "id": "a", "pid": 1, "status": "idle", "state": "working" }),
+            serde_json::json!({ "id": "a", "pid": 1, "status": "idle", "state": "done", "waitingFor": "" }),
+            serde_json::json!({ "id": "a", "state": "stopped" }),
+        ] {
+            assert!(!row(idle.clone()).busy(), "{idle}");
+        }
+    }
+
+    // Prevents: `claude rm` deleting the worktree a session entered
+    // (EnterWorktree), or forgetting a session that may still run, ran
+    // elsewhere, or whose record cannot be read.
+    #[tokio::test]
+    async fn rm_leaves_a_session_with_a_worktree_of_its_own_alone() {
+        let listing = |dir: &Path, rows: &str| std::fs::write(dir.join("rows"), rows).unwrap();
+        let (dir, mut config) = fake_claude(
+            r#"echo "$@" >> "$OUT/calls"
+case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
+        );
+        config.config_dir = dir.path().join("cfg");
+        let cwd = dir.path().join("acme-web");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        let job = config.config_dir.join("jobs/ab12cd34/state.json");
+        std::fs::create_dir_all(job.parent().unwrap()).unwrap();
+        let rms = || {
+            std::fs::read_to_string(dir.path().join("calls"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("rm"))
+                .count()
+        };
+        let ended =
+            format!(r#"[{{"id":"ab12cd34","cwd":"{cwd}","kind":"background","state":"stopped"}}]"#);
+        listing(dir.path(), &ended);
+
+        // Ended, started and run in its folder, no worktree: forgotten.
+        std::fs::write(&job, format!(r#"{{"cwd":"{cwd}","respawnFlags":[]}}"#)).unwrap();
+        assert_eq!(
+            rm_safely(&config, "ab12cd34", &cwd, Some(&cwd), None)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(rms(), 1);
+
+        // Its job names the worktree it entered.
+        std::fs::write(
+            &job,
+            format!(r#"{{"cwd":"{cwd}","worktreePath":"{cwd}/.claude/worktrees/iso1","worktreeBranch":"worktree-iso1"}}"#),
+        )
+        .unwrap();
+        let why = rm_safely(&config, "ab12cd34", &cwd, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(why.contains(".claude/worktrees/iso1"), "{why}");
+        std::fs::write(&job, format!(r#"{{"cwd":"{cwd}"}}"#)).unwrap();
+        // It ran in another folder (a worktree) before it stopped.
+        let elsewhere = format!("{cwd}/.claude/worktrees/iso1");
+        let why = rm_safely(&config, "ab12cd34", &cwd, Some(&elsewhere), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(why.contains("ran in"), "{why}");
+        // Its transcript says it is in a worktree (and none once it left).
+        let transcript = dir.path().join("t.jsonl");
+        let entered = serde_json::json!({ "type": "worktree-state", "worktreeSession": { "worktreePath": elsewhere } });
+        std::fs::write(&transcript, format!("{{\"type\":\"user\"}}\n{entered}\n")).unwrap();
+        let why = rm_safely(&config, "ab12cd34", &cwd, None, Some(&transcript))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(why.contains("transcript"), "{why}");
+        let left = serde_json::json!({ "type": "worktree-state", "worktreeSession": null });
+        std::fs::write(&transcript, format!("{entered}\n{left}\n")).unwrap();
+        assert_eq!(transcript_worktree(&transcript), None);
+        // Still running, or a listing that cannot be read.
+        listing(
+            dir.path(),
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","status":"idle"}]"#,
+        );
+        let why = rm_safely(&config, "ab12cd34", &cwd, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(why.contains("still runs"), "{why}");
+        listing(dir.path(), "not json");
+        assert!(
+            rm_safely(&config, "ab12cd34", &cwd, None, None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // Started in another folder, by the daemon's row or its record.
+        listing(dir.path(), &ended.replace(&cwd, "/home/dev/other"));
+        let why = rm_safely(&config, "ab12cd34", &cwd, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(why.contains("/home/dev/other"), "{why}");
+        listing(dir.path(), &ended);
+        std::fs::write(&job, r#"{"cwd":"/home/dev/other"}"#).unwrap();
+        assert!(
+            rm_safely(&config, "ab12cd34", &cwd, None, None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        std::fs::write(&job, "{ not json").unwrap();
+        assert!(
+            rm_safely(&config, "ab12cd34", &cwd, None, None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // None of these ran `claude rm`.
+        assert_eq!(rms(), 1);
     }
 
     /// A fake `claude` running `body` (a shell script) in a folder of its
@@ -600,12 +913,13 @@ exec sleep 5"#,
     async fn a_session_that_cannot_be_named_is_stopped_and_removed() {
         let (dir, config) = fake_claude(
             r#"echo "$@" >> "$OUT/calls"
-case "$1" in agents) echo 'not json' ;; esac"#,
+case "$1" in agents) if [ "$3" = --all ]; then echo '[]'; else echo 'not json'; fi ;; esac"#,
         );
         let error = listed(&config, "ab12cd34", &[10, 10], LISTED_BUDGET)
             .await
             .unwrap_err();
-        let error = abandon(&config, "ab12cd34", error).await.to_string();
+        let cwd = Path::new("/home/dev/acme-web");
+        let error = abandon(&config, "ab12cd34", cwd, error).await.to_string();
         assert!(error.contains("claude agents failed"), "{error}");
         assert!(!error.contains("stopping it failed"), "{error}");
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
@@ -615,12 +929,13 @@ case "$1" in agents) echo 'not json' ;; esac"#,
                 "agents --json",
                 "agents --json",
                 "stop ab12cd34",
+                "agents --json --all",
                 "rm ab12cd34"
             ]
         );
         // A stop that fails is said too.
         let (_dir, config) = fake_claude(r#"echo 'daemon unreachable'; exit 1"#);
-        let error = abandon(&config, "ab12cd34", anyhow!("not listed"))
+        let error = abandon(&config, "ab12cd34", cwd, anyhow!("not listed"))
             .await
             .to_string();
         assert!(
