@@ -56,7 +56,12 @@ const cloudList = (current: typeof serving5 | null = serving5, more: Record<stri
     },
   })
 const PASSED = /^9c04e7f passed at \d\d:\d\d, here, the way iii cloud will run it$/
-const title = () => el.querySelector('.iii-cloud-cs-verdict > span, h2.iii-cloud-h')?.textContent
+const title = () =>
+  (
+    el.querySelector('.iii-cloud-cs-verdict > span') ??
+    el.querySelector('.cl-pagehead h2') ??
+    el.querySelector('h2.iii-cloud-h')
+  )?.textContent
 const path = where
 const radio = (label: string) =>
   [...el.querySelectorAll('[role=radio]')].find((r) => r.textContent?.startsWith(label)) as HTMLElement | undefined
@@ -853,9 +858,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     // The class the phone's wrap rules target.
     expect(el.querySelector('.iii-cloud-cs-stop .iii-cloud-cs-acts')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-cs-stop')).toBeTruthy()
-    expect(el.querySelector('.iii-cloud-ovhead .iii-cloud-ovtitle')?.textContent).toBe(
-      "Deployment #6 can't start as it is",
-    )
+    expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe("Deployment #6 can't start as it is")
     const t = text()
     expect(t).toContain(`iii cloud's plan blocks ${sha(blocked)}`)
     expect(t).toContain('Lock missing; Invalid compose file.')
