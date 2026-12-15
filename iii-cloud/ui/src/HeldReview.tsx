@@ -7,7 +7,6 @@ import { useEffect, useState } from 'react'
 import { cloudWrite, useDeployments } from './api'
 import { clock } from './asked'
 import { TypedConfirm } from './CheckStage'
-import { CloudLink, ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import { approvalOf, createDeployment, setPostgresLayout, setPostgresTier, usePlan } from './cloudData'
 import { useMembers } from './EnvDeploys'
@@ -233,7 +232,7 @@ export function HeldReview({
       <div className="iii-cloud-held" data-narrow={narrow ? '' : undefined}>
         <cl.PageHead eyebrow={`${project} · ${envName}`} title="Review plan" />
         <cl.Panel flush title="What it creates" role="region" aria-label="What it creates">
-          <SkelRows rows={2} />
+          <cl.SkelRows rows={2} />
         </cl.Panel>
       </div>
     ) : (
@@ -276,7 +275,7 @@ export function HeldReview({
               {`Code your CI uploaded${cloud?.commit?.sha ? ` · commit ${sha7(cloud.commit.sha)}` : ''}`}
             </span>
           }
-          actions={consoleUrl ? <CloudLink href={consoleUrl}>Plan in iii cloud</CloudLink> : null}
+          actions={consoleUrl ? <cl.CloudLink href={consoleUrl}>Plan in iii cloud</cl.CloudLink> : null}
         />
         <p className="iii-cloud-held-why">
           Its code came from your CI, not from the repository, so it is approved in iii cloud, where its own plan is
@@ -368,7 +367,7 @@ export function HeldReview({
         sub={<span className="iii-cloud-held-facts">{facts.join(' · ')}</span>}
         actions={
           <>
-            {consoleUrl ? <CloudLink href={consoleUrl}>Plan in iii cloud</CloudLink> : null}
+            {consoleUrl ? <cl.CloudLink href={consoleUrl}>Plan in iii cloud</cl.CloudLink> : null}
             <Button size="sm" variant="secondary" onClick={() => go({ at: 'deploy', env: envId })}>
               Go to the check
             </Button>
@@ -419,11 +418,11 @@ export function HeldReview({
         />
       ) : null}
       {plan.error && !data ? (
-        <ReadError headline="The plan could not be read" detail={plan.error.message} retry={plan.refetch} />
+        <cl.ReadError headline="The plan could not be read" detail={plan.error.message} retry={plan.refetch} />
       ) : null}
       {!data && !plan.error ? (
         <cl.Panel flush title="What it creates" role="region" aria-label="What it creates">
-          <SkelRows rows={2} />
+          <cl.SkelRows rows={2} />
         </cl.Panel>
       ) : null}
 

@@ -8,7 +8,6 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'
-import { CloudLink, ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import { restoreConfigVersion, useConfigDiff } from './cloudData'
 import { envPageUrl, plainMessage, plural } from './model'
@@ -109,12 +108,7 @@ export function ConfigHistory({
     const by = v.applied_by === null ? null : v.applied_by === me ? 'You' : 'a teammate'
     const at = clock(v.applied_at)
     const groups = v.restarts.map((g) => <Chip key={g}>{g}</Chip>)
-    const pill = (
-      <span className="iii-cloud-hist-state">
-        <cl.Dot tone={s.dot} />
-        {s.label}
-      </span>
-    )
+    const pill = <cl.StateWord tone={s.dot}>{s.label}</cl.StateWord>
     const now = v.number === current
     const restore =
       v.status === 'good' && !now ? (
@@ -185,7 +179,7 @@ export function ConfigHistory({
 
   if (list.error)
     return (
-      <ReadError
+      <cl.ReadError
         headline="Couldn't read the configuration history from iii cloud"
         detail={plainMessage(list.error)}
         retry={list.refetch}
@@ -193,20 +187,26 @@ export function ConfigHistory({
     )
 
   const body = !list.data ? (
-    <SkelRows rows={3} />
+    <cl.SkelRows rows={3} />
   ) : versions.length === 0 ? (
     <p className="iii-cloud-desc iii-cloud-hist-foot">
       No configuration change yet: {envName} runs its compose file's settings.
     </p>
   ) : null
 
+  const note = pending
+    ? 'Restore waits until the changes on Worker config are applied or discarded.'
+    : narrow
+      ? "Restoring applies a Good version's values again as a new version."
+      : `Restoring a Good version applies its values again as a new version${production ? `; ${envName} needs an Owner or Admin` : ''}. A failed version can't be restored.`
   return (
     <cl.Panel
       title="Configuration history"
       role="region"
       aria-label="Configuration history"
-      end={console_ ? <CloudLink href={console_}>History in iii cloud</CloudLink> : null}
+      end={console_ ? <cl.CloudLink href={console_}>History in iii cloud</cl.CloudLink> : null}
       flush
+      foot={body ? undefined : note}
     >
       {summary ? <p className="iii-cloud-desc iii-cloud-hist-sum">{summary}</p> : null}
       {said ? (
@@ -228,14 +228,7 @@ export function ConfigHistory({
       ) : null}
       {body ??
         (narrow ? (
-          <div className="iii-cloud-hist">
-            {versions.map(row)}
-            <p className="iii-cloud-desc iii-cloud-set-note">
-              {pending
-                ? 'Restore waits until the changes on Worker config are applied or discarded.'
-                : "Restoring applies a Good version's values again as a new version."}
-            </p>
-          </div>
+          <div className="iii-cloud-hist">{versions.map(row)}</div>
         ) : (
           <div className="iii-cloud-hist">
             <div className="iii-cloud-vrow iii-cloud-vhead" aria-hidden>
@@ -245,12 +238,6 @@ export function ConfigHistory({
               <span />
             </div>
             {versions.map(row)}
-            <p className="iii-cloud-desc iii-cloud-hist-foot">
-              {pending
-                ? 'Restore waits until the changes on Worker config are applied or discarded.'
-                : `Restoring a Good version applies its values again as a new version${production ? `; ${envName} needs an Owner or Admin` : ''}.`}{' '}
-              A failed version can't be restored.
-            </p>
           </div>
         ))}
     </cl.Panel>
@@ -360,13 +347,13 @@ function Diff({
         ) : null}
       </div>
       {diff.error ? (
-        <ReadError
+        <cl.ReadError
           headline={`Couldn't read what v${v.number} changed`}
           detail={plainMessage(diff.error)}
           retry={diff.refetch}
         />
       ) : !diff.data ? (
-        <SkelRows rows={2} />
+        <cl.SkelRows rows={2} />
       ) : (
         workers.map((w) => (
           // biome-ignore lint/a11y/useSemanticElements: <fieldset> would add its own border, padding and min-width

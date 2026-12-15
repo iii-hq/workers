@@ -60,7 +60,7 @@ describe('the list', () => {
     expect(v2).toMatch(/v2.*Good.*#53.*You.*19 Nov 14:23.*app.*Now in production/)
     expect(v1).toMatch(/v1.*Good.*#46.*You.*17 Nov 11:27.*ui/)
     expect(rowOf('v2').querySelector('[data-badge]')).toBeNull()
-    expect(rowOf('v2').querySelector('.iii-cloud-hist-state .cl-dot')?.getAttribute('data-tone')).toBe('ok')
+    expect(rowOf('v2').querySelector('.cl-state .cl-dot')?.getAttribute('data-tone')).toBe('ok')
   })
 
   it('names the deploy by its number, as a button to its record', async () => {
@@ -80,7 +80,7 @@ describe('the list', () => {
 
   it('Failed is alert and Pending is warn: a dot and a word', async () => {
     await board('config-history-states')
-    const tone = (v: string) => rowOf(v).querySelector('.iii-cloud-hist-state')
+    const tone = (v: string) => rowOf(v).querySelector('.cl-state')
     const dot = (v: string) => tone(v)?.querySelector('.cl-dot')?.getAttribute('data-tone')
     expect([tone('v3')?.textContent, dot('v3')]).toEqual(['Failed', 'alert'])
     expect([tone('v4')?.textContent, dot('v4')]).toEqual(['Pending', 'warn'])

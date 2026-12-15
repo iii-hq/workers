@@ -10,7 +10,6 @@ import {
   Panel,
   SearchField,
   SegmentedControl,
-  Skeleton,
   Table,
   TableBody,
   TableCell,
@@ -449,16 +448,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   }
 
   const errorNotice = (headline: string, detail: string, retry: () => void) => (
-    <Notice
-      variant="warn"
-      headline={headline}
-      detail={detail}
-      action={
-        <Button size="sm" variant="secondary" onClick={retry}>
-          Retry
-        </Button>
-      }
-    />
+    <cl.ReadError headline={headline} detail={detail} retry={retry} />
   )
 
   /** A phone's row: 44 px, the name and a line under it; it opens its own form. */
@@ -620,7 +610,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
       <div>{done.map((r) => phoneRow(r, setLine(r)))}</div>
     ) : (
       <TableViewport>
-        <Table inset className="iii-cloud-table iii-cloud-set-table">
+        <Table inset className="iii-cloud-table">
           <TableHeader>
             <TableRow>
               <TableHead>
@@ -884,15 +874,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             : null}
           {loading && none ? (
             <cl.Panel title="Secrets & variables" role="region" aria-label="Secrets & variables" flush>
-              <div className="iii-cloud-set-skels" aria-busy>
-                {[0, 1, 2, 3].map((n) => (
-                  <div key={n} className="iii-cloud-set-srow">
-                    {[0, 1, 2, 3].map((m) => (
-                      <Skeleton key={m} />
-                    ))}
-                  </div>
-                ))}
-              </div>
+              <cl.SkelRows rows={4} />
             </cl.Panel>
           ) : unanswered ? (
             names.length ? (

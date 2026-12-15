@@ -69,7 +69,7 @@ describe('the config import', () => {
     )
     await settle()
     expect(document.body.textContent).toContain('iii cloud had a problem')
-    await click([...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Retry'))
+    await click([...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Try again'))
     await settle()
     expect(calls).toBe(2)
     expect(document.body.textContent).not.toContain('iii cloud had a problem')

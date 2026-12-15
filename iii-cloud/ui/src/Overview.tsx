@@ -57,8 +57,6 @@ import {
   FolderPanel,
   HealthStrip,
   OtherEnvironments,
-  PanelSkeleton,
-  Unread,
   WorkersTable,
 } from './OverviewPanels'
 import { ProposedDialog } from './ProposedDialog'
@@ -638,7 +636,7 @@ export function EnvHome({
               ) : (next.state === 'current' || next.state === 'empty') &&
                 (promoteRead !== 'ok' || feedRead !== 'ok') ? (
                 // "Nothing new to deploy" and "Nothing is live" are answers: a read that failed or is going says that instead.
-                <Unread
+                <cl.Unread
                   what={feedRead !== 'ok' ? 'what is deployed' : 'what the other environment has'}
                   state={feedRead === 'failed' || promoteRead === 'failed' ? 'failed' : 'reading'}
                   note={feed.error ? plainMessage(feed.error) : undefined}
@@ -711,7 +709,7 @@ export function EnvHome({
               <NotDeployedPanel env={env} />
             ) : live && env ? (
               feedRead === 'failed' ? (
-                <Unread
+                <cl.Unread
                   what="the deployment list"
                   state="failed"
                   note={feed.error ? `${plainMessage(feed.error)} Roll back and the history wait for it` : undefined}
@@ -720,7 +718,7 @@ export function EnvHome({
               ) : null
             ) : !live && env ? (
               feedRead === 'failed' ? (
-                <Unread what="what is deployed" state="failed" retry={feed.refetch} />
+                <cl.Unread what="what is deployed" state="failed" retry={feed.refetch} />
               ) : null
             ) : null}
           </Guard>
@@ -742,7 +740,7 @@ export function EnvHome({
               ) : fresh ? (
                 <NoWorkersPanel envName={env?.name ?? 'it'} />
               ) : loading ? (
-                <PanelSkeleton rows={3} label="Reading the workers" />
+                <cl.PanelSkeleton rows={3} label="Reading the workers" />
               ) : null}
               {activity}
             </div>
@@ -754,7 +752,7 @@ export function EnvHome({
               )}
               {others}
               <FolderPanel host={host} status={status} envId={envId} />
-              {loading ? <PanelSkeleton rows={3} label="Reading the deployment" /> : null}
+              {loading ? <cl.PanelSkeleton rows={3} label="Reading the deployment" /> : null}
               {live && env ? (
                 <Guard host={host} what="The deployment">
                   <DeploymentPanel

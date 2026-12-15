@@ -203,7 +203,7 @@ describe('the page', () => {
   it('says iii cloud did not answer, with Retry', async () => {
     await mount(base, ctx({ at: 'resources', env: ENV.id }), cloudAnswers({}))
     for (let i = 0; i < 4; i++) await flush()
-    expect(el.querySelector('.rs')?.textContent).toContain('Retry')
+    expect(el.querySelector('.rs')?.textContent).toContain('Try again')
     expect(el.querySelector('.rs .cl-ftabs')).toBeNull()
   })
 

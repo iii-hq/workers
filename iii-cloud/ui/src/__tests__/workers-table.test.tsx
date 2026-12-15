@@ -1,9 +1,9 @@
-// WorkersPanel (canvas Ov1): a card per machine group, with its state and a chip per worker.
+// WorkersTable (the cloud's table): a row per machine group, with its state and a chip per worker.
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { WorkersPanel } from '../EnvSide'
+import { WorkersTable } from '../OverviewPanels'
 
 const w = (group: string, worker: string, more = {}) => ({
   group,
@@ -26,10 +26,10 @@ const machines = {
   ],
 }
 
-describe('WorkersPanel', () => {
+describe('WorkersTable', () => {
   it('a card per group, with its machines; workers of the same name sit in each of their groups', () => {
     const html = renderToStaticMarkup(
-      <WorkersPanel
+      <WorkersTable
         health={{ workers: [w('api', 'database'), w('jobs', 'database'), w('jobs', 'queue')] } as never}
         machines={machines}
         restartUrl="https://cloud.iii.dev/iii/registry/dev"
@@ -45,7 +45,7 @@ describe('WorkersPanel', () => {
 
   it('a worker down or restarting says so on its group, and the link is the way to restart it', () => {
     const html = renderToStaticMarkup(
-      <WorkersPanel
+      <WorkersTable
         health={{ workers: [w('api', 'search', { ready: false }), w('jobs', 'queue', { restarts: 3 })] } as never}
         machines={null}
         restartUrl="https://cloud.iii.dev/iii/registry/dev"
@@ -64,10 +64,10 @@ describe('WorkersPanel', () => {
     const el = document.createElement('div')
     document.body.append(el)
     const root = createRoot(el)
-    await act(async () => root.render(<WorkersPanel health={{ workers } as never} machines={null} />))
-    const chips = () => [...el.querySelectorAll('.iii-cloud-wchip')].map((c) => c.textContent)
+    await act(async () => root.render(<WorkersTable health={{ workers } as never} machines={null} />))
+    const chips = () => [...el.querySelectorAll('.cl-chip')].map((c) => c.textContent)
     expect(chips()).toEqual(['w18 (2)', ...names.slice(0, 11)])
-    const more = el.querySelector<HTMLButtonElement>('button.iii-cloud-wmore')
+    const more = el.querySelector<HTMLButtonElement>('button.iii-cloud-linkbtn')
     expect(more?.textContent).toBe('Show 8 more')
     await act(async () => more?.click())
     expect(chips()).toHaveLength(20)

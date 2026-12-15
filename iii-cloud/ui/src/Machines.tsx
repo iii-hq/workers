@@ -8,7 +8,6 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, EmptyState, Eyebrow, Skeleton } from '@iii-dev/console-ui'
 import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
-import { CloudLink, ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import {
   restartEngine,
@@ -21,7 +20,7 @@ import {
   useScaleEvents,
 } from './cloudData'
 import { LOCKED_WHY, useLocked } from './hub'
-import { ago, cap, envPageUrl, plainMessage, plural, projectName } from './model'
+import { ago, cap, envPageUrl, percent, plainMessage, plural, projectName } from './model'
 import { NewTabHint } from './parts'
 import type { EnvHealth, EnvMachines, MachineGroup, MachineSize, MachineUsagePoint, ScaleEvent, Status } from './types'
 
@@ -179,10 +178,10 @@ const MeterCell = ({ label, m, series, text }: { label: string; m: Meter | null;
     {m ? (
       <>
         <span className="cl-mch-meter-line">
-          <span className="cl-mch-meter-num">{`${Math.round(m.share * 100)}%`}</span>
+          <span className="cl-mch-meter-num">{percent(m.share * 100)}</span>
           <span className="cl-mch-meter-text">{text}</span>
         </span>
-        <span className="cl-mch-track" role="img" aria-label={`${label}: ${Math.round(m.share * 100)}%, ${text}`}>
+        <span className="cl-mch-track" role="img" aria-label={`${label}: ${percent(m.share * 100)}, ${text}`}>
           <span className="cl-mch-fill" style={{ width: `${Math.min(100, m.share * 100)}%` }} />
         </span>
         {series.length > 1 ? (
@@ -259,7 +258,7 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
       <div className="cl-ov cl-mch">
         <cl.PageHead eyebrow={eyebrow} title="Machines" />
         {machines.error ? (
-          <ReadError
+          <cl.ReadError
             headline="iii cloud didn't answer"
             detail={`${plainMessage(machines.error)} The machines of ${envName || 'this environment'} are not shown until it does.`}
             retry={machines.refetch}
@@ -272,10 +271,10 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
               ))}
             </cl.KpiStrip>
             <cl.Panel title="Groups" role="region" aria-label="Groups" flush>
-              <SkelRows rows={3} />
+              <cl.SkelRows rows={3} />
             </cl.Panel>
             <cl.Panel title="Scale events" role="region" aria-label="Scale events" flush>
-              <SkelRows rows={2} />
+              <cl.SkelRows rows={2} />
             </cl.Panel>
           </>
         )}
@@ -378,15 +377,13 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
             <cl.Kpi label="Replicas running" value={replicas} sub={`across ${plural(m.groups.length, 'group')}`} />
             <cl.Kpi
               label="Busiest CPU"
-              value={cpu ? Math.round(cpu.m.share * 100) : '–'}
-              unit={cpu ? '%' : undefined}
+              value={cpu ? percent(cpu.m.share * 100) : '–'}
               tone={near(cpu?.m.share ?? null) ? 'warn' : undefined}
               sub={cpu ? `${cpu.g.name} · ${vcpu(cpu.m.used)} of ${vcpu(cpu.m.limit)}` : 'No reading yet'}
             />
             <cl.Kpi
               label="Busiest memory"
-              value={mem ? Math.round(mem.m.share * 100) : '–'}
-              unit={mem ? '%' : undefined}
+              value={mem ? percent(mem.m.share * 100) : '–'}
               tone={near(mem?.m.share ?? null) ? 'warn' : undefined}
               sub={mem ? `${mem.g.name} · ${bytes(mem.m.used)} of ${bytes(mem.m.limit)}` : 'No reading yet'}
             />
@@ -404,7 +401,8 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
             role="region"
             aria-label="Groups"
             flush
-            end={sizeUrl ? <CloudLink href={sizeUrl}>Change size in iii cloud</CloudLink> : null}
+            end={sizeUrl ? <cl.CloudLink href={sizeUrl}>Change size in iii cloud</cl.CloudLink> : null}
+            foot="Sizes and replica counts are yours to set, in iii cloud. This page shows them."
           >
             <div className="cl-mch-table">
               <div className="cl-mch-row cl-mch-head" aria-hidden="true">
@@ -519,9 +517,6 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
                 })}
               </ul>
             </div>
-            <p className="iii-cloud-desc cl-mch-foot">
-              Sizes and replica counts are yours to set, in iii cloud. This page shows them.
-            </p>
           </cl.Panel>
 
           <cl.Panel
@@ -530,11 +525,23 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
             role="region"
             aria-label="Scale events"
             flush
+            foot={
+              events.data?.next_cursor && sizeUrl ? (
+                <span>
+                  {'Older events are in '}
+                  <a className="iii-cloud-linkbtn" href={sizeUrl} target="_blank" rel="noreferrer">
+                    iii cloud
+                    <NewTabHint />
+                  </a>
+                  .
+                </span>
+              ) : undefined
+            }
           >
             {events.error ? (
-              <p className="iii-cloud-desc cl-mch-foot" role="status">
-                {`${plainMessage(events.error)} The scale events are not shown.`}
-              </p>
+              <div className="cl-mch-note">
+                <cl.ReadError what="the scale events" error={events.error} retry={events.refetch} />
+              </div>
             ) : events.data?.events.length ? (
               <ul className="cl-mch-events">
                 {events.data.events.slice(0, SCALE_ROWS).map((e) => (
@@ -544,18 +551,8 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
                 ))}
               </ul>
             ) : (
-              <p className="iii-cloud-desc cl-mch-foot">Autoscaling has not changed a replica count yet.</p>
+              <p className="iii-cloud-desc cl-mch-note">Autoscaling has not changed a replica count yet.</p>
             )}
-            {events.data?.next_cursor && sizeUrl ? (
-              <p className="iii-cloud-desc cl-mch-foot">
-                {'Older events are in '}
-                <a className="iii-cloud-linkbtn" href={sizeUrl} target="_blank" rel="noreferrer">
-                  iii cloud
-                  <NewTabHint />
-                </a>
-                .
-              </p>
-            ) : null}
           </cl.Panel>
         </>
       )}

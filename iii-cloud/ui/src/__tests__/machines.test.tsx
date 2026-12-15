@@ -192,7 +192,7 @@ describe('the page', () => {
     expect(text()).toContain('Nothing runs yet')
     await open({ [at('/machines')]: undefined })
     expect(text()).toContain("iii cloud didn't answer")
-    expect(btn('Retry')).toBeTruthy()
+    expect(btn('Try again')).toBeTruthy()
   })
 })
 

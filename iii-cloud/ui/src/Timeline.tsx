@@ -10,7 +10,6 @@ import { useConfigVersions, useEnvHealth, useScaleEvents, useTraffic } from './c
 import { servingOf, useDeployments } from './EnvOverview'
 import { dayOf, timeOf } from './loglines'
 import { plural } from './model'
-import { ReadFailed } from './OverviewPanels'
 import type { Route } from './route'
 import { changesOf, errorsCompared, type Mark, marksOf, PERIOD_MS, place, TRACKS, trackOf } from './timelineData'
 import type { Activity, Status, TrafficPeriod } from './types'
@@ -149,9 +148,9 @@ export function Timeline({
             </div>
             {serving ? <p className="tl-note">{`Live now: #${serving.number}. Times are in your time zone.`}</p> : null}
             {failed.length ? (
-              <ReadFailed
+              <cl.ReadError
                 what={failed.join(', ')}
-                note={`${failed.length === 1 ? 'Its track is' : 'Their tracks are'} left out.`}
+                detail={`${failed.length === 1 ? 'Its track is' : 'Their tracks are'} left out.`}
                 retry={() => {
                   for (const [, r] of reads) r.refetch()
                 }}

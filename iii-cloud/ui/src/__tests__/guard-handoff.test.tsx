@@ -1,9 +1,9 @@
 // The page keeps working when one panel throws, and an automatic hand-off never takes the person's place.
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { WorkersPanel } from '../EnvSide'
 import { agent, base } from '../fixtures/base'
 import { chatOf, handOff } from '../handoff'
+import { WorkersTable } from '../OverviewPanels'
 import { Guard } from '../parts'
 import type { Health, Status } from '../types'
 import { fakeHost } from './host'
@@ -36,7 +36,7 @@ describe('Guard', () => {
 
   it('a /health answer without workers renders nothing and does not throw', async () => {
     const health = { status: 'healthy', checked_at: '2026-12-01T08:00:00Z' } as unknown as Health
-    await act(async () => root.render(<WorkersPanel health={health} machines={null} />))
+    await act(async () => root.render(<WorkersTable health={health} machines={null} />))
     expect(el.textContent).toBe('')
   })
 })

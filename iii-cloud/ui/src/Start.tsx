@@ -42,6 +42,7 @@ import {
   minutesLabel,
   needsAction,
   openProblems,
+  percent,
   plainDetail,
   plainMessage,
   planHeld,
@@ -410,10 +411,7 @@ function alertAt(s: { requests: number[]; errors: number[] }): number[] {
   return out
 }
 /** A share as the cloud writes it: 0%, 0.23%, 4.1%. */
-const pct = (n: number, of: number) => {
-  const x = (n / of) * 100
-  return `${n === 0 ? 0 : x < 1 ? x.toFixed(2) : x.toFixed(1)}%`
-}
+const pct = (n: number, of: number) => percent((n / of) * 100)
 /** 1,840 -> "1,840"; 463,300 -> "463.3k". */
 export function compact(n: number): string {
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`
@@ -735,12 +733,7 @@ function PlaceRow({
     )
   } else if (gone) {
     const rec = deletions.data?.deletions.find((d) => d.kind === 'project' && d.project?.id === place.cp)
-    word = (
-      <span className="iii-cloud-home-word">
-        <Dot tone="ghost" />
-        Deleted
-      </span>
-    )
+    word = <cl.StateWord tone="idle">Deleted</cl.StateWord>
     detail =
       rec?.restorable && rec.restorable_until
         ? `restorable until ${shortDate(rec.restorable_until)}`
@@ -2049,10 +2042,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
               <span role="cell" className="iii-cloud-mono">{`#${d.number}`}</span>
               <span role="cell">{at}</span>
               <span role="cell">
-                <span className="iii-cloud-home-word">
-                  <cl.Dot tone={toneOf(st.tone)} />
-                  {st.label}
-                </span>
+                <cl.StateWord tone={toneOf(st.tone)}>{st.label}</cl.StateWord>
               </span>
               <span role="cell" className="iii-cloud-desc">
                 <Mono>{sha7(d.commit?.sha)}</Mono>
@@ -2064,7 +2054,6 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
             </button>
           )
         })}
-        <p className="iii-cloud-ptable-foot">{`${plural(recent.length, 'deployment')} · the newest of every environment`}</p>
       </div>
     ) : (
       <EmptyState
@@ -2105,6 +2094,9 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
               flush
               role="region"
               aria-label="Recent deployments"
+              foot={
+                recent.length ? `${plural(recent.length, 'deployment')} · the newest of every environment` : undefined
+              }
             >
               {deployments}
             </cl.Panel>

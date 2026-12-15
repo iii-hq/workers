@@ -5,11 +5,9 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Input } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Copy, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { TypedConfirm } from './CheckStage'
-import { ReadError } from './CloudBits'
 import * as cl from './cloud'
 import { addDomain, checkDomain, removeDomain, useDomains } from './cloudData'
 import { dialogWriteKey, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
@@ -47,20 +45,6 @@ const hostOf = (url: string | null | undefined) => {
 
 const asError = (err: unknown): WorkerError => workerError(err, errorCode(err), errorMessage(err))
 
-/** A DNS name or value as a code line with its Copy. */
-function Copyable({ what, value }: { what: string; value: string }) {
-  const copy = useCopyFlash(value, 5000)
-  return (
-    <span className="cl-dom-copy">
-      <cl.CodeLine>{value}</cl.CodeLine>
-      <Button variant="secondary" size="sm" aria-label={`Copy the ${what}`} onClick={copy.copy}>
-        <Copy aria-hidden />
-        {copy.state === 'copied' ? 'Copied' : 'Copy'}
-      </Button>
-    </span>
-  )
-}
-
 /** The records a domain asks for: the TXT that proves it, and the CNAME that brings its traffic to the address. */
 function Records({ domain, address }: { domain: Domain; address: string | null }) {
   const rows = [
@@ -74,11 +58,11 @@ function Records({ domain, address }: { domain: Domain; address: string | null }
           <cl.Stamp>{r.type}</cl.Stamp>
           <span className="cl-dom-recfield">
             <span className="iii-cloud-desc">Name</span>
-            <Copyable what={`${r.type} name`} value={r.name} />
+            <cl.CodeLine copyLabel={`Copy the ${r.type} name`}>{r.name}</cl.CodeLine>
           </span>
           <span className="cl-dom-recfield">
             <span className="iii-cloud-desc">Value</span>
-            <Copyable what={`${r.type} value`} value={r.value} />
+            <cl.CodeLine copyLabel={`Copy the ${r.type} value`}>{r.value}</cl.CodeLine>
           </span>
         </div>
       ))}
@@ -341,7 +325,7 @@ export function Domains({ host, status, envId }: { host: Host; status: Status; e
         </ul>
         {list.error ? (
           <div className="cl-dom-pad">
-            <ReadError
+            <cl.ReadError
               headline="iii cloud didn't answer"
               detail={`${plainMessage(list.error)} The domains of ${env} are not shown until it does.`}
               retry={list.refetch}

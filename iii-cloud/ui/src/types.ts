@@ -665,9 +665,6 @@ export type SaveItem =
   | { name: string; from: 'leave_empty' }
   | { name: string; from: 'copy'; environment_id: string }
 
-/** What `iii-cloud::values::skip` answers: the environment's skipped names after the call, sorted. */
-export type ValuesSkipped = { environment_id: string; names: string[] }
-
 export type ValuesSaved = {
   environment_id: string
   results: { name: string; ok: boolean; error?: WorkerError }[]

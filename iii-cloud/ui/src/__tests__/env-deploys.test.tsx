@@ -286,8 +286,7 @@ describe("a failed deployment's record (Env3)", () => {
     expect(el.querySelector('pre.iii-cloud-log')?.textContent).toContain('group app has no http package')
     expect(byText('a', 'Full log in iii cloud')?.getAttribute('href')).toContain('/deployments/2')
     expect(place()).toBe('Deployments')
-    // Failed shows once, under the cause, never also in the bar.
-    expect(el.querySelector('[role=toolbar]')?.textContent).not.toContain('Failed')
+    // Failed shows once, under the cause.
     expect(text().match(/Failed/g)).toHaveLength(1)
     // No rollback, no log tabs, no stages list: iii cloud has them, and no call asks for them.
     for (const gone of ['Roll back', 'Errors only', 'Open that deployment', 'Stages']) expect(t).not.toContain(gone)
@@ -486,9 +485,10 @@ describe('Open on a row', () => {
     expect(el.querySelector('.cl-peek')).not.toBeNull()
     await click(byText('[role=menuitem]', "Open #2's record"))
     await settle()
-    expect(path()).toBe('Home / registry · dev / Deployment #2')
-    // Its title leads with the way back to the Deployments place (canvas Ov6).
-    await click(byText('button', 'Deployments'))
+    // A failed record has the cloud's page head of its own: the path bar is not drawn above it.
+    expect(el.querySelector('.iii-cloud-failure .cl-pagehead')).not.toBeNull()
+    expect(path()).toBe('Home / registry · dev / #2')
+    await click(byText('[role=tab]', 'Deployments'))
     expect(path()).toBe('Home / registry · dev / Deployments')
   })
 })
@@ -548,7 +548,7 @@ describe("Deployments in the cloud's look", () => {
     const kpis = el.querySelector('.cl-kpis')?.textContent ?? ''
     expect(kpis).toContain('Deployments · 7 days')
     expect(kpis).toContain('Success rate')
-    expect(kpis).toContain('89%')
+    expect(kpis).toContain('88.9%')
     expect(kpis).toContain('Median duration')
     expect(kpis).toContain('1 min 47 s')
     expect(kpis).toContain('p90 2 min 40 s')
