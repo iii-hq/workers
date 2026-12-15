@@ -6,7 +6,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use acp_client::preview::{PreviewRequest, PreviewResponse};
-use acp_client::runtime::{AdoptRequest, AdoptResponse};
+use acp_client::runtime::{AdoptRequest, AdoptResponse, SESSION_SCOPE};
 use acp_client::turn::iii_cli_note;
 use serde_json::{Value, json};
 use support::replays::{agent_chunk, opencode_replay, user_chunk};
@@ -228,6 +228,41 @@ async fn a_session_a_chat_continues_is_not_replayed() {
         PreviewResponse::Ok { .. }
     ));
     gone(&s);
+}
+
+#[tokio::test]
+async fn a_shutdown_during_the_scan_of_the_chats_starts_no_agent() {
+    let s = boot(
+        json!({"before": {"session/load": opencode_replay(&note())}}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    let starts = s.agent.envs().len();
+    s.host
+        .delay_state("state::list", SESSION_SCOPE, Duration::from_millis(300), 1);
+    let since = s.host.calls().len();
+    let shutdown = async {
+        eventually("the preview scans the chats", || async {
+            s.host
+                .calls()
+                .split_off(since)
+                .iter()
+                .any(|(id, _)| id == "state::list")
+        })
+        .await;
+        s.manager.shutdown().await;
+    };
+    let (answer, ()) = tokio::join!(s.manager.preview(req(&s, "ses_7")), shutdown);
+    assert_eq!(
+        answer,
+        Err("The acp-client worker is shutting down.".to_string())
+    );
+    assert_eq!(
+        s.agent.envs().len(),
+        starts,
+        "an agent started after shutdown"
+    );
 }
 
 #[cfg(unix)]
