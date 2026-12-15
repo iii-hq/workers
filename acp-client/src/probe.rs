@@ -29,6 +29,7 @@ pub struct ProbeTimings {
     pub session_new: Duration,
     /// How long to wait for the `usage_update` that tells the context window
     /// and the `available_commands_update` that lists the slash commands.
+    /// On v2 it waits only for the commands.
     pub usage_wait: Duration,
     pub close: Duration,
     pub stop_grace: Duration,
@@ -237,7 +238,10 @@ async fn talk(
     // Sign-in found from here on is reported after the session is closed.
     let mut sign_in = false;
     let deadline = Instant::now() + timings.usage_wait;
-    while cache.context_size.is_none() || cache.available_commands.is_none() {
+    // Codex on v2 tells no window before a turn, and writes any sign-in change before its `session/new` answer.
+    while (agent.rpc.wire() == Wire::V1 && cache.context_size.is_none())
+        || cache.available_commands.is_none()
+    {
         let Ok(Some(message)) = timeout_at(deadline, inbound.recv()).await else {
             break;
         };

@@ -4,13 +4,15 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use acp_client::config::check_agent;
 use acp_client::history::Loaded;
-use acp_client::probe::initialize_params;
+use acp_client::probe::{ProbeTimings, initialize_params, probe};
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::wire::{self, Wire};
 use serde_json::{Value, json};
+use support::fake_agent::Scripted;
 use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run, wants_v2};
 
 fn says_ok() -> Value {
@@ -230,6 +232,55 @@ async fn a_signed_out_notification_then_a_signed_in_one_is_not_sign_in() {
         "{:?}",
         cache.detail
     );
+}
+
+/// A probe of `script` on v2 with a 5 s window, and how long it took.
+async fn probe_v2(script: Value) -> (acp_client::cache::AgentCache, Scripted, Duration) {
+    let agent = Scripted::new(script);
+    let mut raw = agent.entry();
+    raw["protocol"] = json!(2);
+    let entry = check_agent("fake", &raw).unwrap();
+    let timings = ProbeTimings {
+        usage_wait: Duration::from_secs(5),
+        ..ProbeTimings::default()
+    };
+    let path = std::env::var("PATH").ok();
+    let started = Instant::now();
+    let cache = probe(&entry, None, &[], path.as_deref(), &timings).await;
+    (cache, agent, started.elapsed())
+}
+
+#[tokio::test]
+async fn a_v2_probe_ends_once_the_commands_are_in() {
+    let (cache, _agent, elapsed) = probe_v2(json!({"protocol": 2})).await;
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    assert_eq!(cache.status, acp_client::cache::ProbeStatus::Ready);
+    assert_eq!(cache.protocol_version, Some(2));
+    let commands = cache.available_commands.clone().unwrap();
+    assert!(commands.iter().any(|c| c["name"] == "review"));
+    assert_eq!(cache.context_size, None);
+}
+
+#[tokio::test]
+async fn a_v2_sign_in_notice_before_the_session_answer_is_sign_in_without_the_wait() {
+    // Codex's order: the notice is written before the `session/new` answer.
+    let notice = json!({"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "unauthenticated"}});
+    let script = json!({"protocol": 2, "auth_status": true,
+        "answers": {"auth/status": {"result": {"state": "unknown"}}},
+        "before": {"session/new": [notice]}});
+    let (cache, agent, elapsed) = probe_v2(script).await;
+    assert_eq!(
+        cache.status,
+        acp_client::cache::ProbeStatus::SignIn,
+        "{:?}",
+        cache.detail
+    );
+    assert_eq!(
+        cache.detail.as_deref(),
+        Some("Run `fake login` in the terminal")
+    );
+    assert!(agent.log().iter().any(|f| f["method"] == "session/close"));
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
 }
 
 #[tokio::test]

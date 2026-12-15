@@ -56,6 +56,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - A conversation that ran on `acp-claude` is refused by the harness
   (`harness_unavailable`) unless `claude` names another agent. Start a new
   conversation on the `claude-code` harness.
+- On version 2 the Codex probe no longer waits 2 s for a context window that
+  Codex sends only during a turn. Codex tells its sign-in state before it
+  answers `session/new`, so the probe still finds a signed-out Codex.
 
 ### Fixed
 
