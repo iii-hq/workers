@@ -32,8 +32,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   for the next message, as for any slash command.
 - **Compaction notices.** When the agent compacts the conversation, the
   transcript gets one notice line as the compaction ends, saying it was
-  done or why it failed. Version 1 agents are told the worker takes notices
-  and compaction updates.
+  done or why it failed, also in a sub-agent's transcript. A `/compact`
+  that the agent runs without a word no longer gets the empty-turn line.
+- **Notices from version 1 agents.** Version 1 agents are told the worker
+  takes notices and compaction updates, so their notices now show as lines
+  in the transcript, cut to 300 characters. One sent while a session loads
+  or resumes on version 1 is not written, as it may be replayed history. A
+  turn in which the agent sent only a notice no longer also gets the
+  empty-turn line.
 - **Why a turn ended early.** A turn the agent ended because it refused the
   request, hit the token limit or hit its limit of model requests ends with a
   notice line that says which. Before, it looked like any other end.
@@ -61,7 +67,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 - **Effort from a `thinking` option.** An agent with no option of category
   `thought_level` gets its effort from a select of category `thinking`, as
-  Mistral Vibe sends it. A `thinking` on/off switch is not an effort.
+  Mistral Vibe sends it, when that select offers an effort level other than
+  `off`. A `thinking` switch (`on`/`off`, `auto`, `enabled`/`disabled`) is
+  not an effort, and a turn's effort is left alone for it.
 - **A permission option too long for its label is marked.** The label ends
   with "…" and the rest of its text shows under it, so an "always allow"
   rule no longer reads broader than it is. A long choice of a form the agent

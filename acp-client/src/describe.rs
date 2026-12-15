@@ -11,7 +11,7 @@ pub const WORKER: &str = "acp-client";
 
 /// The efforts `harness::send` parses (`ThinkingLevel` in
 /// `harness/src/types/model.rs`); a send naming any other is refused.
-const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+pub(crate) const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
 pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let info = cache.and_then(|c| c.agent_info.as_ref());

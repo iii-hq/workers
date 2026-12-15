@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::describe::EFFORTS;
 use crate::permission::single_line;
 
 pub const SCOPE: &str = "acp_client_agent";
@@ -490,13 +491,20 @@ impl AgentCache {
     }
 
     /// The `thought_level` option, else a select of category `thinking`
-    /// (a `thinking` toggle is no effort). `effort` and `set_current` both
-    /// ask here, so a change moves the option that was read.
+    /// with an effort level other than `off` (a `thinking` switch, on/off
+    /// or auto, is no effort). `effort` and `set_current` both ask here, so
+    /// a change moves the option that was read.
     fn effort_index(&self) -> Option<usize> {
         self.option_index("thought_level").or_else(|| {
             self.config_options.iter().position(|o| {
+                let mut values = Vec::new();
+                let options = o.get("options").and_then(Value::as_array);
+                flatten(options.map_or(&[], Vec::as_slice), &mut values);
                 o.get("category").and_then(Value::as_str) == Some("thinking")
                     && o.get("type").and_then(Value::as_str) == Some("select")
+                    && values
+                        .iter()
+                        .any(|(v, _)| v != "off" && EFFORTS.contains(&v.as_str()))
             })
         })
     }
@@ -971,6 +979,18 @@ mod tests {
         assert_eq!(toggle.effort(), None);
         toggle.set_current(OptionKind::Effort, "high");
         assert_eq!(toggle.config_options[0]["currentValue"], true);
+
+        // A `thinking` select with no effort level but `off` is not an effort either.
+        for values in [
+            json!([{"value": "auto"}, {"value": "on"}, {"value": "off"}]),
+            json!([{"value": "enabled"}, {"value": "disabled"}]),
+        ] {
+            let mut switch = AgentCache::new("fp");
+            switch.absorb_session(
+                &json!({"configOptions": [select("thinking", "thinking", "off", values.clone())]}),
+            );
+            assert_eq!(switch.effort(), None, "{values}");
+        }
 
         // A `thought_level` option wins, by category or by id, and only it moves.
         for (id, category) in [("effort", "thought_level"), ("thought_level", "other")] {

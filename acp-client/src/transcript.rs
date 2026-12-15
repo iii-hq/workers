@@ -307,9 +307,16 @@ impl Mapper {
         out
     }
 
-    /// No text, thought, call, card or compaction was written this turn.
+    /// No text, thought, call or card was written this turn.
     pub fn wrote_nothing(&self) -> bool {
-        self.n == 0 && !self.compactions.values().any(|(_, written)| *written)
+        self.n == 0
+    }
+
+    /// How many notice lines the agent's own notices and compactions wrote
+    /// so far.
+    pub fn said(&self) -> usize {
+        let compactions = self.compactions.values().filter(|(_, written)| *written);
+        self.notices as usize + compactions.count()
     }
 
     /// A `compaction_update`. A notice cannot change once written, so a
@@ -319,8 +326,13 @@ impl Mapper {
             return vec![];
         };
         let (error, written) = self.compactions.entry(id.to_string()).or_default();
-        if let Some(text) = update["error"].as_str().filter(|e| !e.trim().is_empty()) {
-            *error = Some(text.trim().trim_end_matches('.').to_string());
+        // Each field is a patch: `null` clears it, a missing key keeps it.
+        match update.get("error") {
+            Some(Value::Null) => *error = None,
+            Some(Value::String(text)) if !text.trim().is_empty() => {
+                *error = Some(text.trim().trim_end_matches('.').to_string());
+            }
+            _ => {}
         }
         let (message, tone) = match (update["status"].as_str(), error) {
             _ if *written => return vec![],
@@ -2094,7 +2106,7 @@ mod tests {
             m.update(&compaction("a", "completed", None)),
             compaction_notice("a", "The agent compacted the conversation.", "info")
         );
-        assert!(!m.wrote_nothing(), "the turn is not empty");
+        assert_eq!(m.said(), 1, "the turn is not empty");
         // The same end again, or another status after it, writes nothing.
         assert!(m.update(&compaction("a", "completed", None)).is_empty());
         assert!(
@@ -2115,6 +2127,15 @@ mod tests {
         assert_eq!(
             m.update(&compaction("c", "failed", None)),
             compaction_notice("c", "The agent could not compact the conversation.", "warn")
+        );
+        // `error: null` clears what an earlier update gave.
+        m.update(&compaction("f", "in_progress", Some("stale")));
+        let mut cleared = compaction("f", "in_progress", None);
+        cleared["error"] = Value::Null;
+        m.update(&cleared);
+        assert_eq!(
+            m.update(&compaction("f", "failed", None)),
+            compaction_notice("f", "The agent could not compact the conversation.", "warn")
         );
         let long = m.update(&compaction("d", "failed", Some(&"x".repeat(1000))));
         let [Write::Notice { data, .. }] = long.as_slice() else {

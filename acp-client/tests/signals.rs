@@ -215,3 +215,78 @@ async fn a_v2_turn_says_why_it_ended_early_from_its_idle() {
         )]
     );
 }
+
+fn says(text: &str) -> Value {
+    json!({"message": {"role": "user", "timestamp": 0, "content": [{"type": "text", "text": text}]}})
+}
+
+fn notice(title: &str) -> Value {
+    json!({"sessionUpdate": "notice", "severity": "warning", "title": title})
+}
+
+fn idle_run() -> RunTimings {
+    RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    }
+}
+
+async fn idle_stopped(s: &Started) {
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+}
+
+// Prevents: dropping a v2 compaction that ends while the session resumes, as if it were history.
+#[tokio::test]
+async fn a_v2_compaction_before_the_resume_answer_is_live() {
+    let script = json!({"protocol": 2, "prompts": [{"updates": [msg("ok")]}]});
+    let s = boot(script, wants_v2(), idle_run()).await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    idle_stopped(&s).await;
+    s.agent
+        .rewrite(json!({"protocol": 2, "prompts": [{"updates": [msg("ok")]}],
+        "before": {"session/resume": [compaction("c1", "completed", None)]}}));
+    assert_eq!(run_turn(&s, "t2").await["status"], "completed");
+    assert_eq!(
+        entry(&s, "e_t2_compaction_c1").expect("the notice")["custom"]["data"]["message"],
+        COMPACTED
+    );
+}
+
+// Prevents: an empty-turn line under a `/compact` the agent ran without a word.
+#[tokio::test]
+async fn a_compact_command_that_says_nothing_is_not_an_empty_turn() {
+    let s = boot(json!({"prompts": [{"updates": []}]}), json!({}), fast_run()).await;
+    for (turn, text, empty) in [
+        ("t1", "/compact", false),
+        ("t2", "/compact keep the API notes", false),
+        ("t3", "/compacted", true),
+        ("t4", "hi", true),
+    ] {
+        s.turn("s1", turn, says(text)).await.unwrap();
+        assert_eq!(s.completed("s1", turn).await["status"], "completed");
+        let id = format!("e_{turn}_empty");
+        assert_eq!(entry(&s, &id).is_some(), empty, "{text}");
+    }
+}
+
+// Prevents: a hook's block, sent as a notice in the turn, also reading as a turn that said nothing.
+#[tokio::test]
+async fn a_notice_in_the_turn_is_something_said() {
+    let script = json!({"prompts": [{"updates": [notice("Hook blocked the prompt")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    assert_eq!(ids(&s), ["e_t1_agent_notice_1"]);
+}
+
+#[tokio::test]
+async fn a_notice_before_the_prompt_is_not_something_said() {
+    let mut warning = notice("Configuration warning");
+    warning["session"] = json!("fake-1");
+    let script = json!({"prompts": [{"updates": []}], "before": {"session/new": [warning]}});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    assert_eq!(ids(&s), ["e_t1_before_agent_notice_1", "e_t1_empty"]);
+}
