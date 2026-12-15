@@ -837,6 +837,15 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     ])
   })
 
+  it('reads a stored mode it cannot tell as Ask, even when the default skips (D10)', () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    render({
+      project: { ...billing, skip_permissions: { mode: 'sometimes' } },
+      initialFolders: undefined,
+    })
+    expect(checked()).toBe('off')
+  })
+
   it('edits the choice into the patch', async () => {
     engineWith()
     const { save } = render({ project: billing, initialFolders: undefined })

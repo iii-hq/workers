@@ -16,7 +16,8 @@
   (new and edit) gains "Permission prompts" beside the Claude Code account: Default (Ask) or Default
   (Skip), naming the global value, Skip or Ask, saved as `skip_permissions: {mode}` with
   `harness::projects::create|update`; choosing Skip asks with the same confirmation scoped to the
-  project, and a project stored before the field reads as Default. Both show only where the
+  project. A project stored before the field reads as Default; one whose stored mode can't be read
+  reads as Ask (fail closed, D10). Both show only where the
   harness reports `claude_code` in its chat settings and the engine has the `claude-code` harness
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is

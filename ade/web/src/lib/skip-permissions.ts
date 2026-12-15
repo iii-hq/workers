@@ -61,17 +61,23 @@ export interface ProjectSkipPermissions {
 
 const MODES = new Set<SkipPermissionsMode>(['inherit', 'on', 'off'])
 
-/** A project's `skip_permissions` out of the wire; anything else inherits. */
+/**
+ * A project's `skip_permissions` out of the wire. Absent (a record stored
+ * before the feature) follows the global switch; a value that is there but
+ * can't be read asks (`off`), as the harness's turn does (§3, D10: doubt
+ * never turns prompts off).
+ */
 export function parseProjectSkipPermissions(
   raw: unknown,
 ): ProjectSkipPermissions {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+  if (raw === undefined || raw === null) return { mode: 'inherit' }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
     const mode = (raw as Record<string, unknown>).mode
     if (typeof mode === 'string' && MODES.has(mode as SkipPermissionsMode)) {
       return { mode: mode as SkipPermissionsMode }
     }
   }
-  return { mode: 'inherit' }
+  return { mode: 'off' }
 }
 
 /* ── the words (§5) ─────────────────────────────────────────────────── */

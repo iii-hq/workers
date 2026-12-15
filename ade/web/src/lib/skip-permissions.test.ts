@@ -46,7 +46,7 @@ describe('the global setting (§1)', () => {
 })
 
 describe('the project setting (§2)', () => {
-  it('reads the three modes, anything else (an older record) inherits', () => {
+  it('reads the three modes; absent inherits, malformed asks (D10)', () => {
     expect(parseProjectSkipPermissions({ mode: 'on' })).toEqual({ mode: 'on' })
     expect(parseProjectSkipPermissions({ mode: 'off' })).toEqual({
       mode: 'off',
@@ -54,11 +54,21 @@ describe('the project setting (§2)', () => {
     expect(parseProjectSkipPermissions({ mode: 'inherit' })).toEqual({
       mode: 'inherit',
     })
+    // A record stored before the feature follows the global switch.
     expect(parseProjectSkipPermissions(undefined)).toEqual({ mode: 'inherit' })
-    expect(parseProjectSkipPermissions({ mode: 'always' })).toEqual({
-      mode: 'inherit',
-    })
-    expect(parseProjectSkipPermissions('on')).toEqual({ mode: 'inherit' })
+    expect(parseProjectSkipPermissions(null)).toEqual({ mode: 'inherit' })
+    // One that is there but can't be read fails closed: it asks.
+    for (const malformed of [
+      { mode: 'always' },
+      { mode: 'ON' },
+      { mode: true },
+      {},
+      'on',
+      true,
+      ['on'],
+    ]) {
+      expect(parseProjectSkipPermissions(malformed)).toEqual({ mode: 'off' })
+    }
   })
 })
 

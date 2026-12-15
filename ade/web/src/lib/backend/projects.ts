@@ -125,7 +125,7 @@ export interface ChatProject {
   /**
    * Whether Claude Code skips permission prompts in it (claude-code-skip-
    * permissions §2), as the engine sent it (read it with
-   * `parseProjectSkipPermissions`; absent or malformed is `inherit`).
+   * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
    */
   skip_permissions?: unknown
 }
