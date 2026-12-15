@@ -178,7 +178,7 @@ class Flow(unittest.TestCase):
                 later = {'stage': 'started', 'boundary': 'vm', 'run': run}
                 w.send(right, later, until)
                 leaf = Mock()
-                def exercise(*_, mark):
+                def exercise(*_, mark, **__):
                     w.start_and_witness(left, leaf, key, seal, 'vm', until, mark)
                 with patch.object(execute, 'main', side_effect=exercise):
                     self.assertEqual(execute.exit_status('live-folder', 'fixture'), expected)
