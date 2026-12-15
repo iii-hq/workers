@@ -604,11 +604,13 @@ esac
                 model: None,
                 effort: None,
                 config_dir: Some(work.clone()),
+                skip_permissions: None,
             });
         });
         let want = crate::cli::sess::Want {
             model: None,
             effort: None,
+            skip_permissions: None,
         };
         let started = w.ensure_claude("c1", &want).await;
         assert!(
@@ -661,11 +663,13 @@ esac
                 model: None,
                 effort: None,
                 config_dir: None,
+                skip_permissions: None,
             })
         });
         let want = crate::cli::sess::Want {
             model: None,
             effort: None,
+            skip_permissions: None,
         };
         let error = match w.ensure_claude("c1", &want).await {
             Err(crate::cli::turns::EnsureError::Failed(reason)) => reason,

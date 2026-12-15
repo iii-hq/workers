@@ -1494,7 +1494,9 @@ mod tests {
         // transcript and `subagents/` are copied there.
         let work = dir.path().join("accounts/work");
         let from = w.claude_config("main");
-        w.move_folder("main", &from, Some(&work)).await.unwrap();
+        w.move_folder("main", &from, Some(&work), None)
+            .await
+            .unwrap();
         assert!(agent_file(&work).is_file());
 
         // Claude Code writes the running sub-agent's lines there only.
