@@ -153,13 +153,25 @@ pub fn start(emitter: Arc<Emitter>, platform: &'static str, force: bool) -> Star
 
 /// How long a session start waits for the first-use install on iii cloud
 /// before answering "installing, retry after [`RETRY_AFTER_SECS`]".
-const FIRST_USE_WAIT: Duration = Duration::from_secs(45);
+const FIRST_USE_WAIT: Duration = Duration::from_secs(25);
 pub const RETRY_AFTER_SECS: u64 = 30;
+
+fn install_failed(job: &InstallProgress) -> String {
+    format!(
+        "{}: installing Chromium failed: {}{}; call browser::chromium::install to try again",
+        super::MISSING_CODE,
+        job.error.clone().unwrap_or_default(),
+        job.hint
+            .as_ref()
+            .map(|h| format!(" ({h})"))
+            .unwrap_or_default()
+    )
+}
 
 /// iii cloud only: a session start that finds no Chromium installs one
 /// (the download is kept on the project volume) instead of failing with
 /// `chromium_missing`. Concurrent first calls share one job (`start` hands
-/// back the running one). Holds up to [`FIRST_USE_WAIT`]; past that, or when
+/// back the running one). Holds up to [`FIRST_USE_WAIT`] (under the 30 s default call timeout); past that, or when
 /// the install fails, returns the message the caller reports.
 pub async fn ensure_on_cloud(
     emitter: Arc<Emitter>,
@@ -173,6 +185,11 @@ pub async fn ensure_on_cloud(
     if !cfg.executable.is_empty() || !super::on_iii_cloud() {
         return Err(missing());
     }
+    // A failed install is not retried by every later call (each would
+    // download and unpack again); `browser::chromium::install` retries it.
+    if let Some(job) = latest_job().filter(|j| j.phase == Phase::Failed) {
+        return Err(install_failed(&job));
+    }
     if let Start::Started(_) = start(emitter, platform, false) {
         tracing::info!("no Chromium on iii cloud: installing it on first use (about a minute)");
     }
@@ -182,15 +199,11 @@ pub async fn ensure_on_cloud(
             return Ok(found);
         }
         match latest_job() {
-            Some(job) if job.phase == Phase::Failed => {
-                return Err(format!(
-                    "{}: installing Chromium failed: {}{}",
-                    super::MISSING_CODE,
-                    job.error.unwrap_or_default(),
-                    job.hint.map(|h| format!(" ({h})")).unwrap_or_default()
-                ));
+            Some(job) if job.phase == Phase::Failed => return Err(install_failed(&job)),
+            // Done between the resolve above and this read: look once more.
+            Some(job) if job.phase == Phase::Done => {
+                return super::resolve_executable(cfg).ok_or_else(missing);
             }
-            Some(job) if job.phase == Phase::Done => return Err(missing()),
             _ => {}
         }
         if Instant::now() >= deadline {
