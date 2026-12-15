@@ -26,11 +26,14 @@ import {
   completePreSendMetaUpdate,
   conversationBeforeQueuedCompletion,
   draftSaveIsRedundant,
+  emptyArchiveKnowledge,
   emptyConversation,
   type HydrationRun,
   type HydrationUpsert,
   harnessStartingModel,
+  inArchivedTree,
   isArchivedMetadata,
+  isStaleArchiveEvent,
   markBackgroundedStale,
   markDurableStarted,
   markUnwatchedStale,
@@ -40,10 +43,14 @@ import {
   mergeSessionListSnapshot,
   metadataFor,
   metadataForWrite,
+  metasInTree,
   missingGenerationForDirectoryRefresh,
+  parentSessionIdOf,
   pendingCompletionBellAfterStatus,
   preSendMetaUpdate,
+  readArchivedAncestry,
   rehydrateTranscript,
+  rememberParentLink,
   resolveActiveConversationId,
   shouldAcceptReconnectDirectoryRow,
   shouldQueueCompletionBell,
@@ -2744,5 +2751,134 @@ describe('archived conversations (chat-archive §1, §7)', () => {
     ).toEqual(['other', 'other-sub', 'loop-a', 'loop-b', 'draft'])
     // Nothing of the tree listed: the same array.
     expect(withoutConversationTree(list, 'gone')).toBe(list)
+  })
+})
+
+describe('what a client knows of archived conversations (chat-archive review E-H)', () => {
+  const knowledge = (roots: string[], parents: Record<string, string> = {}) => {
+    const k = emptyArchiveKnowledge()
+    for (const root of roots) k.roots.add(root)
+    for (const [child, parent] of Object.entries(parents))
+      k.parents.set(child, parent)
+    return k
+  }
+
+  it('reads a parent link from parent_session_id, else side_chat_of, never an empty one', () => {
+    expect(
+      parentSessionIdOf({ parent_session_id: 'p', side_chat_of: 's' }),
+    ).toBe('p')
+    expect(
+      parentSessionIdOf({ parent_session_id: '', side_chat_of: 's' }),
+    ).toBe('s')
+    expect(
+      parentSessionIdOf({ parent_session_id: '', side_chat_of: '' }),
+    ).toBeUndefined()
+    expect(parentSessionIdOf(undefined)).toBeUndefined()
+    const k = emptyArchiveKnowledge()
+    rememberParentLink(k, 'c', { parent_session_id: '' })
+    expect(k.parents.size).toBe(0)
+  })
+
+  it('finds an archived root through root_session_id, the metadata or the links seen', () => {
+    const k = knowledge(['root'], {
+      sub: 'root',
+      subsub: 'sub',
+      a: 'b',
+      b: 'a',
+    })
+    expect(inArchivedTree(k, 'root')).toBe(true)
+    expect(inArchivedTree(k, 'x', { root_session_id: 'root' })).toBe(true)
+    expect(inArchivedTree(k, 'x', { side_chat_of: 'subsub' })).toBe(true)
+    // No metadata: the link this client saw for the session itself.
+    expect(inArchivedTree(k, 'subsub')).toBe(true)
+    // Given metadata wins over an older link.
+    expect(inArchivedTree(k, 'subsub', { parent_session_id: 'other' })).toBe(
+      false,
+    )
+    // A cycle ends the walk.
+    expect(inArchivedTree(k, 'a')).toBe(false)
+    expect(inArchivedTree(k, 'lone', {})).toBe(false)
+  })
+
+  it('calls stale only an older event that would flip the archive state', () => {
+    const k = knowledge(['root'])
+    k.markedAt.set('root', 100)
+    expect(isStaleArchiveEvent(k, 'root', false, 50)).toBe(true)
+    expect(isStaleArchiveEvent(k, 'root', false, 150)).toBe(false)
+    expect(isStaleArchiveEvent(k, 'root', true, 50)).toBe(false)
+    k.roots.delete('root')
+    expect(isStaleArchiveEvent(k, 'root', true, 50)).toBe(true)
+    expect(isStaleArchiveEvent(k, 'never-marked', true, 50)).toBe(false)
+  })
+
+  it('picks a tree out of a list: the root, its sub-agents and side chats', () => {
+    const metas = [
+      sessionMeta({ session_id: 'root' }),
+      sessionMeta({
+        session_id: 'sub',
+        metadata: { parent_session_id: 'root' },
+      }),
+      sessionMeta({ session_id: 'side', metadata: { side_chat_of: 'sub' } }),
+      sessionMeta({ session_id: 'other' }),
+      sessionMeta({
+        session_id: 'loop',
+        metadata: { parent_session_id: 'loop' },
+      }),
+    ]
+    expect(metasInTree(metas, 'root').map((m) => m.session_id)).toEqual([
+      'root',
+      'sub',
+      'side',
+    ])
+  })
+
+  it('reads up the chain to an archived root, and stops at a listed parent', async () => {
+    const stored: Record<string, SessionMeta> = {
+      mid: sessionMeta({
+        session_id: 'mid',
+        metadata: { parent_session_id: 'top' },
+      }),
+      top: sessionMeta({ session_id: 'top', metadata: { archived_at: 5 } }),
+    }
+    const read = async (sessionId: string) => stored[sessionId] ?? null
+    const leaf = sessionMeta({
+      session_id: 'leaf',
+      metadata: { parent_session_id: 'mid' },
+    })
+    const k = emptyArchiveKnowledge()
+    await readArchivedAncestry(k, leaf, new Set(), read)
+    expect(k.roots.has('top')).toBe(true)
+    expect(inArchivedTree(k, 'leaf', leaf.metadata)).toBe(true)
+
+    const listedParent = emptyArchiveKnowledge()
+    let reads = 0
+    await readArchivedAncestry(
+      listedParent,
+      leaf,
+      new Set(['mid']),
+      async (sid) => {
+        reads += 1
+        return read(sid)
+      },
+    )
+    expect(reads).toBe(0)
+    expect(inArchivedTree(listedParent, 'leaf', leaf.metadata)).toBe(false)
+  })
+
+  it('keeps a list snapshot from re-adding an archived tree', () => {
+    const k = knowledge(['root'])
+    const merged = mergeSessionListSnapshot(
+      [],
+      [
+        sessionMeta({ session_id: 'root' }),
+        sessionMeta({
+          session_id: 'sub',
+          metadata: { parent_session_id: 'root' },
+        }),
+        sessionMeta({ session_id: 'other' }),
+      ],
+      k,
+    )
+    expect(merged.map((c) => c.id)).toEqual(['other'])
   })
 })

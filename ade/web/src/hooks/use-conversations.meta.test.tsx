@@ -349,28 +349,49 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     ...meta,
     session_id: 'saved-chat-sub',
     title: 'Lint pass',
-    metadata: { parent_session_id: id, spawned_by: 'agent', depth: 1 },
+    metadata: {
+      parent_session_id: id,
+      root_session_id: id,
+      spawned_by: 'agent',
+      depth: 1,
+    },
+  }
+  const side: SessionMeta = {
+    ...meta,
+    session_id: 'saved-chat-side',
+    title: 'Quick question',
+    metadata: { side_chat_of: id },
   }
   const archivedMeta: SessionMeta = {
     ...meta,
     metadata: { ...meta.metadata, archived_at: 1_795_000_000_000 },
   }
+  const metaEvent = (
+    sessionId: string,
+    metadata: Record<string, unknown>,
+    timestamp: number,
+  ) =>
+    handlers.onMetaUpdated?.({
+      session_id: sessionId,
+      title: meta.title,
+      description: '',
+      metadata,
+      timestamp,
+    })
   const archiveEvent = (timestamp: number) =>
-    handlers.onMetaUpdated?.({
-      session_id: id,
-      title: meta.title,
-      description: '',
-      metadata: archivedMeta.metadata,
-      timestamp,
-    })
+    metaEvent(id, archivedMeta.metadata ?? {}, timestamp)
   const unarchiveEvent = (timestamp: number) =>
-    handlers.onMetaUpdated?.({
-      session_id: id,
-      title: meta.title,
-      description: '',
-      metadata: meta.metadata,
-      timestamp,
-    })
+    metaEvent(id, meta.metadata ?? {}, timestamp)
+  const reads = (sessionId: string) =>
+    vi.mocked(getSession).mock.calls.filter(([s]) => s === sessionId).length
+  /** getSession answers from this table; anything else does not exist. */
+  const sessionsById = (metas: SessionMeta[]) =>
+    vi
+      .mocked(getSession)
+      .mockImplementation(
+        async (sessionId) =>
+          metas.find((m) => m.session_id === sessionId) ?? null,
+      )
 
   async function remountWith(metas: SessionMeta[]) {
     await act(async () => root.unmount())
@@ -380,47 +401,184 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     await act(async () => root.render(<Probe />))
   }
 
-  it('drops an archived conversation with its sub-agents, without reading it', async () => {
-    await remountWith([meta, sub])
+  it('drops an archived conversation with its sub-agents and side chats, without reading it', async () => {
+    await remountWith([meta, sub, side])
     expect(listed(sub.session_id)).toBe(true)
-    const reads = vi.mocked(getSession).mock.calls.length
+    expect(listed(side.session_id)).toBe(true)
+    const before = vi.mocked(getSession).mock.calls.length
     await act(async () => archiveEvent(1_795_000_000_000))
     expect(listed(id)).toBe(false)
     expect(listed(sub.session_id)).toBe(false)
-    expect(vi.mocked(getSession).mock.calls.length).toBe(reads)
+    expect(listed(side.session_id)).toBe(false)
+    expect(vi.mocked(getSession).mock.calls.length).toBe(before)
     expect(setSessionMeta).not.toHaveBeenCalled()
   })
 
-  it('reads an unarchived conversation back into the list', async () => {
+  // Review F: the tree comes back with its root, not the root alone.
+  it('brings an unarchived conversation back with its tree', async () => {
+    await remountWith([meta, sub, side])
     await act(async () => archiveEvent(1_795_000_000_000))
-    expect(listed(id)).toBe(false)
+    expect(listed(sub.session_id)).toBe(false)
+    sessionsById([meta, sub, side])
+    vi.mocked(listSessions).mockResolvedValue([meta, sub, side])
+    await act(async () => unarchiveEvent(1_795_000_000_500))
+    await vi.waitFor(() => {
+      expect(listed(id)).toBe(true)
+      expect(listed(sub.session_id)).toBe(true)
+      expect(listed(side.session_id)).toBe(true)
+    })
+    expect(reads(id)).toBeGreaterThan(0)
+  })
+
+  // Review G: unordered delivery, the row listed or not.
+  it('ignores an archive older than the unarchive it already applied', async () => {
+    await act(async () => archiveEvent(1_795_000_000_000))
     vi.mocked(getSession).mockResolvedValue(meta)
     await act(async () => unarchiveEvent(1_795_000_000_500))
     await vi.waitFor(() => expect(listed(id)).toBe(true))
-    expect(getSession).toHaveBeenCalledWith(id)
+    // The Undo's first archive, delivered last.
+    await act(async () => archiveEvent(1_795_000_000_200))
+    expect(listed(id)).toBe(true)
   })
 
-  it('ignores an archive older than the unarchive it already showed', async () => {
+  it('ignores an archive older than the unarchive the row shows', async () => {
     // Undo: the unarchive's event is delivered before the archive's.
     await act(async () => unarchiveEvent(1_795_000_000_500))
     await act(async () => archiveEvent(1_795_000_000_000))
     expect(listed(id)).toBe(true)
   })
 
-  it('never lists an archived meta another event asked for', async () => {
+  it('ignores an unarchive older than the archive of a conversation it never listed', async () => {
+    const old = 'old-root'
+    sessionsById([{ ...meta, session_id: old, metadata: {} }])
+    await act(async () =>
+      metaEvent(old, { archived_at: 1_795_000_000_000 }, 2_000),
+    )
+    await act(async () => metaEvent(old, {}, 1_000))
+    await act(async () => {})
+    expect(reads(old)).toBe(0)
+    expect(listed(old)).toBe(false)
+  })
+
+  // Review E: no event brings a session of an archived conversation back.
+  it('keeps the sub-agents of an archived conversation out, whatever event names them', async () => {
+    await remountWith([meta, sub])
     await act(async () => archiveEvent(1_795_000_000_000))
-    vi.mocked(getSession).mockResolvedValue(archivedMeta)
-    // A late status change of the archived conversation (Stop and archive).
+    const spawned: SessionMeta = {
+      ...sub,
+      session_id: 'saved-chat-sub-2',
+      metadata: { ...sub.metadata },
+    }
+    sessionsById([archivedMeta, sub, spawned])
+    // A sub-agent the archived conversation's turn spawns after the archive.
+    await act(async () =>
+      handlers.onCreated?.({
+        session_id: spawned.session_id,
+        title: spawned.title,
+        status: 'working',
+        created_at: 1_795_000_000_100,
+      } as never),
+    )
+    await vi.waitFor(() => expect(reads(spawned.session_id)).toBe(1))
+    await act(async () => {})
+    expect(listed(spawned.session_id)).toBe(false)
+    // A late status change of a listed-then-dropped sub-agent: no read.
+    const before = reads(sub.session_id)
     await act(async () =>
       handlers.onStatusChanged?.({
-        session_id: id,
+        session_id: sub.session_id,
+        status: 'done',
+        previous_status: 'working',
+        timestamp: 1_795_000_000_200,
+      }),
+    )
+    // A meta update of a child that names its parent: no read either.
+    await act(async () =>
+      metaEvent('saved-chat-side-2', { side_chat_of: id }, 1_795_000_000_300),
+    )
+    await act(async () => {})
+    expect(reads(sub.session_id)).toBe(before)
+    expect(reads('saved-chat-side-2')).toBe(0)
+    expect(listed(sub.session_id)).toBe(false)
+    expect(listed('saved-chat-side-2')).toBe(false)
+  })
+
+  it('reads up an unlisted parent: a conversation archived before this page loaded stays out', async () => {
+    const archivedRoot: SessionMeta = {
+      ...meta,
+      session_id: 'arch-root',
+      metadata: { archived_at: 1_790_000_000_000 },
+    }
+    const child: SessionMeta = {
+      ...meta,
+      session_id: 'arch-sub',
+      metadata: { parent_session_id: 'arch-root', spawned_by: 'agent' },
+    }
+    sessionsById([meta, archivedRoot, child])
+    await act(async () =>
+      handlers.onStatusChanged?.({
+        session_id: child.session_id,
         status: 'done',
         previous_status: 'working',
         timestamp: 1_795_000_000_100,
       }),
     )
-    await vi.waitFor(() => expect(getSession).toHaveBeenCalledWith(id))
+    await vi.waitFor(() => expect(reads('arch-root')).toBe(1))
     await act(async () => {})
+    expect(listed(child.session_id)).toBe(false)
+    expect(listed('arch-root')).toBe(false)
+  })
+
+  it('never lists an archived meta another event asked for', async () => {
+    const old: SessionMeta = {
+      ...meta,
+      session_id: 'old-root',
+      metadata: { archived_at: 1_790_000_000_000 },
+    }
+    sessionsById([meta, old])
+    await act(async () =>
+      handlers.onStatusChanged?.({
+        session_id: old.session_id,
+        status: 'done',
+        previous_status: 'working',
+        timestamp: 1_795_000_000_100,
+      }),
+    )
+    await vi.waitFor(() => expect(reads(old.session_id)).toBe(1))
+    await act(async () => {})
+    expect(listed(old.session_id)).toBe(false)
+  })
+
+  // Review I: archived elsewhere while open here.
+  it('moves the active chat off a conversation archived elsewhere', async () => {
+    const other: SessionMeta = {
+      ...meta,
+      session_id: 'other-chat',
+      title: 'Other',
+    }
+    await remountWith([meta, other])
+    await act(async () => api.select(id))
+    expect(api.active?.id).toBe(id)
+    await act(async () => archiveEvent(1_795_000_000_000))
     expect(listed(id)).toBe(false)
+    expect(api.active?.id).not.toBe(id)
+    expect(api.missingConversationIds.has(id)).toBe(false)
+  })
+
+  // Review H: a list read in flight while the conversation is archived.
+  it('keeps a list read that started before the archive from re-adding its tree', async () => {
+    await remountWith([meta, sub])
+    let answer: (metas: SessionMeta[]) => void = () => {}
+    vi.mocked(listSessions).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+    )
+    await act(async () => api.retryConversations())
+    await act(async () => archiveEvent(1_795_000_000_000))
+    await act(async () => answer([meta, sub]))
+    expect(listed(id)).toBe(false)
+    expect(listed(sub.session_id)).toBe(false)
   })
 })
