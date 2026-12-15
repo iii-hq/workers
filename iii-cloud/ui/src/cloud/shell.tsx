@@ -51,6 +51,7 @@ export function CloudHeader({
           {narrow ? null : <span className="cl-mark-word">Cloud</span>}
         </span>
       )}
+      <span className="cl-vsep" aria-hidden />
       <nav className="cl-switchers" aria-label="Location">
         {switchers}
       </nav>
