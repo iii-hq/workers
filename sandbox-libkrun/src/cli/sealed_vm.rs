@@ -24,8 +24,10 @@ pub(super) async fn observe_install<T>(
 ) -> Result<T, StartupFailure> {
     STAGE
         .scope(std::cell::Cell::new(None), async {
-            install.await.map_err(|failure| {
-                STAGE.with(|slot| slot.get().map(StartupFailure::VmStage).unwrap_or(failure))
+            install.await.map_err(|failure| match failure {
+                // Typed before any exec: no stage reached says more.
+                StartupFailure::RootStep => failure,
+                _ => STAGE.with(|slot| slot.get().map(StartupFailure::VmStage).unwrap_or(failure)),
             })
         })
         .await

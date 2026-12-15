@@ -31,7 +31,12 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   launcher to `/usr/local/libexec/iii/iii-jail` and loads the AppArmor profile
   `iii-jail` for that path (Ubuntu 24.04 and later restrict unprivileged user
   namespaces). The adapter uses that copy when its bytes equal its own
-  launcher. `iii-jail uninstall` removes both.
+  launcher. It also installs a second copy,
+  `/usr/local/libexec/iii/iii-sealed-vmm`, with the profile `iii-sealed-vmm`:
+  that copy runs only the namespace step of a sealed worker's VMM. On such a
+  host, a sealed start (`vm` or `jail`) without a matching copy stops before
+  any exec with code 18 and the root-step hint. `iii-jail uninstall` removes
+  both copies and both profiles.
 - **Live tests.** `integration-jail` (`tests/sandbox_boundary_live.rs`) runs
   the jail experiment's checks on either boundary: refused and forwarded
   flows with their events, file changes that leave the image as it was, the

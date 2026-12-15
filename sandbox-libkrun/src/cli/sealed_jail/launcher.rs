@@ -1,14 +1,14 @@
 //! Execute a pinned descriptor, not a path looked up twice. A matching,
 //! already-installed root-owned launcher may carry a path-based LSM profile.
-//! Otherwise use the adapter's embedded bytes on a sealed executable memfd.
+//! On a host that restricts user namespaces only that copy works: without it
+//! the start stops here with the root-step refusal (code 18). Otherwise use
+//! the adapter's embedded bytes on a sealed executable memfd.
 use super::unsupported;
+use crate::sealed::root_step;
 use std::{
-    fs::{File, OpenOptions},
-    io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    },
+    fs::File,
+    io::{self, Write},
+    os::fd::{AsRawFd, FromRawFd},
 };
 
 pub(super) fn trusted() -> io::Result<File> {
@@ -18,26 +18,8 @@ pub(super) fn trusted() -> io::Result<File> {
             "build does not embed a matching managed iii-jail",
         ));
     }
-    if let Ok(mut candidate) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(crate::sandbox_daemon::jail::INSTALLED)
-    {
-        let m = candidate.metadata()?;
-        if m.is_file()
-            && m.uid() == 0
-            && m.mode() & 0o6022 == 0
-            && m.mode() & 0o111 != 0
-            && m.len() == bytes.len() as u64
-        {
-            let mut actual = Vec::new();
-            (&mut candidate)
-                .take(bytes.len() as u64 + 1)
-                .read_to_end(&mut actual)?;
-            if actual == bytes {
-                return Ok(candidate);
-            }
-        }
+    if let Some(installed) = root_step::required(root_step::JAIL, bytes)? {
+        return Ok(installed);
     }
     let raw = unsafe {
         libc::memfd_create(

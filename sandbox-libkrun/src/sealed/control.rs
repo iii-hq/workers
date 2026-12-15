@@ -99,6 +99,11 @@ pub(crate) enum StartupFailure {
         "selected sealed backend could not satisfy the requested configuration; check platform prerequisites and grant types"
     )]
     Unsupported,
+    /// Before any exec: no matching root-step copy on a restricting host.
+    #[error(
+        "this host restricts unprivileged user namespaces: run the root step `sudo <adapter folder>/iii-jail install` (again after an upgrade)"
+    )]
+    RootStep,
     #[error("sealed mount admission failed; check the private grant handoff")]
     MountAdmission,
     #[error(

@@ -37,7 +37,7 @@ mod grant_tests;
 mod grants;
 use super::{VmStage, attempting, unsupported};
 mod startup;
-use crate::sealed::cgroup;
+use crate::sealed::{cgroup, root_step};
 use grants::{FilteredFd, GrantPlan};
 const DEADLINE: Duration = Duration::from_secs(45);
 const MAX_FILES: usize = 64;
@@ -275,6 +275,8 @@ pub(super) async fn install(
     received: ReceivedGrants,
     journal: Arc<SealJournal>,
 ) -> io::Result<Box<dyn InstalledBackend>> {
+    // Before any resource or exec: the root step's VMM copy, or its refusal.
+    let helper = root_step::required(root_step::VMM_HELPER, iii_filesystem::init::JAIL_BYTES)?;
     attempting(VmStage::Image);
     let run = (&plan.run).try_into().map_err(io::Error::other)?;
     journal.snapshot(&run, 0)?;
@@ -407,9 +409,25 @@ pub(super) async fn install(
         )
     })?);
     let enrollment = group.enrollment()?;
-    let mut cmd = Command::new("/proc/self/exe");
-    cmd.arg("__sealed-vmm")
-        .env_clear()
+    // With the root step's copy (its profile grants the user namespace), the
+    // copy creates the namespaces and execs this binary back into
+    // `__sealed-vmm` through `exe`; the copy closes `exe` before that exec.
+    let mut cmd = match &helper {
+        Some(copy) => {
+            let exe = File::open("/proc/self/exe")?;
+            let mut cmd = Command::new(format!("/proc/self/fd/{}", copy.as_raw_fd()));
+            cmd.arg(root_step::VMM_MODE)
+                .arg(exe.as_raw_fd().to_string());
+            keep.push(exe.into());
+            cmd
+        }
+        None => {
+            let mut cmd = Command::new("/proc/self/exe");
+            cmd.arg("__sealed-vmm");
+            cmd
+        }
+    };
+    cmd.env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

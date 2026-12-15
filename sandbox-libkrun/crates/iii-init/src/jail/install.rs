@@ -1,12 +1,16 @@
-//! `sudo iii-jail install`: the one root step of the jail on a host that
-//! restricts user namespaces (Ubuntu 24.04 and later). It copies this
-//! launcher to a root-owned path and loads an AppArmor profile that lets
-//! only that file create a user namespace with its capabilities.
+//! `sudo iii-jail install`: the one root step on a host that restricts user
+//! namespaces (Ubuntu 24.04 and later). It copies this launcher to two
+//! root-owned paths and loads one AppArmor profile per path. Each profile
+//! lets only its file create a user namespace with its capabilities.
 //!
 //! ```text
-//! <adapter folder>/iii-jail ── copy ──> /usr/local/libexec/iii/iii-jail (root, 0755)
-//! /etc/apparmor.d/iii-jail  ── apparmor_parser -r ──> kernel
+//! <adapter folder>/iii-jail ─┬─ copy ──> /usr/local/libexec/iii/iii-jail       (root, 0755)
+//!                            └─ copy ──> /usr/local/libexec/iii/iii-sealed-vmm (root, 0755)
+//! /etc/apparmor.d/iii-jail, /etc/apparmor.d/iii-sealed-vmm ── apparmor_parser -r ──> kernel
 //! ```
+//!
+//! The second copy runs only the sealed VMM's namespace step
+//! ([`super::vmm_ns`]); the first never runs it.
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -16,23 +20,58 @@ use std::process::Command;
 /// Where the root step puts the launcher. The adapter uses this copy when
 /// its bytes are the adapter's own launcher.
 pub const INSTALLED: &str = "/usr/local/libexec/iii/iii-jail";
-/// The profile the root step writes.
+/// The profile the root step writes for [`INSTALLED`].
 pub const PROFILE: &str = "/etc/apparmor.d/iii-jail";
+/// The second copy: the sealed VMM's namespace step only.
+pub const VMM_INSTALLED: &str = "/usr/local/libexec/iii/iii-sealed-vmm";
+/// The profile the root step writes for [`VMM_INSTALLED`].
+pub const VMM_PROFILE: &str = "/etc/apparmor.d/iii-sealed-vmm";
 
-/// The profile for the launcher at `path`: the same form as the profiles
-/// Ubuntu ships for programs that need a user namespace (slirp4netns).
-pub fn profile_for(path: &str) -> String {
+/// One installed copy and its profile.
+pub struct InstalledCopy {
+    /// The profile name.
+    pub name: &'static str,
+    pub installed: &'static str,
+    pub profile: &'static str,
+    /// What the profile's comment says the copy does.
+    what: &'static str,
+}
+
+/// Both copies, the jail first.
+pub const COPIES: [InstalledCopy; 2] = [
+    InstalledCopy {
+        name: "iii-jail",
+        installed: INSTALLED,
+        profile: PROFILE,
+        what: "the iii sandbox launcher create a\n# user namespace",
+    },
+    InstalledCopy {
+        name: "iii-sealed-vmm",
+        installed: VMM_INSTALLED,
+        profile: VMM_PROFILE,
+        what: "the iii sealed VMM helper create the\n# VMM's user namespace",
+    },
+];
+
+/// The profile for `copy`: the same form as the profiles Ubuntu ships for
+/// programs that need a user namespace (slirp4netns).
+pub fn profile_for(copy: &InstalledCopy) -> String {
+    let InstalledCopy {
+        name,
+        installed,
+        what,
+        ..
+    } = copy;
     format!(
-        "# Written by `iii-jail install`. Lets the iii sandbox launcher create a\n\
-         # user namespace and keep its capabilities there.\n\
+        "# Written by `iii-jail install`. Lets {what} and keep its capabilities there.\n\
          abi <abi/4.0>,\n\
          include <tunables/global>\n\
          \n\
-         profile iii-jail {path} flags=(unconfined) {{\n  userns,\n\n  include if exists <local/iii-jail>\n}}\n"
+         profile {name} {installed} flags=(unconfined) {{\n  userns,\n\n  include if exists <local/{name}>\n}}\n"
     )
 }
 
-/// Run as root: copy, then the profile when AppArmor is on.
+/// Run as root: both copies, then their profiles when AppArmor is on.
 pub fn install() -> Result<(), String> {
     require_root()?;
     let me = std::fs::read("/proc/self/exe").map_err(|e| format!("read this launcher: {e}"))?;
@@ -40,22 +79,27 @@ pub fn install() -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("chmod {}: {e}", dir.display()))?;
-    publish(Path::new(INSTALLED), &me)?;
-    println!("installed {INSTALLED}");
+    for copy in &COPIES {
+        publish(Path::new(copy.installed), &me)?;
+        println!("installed {}", copy.installed);
+    }
 
     if !apparmor_on() {
         println!("AppArmor is off: no profile needed");
         return Ok(());
     }
-    std::fs::write(PROFILE, profile_for(INSTALLED)).map_err(|e| format!("write {PROFILE}: {e}"))?;
-    let status = Command::new("apparmor_parser")
-        .args(["-r", PROFILE])
-        .status()
-        .map_err(|e| format!("run apparmor_parser: {e}"))?;
-    if !status.success() {
-        return Err(format!("apparmor_parser -r {PROFILE}: {status}"));
+    for copy in &COPIES {
+        let profile = copy.profile;
+        std::fs::write(profile, profile_for(copy)).map_err(|e| format!("write {profile}: {e}"))?;
+        let status = Command::new("apparmor_parser")
+            .args(["-r", profile])
+            .status()
+            .map_err(|e| format!("run apparmor_parser: {e}"))?;
+        if !status.success() {
+            return Err(format!("apparmor_parser -r {profile}: {status}"));
+        }
+        println!("loaded the AppArmor profile {profile}");
     }
-    println!("loaded the AppArmor profile {PROFILE}");
     Ok(())
 }
 
@@ -89,51 +133,62 @@ fn publish(dest: &Path, bytes: &[u8]) -> Result<(), String> {
 const LOADED: &str = "/sys/kernel/security/apparmor/profiles";
 /// Write a profile name here to unload it.
 const REMOVE: &str = "/sys/kernel/security/apparmor/.remove";
-/// The name in [`profile_for`].
-const NAME: &str = "iii-jail";
 
-/// Whether the kernel's profile list (`name (mode)` per line) has ours.
-fn loaded_in(list: &str) -> bool {
+/// Whether the kernel's profile list (`name (mode)` per line) has `name`.
+fn loaded_in(list: &str, name: &str) -> bool {
     list.lines().any(|line| {
-        line.strip_prefix(NAME)
+        line.strip_prefix(name)
             .is_some_and(|rest| rest.starts_with(" ("))
     })
 }
 
-/// Undo [`install`]. The profile is unloaded before its file goes: when the
+/// Undo [`install`]. Each profile is unloaded before its file goes: when an
 /// unload fails, the file stays and the error says so, so a second run can
 /// try again.
 pub fn uninstall() -> Result<(), String> {
     require_root()?;
+    for copy in &COPIES {
+        uninstall_copy(copy)?;
+    }
+    Ok(())
+}
+
+fn uninstall_copy(copy: &InstalledCopy) -> Result<(), String> {
+    let InstalledCopy {
+        name,
+        installed,
+        profile,
+        ..
+    } = copy;
     // A list that cannot be read is an error, not "not loaded": the file
     // must stay while the profile may still be loaded.
     let loaded = apparmor_on()
         && std::fs::read_to_string(LOADED)
-            .map(|list| loaded_in(&list))
-            .map_err(|e| format!("read {LOADED}: {e}; {PROFILE} stays"))?;
+            .map(|list| loaded_in(&list, name))
+            .map_err(|e| format!("read {LOADED}: {e}; {profile} stays"))?;
     if loaded {
-        if Path::new(PROFILE).exists() {
+        if Path::new(profile).exists() {
             let status = Command::new("apparmor_parser")
-                .args(["-R", PROFILE])
+                .args(["-R", profile])
                 .status()
-                .map_err(|e| format!("run apparmor_parser: {e}; {PROFILE} stays"))?;
+                .map_err(|e| format!("run apparmor_parser: {e}; {profile} stays"))?;
             if !status.success() {
                 return Err(format!(
-                    "apparmor_parser -R {PROFILE}: {status}; {PROFILE} stays"
+                    "apparmor_parser -R {profile}: {status}; {profile} stays"
                 ));
             }
         } else {
-            std::fs::write(REMOVE, NAME).map_err(|e| format!("unload {NAME} ({REMOVE}): {e}"))?;
+            std::fs::write(REMOVE, name).map_err(|e| format!("unload {name} ({REMOVE}): {e}"))?;
         }
-        println!("unloaded the AppArmor profile {NAME}");
+        println!("unloaded the AppArmor profile {name}");
     }
-    if Path::new(PROFILE).exists() {
-        std::fs::remove_file(PROFILE).map_err(|e| format!("remove {PROFILE}: {e}"))?;
-        println!("removed {PROFILE}");
+    if Path::new(profile).exists() {
+        std::fs::remove_file(profile).map_err(|e| format!("remove {profile}: {e}"))?;
+        println!("removed {profile}");
     }
-    if Path::new(INSTALLED).exists() {
-        std::fs::remove_file(INSTALLED).map_err(|e| format!("remove {INSTALLED}: {e}"))?;
-        println!("removed {INSTALLED}");
+    if Path::new(installed).exists() {
+        std::fs::remove_file(installed).map_err(|e| format!("remove {installed}: {e}"))?;
+        println!("removed {installed}");
     }
     Ok(())
 }
@@ -155,24 +210,55 @@ fn apparmor_on() -> bool {
 mod tests {
     use super::*;
 
+    /// The reviewed texts; the R7 controller (`.github/r7-ci/grant.sh`)
+    /// compiles the same bytes and compares them with the loaded policy.
+    const JAIL_TEXT: &str =
+        "# Written by `iii-jail install`. Lets the iii sandbox launcher create a
+# user namespace and keep its capabilities there.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile iii-jail /usr/local/libexec/iii/iii-jail flags=(unconfined) {
+  userns,
+
+  include if exists <local/iii-jail>
+}
+";
+    const VMM_TEXT: &str =
+        "# Written by `iii-jail install`. Lets the iii sealed VMM helper create the
+# VMM's user namespace and keep its capabilities there.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile iii-sealed-vmm /usr/local/libexec/iii/iii-sealed-vmm flags=(unconfined) {
+  userns,
+
+  include if exists <local/iii-sealed-vmm>
+}
+";
+
     #[test]
-    fn the_profile_names_only_the_installed_launcher() {
-        let profile = profile_for(INSTALLED);
-        assert!(
-            profile
-                .contains("profile iii-jail /usr/local/libexec/iii/iii-jail flags=(unconfined) {")
-        );
-        assert!(profile.contains("  userns,\n"));
-        assert!(profile.starts_with("# Written by `iii-jail install`"));
+    fn each_profile_names_only_its_installed_copy() {
+        assert_eq!(profile_for(&COPIES[0]), JAIL_TEXT);
+        assert_eq!(profile_for(&COPIES[1]), VMM_TEXT);
+        for copy in &COPIES {
+            assert_eq!(
+                Path::new(copy.installed).parent(),
+                Path::new(INSTALLED).parent()
+            );
+            assert_eq!(copy.profile, format!("/etc/apparmor.d/{}", copy.name));
+            assert!(copy.installed.ends_with(copy.name));
+        }
     }
 
     #[test]
     fn the_loaded_profile_is_found_by_its_exact_name() {
-        assert!(loaded_in(
-            "slirp4netns (unconfined)\niii-jail (unconfined)\n"
-        ));
-        assert!(!loaded_in("iii-jail-experiment (unconfined)\n"));
-        assert!(!loaded_in(""));
+        let list = "slirp4netns (unconfined)\niii-jail (unconfined)\n";
+        assert!(loaded_in(list, "iii-jail"));
+        assert!(!loaded_in(list, "iii-sealed-vmm"));
+        assert!(loaded_in("iii-sealed-vmm (unconfined)\n", "iii-sealed-vmm"));
+        assert!(!loaded_in("iii-jail-experiment (unconfined)\n", "iii-jail"));
+        assert!(!loaded_in("", "iii-jail"));
     }
 
     #[test]

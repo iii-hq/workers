@@ -134,6 +134,45 @@ pub(super) fn unprivileged() -> io::Result<()> {
     }
     Ok(())
 }
+/// One line "0 X 1" with X != 0: only the host user, as root inside.
+fn mapped_once(map: &str) -> bool {
+    let mut lines = map.lines();
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    matches!(
+        line.split_whitespace().collect::<Vec<_>>()[..],
+        ["0", outside, "1"] if outside.parse::<u32>().is_ok_and(|id| id != 0)
+    )
+}
+
+/// `false`: a host user that creates the namespaces here (the check of
+/// [`unprivileged`]). `true`: the root step's VMM copy already made them
+/// (`vmm_ns.rs` in iii-init): root of a new user namespace that maps only the
+/// host user, setgroups denied, `no_new_privs`.
+fn entered() -> io::Result<bool> {
+    if unsafe { libc::getuid() } != 0 {
+        unprivileged()?;
+        return Ok(false);
+    }
+    let read = fs::read_to_string;
+    if unsafe {
+        libc::geteuid() == 0
+            && libc::getgid() == 0
+            && libc::getegid() == 0
+            && libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1
+    } && mapped_once(&read("/proc/self/uid_map")?)
+        && mapped_once(&read("/proc/self/gid_map")?)
+        && read("/proc/self/setgroups")?.trim() == "deny"
+    {
+        Ok(true)
+    } else {
+        Err(unsupported(
+            "sealed VMM requires an unprivileged host identity",
+        ))
+    }
+}
+
 fn drop_caps(mut status: File, last: u32) -> io::Result<()> {
     if last >= 64 {
         return Err(unsupported("unknown capability ABI"));
@@ -227,7 +266,7 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
 
 pub(super) fn enter(cfg: Config) -> io::Result<()> {
     progress(b'V')?;
-    unprivileged()?;
+    let entered = entered()?;
     if !iii_filesystem::init::has_init() || LIBKRUNFW_BYTES.is_empty() {
         return Err(unsupported("missing sealed VM boot assets"));
     }
@@ -285,20 +324,25 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     let status = File::open("/proc/self/status")?;
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     progress(b'N')?;
-    check(unsafe {
-        libc::unshare(
-            libc::CLONE_NEWUSER
-                | libc::CLONE_NEWNS
-                | libc::CLONE_NEWNET
-                | libc::CLONE_NEWIPC
-                | libc::CLONE_NEWUTS
-                | libc::CLONE_NEWCGROUP,
-        )
-    })?;
+    // The same namespaces as the root step's VMM copy (`vmm_ns.rs`).
+    if !entered {
+        check(unsafe {
+            libc::unshare(
+                libc::CLONE_NEWUSER
+                    | libc::CLONE_NEWNS
+                    | libc::CLONE_NEWNET
+                    | libc::CLONE_NEWIPC
+                    | libc::CLONE_NEWUTS
+                    | libc::CLONE_NEWCGROUP,
+            )
+        })?;
+    }
     progress(b'U')?;
-    fs::write("/proc/self/setgroups", "deny")?;
-    fs::write("/proc/self/uid_map", format!("0 {uid} 1"))?;
-    fs::write("/proc/self/gid_map", format!("0 {gid} 1"))?;
+    if !entered {
+        fs::write("/proc/self/setgroups", "deny")?;
+        fs::write("/proc/self/uid_map", format!("0 {uid} 1"))?;
+        fs::write("/proc/self/gid_map", format!("0 {gid} 1"))?;
+    }
     progress(b'M')?;
     mount(None, "/", None, libc::MS_REC | libc::MS_PRIVATE, None)?;
     // Resolve only adapter-created inputs in the private cwd before covering
@@ -476,6 +520,23 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_one_line_map_of_a_host_user_counts_as_entered() {
+        assert!(mapped_once("         0       1000          1\n"));
+        assert!(mapped_once("0 27001 1"));
+        for map in [
+            "         0          0 4294967295\n",
+            "0 0 1\n",
+            "0 1000 2\n",
+            "1 1000 1\n",
+            "0 1000 1\n1 1001 1\n",
+            "0 x 1\n",
+            "",
+        ] {
+            assert!(!mapped_once(map), "{map:?}");
+        }
+    }
 
     #[test]
     fn namespace_local_source_must_match_the_still_open_pin() {

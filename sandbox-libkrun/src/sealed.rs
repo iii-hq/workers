@@ -18,6 +18,8 @@ pub(crate) mod handoff;
 pub(crate) mod manifest;
 pub(crate) mod mounts;
 #[cfg(target_os = "linux")]
+pub(crate) mod root_step;
+#[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 pub(crate) mod staging;
 #[cfg(target_os = "linux")]

@@ -138,19 +138,30 @@ the host), and PID 1 drops every capability and sets `no_new_privs` before the
 first command. `worker::*` runs in VMs only.
 
 On Ubuntu 24.04 and later, AppArmor stops unprivileged user namespaces, so a
-jail needs its launcher installed once as root:
+jail, and a sealed worker in either boundary, need the launcher installed once
+as root:
 
 ```bash
 sudo <adapter folder>/iii-jail install
 ```
 
-This copies the launcher to `/usr/local/libexec/iii/iii-jail` (owned by root)
-and loads an AppArmor profile, `iii-jail`, that allows user namespaces for
-that path only. The adapter writes `iii-jail` beside itself the first time it
-checks for a jail, and uses the installed copy when its bytes are the same;
-after an upgrade, run the step again. `sudo <adapter folder>/iii-jail
-uninstall` removes both. Ubuntu 22.04, Debian and most other distributions
-need no root step.
+This copies the launcher to two paths, both owned by root, and loads one
+AppArmor profile for each path that allows user namespaces for that file
+only:
+
+| File | Profile | Used for |
+|---|---|---|
+| `/usr/local/libexec/iii/iii-jail` | `iii-jail` | jails |
+| `/usr/local/libexec/iii/iii-sealed-vmm` | `iii-sealed-vmm` | the namespaces of a sealed worker's VMM only |
+
+The adapter writes `iii-jail` beside itself the first time it checks for a
+jail, and uses an installed copy only when its bytes are the same; after an
+upgrade, run the step again. On such a host, a sealed start without a matching
+copy stops before it runs anything, with code 18 (namespace setup) and the
+message "this host restricts unprivileged user namespaces: run the root step
+`sudo <adapter folder>/iii-jail install` (again after an upgrade)".
+`sudo <adapter folder>/iii-jail uninstall` removes both copies and both
+profiles. Ubuntu 22.04, Debian and most other distributions need no root step.
 
 ### Jail limits
 
@@ -163,8 +174,14 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
   can reach reaches the host.
 - **Nested user namespaces.** A command in a jail can make a new user
   namespace (there is no seccomp filter), which opens more of the kernel to it.
+- **Any local user can run the installed copies.** The profiles grant user
+  namespaces to the two files, not to the adapter's user: `iii-jail run`, and
+  `iii-sealed-vmm` for the program that its caller gives it, work for every
+  user of the host. `iii-sealed-vmm` runs only that one step, and
+  `iii-jail` never runs it.
 - **The adapter writes to its own folder.** It writes `iii-jail` beside its
-  binary, and the root step runs that file. If the adapter cannot write
+  binary, and the root step runs that file, which installs both copies. If the
+  adapter cannot write
   there, and no installed copy of this build exists, `adapter::info` offers
   no `jail`.
 - **The first check can block.** The first `adapter::info` or `sandbox::create`

@@ -137,6 +137,9 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
     use crate::sealed::control::StartupFailure;
+    if let Some(refusal) = crate::sealed::root_step::refusal(&error) {
+        return refusal;
+    }
     match error.kind() {
         io::ErrorKind::Unsupported => StartupFailure::Unsupported,
         io::ErrorKind::NetworkUnreachable

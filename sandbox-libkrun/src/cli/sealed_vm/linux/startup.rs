@@ -26,14 +26,27 @@ const CHECKPOINTS: &[(u8, VmStage)] = &[
     (entry::PLACED, VmStage::VmmPlacement),
 ];
 
+/// The root step's VMM copy writes one of these in place of `V` when the
+/// kernel refuses its namespace step (`vmm_ns.rs` in iii-init).
+fn helper_failure(byte: u8) -> Option<VmStage> {
+    match byte {
+        b'u' => Some(VmStage::NamespaceCreation),
+        b'm' => Some(VmStage::IdentityMaps),
+        _ => None,
+    }
+}
+
 pub(super) async fn checkpoints(mut status: impl AsyncRead + Unpin) -> io::Result<()> {
     for &(expected, stage) in CHECKPOINTS {
         attempting(stage);
         let byte = status.read_u8().await?;
         if byte != expected {
-            if expected == entry::PLACED
-                && let Some(detail) = entry::failure_stage(byte)
-            {
+            let detail = match expected {
+                entry::PLACED => entry::failure_stage(byte),
+                b'V' => helper_failure(byte),
+                _ => None,
+            };
+            if let Some(detail) = detail {
                 attempting(detail);
             }
             return Err(io::Error::other("invalid private VMM checkpoint"));
@@ -48,6 +61,51 @@ mod tests {
     use crate::cli::sealed_vm::observe_install;
     use crate::sealed::control::{self, StartupFailure};
     use iii_network::seal::SealRun;
+
+    async fn reported(transcript: &[u8]) -> Option<StartupFailure> {
+        observe_install(async {
+            checkpoints(transcript)
+                .await
+                .map_err(|_| StartupFailure::Preparation)
+        })
+        .await
+        .err()
+    }
+
+    #[tokio::test]
+    async fn the_vmm_copy_failure_bytes_name_the_namespace_step() {
+        for (byte, stage) in [
+            (b'u', VmStage::NamespaceCreation),
+            (b'm', VmStage::IdentityMaps),
+            (b'x', VmStage::ChildFrame),
+        ] {
+            assert_eq!(
+                reported(&[byte]).await,
+                Some(StartupFailure::VmStage(stage))
+            );
+        }
+        // Only in place of the first byte: later they are not the copy's.
+        assert_eq!(
+            reported(b"VNUMu").await,
+            Some(StartupFailure::VmStage(VmStage::PrivateStageInputs))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_root_step_refusal_is_not_replaced_by_a_stage() {
+        let refused = observe_install(async {
+            attempting(VmStage::Image);
+            Err::<(), _>(StartupFailure::RootStep)
+        })
+        .await;
+        assert_eq!(refused.err(), Some(StartupFailure::RootStep));
+        let other = observe_install(async {
+            attempting(VmStage::Image);
+            Err::<(), _>(StartupFailure::Preparation)
+        })
+        .await;
+        assert_eq!(other.err(), Some(StartupFailure::VmStage(VmStage::Image)));
+    }
 
     #[tokio::test]
     async fn incomplete_or_invalid_progress_returns_only_the_expected_stage() {

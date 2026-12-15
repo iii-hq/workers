@@ -6,6 +6,19 @@ The release binary needs its verified embedded firmware and a freshly built **sa
 
 The release dependency set is `msb_krun` **0.1.42**, with `msb_krun_devices` and `msb_krun_vmm` **0.1.45** in `Cargo.lock`. Its unixstream protocol is a big-endian `u32` length plus Ethernet data. The trusted owner creates the pair and drives the existing sealed stack. The profile accepts a 1500-byte IP MTU, at most 1514 wire bytes, bounded queues, and a five-second deadline from the first byte of a partial frame. EOF, invalid framing or a full ingress queue terminates the run. There is no listening endpoint.
 
+## Hosts that restrict user namespaces
+
+Where AppArmor is on and `kernel.apparmor_restrict_unprivileged_userns` is 1 (Ubuntu 24.04 and later), a new user namespace keeps no capabilities unless a profile allows it. There the boot owner runs the root step's copy `/usr/local/libexec/iii/iii-sealed-vmm` (profile `iii-sealed-vmm`, installed by `sudo <adapter folder>/iii-jail install`) only when it is root-owned, not group- or world-writable, without set-ID bits, and byte-identical to the embedded launcher. It pins the copy by descriptor and execs it with `no_new_privs` set:
+
+```text
+boot owner ── exec /proc/self/fd/<copy> __vmm-ns-v1 <fd of this binary> ──> copy (label iii-sealed-vmm)
+  unshare(user, mount, net, ipc, uts, cgroup); setgroups deny; "0 uid 1"; "0 gid 1"
+  └─ execveat(<fd>, "", [_, "__sealed-vmm"], [], AT_EMPTY_PATH) ──> this binary (label stays)
+       enter(): checks the entered identity in place of unshare, then the same steps
+```
+
+The copy writes `u` or `m` to the progress pipe when the kernel refuses its namespaces or maps (stages `NamespaceCreation`, `IdentityMaps`). Without a matching copy on such a host, the start stops before any exec with `RootStep` (code 18). On other hosts the boot owner execs `/proc/self/exe __sealed-vmm` directly, as before.
+
 ## Platform job (not a developer-host unit test)
 
 Use a disposable, explicitly authorized Linux x86-64 GNU runner with accessible KVM (misc 10:232), a **non-root, non-setuid, no-effective-capabilities** service account, unprivileged user/mount/network/IPC/UTS/cgroup namespaces and uid/gid maps. Require `openat2`, `close_range(CLOEXEC)`, pidfds with signaling, seccomp-BPF with TSYNC, tmpfs and private bind/remount support. Put the owner in a leaf under a writable, pre-delegated **cgroup v2** parent with CPU, memory and pids subtree controllers, `memory.swap.max` and `cgroup.kill`. The adapter does not enable host controllers. The guest kernel needs EROFS, overlayfs, cgroup2 and the selected virtio devices. Build the embedded artifacts for this exact revision before the adapter; no external init or baseline workload substitution.

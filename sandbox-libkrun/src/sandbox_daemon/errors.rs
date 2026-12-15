@@ -433,7 +433,9 @@ impl SandboxError {
                 Some(
                     "pick a boundary that adapter::info lists, or omit `boundary`. When it \
                      lists none, the host must offer one: read-write /dev/kvm for `vm`, or, on \
-                     Linux, the root step `sudo <adapter folder>/iii-jail install` for `jail`",
+                     Linux, the root step `sudo <adapter folder>/iii-jail install` for `jail`. \
+                     On a host that restricts user namespaces, sealed workers need that root \
+                     step for both boundaries: it installs iii-jail and iii-sealed-vmm",
                 ),
             ),
             // S502/S503 carry the live VM so Compose can stop that instance
@@ -810,6 +812,7 @@ mod tests {
             note.contains("sudo <adapter folder>/iii-jail install"),
             "{note}"
         );
+        assert!(note.contains("iii-jail and iii-sealed-vmm"), "{note}");
     }
 
     #[test]
