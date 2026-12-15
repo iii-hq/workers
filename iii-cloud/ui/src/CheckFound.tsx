@@ -92,6 +92,7 @@ export function CheckFound({
     <>
       <cl.FilterTabs<FoundFilter>
         label="Which findings"
+        variant="line"
         value={filter}
         onChange={onFilter}
         options={[

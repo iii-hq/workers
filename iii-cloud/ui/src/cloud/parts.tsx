@@ -222,14 +222,17 @@ export function FilterTabs<T extends string>({
   onChange,
   options,
   label,
+  variant = 'chips',
 }: {
   value: T
   onChange: (v: T) => void
   options: { value: T; label: string; count?: number; tone?: 'warn' | 'alert' }[]
   label: string
+  /** `chips` (the cloud's FilterChips, over a list: Projects, Secrets); `line` (its FilterTabs: a status row on a hairline, Deployments, a panel head). */
+  variant?: 'chips' | 'line'
 }) {
   return (
-    <fieldset className="cl-ftabs" aria-label={label}>
+    <fieldset className="cl-ftabs" data-variant={variant} aria-label={label}>
       {options.map((o) => (
         <button
           key={o.value}

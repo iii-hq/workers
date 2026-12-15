@@ -326,7 +326,7 @@
   flex-shrink: 0;
 }
 
-/* Filter tabs: pills with a count. */
+/* Filter tabs, `chips` (the cloud's FilterChips): a toggle per filter with its count. */
 [data-iii-ui='iii-cloud'] .cl-ftabs {
   display: flex;
   min-width: 0;
@@ -343,7 +343,7 @@
   height: 32px;
   padding: 0 12px;
   border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-md);
   background: none;
   color: var(--color-ink-faint);
   font: inherit;
@@ -353,6 +353,36 @@
 [data-iii-ui='iii-cloud'] .cl-ftab[aria-pressed='true'] {
   background: var(--color-surface-selected);
   color: var(--color-ink);
+}
+
+/* Filter tabs, `line`: the scope tabs' look over a list (CLOUD-DESIGN §7 FilterTabs): 44 px, 24 px apart, the current
+   one in ink with a 2 px underline over the row's hairline. */
+[data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] {
+  flex-wrap: nowrap;
+  gap: 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab {
+  position: relative;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  font-size: 14px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab[aria-pressed='true'] {
+  background: none;
+  color: var(--color-ink);
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--color-ink);
 }
 
 /* Segmented: the console's control on a track. */

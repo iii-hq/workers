@@ -214,6 +214,7 @@
   justify-content: space-between;
   gap: 12px;
   margin-block: 16px;
+  border-bottom: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dfilters-sel {
   display: flex;

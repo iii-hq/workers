@@ -391,6 +391,7 @@ export function Deployments({
         <div className="iii-cloud-dfilters">
           <cl.FilterTabs
             label="Status"
+            variant="line"
             value={kind}
             onChange={(k) => {
               setKind(k)
