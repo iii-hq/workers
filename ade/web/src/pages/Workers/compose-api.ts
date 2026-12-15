@@ -200,6 +200,7 @@ export function composeApi(iii: ExtensionIii, file: () => string | undefined) {
         workers: engine ? mergeWorkers(engine) : [],
       }
     },
+    updateReport: () => call<unknown>('package-updates::status', {}, 3000),
     lifecycle: (verb: 'up' | 'down' | 'restart', container?: string) =>
       call<MutationOutcome>(
         `compose::${verb}`,

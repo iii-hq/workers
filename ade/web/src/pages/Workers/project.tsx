@@ -6,7 +6,7 @@ import {
   ShieldCheck,
   Square,
 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -37,6 +37,7 @@ import {
   waveLabel,
   withAlsoStarts,
 } from './model'
+import { updateReasons } from './update-reasons'
 
 type Validation =
   | { ok: true; order: string[]; deferred: string[] }
@@ -138,6 +139,38 @@ export function ProjectView({
   const known = packages.filter((c) => latest.of(c.name)).length
   const current = packages.filter((c) => latest.current(c.name)).length
   const { busy, confirm } = actions
+  const provider = snapshot.workers.find(
+    (worker) =>
+      worker.name === 'package-updates' && worker.status === 'connected',
+  )
+  const source =
+    provider && outdated.length
+      ? JSON.stringify([provider.id, project?.file])
+      : null
+  const [report, setReport] = useState<{
+    source: string
+    value: unknown
+  } | null>(null)
+  useEffect(() => {
+    if (!source) {
+      setReport(null)
+      return
+    }
+    let cancelled = false
+    const refresh = async () => {
+      const value = await api.updateReport().catch(() => null)
+      if (!cancelled) setReport({ source, value })
+    }
+    void refresh()
+    const timer = window.setInterval(refresh, 60_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [api, source])
+  const reasonFor = updateReasons(
+    report?.source === source ? report.value : null,
+  )
 
   const lifecycle = async (verb: 'up' | 'down' | 'restart') => {
     if (verb !== 'up') {
@@ -388,6 +421,7 @@ export function ProjectView({
                 <TableBody>
                   {packages.map((c) => {
                     const newer = latest.outdated(c.name)
+                    const note = reasonFor(c, newer)
                     return (
                       <TableRow
                         key={c.name}
@@ -433,6 +467,17 @@ export function ProjectView({
                           )}
                         </TableCell>
                         <TableCell className="pr-3 text-right">
+                          {note ? (
+                            <span className="mr-2 inline-block max-w-64 whitespace-normal break-words text-left font-inter text-xs text-muted-foreground">
+                              {note.reason}{' '}
+                              <time
+                                dateTime={note.checkedAt}
+                                title={note.checkedAt}
+                              >
+                                ({new Date(note.checkedAt).toLocaleString()})
+                              </time>
+                            </span>
+                          ) : null}
                           {newer ? (
                             <Button
                               variant="ghost"

@@ -494,6 +494,30 @@ to select the pane, and cancelling the close leaves the pane request intact.
 If the form needs to confirm that the destination is visible, leave Settings
 open for the user to dismiss.
 
+## Optional registry update notes
+
+To show a reason beside Update on the Workers page, connect a third-party worker
+named `package-updates`. Its read-only function `package-updates::status` takes
+an empty object and returns a report like this one.
+
+```json
+{
+  "checkedAt": "2026-06-05T08:00:00Z",
+  "packages": [
+    { "name": "sample", "current": "1.0.0", "latest": "1.1.0", "reason": "Waiting for compatibility review." }
+  ]
+}
+```
+
+Use an ISO timestamp with a time zone and at most 1,000 entries. Each entry
+needs a nonempty container name and current version. Use a string for the
+target version or `null` if it is unknown. Keep each reason between 1 and 500
+characters after trimming. An invalid entry hides the entire report.
+
+The page checks once a minute while there are updates. It shows a dated note
+only for a unique match on container name, running version and update target.
+The report is optional. It never selects versions or prevents an update.
+
 ## Tech stack
 
 | Layer | Choice |
