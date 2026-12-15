@@ -85,15 +85,49 @@ impl SearchDoc {
     }
 
     /// Heap the doc holds, roughly: each message's text and id plus its
-    /// fixed part, and each vocabulary word plus its table slot.
+    /// fixed part, each stamp once (an assistant's `origin` is shared by
+    /// the user messages it covers), and each vocabulary word plus its
+    /// table slot.
     pub fn heap_bytes(&self) -> u64 {
+        let mut stamps = HashSet::new();
         let messages: usize = self
             .messages
             .iter()
-            .map(|m| m.text.len() + m.entry_id.len() + std::mem::size_of::<DocMessage>() + 32)
+            .map(|m| {
+                let stamp = match &m.stamp {
+                    Some(map) if stamps.insert(Arc::as_ptr(map)) => {
+                        2 * std::mem::size_of::<usize>() + json_map_heap(map)
+                    }
+                    _ => 0,
+                };
+                m.text.len() + m.entry_id.len() + std::mem::size_of::<DocMessage>() + 32 + stamp
+            })
             .sum();
         let words: usize = self.vocabulary.iter().map(|w| w.len() + 56).sum();
         (messages + words) as u64
+    }
+}
+
+/// Heap of a JSON map, roughly: each key and value plus its tree slot.
+fn json_map_heap(map: &JsonMap) -> usize {
+    use std::mem::size_of;
+    map.iter()
+        .map(|(key, value)| {
+            key.len() + size_of::<String>() + size_of::<serde_json::Value>() + 16 + json_heap(value)
+        })
+        .sum()
+}
+
+/// Heap a JSON value holds beyond its own slot.
+fn json_heap(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::String(text) => text.len(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(|item| std::mem::size_of::<serde_json::Value>() + json_heap(item))
+            .sum(),
+        serde_json::Value::Object(map) => json_map_heap(map),
+        _ => 0,
     }
 }
 
@@ -825,6 +859,33 @@ fn markdown_syntax(text: &str) -> HashSet<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An `origin` shared by an assistant message and the user messages
+    /// it covers is one allocation, counted once; a distinct map counts
+    /// on its own.
+    #[test]
+    fn heap_bytes_counts_a_shared_stamp_once() {
+        let mut origin = JsonMap::new();
+        origin.insert("memory_bank".into(), "b".repeat(200).into());
+        let roles = [("hello there", SnippetRole::User); 3];
+        let bare = doc(&roles).heap_bytes();
+        let stamped = |stamps: [Arc<JsonMap>; 3]| {
+            let mut stamped = doc(&roles);
+            for (message, stamp) in stamped.messages.iter_mut().zip(stamps) {
+                message.stamp = Some(stamp);
+            }
+            stamped.heap_bytes() - bare
+        };
+        let shared = Arc::new(origin.clone());
+        let once = stamped([shared.clone(), shared.clone(), shared]);
+        assert!(once > 200, "the map counts: {once}");
+        let distinct = stamped([
+            Arc::new(origin.clone()),
+            Arc::new(origin.clone()),
+            Arc::new(origin),
+        ]);
+        assert_eq!(distinct, 3 * once);
+    }
 
     fn query(text: &str) -> Query {
         Query::parse(text)
