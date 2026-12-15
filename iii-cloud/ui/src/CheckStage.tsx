@@ -17,7 +17,7 @@ import {
   TerminalStream,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { ChevronDown, ChevronRight, Copy, ExternalLink } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, Copy, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
@@ -463,7 +463,25 @@ function Facts({
     s.deploys.find((x) => x.commit.sha === c.commit && x.commit.message)?.commit
   )?.message
   return (
-    <cl.Panel title="What it checked" aria-label="What it checked" role="region">
+    <cl.Panel
+      title="What it checked"
+      aria-label="What it checked"
+      role="region"
+      foot={
+        <>
+          <OpenInIde
+            host={host}
+            context={workspaceDir(s) ? { type: 'commit', cwd: workspaceDir(s) as string, sha: c.commit } : null}
+            what={`commit ${sha7(c.commit)}`}
+          />
+          {s.project?.repository ? (
+            <TextLink href={github(s, `commit/${c.commit}`)} icon>
+              Open on GitHub
+            </TextLink>
+          ) : null}
+        </>
+      }
+    >
       <div className="iii-cloud-cs-facts">
         <cl.Facts>
           <cl.Fact label="Commit">
@@ -490,18 +508,6 @@ function Facts({
           ) : null}
           <cl.Fact label="Checked">{checked}</cl.Fact>
         </cl.Facts>
-      </div>
-      <div className="iii-cloud-cs-factfoot">
-        <OpenInIde
-          host={host}
-          context={workspaceDir(s) ? { type: 'commit', cwd: workspaceDir(s) as string, sha: c.commit } : null}
-          what={`commit ${sha7(c.commit)}`}
-        />
-        {s.project?.repository ? (
-          <TextLink href={github(s, `commit/${c.commit}`)} icon>
-            Open on GitHub
-          </TextLink>
-        ) : null}
       </div>
     </cl.Panel>
   )
@@ -882,7 +888,14 @@ function Excerpt({ start, lines, hit }: { start: number; lines: string[]; hit?: 
       {lines.map((x, n) => (
         <span key={start + n} data-hit={hit === start + n ? '' : undefined}>
           <i>{start + n}</i>
-          {x}
+          {hit === start + n ? (
+            <>
+              {x.match(/^\s*/)?.[0]}
+              <mark>{x.trimStart()}</mark>
+            </>
+          ) : (
+            x
+          )}
         </span>
       ))}
     </pre>
@@ -2113,6 +2126,7 @@ export function CheckStage(props: CheckStageProps) {
   const checkBtn =
     recovery?.onClick === checkAgain ? null : (
       <Button variant="secondary" disabled={running} onClick={checkAgain}>
+        <RefreshCw aria-hidden />
         Check again
       </Button>
     )
@@ -2135,6 +2149,7 @@ export function CheckStage(props: CheckStageProps) {
     const off = lock ?? takenLock ?? prLock ?? deployLock
     primary = (
       <PageAction disabled={!!off || running} onClick={startDeploy}>
+        <Rocket aria-hidden />
         {assisted || merged || atTip ? `Deploy to ${env}` : `Merge and deploy to ${env}…`}
       </PageAction>
     )
@@ -2676,6 +2691,7 @@ export function CheckStage(props: CheckStageProps) {
                     : ask()
                 }
               >
+                <Bot aria-hidden />
                 {sendLabel(s, 'ready', 'Ask your agent to fix it')}
               </Button>
               {acts}
@@ -2716,6 +2732,8 @@ export function CheckStage(props: CheckStageProps) {
     const fix = fixOf(r, acts, placed)
     return (
       <>
+        {/* The code first, as the board draws it: the row above says what it is; the words under it say more. */}
+        {prob?.excerpt ? <Excerpt start={prob.excerpt.start_line} lines={prob.excerpt.lines} hit={it?.line} /> : null}
         <header className="iii-cloud-cs-dhead">
           <span className="iii-cloud-cs-dtag">
             {ofGroup.length > 1 ? `${r.tag} · ${ofGroup.indexOf(r) + 1} of ${ofGroup.length}` : r.tag}
@@ -2743,7 +2761,6 @@ export function CheckStage(props: CheckStageProps) {
               ) : null}
             </p>
           ) : null}
-          {prob?.excerpt ? <Excerpt start={prob.excerpt.start_line} lines={prob.excerpt.lines} hit={it?.line} /> : null}
         </header>
         {r.extra}
         {fix}

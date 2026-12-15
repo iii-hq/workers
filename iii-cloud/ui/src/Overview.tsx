@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
-import { ArrowUpRight, GitBranch, GitCommitHorizontal, ScrollText, Undo2 } from 'lucide-react'
+import { ArrowUpRight, FolderOpen, GitBranch, GitCommitHorizontal, ScrollText, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
@@ -45,6 +45,7 @@ import {
   sha7,
   sourceLabel,
   type Tone,
+  tilde,
   took,
   wayOf,
   when,
@@ -119,7 +120,12 @@ export function OverviewHead({
   return (
     <cl.PageHead
       eyebrow={
-        <span className="cl-ov-written">{`${p.repository} · ${env.branch || sourceLabel(status, env.name)}`}</span>
+        <span className="cl-ov-written">
+          <FolderOpen aria-hidden />
+          {`${tilde(p.path)} · ${p.repository} · `}
+          <GitBranch aria-hidden />
+          {env.branch || sourceLabel(status, env.name)}
+        </span>
       }
       title={projectName(status)}
       pill={

@@ -809,8 +809,7 @@
   gap: 12px;
   box-sizing: border-box;
   width: 100%;
-  min-height: 64px;
-  padding: 14px 20px;
+  padding: 12px 16px;
   border: 0;
   background: none;
   color: var(--color-ink-faint);
@@ -825,14 +824,14 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-name {
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 550;
-  line-height: 20px;
+  font-weight: 500;
+  line-height: 22.4px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step:hover {
   background: var(--color-surface);
@@ -847,14 +846,14 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-time {
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 16px;
+  line-height: 18.6px;
 }
 
 /* The cards of the place take the one card skin (shell.css, .iii-cloud-place). */
 /* Findings (left) and, beside them, what it checked and the values (right); a phone stacks them. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-cols {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 400px);
+  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
   gap: 24px;
   align-items: start;
 }
@@ -894,10 +893,10 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-side .cl-fact {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 12px;
   align-items: start;
-  padding: 12px 0;
+  padding: 8px 0;
   border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-side .cl-fact:first-child {
@@ -918,15 +917,6 @@
   min-width: 0;
   font-size: 13px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-factfoot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 16px;
-  margin: 4px -16px -16px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--color-edge);
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-side button {
   min-height: 44px;
 }
@@ -942,6 +932,7 @@
   box-sizing: border-box;
   padding: 0 16px;
   border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-ftitle {
   display: inline-flex;
@@ -949,12 +940,42 @@
   gap: 8px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhd .iii-cloud-find-small {
-  width: 240px;
+  flex: 0 0 220px;
+  width: 220px;
   max-width: 100%;
+  height: 32px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhd .iii-cloud-find-small [role='group'] {
+  height: 32px;
+  min-height: 32px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhd .iii-cloud-find-small input {
+  height: 30px;
+}
+/* A search with its `/` key at the end (the board's field: the key sits inside, away while it has focus). */
+[data-iii-ui='iii-cloud'] .iii-cloud-slashfield {
+  position: relative;
+  display: inline-flex;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-slashfield > kbd {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-slashfield:focus-within > kbd {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-fhd .iii-cloud-slashfield {
+  flex: 1 1 100%;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-fhd .iii-cloud-find-small {
   flex: 1 1 100%;
   width: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-slashfield > kbd {
+  display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-flist {
   display: flex;
@@ -990,8 +1011,10 @@
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead > svg {
+  order: 1;
   width: 14px;
   height: 14px;
+  margin-left: auto;
   transition: transform var(--motion-duration-fast);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead[aria-expanded='false'] > svg {
@@ -1017,7 +1040,7 @@
   display: block;
   box-sizing: border-box;
   width: 100%;
-  min-height: 44px;
+  min-height: 41.8px;
   padding: 0 16px;
   border: 0;
   border-top: 1px solid var(--color-edge);
@@ -1031,13 +1054,13 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-found {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 16px;
+  grid-template-columns: 46px minmax(0, 1fr) 16px;
   column-gap: 12px;
   align-items: start;
   width: 100%;
   min-height: 44px;
   box-sizing: border-box;
-  padding: 14px 16px;
+  padding: 11px 16px;
   border: 0;
   background: transparent;
   color: var(--color-ink);
@@ -1057,6 +1080,11 @@
   gap: 6px;
   min-height: 20px;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fstamp .cl-stamp {
+  box-sizing: border-box;
+  width: 46px;
+  justify-content: center;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fname {
   display: flex;
   flex-direction: column;
@@ -1070,7 +1098,7 @@
   flex-wrap: wrap;
   gap: 0 8px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 18px;
   color: var(--color-ink-faint);
 }
@@ -1110,6 +1138,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-clear > b {
   color: var(--color-ok);
+  font-size: 14px;
   font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-none {
@@ -1120,9 +1149,9 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-detailpane {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
-  padding: 0 16px 16px 80px;
+  padding: 0 16px 14px 74px;
   background: var(--color-surface);
   font-size: 13px;
   line-height: 20px;
@@ -1137,7 +1166,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dhead {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2px;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dhead h3 {
@@ -1158,7 +1187,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt {
   margin: 0;
-  padding: 12px 16px;
+  padding: 10px 12px;
   overflow-x: auto;
   border-radius: var(--radius-field);
   background: var(--color-surface-hover);
@@ -1172,22 +1201,18 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt > span > i {
   display: inline-block;
-  width: 32px;
+  width: 28px;
   font-style: normal;
   color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt > span[data-hit] {
-  margin: 0 -8px;
-  padding: 0 8px;
-  border-radius: 6px;
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt mark {
   background: var(--color-warn-muted);
-  box-shadow: inset 2px 0 var(--color-warn);
-  color: var(--cl-warn-ink);
+  color: var(--color-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fix {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fix h4 {
   margin: 0;
@@ -1252,11 +1277,12 @@
   align-items: center;
   gap: 4px;
   font-size: 13px;
+  font-weight: 500;
   text-decoration: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-link-icon > svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
 }
 /* The compose file in the facts card: 13 px plain mono, the actions (Open in IDE, Change) wrap under it when they do not fit. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile {
@@ -1316,4 +1342,15 @@
   height: 28px;
   padding: 0 10px;
   font-size: 12.8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-detailpane :is(.iii-cloud-cs-fixbody, .iii-cloud-cs-fixask, .cl-peek-actions) > :is(button, a) svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* The open finding on the board's spacing: the file's line carries its Open in IDE at link height. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs:not([data-narrow]) .iii-cloud-cs-loc button {
+  height: 20px;
+  min-height: 0;
+  padding: 0 6px;
 }

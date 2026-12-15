@@ -35,7 +35,11 @@ export function PipeLine({ steps, busy }: { steps: PipeStep[]; busy?: boolean })
             data-you={st.you || undefined}
             onClick={st.onPick}
           >
-            <MarkIcon mark={st.mark} ring decorative />
+            {st.mark === 'wait' ? (
+              <cl.Dot tone={st.you ? 'info' : 'idle'} />
+            ) : (
+              <MarkIcon mark={st.mark} ring decorative />
+            )}
             <span className="iii-cloud-pipe-text">
               <span className="iii-cloud-pipe-name">{st.name}</span>
               {st.text ? <span className="iii-cloud-pipe-time">{st.text}</span> : null}

@@ -149,7 +149,9 @@ describe('the three groups', () => {
   it('the file reads names, and what is set shows in one line under the title', async () => {
     await board('secrets-place')
     await settle()
-    expect(el.querySelector('.cl-pagehead')?.textContent).toContain('worker-compose.yaml reads 18 names in dev')
+    expect(el.querySelector('[role=region][aria-label="Names"]')?.textContent).toContain(
+      'worker-compose.yaml reads 18 names in dev',
+    )
     expect(el.querySelector('.cl-pagehead-text > :first-child')?.textContent).toBe('registry · dev')
   })
 
@@ -183,7 +185,7 @@ describe('the three groups', () => {
     await board('secrets-place')
     await settle()
     expect(text()).toContain(
-      'Set by iii cloud, nothing to do: DATABASE_PRIMARY_URL (the database it made) and at each deploy IIICLOUD_URL, IIICLOUD_ENVIRONMENT and 4 more.',
+      'DATABASE_PRIMARY_URL (the database it made) and at each deploy IIICLOUD_URL, IIICLOUD_ENVIRONMENT and 4 more',
     )
     expect(action('DATABASE_PRIMARY_URL')).toBeNull()
     expect(action('IIICLOUD_URL')).toBeNull()

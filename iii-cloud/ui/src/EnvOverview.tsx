@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, PanelHeader } from '@iii-dev/console-ui'
-import { RotateCcw, TriangleAlert } from 'lucide-react'
+import { Rocket, RotateCcw, TriangleAlert } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 import { AutoButton } from './AutoButton'
 import { useCloud } from './api'
@@ -529,6 +529,9 @@ const NEXT_TONE: Record<NextState, cl.CloudTone> = {
   current: 'ok',
 }
 
+/** The states whose primary action ships something: it carries the rocket (canvas b03). */
+const RUNS = new Set<Next['state']>(['passed', 'deploy', 'promote'])
+
 /** The next-action card: the title, one sentence, and one action or none. */
 export function NextCard({
   host,
@@ -576,7 +579,7 @@ export function NextCard({
     void call('check', 'iii-cloud::check', retryPayload(host, status))
     go({ at: 'deploy', env: envId })
   }
-  const variant = next.primary ? 'primary' : 'secondary'
+  const variant = next.primary ? 'primary' : 'ghost'
   // "Do it for me" in every state of the Next card (it says "Your agent is on it" while one is at work). A failed
   // deployment has "Fix with your agent" instead (FailedActions); the "Also" card only shows what else blocks.
   const auto = label === 'Next' && next.state !== 'failed' ? <AutoButton host={host} status={status} /> : null
@@ -599,6 +602,9 @@ export function NextCard({
               ? `Couldn't check again: ${again.error.message || again.error.code}`
               : `Checked ${clock(again.at ?? '')}`}
           </span>
+        ) : null}
+        {label === 'Next' && status.refreshed_at ? (
+          <span className="iii-cloud-desc">{`as of ${clock(status.refreshed_at)}`}</span>
         ) : null}
         {again ? (
           <Button variant="secondary" size="sm" disabled={again.checking} onClick={again.refetch}>
@@ -627,18 +633,19 @@ export function NextCard({
           </p>
         ) : null}
         {buttons || act || auto ? (
-          <div className="iii-cloud-next-actions">
+          <div className="iii-cloud-next-actions" data-auto={auto ? '' : undefined}>
             {auto}
             {buttons ??
               (act?.kind === 'link' ? (
-                <Button variant={variant} asChild>
+                <Button variant={variant} size="sm" asChild>
                   <a href={act.href} target="_blank" rel="noreferrer">
                     {act.label}
                     <NewTabHint />
                   </a>
                 </Button>
               ) : act ? (
-                <Button variant={variant} disabled={blocked} onClick={press}>
+                <Button variant={variant} size="sm" disabled={blocked} onClick={press}>
+                  {RUNS.has(next.state) ? <Rocket aria-hidden /> : null}
                   {act.label}
                 </Button>
               ) : null)}

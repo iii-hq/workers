@@ -574,7 +574,13 @@ describe('the hand-over between places, end to end', () => {
     expect(text()).not.toContain('iii-cloud/ready-')
     await mount(status, ctx({ at: 'env', env: '' }, 2), answers)
     await settle()
-    expect(count(text().match(/\d+ things? needs? you/)?.[0])).toBe(onDeploy)
+    expect(
+      count(
+        text()
+          .replace(/as of \d+:\d\d/g, ' ')
+          .match(/\d+ things? needs? you/)?.[0],
+      ),
+    ).toBe(onDeploy)
     expect(text()).not.toContain('iii-cloud/ready-')
   })
 

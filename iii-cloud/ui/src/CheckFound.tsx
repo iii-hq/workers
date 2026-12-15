@@ -1,7 +1,7 @@
 // What the check found (canvas b04), a panel built to grow: its head is the filter tabs with their counts and a Find
 // field (once there are more than a few findings), one group per kind with a mono-caps head (what locks Deploy first,
 // or an all-clear line saying nothing does), five of a group then "Show more", and a row that opens its peek in place.
-import { Eyebrow, SearchField } from '@iii-dev/console-ui'
+import { Eyebrow, Kbd, SearchField } from '@iii-dev/console-ui'
 import { Check, ChevronDown } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import * as cl from './cloud'
@@ -105,13 +105,16 @@ export function CheckFound({
           })),
         ]}
       />
-      <SearchField
-        className="iii-cloud-find iii-cloud-find-small"
-        aria-label="Find in the findings"
-        placeholder={`Find in ${rows.length}`}
-        value={query}
-        onChange={onQuery}
-      />
+      <span className="iii-cloud-slashfield" data-slash="own">
+        <SearchField
+          className="iii-cloud-find iii-cloud-find-small"
+          aria-label="Find in the findings"
+          placeholder={`Find in ${rows.length}`}
+          value={query}
+          onChange={onQuery}
+        />
+        <Kbd>/</Kbd>
+      </span>
     </>
   ) : (
     <>

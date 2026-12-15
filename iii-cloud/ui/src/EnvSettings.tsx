@@ -7,6 +7,7 @@ import {
   Eyebrow,
   IconButton,
   Input,
+  Kbd,
   Panel,
   SearchField,
   SegmentedControl,
@@ -25,7 +26,6 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Cloud,
   FileText,
   KeyRound,
   Lock,
@@ -536,15 +536,11 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
       className="iii-cloud-set-needs"
       role="region"
       aria-label="Needs a value"
+      after={narrow ? undefined : `${c.envName}'s next deploy waits for these; the check asks for them too`}
       end={
-        <>
-          {narrow ? null : (
-            <span className="iii-cloud-desc">{`${c.envName}'s next deploy waits for these; the check asks for them too`}</span>
-          )}
-          <Button size="sm" variant="secondary" disabled={readOnly || !v} onClick={() => setDialog({ paste: false })}>
-            {`Set ${plural(nNeeds, 'value')}`}
-          </Button>
-        </>
+        <Button size="sm" variant="secondary" disabled={readOnly || !v} onClick={() => setDialog({ paste: false })}>
+          {`Set ${plural(nNeeds, 'value')}`}
+        </Button>
       }
       flush
     >
@@ -712,8 +708,10 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const ownLine =
     databases.length || builtins.length ? (
       <p className="iii-cloud-set-iii">
-        <Cloud aria-hidden />
-        <span>{`Set by iii cloud, nothing to do: ${[dbLine, deployLine].filter(Boolean).join(' and ')}.`}</span>
+        <Lock aria-hidden />
+        <Eyebrow>Set by iii cloud</Eyebrow>
+        <cl.Count>{databases.length + builtins.length}</cl.Count>
+        <span className="iii-cloud-desc iii-cloud-mono">{[dbLine, deployLine].filter(Boolean).join(' and ')}</span>
       </p>
     ) : null
 
@@ -722,13 +720,16 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
     <>
       {needsCard}
       <div className="iii-cloud-set-bar">
-        <SearchField
-          className="iii-cloud-set-search"
-          value={query}
-          onChange={setQuery}
-          placeholder="Filter names or values"
-          aria-label="Find a name"
-        />
+        <span className="iii-cloud-slashfield iii-cloud-set-searchbox" data-slash="own">
+          <SearchField
+            className="iii-cloud-set-search"
+            value={query}
+            onChange={setQuery}
+            placeholder="Filter names or values"
+            aria-label="Find a name"
+          />
+          <Kbd>/</Kbd>
+        </span>
         <cl.FilterTabs
           label="Kind"
           value={filter}
@@ -753,7 +754,31 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         </span>
       </div>
       {table || optionalFold || ownLine ? (
-        <cl.Panel role="region" aria-label="Names" flush>
+        <cl.Panel
+          role="region"
+          aria-label="Names"
+          flush
+          foot={
+            v ? (
+              <>
+                <Mono>{v.manifest}</Mono>{' '}
+                {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'} in {c.envName}
+                <OpenInIde
+                  host={host}
+                  context={{
+                    type: 'file',
+                    path: inWorkspace(
+                      status,
+                      v.manifest,
+                      v.read_from === 'checkout' ? status.project?.path : undefined,
+                    ),
+                  }}
+                  what={v.manifest}
+                />
+              </>
+            ) : undefined
+          }
+        >
           {table}
           {optionalFold}
           {ownLine}
@@ -776,10 +801,10 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         eyebrow={`${projectName(status)} · ${c.envName}`}
         title="Secrets & variables"
         sub={
-          v ? (
+          // With names the file's line is the Names panel's foot; with none there is no panel to hold it.
+          v && !v.items.length ? (
             <>
-              <Mono>{v.manifest}</Mono> {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'}{' '}
-              in {c.envName}{' '}
+              <Mono>{v.manifest}</Mono> reads no names in {c.envName}{' '}
               <OpenInIde
                 host={host}
                 context={{
@@ -789,9 +814,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
                 what={v.manifest}
               />
             </>
-          ) : loading ? undefined : (
-            `${plural(rows.length, 'name')} in ${c.envName}`
-          )
+          ) : undefined
         }
         actions={
           <>
@@ -935,10 +958,10 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             ))}
             {pending.length > 3 ? <span className="iii-cloud-desc">{`and ${pending.length - 3} more`}</span> : null}
           </span>
-          <Button variant="ghost" disabled={saving} onClick={() => forget(...pending)}>
+          <Button variant="ghost" size="sm" disabled={saving} onClick={() => forget(...pending)}>
             Discard
           </Button>
-          <Button variant="primary" disabled={saving} onClick={() => void saveTyped()}>
+          <Button variant="primary" size="sm" disabled={saving} onClick={() => void saveTyped()}>
             {`Save ${plural(pending.length, 'value')}`}
           </Button>
         </section>
