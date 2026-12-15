@@ -231,7 +231,7 @@ class ControllerTests(unittest.TestCase):
                    'r7_control PC3 granted', 'r7_control NC4 denied', 'r7_control NC5 no-grant',
                    'r7_control PC3v granted', 'r7_control NC2w denied', 'r7_survivor_control',
                    'r7_unit accept systemd-run "${accept_command[@]}"', 'unit_gone r7-accept',
-                   'left=$(r7_survivors "${ids[@]}")', '[[ $left == 0 ]]',
+                   'r7_no_survivors \'after the last unit\' "${ids[@]}"',
                    "r7_nothing_new 'after the last unit' \"$base/b0\"", 'r7_snapshot "$base/s2"',
                    'r7_effects_same "$base/s1" "$base/s2"', 'stage=end']
         positions = [driver.index(s) for s in ordered]
@@ -561,6 +561,88 @@ class GrantEffects(unittest.TestCase):
                 (proc / n).rmdir()
             r = grant('r7_new_since "$@"', b0, proc, run)
             self.assertEqual(r.stdout, '0 2\n')
+
+    def test_a_failed_scan_names_every_new_task_and_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cg, proc, run, b0 = (Path(tmp) / n for n in ('cgroup', 'proc', 'run', 'b0'))
+            (cg / 'system.slice/runner.service').mkdir(parents=True)
+            (run / 'transient').mkdir(parents=True)
+            self.assertEqual(grant('r7_baseline "$@"', b0, cg, run).returncode, 0)
+
+            def task(pid, path, comm, uid):
+                (proc / pid).mkdir(parents=True)
+                (proc / pid / 'cgroup').write_text(f'0::{path}\n')
+                (proc / pid / 'comm').write_text(comm + '\n')
+                (proc / pid / 'status').write_text(f'Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+                (proc / pid / 'environ').write_text('SECRET=never-read')
+                (proc / pid / 'cmdline').write_text('secret-argument')
+            task('77', '/system.slice/runner.service', 'Runner.Worker', 1001)
+            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (0, 'R7 the test: tasks in new cgroups=0; new transient units=0\n', ''))
+            task('90', '/system.slice/host agent.service', 'agent', 0)
+            task('91', '/system.slice/r7-control.service (deleted)', 'iii-jail', 27002)
+            # A task may rename itself; a newline must not start a log line.
+            task('92', '/user.slice/session-3.scope', 'sh\n::error::x', 0)
+            (run / 'transient/session-3.scope').write_text('')
+            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stdout, 'R7 the test: tasks in new cgroups=3; new transient units=1\n')
+            self.assertEqual(r.stderr.splitlines(), [
+                r'R7 new since the baseline: task /system.slice/host\ agent.service pid=90 uids=0/0 comm=agent',
+                r'R7 new since the baseline: task /system.slice/r7-control.service\ \(deleted\) pid=91 '
+                r'uids=27002/27002 comm=iii-jail',
+                r"R7 new since the baseline: task /user.slice/session-3.scope pid=92 uids=0/0 comm=$'sh\n::error::x'",
+                'R7 new since the baseline: unit transient session-3.scope'])
+            self.assertNotIn('never-read', r.stderr)
+            self.assertNotIn('secret-argument', r.stderr)
+            # The counts come from the same items.
+            self.assertEqual(grant('r7_new_since "$@"', b0, proc, run).stdout, '3 1\n')
+
+    def test_the_scans_read_no_command_line_or_environment(self):
+        text = GRANT.read_text()
+        for name in ('r7_new_items', 'r7_survivor_items'):
+            body = text[text.index(f'{name}() {{'):]
+            body = body[:body.index('\n}\n')]
+            self.assertNotIn('cmdline', body)
+            self.assertNotIn('environ', body)
+
+    def test_offender_lines_are_bounded(self):
+        r = grant('seq 45 | r7_bounded "R7 x"')
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[:2], ['R7 x: 1', 'R7 x: 2'])
+        self.assertEqual(lines[39:], ['R7 x: 40', 'R7 x: 5 more'])
+        self.assertEqual(grant('seq 40 | r7_bounded "R7 x"').stdout.splitlines()[-1], 'R7 x: 40')
+
+    def test_a_survivor_is_named_with_its_uids_comm_and_cgroup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / 'proc'
+
+            def thread(pid, tid, uids, comm, path):
+                d = proc / pid / 'task' / tid
+                d.mkdir(parents=True)
+                d.joinpath('status').write_text('Uid:\t' + '\t'.join(map(str, uids)) + '\n')
+                d.joinpath('comm').write_text(comm + '\n')
+                d.joinpath('cgroup').write_text(f'0::{path}\n')
+            thread('10', '10', (0, 0, 0, 0), 'systemd', '/init.scope')
+            # Matched by the saved UID only, after a setuid back to root.
+            thread('20', '21', (0, 0, 27002, 0), 'fusermount3', '/system.slice/r7-accept.service')
+            r = grant('r7_no_survivors "after the test" 27000 27002 "$1"', proc)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stdout, 'R7 survivors after the test: 1\n')
+            self.assertEqual(r.stderr, 'R7 survivor: pid=20 tid=21 uids=0/0/27002/0 comm=fusermount3 '
+                                       'cgroup=/system.slice/r7-accept.service\n')
+            self.assertEqual(grant('r7_survivors 27002 "$1"', proc).stdout, '1\n')
+            r = grant('r7_no_survivors "after the test" 27001 "$1"', proc)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'R7 survivors after the test: 0\n', ''))
+            self.assertNotEqual(grant('r7_survivor_items r7accept "$1"', proc).returncode, 0)
+
+    def test_nc6_names_what_its_scan_still_finds(self):
+        text = GRANT.read_text()
+        body = text[text.index('r7_survivor_control() {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn("r7_bounded 'R7 survivor' <<< \"$items\" >&2", body)
+        self.assertEqual(body.count('r7_survivor_items "$uid"'), 1)
 
     def test_survivor_scan_counts_tasks_by_any_uid(self):
         own = grant('r7_survivors "$1"', os.getuid())

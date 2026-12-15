@@ -287,30 +287,66 @@ r7_baseline() {
   } | LC_ALL=C sort > "$1"
 }
 
-# Live tasks of any UID whose cgroup did not exist at the baseline, and
-# transient units or drop-ins that were not there.
-# usage: r7_new_since <baseline> [/proc] [/run/systemd]
-r7_new_since() {
+# At most 40 lines of stdin, each after `<prefix>: `, then how many were left out.
+# usage: r7_bounded <prefix>
+r7_bounded() {
+  local line n=0
+  while IFS= read -r line; do
+    n=$((n + 1))
+    if (( n <= 40 )); then printf '%s: %s\n' "$1" "$line"; fi
+  done
+  if (( n > 40 )); then printf '%s: %d more\n' "$1" "$((n - 40))"; fi
+}
+
+# One line per live task of any UID whose cgroup did not exist at the
+# baseline, and per transient unit or drop-in that was not there:
+#   task <cgroup> pid=<pid> uids=<real>/<effective> comm=<comm>
+#   unit <transient|system.control> <name>
+# Paths and names are shell-quoted, so each item is one line. Only comm,
+# status and cgroup are read: never a command line or an environment.
+# usage: r7_new_items <baseline> [/proc] [/run/systemd]
+r7_new_items() {
   local -A known=()
-  local line f tasks=0 units
+  local line f dir name key a b
   while IFS= read -r line; do
     if [[ $line == 'cgroup '* ]]; then known[${line#cgroup }]=1; fi
   done < "$1"
   for f in "${2:-/proc}"/[0-9]*/cgroup; do
     line=$(grep -m1 '^0::' "$f" 2>/dev/null) || continue
-    if [[ -z ${known[${line#0::}]:-} ]]; then tasks=$((tasks + 1)); fi
+    if [[ -n ${known[${line#0::}]:-} ]]; then continue; fi
+    dir=${f%/cgroup} name='' key='' a='' b=''
+    { IFS= read -r -d '' name < "$dir/comm"; } 2>/dev/null || :
+    name=${name%$'\n'}
+    { while read -r key a b _; do [[ $key != Uid: ]] || break; done < "$dir/status"; } 2>/dev/null || :
+    if [[ $key != Uid: ]]; then a='?' b='?'; fi
+    printf 'task %q pid=%s uids=%s/%s comm=%q\n' "${line#0::}" "${dir##*/}" "$a" "$b" "${name:-?}"
   done
-  units=$(LC_ALL=C comm -13 <(grep -E '^(transient|system\.control) ' "$1" || :) \
-    <(r7_systemd_state "${3:-/run/systemd}" | LC_ALL=C sort) | grep -c . || :)
-  printf '%s %s\n' "$tasks" "$units"
+  while IFS= read -r line; do
+    if [[ -n $line ]]; then printf 'unit %s %q\n' "${line%% *}" "${line#* }"; fi
+  done < <(LC_ALL=C comm -13 <(grep -E '^(transient|system\.control) ' "$1" || :) \
+    <(r7_systemd_state "${3:-/run/systemd}" | LC_ALL=C sort))
 }
 
-# usage: r7_nothing_new <label> <baseline>
+# The two counts of r7_new_items: "<tasks> <units>".
+# usage: r7_new_since <baseline> [/proc] [/run/systemd]
+r7_new_since() {
+  local items
+  items=$(r7_new_items "$@")
+  printf '%s %s\n' "$(grep -c '^task ' <<< "$items" || :)" "$(grep -c '^unit ' <<< "$items" || :)"
+}
+
+# One scan: the counts, and on a failure every item (at most 40 lines) on stderr.
+# usage: r7_nothing_new <label> <baseline> [/proc] [/run/systemd]
 r7_nothing_new() {
-  local counts
-  counts=$(r7_new_since "$2")
-  printf 'R7 %s: tasks in new cgroups=%s; new transient units=%s\n' "$1" "${counts% *}" "${counts#* }"
-  [[ $counts == '0 0' ]]
+  local label=$1 items tasks units
+  shift
+  items=$(r7_new_items "$@")
+  tasks=$(grep -c '^task ' <<< "$items" || :)
+  units=$(grep -c '^unit ' <<< "$items" || :)
+  printf 'R7 %s: tasks in new cgroups=%s; new transient units=%s\n' "$label" "$tasks" "$units"
+  if [[ $tasks == 0 && $units == 0 ]]; then return 0; fi
+  r7_bounded "R7 new since the baseline" <<< "$items" >&2
+  return 1
 }
 
 # One run of the trusted fixture F as r7accept, with the acceptance device
@@ -343,22 +379,58 @@ r7_jail_probe() {
   rm -- "$err"
 }
 
-# Tasks on the whole host whose real, effective, saved or fs UID is listed.
-r7_survivors() {
+# One line per task (thread) on the whole host whose real, effective, saved
+# or fs UID is listed: pid=<pid> tid=<tid> uids=<r/e/s/fs> comm=<comm> cgroup=<path>,
+# shell-quoted. Never a command line or an environment.
+# usage: r7_survivor_items <uid>... [/proc]
+r7_survivor_items() {
   local -A want=()
-  local id f line n=0 a b c d
-  for id in "$@"; do [[ $id =~ ^[0-9]+$ ]]; want[$id]=1; done
-  for f in /proc/[0-9]*/task/[0-9]*/status; do
-    line=$(grep -m1 '^Uid:' "$f" 2>/dev/null) || continue
-    read -r _ a b c d <<< "$line"
-    if [[ -n ${want[$a]:-} || -n ${want[$b]:-} || -n ${want[$c]:-} || -n ${want[$d]:-} ]]; then n=$((n + 1)); fi
+  local id f key a b c d dir name cg proc=/proc
+  for id in "$@"; do
+    if [[ $id == /* ]]; then proc=$id; continue; fi
+    [[ $id =~ ^[0-9]+$ ]] || return 1
+    want[$id]=1
   done
-  echo "$n"
+  # Builtin reads only: a host has thousands of threads.
+  for f in "$proc"/[0-9]*/task/[0-9]*/status; do
+    key=''
+    { while read -r key a b c d _; do [[ $key != Uid: ]] || break; done < "$f"; } 2>/dev/null || continue
+    [[ $key == Uid: ]] || continue
+    if [[ -z ${want[$a]:-} && -z ${want[$b]:-} && -z ${want[$c]:-} && -z ${want[$d]:-} ]]; then continue; fi
+    dir=${f%/status} name='' cg=''
+    { IFS= read -r -d '' name < "$dir/comm"; } 2>/dev/null || :
+    name=${name%$'\n'}
+    { while IFS= read -r cg; do [[ $cg != 0::* ]] || break; done < "$dir/cgroup"; } 2>/dev/null || :
+    [[ $cg == 0::* ]] || cg='0::?'
+    f=${dir%/task/*}
+    printf 'pid=%s tid=%s uids=%s/%s/%s/%s comm=%q cgroup=%q\n' "${f##*/}" "${dir##*/}" "$a" "$b" "$c" "$d" "${name:-?}" "${cg#0::}"
+  done
+}
+
+# How many tasks r7_survivor_items finds.
+# usage: r7_survivors <uid>... [/proc]
+r7_survivors() {
+  local items
+  items=$(r7_survivor_items "$@")
+  grep -c . <<< "$items" || :
+}
+
+# One scan: the count, and on a failure every task (at most 40 lines) on stderr.
+# usage: r7_no_survivors <label> <uid>... [/proc]
+r7_no_survivors() {
+  local label=$1 items n
+  shift
+  items=$(r7_survivor_items "$@")
+  n=$(grep -c . <<< "$items" || :)
+  printf 'R7 survivors %s: %s\n' "$label" "$n"
+  if [[ $n == 0 ]]; then return 0; fi
+  r7_bounded 'R7 survivor' <<< "$items" >&2
+  return 1
 }
 
 # NC6: the scan finds a trusted sleeper, then nothing once its unit is gone.
 r7_survivor_control() {
-  local uid found
+  local uid found items after
   uid=$(id -u r7accept)
   systemd-run --quiet --collect --service-type=exec --unit=r7-sleeper -p "RootDirectory=$r" -p User=r7accept \
     -p Group=r7accept -p NoNewPrivileges=yes -p PrivateNetwork=yes -p RuntimeMaxSec=30s -p KillMode=control-group \
@@ -366,6 +438,10 @@ r7_survivor_control() {
   found=$(r7_survivors "$uid")
   systemctl stop r7-sleeper.service
   unit_gone r7-sleeper
-  printf 'R7 control NC6: survivor scan found=%s; after=%s\n' "$found" "$(r7_survivors "$uid")"
-  [[ $found -ge 1 && $(r7_survivors "$uid") == 0 ]]
+  items=$(r7_survivor_items "$uid")
+  after=$(grep -c . <<< "$items" || :)
+  printf 'R7 control NC6: survivor scan found=%s; after=%s\n' "$found" "$after"
+  if [[ $found -ge 1 && $after == 0 ]]; then return 0; fi
+  r7_bounded 'R7 survivor' <<< "$items" >&2
+  return 1
 }
