@@ -8,6 +8,23 @@ use tokio::sync::oneshot;
 #[cfg(target_os = "linux")]
 mod start_hint;
 
+/// How long a stopped boot owner may take to end before the manager kills it.
+/// On every Linux lane the owner first waits for its backend (the VMM, or the
+/// jail's PID 1 and launcher), then retires the cgroup leaf for up to
+/// `RETIRE_DEADLINE`. A kill during that wait leaves the leaf and fails the
+/// stop, so the grace covers both.
+#[cfg(target_os = "linux")]
+const BOOT_STOP_GRACE: Duration =
+    crate::sealed::cgroup::RETIRE_DEADLINE.saturating_add(BACKEND_EXIT);
+/// The owner's budget for its backend to exit after the stop.
+#[cfg(target_os = "linux")]
+const BACKEND_EXIT: Duration = Duration::from_secs(5);
+#[cfg(target_os = "linux")]
+const _: () =
+    assert!(BOOT_STOP_GRACE.as_millis() > crate::sealed::cgroup::RETIRE_DEADLINE.as_millis());
+#[cfg(not(target_os = "linux"))]
+const BOOT_STOP_GRACE: Duration = DRAIN_GRACE;
+
 enum Phase {
     Starting,
     Ready(Arc<Supervisor>),
@@ -285,15 +302,6 @@ pub(super) fn supervise_child(
         #[cfg(target_os = "linux")]
         jail_drain,
     } = waiter;
-    let grace = DRAIN_GRACE;
-    // Give the filtered launcher its own teardown deadline before escalating.
-    // Even a confirmed wait after escalation does not replace the mount witness.
-    #[cfg(target_os = "linux")]
-    let grace = if jail_drain.is_some() {
-        Duration::from_secs(15)
-    } else {
-        grace
-    };
     tokio::spawn(async move {
         let process = vm.sealed.as_ref().expect("sealed child");
         let exited = tokio::select! {
@@ -312,16 +320,24 @@ pub(super) fn supervise_child(
         let ordered = jail_drain.is_some() && !provider_failed;
         #[cfg(not(target_os = "linux"))]
         let ordered = false;
-        let (status, escalated) = reap_boot(&mut child, lifeline, exited, grace, ordered, || {
-            #[cfg(target_os = "linux")]
-            if let Some(exact) = &grants.exact {
-                let _ = exact.revoke();
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(folder) = &grants.folder {
-                let _ = folder.invalidate();
-            }
-        })
+        // Even a confirmed wait after escalation does not replace the mount witness.
+        let (status, escalated) = reap_boot(
+            &mut child,
+            lifeline,
+            exited,
+            BOOT_STOP_GRACE,
+            ordered,
+            || {
+                #[cfg(target_os = "linux")]
+                if let Some(exact) = &grants.exact {
+                    let _ = exact.revoke();
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(folder) = &grants.folder {
+                    let _ = folder.invalidate();
+                }
+            },
+        )
         .await;
         // A descendant retaining stdout must not keep a pump or its console FD alive
         // beyond the generation. Logs remain readable by pathname after the writer closes.
@@ -455,6 +471,58 @@ mod tests {
                 .unwrap();
             assert_eq!(process.provider_live(), !unexpected);
         }
+    }
+
+    #[tokio::test]
+    async fn a_boot_owner_still_retiring_its_leaf_is_not_killed() {
+        // The owner's exit path after a stop: lifeline EOF, then a retire that
+        // takes longer than the 1 s pump grace. Every lane gets the same grace.
+        let retire = DRAIN_GRACE + Duration::from_millis(500);
+        assert!(BOOT_STOP_GRACE >= crate::sealed::cgroup::RETIRE_DEADLINE + retire);
+        for ordered in [true, false] {
+            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
+            cmd.env_clear().args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import os, sys, time
+assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
+time.sleep(float(sys.argv[2]))
+"#,
+                crate::daemon_exit::LIFELINE_FD_ENV,
+                &retire.as_secs_f64().to_string(),
+            ]);
+            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+            let mut child = cmd.spawn().unwrap();
+            drop(cmd);
+            let (status, forced) =
+                reap_boot(&mut child, life, None, BOOT_STOP_GRACE, ordered, || ()).await;
+            assert!(!forced);
+            assert!(status.unwrap().success());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_boot_owner_that_ignores_the_stop_is_killed_after_the_grace() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut cmd = tokio::process::Command::new("/usr/bin/python3");
+        cmd.env_clear()
+            .args(["-I", "-B", "-c", "import time; time.sleep(60)"]);
+        let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        let (status, forced) = reap_boot(
+            &mut child,
+            life,
+            None,
+            Duration::from_millis(200),
+            false,
+            || (),
+        )
+        .await;
+        assert!(forced);
+        assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
     }
 
     #[tokio::test]

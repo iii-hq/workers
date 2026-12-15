@@ -35,6 +35,14 @@ async fn trusted_child() {
     }
     .unwrap();
     let plan = BootPlan::read_frame(tokio::io::stdin()).await.unwrap();
+    // SAFETY: one exact re-exec of this inert fixture owns the inherited
+    // read end. No child inherits a duplicate; do not mutate libtest's env.
+    let pipe = unsafe { OwnedFd::from_raw_fd(fd(crate::daemon_exit::LIFELINE_FD_ENV)) };
+    let mut life = tokio::net::unix::pipe::Receiver::from_owned_fd(pipe).unwrap();
+    let mut byte = [0u8; 1];
+    // Like the real boot owner, end on lifeline EOF (the manager's stop) and
+    // on nothing else.
+    let stopped = async move { assert_eq!(life.read(&mut byte).await.unwrap(), 0) };
     if plan.filtered_guest_path.is_some() && plan.selected == SealBoundary::Jail {
         let scratch = plan.workload.scratch.clone();
         let run = plan.run.clone();
@@ -45,14 +53,9 @@ async fn trusted_child() {
             plan.selected,
         )
         .unwrap();
-        // SAFETY: one exact re-exec of this inert fixture owns the inherited
-        // read end. No child inherits a duplicate; do not mutate libtest's env.
-        let pipe = unsafe { OwnedFd::from_raw_fd(fd(crate::daemon_exit::LIFELINE_FD_ENV)) };
-        let mut life = tokio::net::unix::pipe::Receiver::from_owned_fd(pipe).unwrap();
-        let mut byte = [0u8; 1];
         tokio::select! {
             () = inert_boot(plan, ends, peer.into()) => (),
-            res = life.read(&mut byte) => { assert_eq!(res.unwrap(), 0); }
+            () = stopped => (),
         }
         leaf.finish(Ok(())).unwrap();
         if std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_none() {
@@ -60,7 +63,10 @@ async fn trusted_child() {
         }
         return;
     }
-    inert_boot(plan, ends, peer.into()).await;
+    tokio::select! {
+        () = inert_boot(plan, ends, peer.into()) => (),
+        () = stopped => (),
+    }
 }
 
 async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {

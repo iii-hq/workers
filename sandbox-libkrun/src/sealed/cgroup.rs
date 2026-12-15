@@ -11,8 +11,9 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Bound for the kernel to empty a killed leaf. On timeout the leaf stays and
-/// retire fails closed.
-const RETIRE_DEADLINE: Duration = Duration::from_secs(10);
+/// retire fails closed. The manager's stop grace for a boot owner is derived
+/// from it (`BOOT_STOP_GRACE`), so the owner is not killed while it waits.
+pub(crate) const RETIRE_DEADLINE: Duration = Duration::from_secs(10);
 
 fn location(cgroups: &str) -> io::Result<&Path> {
     let path = cgroups
