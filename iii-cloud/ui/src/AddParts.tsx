@@ -140,6 +140,25 @@ export function AddPage({
   )
 }
 
+/** A review row's action: the canvas's ghost xs button, at the end of the value. */
+export function RowAction({
+  onClick,
+  disabled,
+  children,
+  ...rest
+}: {
+  onClick: () => void
+  disabled?: boolean
+  children: ReactNode
+  'aria-label'?: string
+}) {
+  return (
+    <Button variant="ghost" size="sm" className="cl-xs" disabled={disabled} onClick={onClick} {...rest}>
+      {children}
+    </Button>
+  )
+}
+
 /** One numbered row of the review: its label and one line of why at the left, the control (a tile) at the right. */
 export function NumRow({
   n,
@@ -180,14 +199,9 @@ export function NumRow({
       </span>
       {action ??
         (onChange ? (
-          <button
-            type="button"
-            className="iii-cloud-linkbtn iii-cloud-small"
-            aria-label={changeLabel}
-            onClick={onChange}
-          >
+          <RowAction aria-label={changeLabel} onClick={onChange}>
             Change
-          </button>
+          </RowAction>
         ) : (
           <span />
         ))}

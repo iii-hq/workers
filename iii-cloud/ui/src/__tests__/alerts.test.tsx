@@ -1,5 +1,5 @@
 // Alert1 and Phone-Alert of the canvas: the overlay iii cloud draws over any screen. Read once, then pushed; the
-// desktop stack (3 at most, with "Dismiss all"), the phone's band, Open and Review (open the page and dismiss), the ×.
+// desktop stack (3 at most), the phone's band, Open and Review (open the page and dismiss), the ×.
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -145,24 +145,11 @@ describe('the alerts overlay', () => {
     expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss')).toBe(false)
   })
 
-  it('Dismiss all never drops an alert that waits for an approval', async () => {
-    const h = mount()
-    await flush()
-    await click(button('Dismiss the others'))
-    const sent = h.calls.filter((c) => c.id === 'iii-cloud::alerts::dismiss').map((c) => c.payload)
-    expect(sent).toEqual([{ id: 'failed:dep-20' }, { id: alerts[2].id }])
-    expect(sent).not.toContainEqual({ all: true })
-  })
-
-  it('Dismiss all and the × ask the worker, and the push of the book is what redraws', async () => {
+  it('the × asks the worker, and the push of the book is what redraws', async () => {
     const h = mount([alerts[0], alerts[2]])
     await flush()
     await click(button('1 more'))
-    await click(button('Dismiss all'))
-    expect(h.calls.filter((c) => c.id === 'iii-cloud::alerts::dismiss').map((c) => c.payload)).toEqual([
-      { id: 'failed:dep-20' },
-      { id: alerts[2].id },
-    ])
+    expect(button('Dismiss all')).toBeUndefined()
     await click(el.querySelectorAll('[aria-label="Dismiss"]')[1])
     expect(h.calls.at(-1)).toEqual({ id: 'iii-cloud::alerts::dismiss', payload: { id: alerts[2].id } })
     await push(h, [alerts[2]])

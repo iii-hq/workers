@@ -27,7 +27,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-mini {
   display: flex;
   flex-direction: column;
-  width: min(380px, calc(100cqw - 24px));
+  width: min(400px, calc(100cqw - 24px));
   max-height: min(720px, calc(100cqh - 48px));
   overflow-y: auto;
   border-radius: var(--radius-lg);
@@ -40,14 +40,14 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 44px;
-  padding: 0 8px 0 14px;
+  height: 48px;
+  padding: 0 10px 0 14px;
   border-bottom: 1px solid var(--color-edge);
   background: var(--color-panel-raised);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-scope {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   color: var(--color-ink-faint);
   flex: 0 100 auto;
   min-width: 0;
@@ -91,9 +91,13 @@
   font-size: 12px;
   color: var(--color-ink-faint);
 }
+/* Minimise and the way into the full chat sit at the end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-since {
+  margin-right: auto;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > button {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   flex-shrink: 0;
   color: var(--color-ink-faint);
@@ -103,6 +107,10 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px;
+}
+/* The question is a band edge to edge. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-body:has(> .iii-cloud-mini-ask) {
+  padding: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-note {
   display: flex;
@@ -126,14 +134,24 @@
 }
 /* The steps sit in the body's gutter, not in the list's own; the going-on one is 600, the next ones faint. */
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps {
-  gap: 9px;
+  gap: 6px;
   padding: 0;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li {
+  gap: 8px;
+  padding: 0;
+  border: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps-text,
+[data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps-text > span:first-child {
+  font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li > .iii-cloud-steps-text > span:first-child {
-  font-weight: 500;
+  font-weight: 400;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li[data-state='now'] > .iii-cloud-steps-text > span:first-child {
-  font-weight: 600;
+  font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li[data-state='next'] > .iii-cloud-steps-text > span:first-child {
   color: var(--color-ink-faint);
@@ -142,21 +160,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-/* Where it is in its steps while it asks: one bar a step. */
-[data-iii-ui='iii-cloud'] .iii-cloud-mini-prog {
-  display: flex;
-  gap: 6px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-mini-prog > span {
-  flex: 1;
-  height: 4px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-hover);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-mini-prog > span:not([data-state='next']) {
-  background: var(--color-ink);
 }
 
 /* Its chat: the last lines on a step of surface; the person's own in a bubble on the right. */
@@ -170,6 +173,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-say {
   max-width: 92%;
   overflow-wrap: anywhere;
+  font-size: 13px;
   line-height: 1.5;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-say[data-from='person'] {
@@ -220,7 +224,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > p {
   margin: 0;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.5;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-asklead {
@@ -236,7 +240,9 @@
   max-width: 100%;
   height: auto;
   min-height: 32px;
-  padding-block: 4px;
+  padding: 4px 12px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
   white-space: normal;
 }
 /* A choice: its label, and what it means as a second line. */
@@ -246,6 +252,9 @@
   align-items: flex-start;
   gap: 2px;
   text-align: left;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-choice > span {
+  font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-choice > small {
   font-size: 12px;
@@ -325,18 +334,31 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 36px;
-  padding: 0 4px 0 12px;
-  border-radius: var(--radius-field);
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 0 6px 0 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
   background: var(--color-surface);
-  box-shadow: 0 0 0 1px var(--color-edge);
+}
+/* Stop is a ghost xs inside the field, before the arrow. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-field .iii-cloud-agent-acts > button {
+  height: 28px;
+  padding: 0 10px;
+  border-color: transparent;
+  background: none;
+  font-size: 12.5px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-field > button > svg {
+  width: 14px;
+  height: 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-field > textarea {
   flex: 1;
   min-width: 0;
   min-height: 0;
   max-height: 96px;
-  padding: 8px 0;
+  padding: 9px 0;
   border: 0;
   outline: 0;
   resize: none;
@@ -351,7 +373,7 @@
   outline: 2px solid var(--color-rule-focus);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-composer:not([data-start]) .iii-cloud-mini-field > textarea {
-  height: 36px;
+  height: 38px;
   resize: none;
   field-sizing: content;
 }
@@ -381,28 +403,37 @@
   padding-bottom: 12px;
 }
 
-/* Stop on the left, the way into the full chat on the right. */
+/* The foot: the way into the full chat at the left, where the agent works at the right, on paper. */
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px 12px;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot .iii-cloud-agent-acts {
-  display: contents;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot button {
-  height: 28px;
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot > button.iii-cloud-mini-link {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot > button:last-child {
-  margin-left: auto;
-  padding-right: 8px;
+  line-height: 20.8px;
+  font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-foot button > svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot .iii-cloud-mini-copy {
+  line-height: 17.59px;
+  margin-left: auto;
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 /* The pill: its words, a dot when the agent said something new. */
@@ -498,7 +529,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow]:has(.iii-cloud-mini-pill):not(:has(.iii-cloud-cs-bar, .iii-cloud-recbar, .iii-cloud-logs-bar)) .iii-cloud-scroll {
   padding-bottom: 76px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-foot button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-foot > button,
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-chips > button,
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-composer[data-start] > button {
   height: 44px;
@@ -533,4 +564,5 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-say p {
   margin: 0;
+  font-size: 13px;
 }

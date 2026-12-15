@@ -5,7 +5,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, DropdownMenuItem, IconButton, Kbd } from '@iii-dev/console-ui'
-import { X } from 'lucide-react'
+import { Bot, X } from 'lucide-react'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { ago, PAGE_ID } from './model'
 import { Dot, Spinner, useNow } from './parts'
@@ -168,9 +168,14 @@ export function AlertOverlay({ host }: { host: Host }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [phone, top, dismiss])
   if (alerts.length === 0) return null
-  const dropable = alerts.filter((a) => !waits(a))
   const open1 = (a: CloudAlert, size: 'sm' | 'lg') => (
-    <Button size={size} variant="secondary" disabled={busy.has(a.id)} onClick={() => void open(a)}>
+    <Button
+      size={size}
+      variant="secondary"
+      className={size === 'sm' ? 'cl-xs' : undefined}
+      disabled={busy.has(a.id)}
+      onClick={() => void open(a)}
+    >
       {busy.has(a.id) ? <Spinner /> : null}
       {action(a)}
     </Button>
@@ -214,9 +219,6 @@ export function AlertOverlay({ host }: { host: Host }) {
   }
   // One card, the most important alert; "N more" opens the rest in the same card.
   const list = expanded ? ranked : [top]
-  const dismissOthers = () => {
-    for (const a of dropable) void dismiss({ id: a.id })
-  }
   const ask = (a: CloudAlert) => {
     host.chat?.compose?.({
       text: `${a.title} (${a.project} · ${a.environment}). ${a.detail} Look into it and tell me what you find.`,
@@ -235,7 +237,8 @@ export function AlertOverlay({ host }: { host: Host }) {
               <div className="iii-cloud-alert-actions">
                 {open1(a, 'sm')}
                 {host.chat?.compose ? (
-                  <Button size="sm" variant="secondary" onClick={() => ask(a)}>
+                  <Button size="sm" variant="ghost" className="cl-xs" onClick={() => ask(a)}>
+                    <Bot aria-hidden />
                     Ask your agent
                   </Button>
                 ) : null}
@@ -252,11 +255,7 @@ export function AlertOverlay({ host }: { host: Host }) {
               {expanded ? 'Show less' : `${alerts.length - 1} more`}
             </button>
           ) : null}
-          {alerts.length > 1 && dropable.length ? (
-            <button type="button" className="iii-cloud-alerts-more" onClick={dismissOthers}>
-              {dropable.length < alerts.length ? 'Dismiss the others' : 'Dismiss all'}
-            </button>
-          ) : null}
+          {alerts.length > 1 && !waits(top) ? <span aria-hidden>·</span> : null}
           {waits(top) ? null : (
             <span className="iii-cloud-alerts-esc">
               <Kbd>Esc</Kbd> dismiss

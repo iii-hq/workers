@@ -199,7 +199,7 @@ export function AddFoot({
         <span className="iii-cloud-add-whynot">{note}</span>
       </span>
       <span className="iii-cloud-add-footacts">
-        <Button variant="secondary" disabled={busy} onClick={onBack}>
+        <Button variant="ghost" disabled={busy} onClick={onBack}>
           Back
         </Button>
         <Button variant="primary" disabled={disabled || busy} aria-busy={busy || undefined} onClick={onGo}>
