@@ -812,6 +812,69 @@ async fn the_list_names_the_conversations_mode() {
     );
 }
 
+// Prevents: the rules screen saying "auto" (or the accept-edits rule)
+// for a conversation whose Claude Code runs with
+// --dangerously-skip-permissions and asks nothing (D9), or "bypass" for one
+// that does not, or for an agent's sub-agent.
+#[tokio::test]
+async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let launch = |skip: Option<bool>| crate::cli::sess::Launch {
+        version: crate::cli::sess::LAUNCH_VERSION,
+        hooks: true,
+        stream: true,
+        model: None,
+        effort: None,
+        config_dir: None,
+        skip_permissions: skip,
+    };
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" })],
+            "acceptEdits mode",
+        ),
+        None,
+        "cc_p_3",
+        "Bash",
+    );
+    w.with("c1", |s| s.launch = Some(launch(Some(true))));
+    assert_eq!(
+        w.permissions_list("c1").unwrap()["mode"],
+        "bypassPermissions"
+    );
+    // A sub-agent's list is its parent's.
+    assert_eq!(
+        w.permissions_list("c1_sub").unwrap()["mode"],
+        "bypassPermissions"
+    );
+    w.with("c1", |s| s.launch = Some(launch(Some(false))));
+    assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
+    // Started before the setting: as harness.claude_args started it.
+    w.with("c1", |s| s.launch = Some(launch(None)));
+    assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
+    let mut config = w.config.clone();
+    config.claude_args = vec!["--dangerously-skip-permissions".into()];
+    let with_args = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+    let s = Sess::new("c2", &root.path().join("acme-web").to_string_lossy());
+    with_args.world().sessions.insert("c2".into(), s);
+    assert_eq!(
+        with_args.permissions_list("c2").unwrap()["mode"],
+        "bypassPermissions"
+    );
+    // An agent's sub-agent never runs in bypass (D5).
+    with_args.with("c2", |s| {
+        s.delegated = true;
+        s.launch = Some(launch(Some(true)));
+    });
+    assert_ne!(
+        with_args.permissions_list("c2").unwrap()["mode"],
+        "bypassPermissions"
+    );
+}
+
 // Prevents: a settings edit written in place (a crash leaves half a file).
 #[test]
 fn files_are_replaced_whole() {

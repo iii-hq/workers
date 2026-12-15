@@ -570,7 +570,7 @@ impl Worker {
     /// background session `bg` (just stopped, or found ended); an error when
     /// it still does, or cannot say: started in another folder too, the
     /// conversation would go on twice.
-    async fn ended_in(&self, config: &Config, bg: &str) -> Result<(), String> {
+    pub(crate) async fn ended_in(&self, config: &Config, bg: &str) -> Result<(), String> {
         let mut last = String::new();
         for attempt in 0..ENDED_CHECKS {
             if attempt > 0 {
@@ -1046,12 +1046,14 @@ mod tests {
                 model: Some("claude-haiku-5-5".into()),
                 effort: None,
                 config_dir: None,
+                skip_permissions: None,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
         let want = crate::cli::sess::Want {
             model: Some("claude-opus-5-5".into()),
             effort: None,
+            skip_permissions: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

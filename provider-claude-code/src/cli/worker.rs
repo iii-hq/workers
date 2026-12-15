@@ -1564,6 +1564,7 @@ mod tests {
                 model: None,
                 effort: None,
                 config_dir: Some(work.clone()),
+                skip_permissions: None,
             });
         });
         w.save_state();

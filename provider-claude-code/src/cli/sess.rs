@@ -28,6 +28,12 @@ pub struct Launch {
     /// daemon does not know it: it starts there with every flag again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_dir: Option<PathBuf>,
+    /// Whether it was started with `--dangerously-skip-permissions`
+    /// (`skip.rs`), from the turn or from `harness.claude_args`. None: it
+    /// started before the setting, with the flags `harness.claude_args` gave
+    /// it then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_permissions: Option<bool>,
 }
 
 /// What a Chat turn wants `claude` to run with.
@@ -35,6 +41,9 @@ pub struct Launch {
 pub struct Want {
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
+    /// that does not resolve the setting.
+    pub skip_permissions: Option<bool>,
 }
 
 #[derive(Debug, Clone)]

@@ -44,6 +44,9 @@ const WAKE_PREFIX: &str = "cc_wake_";
 pub enum EnsureError {
     NotTrusted,
     Failed(String),
+    /// Claude Code cannot run without permission questions here (`skip.rs`):
+    /// the turn fails with `harness.skip_permissions_refused`.
+    Refused(String),
 }
 
 /// What a Chat turn does in the session.
@@ -69,9 +72,11 @@ impl Worker {
         cwd: &Path,
         model: Option<&str>,
         effort: Option<&str>,
+        skip: bool,
     ) -> Vec<String> {
-        // `--settings <file>` first, `harness.claude_args` last (`delegated.rs`).
-        let mut permission = self.permission_flags(id, target, cwd);
+        // `--settings <file>` first, `harness.claude_args` and the skip flag
+        // last (`delegated.rs`).
+        let mut permission = self.permission_flags(id, target, cwd, skip);
         let mut flags: Vec<String> = permission.drain(..2).collect();
         if let Some(model) = model {
             flags.extend(["--model".to_string(), model.to_string()]);
@@ -101,8 +106,11 @@ impl Worker {
     /// person set as a default changes. A session that stopped (Claude Code
     /// stops idle ones after a while) is continued as it was. A session
     /// whose account runs in another folder now moves there (`folder.rs`).
-    /// None of these restarts stops a session Claude Code is busy in: the
-    /// turn types into it as it is, and the restart waits.
+    /// One whose turn wants it with or without `--dangerously-skip-permissions`
+    /// otherwise than it started continues under the same Claude session id
+    /// with the new flags (`skip.rs`). None of these restarts stops a session
+    /// Claude Code is busy in: the turn types into it as it is, and the
+    /// restart waits.
     pub async fn ensure_claude(
         self: &Arc<Self>,
         id: &str,
@@ -123,7 +131,7 @@ impl Worker {
         // taking the conversation and its pane from the other. The next one
         // finds what the first started.
         let _launching = launching.lock().await;
-        let Some((bg_id, claude, started, launch, cwd, folder)) = self.with(id, |s| {
+        let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
             (
                 s.bg.clone(),
                 s.claude_session_id.clone(),
@@ -131,6 +139,7 @@ impl Worker {
                 s.launch.clone(),
                 s.cwd.clone(),
                 s.config_dir.clone(),
+                s.delegated,
             )
         }) else {
             return Err(EnsureError::Failed("conversation gone".into()));
@@ -165,9 +174,19 @@ impl Worker {
         let fits_setup = launch
             .as_ref()
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
-        let fits = fits_flags && fits_setup && fits_folder;
-        // Restarting (for another folder, model, effort or setup) stops the
-        // session: never while Claude Code is busy in it.
+        // With or without `--dangerously-skip-permissions`, as the turn asks.
+        let claude_args = &self.config.claude_args;
+        let fits_skip = crate::cli::skip::fits(
+            want.skip_permissions,
+            launch.as_ref(),
+            delegated,
+            claude_args,
+        );
+        let fits = fits_flags && fits_setup && fits_folder && fits_skip;
+        // The person asked for it in the Chat (never for an agent's sub-agent).
+        let skipping = want.skip_permissions == Some(true) && !delegated;
+        // Restarting (for another folder, model, effort, setup or skip
+        // setting) stops the session: never while Claude Code is busy in it.
         // A session held by Claude Code's account question never started
         // anything: it moves (`owner.rs`).
         let busy = match &bg_id {
@@ -181,6 +200,7 @@ impl Worker {
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
+                skip_changes = !fits_skip,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
         }
@@ -190,16 +210,35 @@ impl Worker {
                 // A launch that gave up waiting for the prompt left its pane
                 // (and a client attached anew draws nothing yet): what shows
                 // may be a dialog, which the message would answer.
-                self.wait_ready(id, &pane).await?;
+                self.wait_ready(id, &pane, skipping).await?;
             }
             return Ok(false);
         }
         // An agent's sub-agent starts only in the folder the harness
         // checked, before anything of the running session stops.
-        if self.with(id, |s| s.delegated) == Some(true)
-            && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd))
-        {
+        if delegated && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd)) {
             return Err(EnsureError::Failed(why));
+        }
+        if skipping {
+            // Where Claude Code would not run without questions, the turn
+            // fails before anything of the running session stops.
+            let target = self.config.on(wanted.as_deref());
+            if let Some(why) = crate::cli::skip::refusal(&target, Path::new(&cwd)) {
+                return Err(EnsureError::Refused(why));
+            }
+            // Its one-time warning, accepted for the person, who consented
+            // in the Chat: `claude --bg` refuses the flag until it is (D7).
+            match crate::cli::skip::accept_warning(&target.config_dir) {
+                Ok(true) => tracing::info!(
+                    session = %id, folder = %target.config_dir.display(),
+                    "recorded the acceptance of Claude Code's Bypass Permissions warning in the folder's settings.json, as Claude Code does"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    session = %id, %error,
+                    "the acceptance of Claude Code's Bypass Permissions warning could not be recorded; Claude Code may refuse the flag"
+                ),
+            }
         }
         let model = want
             .model
@@ -236,24 +275,61 @@ impl Worker {
         let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
-        let flags = self.launch_flags(id, &target, cwd_path, model.as_deref(), effort.as_deref());
+        let flags = self.launch_flags(
+            id,
+            &target,
+            cwd_path,
+            model.as_deref(),
+            effort.as_deref(),
+            skipping,
+        );
+        let resume_as_it_was = fits_flags && fits_folder && fits_skip;
+        // Whether the session that starts skips permission questions: as it
+        // did, resumed with its saved options, else as its flags say.
+        let skip_now = if has_transcript && resume_as_it_was {
+            crate::cli::skip::launched(launch.as_ref(), delegated, claude_args)
+        } else {
+            crate::cli::skip::in_flags(&flags)
+        };
+        // Claude Code takes `--dangerously-skip-permissions` only at its
+        // start, and its daemon resumes a session it knows with its saved
+        // options (flags start a copy): the daemon forgets it first, and
+        // the same session then continues with the new flags, under the same
+        // id, as after a move. A session still running there is copied.
+        if !fits_skip
+            && fits_folder
+            && has_transcript
+            && let Some(bg_id) = &bg_id
+        {
+            self.forget_session(&config, bg_id).await;
+        }
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
         let launched_at = now_ms();
         let result = match (&claude, has_transcript) {
             // The same session again (it reads its settings file anew).
-            (Some(uuid), true) if fits_flags && fits_folder => {
+            (Some(uuid), true) if resume_as_it_was => {
                 bg::start(&target, cwd_path, Some(uuid), &[]).await
             }
             // A copy with the new model or effort; in a folder whose daemon
-            // never ran it, the same session with every flag again.
+            // never ran it (or forgot it), the same session with every flag
+            // again.
             (Some(uuid), true) => bg::start(&target, cwd_path, Some(uuid), &flags).await,
             _ => bg::start(&target, cwd_path, None, &flags).await,
         };
         let (new_bg, new_claude) = match result {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
             Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
-            Err(error) => return Err(EnsureError::Failed(error.to_string())),
+            Err(error) => {
+                // Claude Code refused the flag (its warning not accepted, root).
+                let printed = format!("{error:#}");
+                if skip_now && crate::cli::skip::refused_text(&printed) {
+                    return Err(EnsureError::Refused(crate::cli::skip::refused_reason(
+                        &printed,
+                    )));
+                }
+                return Err(EnsureError::Failed(error.to_string()));
+            }
         };
         if let Some(old) = bg_id.as_ref().filter(|old| **old != new_bg && !moving) {
             // The old session ended above; its conversation stays on disk.
@@ -274,6 +350,7 @@ impl Worker {
                 model: model.clone(),
                 effort: effort.clone(),
                 config_dir: wanted.clone(),
+                skip_permissions: Some(skip_now),
             });
             if copy {
                 // The copy's transcript starts with the conversation so far:
@@ -308,7 +385,7 @@ impl Worker {
             });
         }
         let how = format!(
-            "{}{}",
+            "{}{}{}",
             model
                 .as_deref()
                 .map(crate::cli::catalog::model_name)
@@ -316,10 +393,15 @@ impl Worker {
             effort
                 .as_deref()
                 .map(|e| format!(", {e} effort"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if skip_now {
+                ", without permission prompts"
+            } else {
+                ""
+            }
         );
         tracing::info!(
-            session = %id, bg = %new_bg, claude = %new_claude, %cwd, %how,
+            session = %id, bg = %new_bg, claude = %new_claude, %cwd, %how, skip = skip_now,
             config_dir = %target.config_dir.display(),
             "{}", if claude.is_none() { "started claude in the background" } else if copy { "restarted claude as a copy" } else { "continued claude" }
         );
@@ -338,8 +420,25 @@ impl Worker {
             .attach(id, &new_bg)
             .await
             .map_err(EnsureError::Failed)?;
-        self.wait_ready(id, &pane).await?;
+        self.wait_ready(id, &pane, skipping).await?;
         Ok(true)
+    }
+
+    /// Has the daemon of `config`'s folder forget the background session
+    /// `bg` once it ended (stopped just before, or ended by itself), so the
+    /// next `--bg --resume` with flags continues it under the same id
+    /// instead of starting a copy. Still running, or a daemon that cannot
+    /// say: it is left as it is (the resume then starts a copy, as for
+    /// another model).
+    async fn forget_session(&self, config: &crate::cli::config::Config, bg: &str) {
+        if let Err(error) = self.ended_in(config, bg).await {
+            tracing::warn!(%error, bg, "the background session still runs; Claude Code starts a copy of it");
+            return;
+        }
+        if let Err(error) = bg::rm(config, bg).await {
+            // Never known there (or forgotten already) is the usual answer.
+            tracing::debug!(%error, bg, "forgetting the background session");
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -514,9 +613,15 @@ impl Worker {
                         .as_str()
                         .and_then(crate::cli::catalog::effort_for)
                         .map(str::to_string),
+                    skip_permissions: crate::cli::skip::from_turn(&payload),
                 };
                 let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
-                tracing::info!(turn = %turn_id, model = ?want.model, effort = ?want.effort, retry = payload["retry"] == true, again, "turn");
+                tracing::info!(
+                    turn = %turn_id, model = ?want.model, effort = ?want.effort,
+                    skip_permissions = ?want.skip_permissions,
+                    skip_source = ?crate::cli::skip::source(&payload),
+                    retry = payload["retry"] == true, again, "turn"
+                );
                 let (me, sid, tid, message) = (
                     self.clone(),
                     session_id.clone(),
@@ -572,6 +677,12 @@ impl Worker {
                     false,
                 )
                 .await;
+                return;
+            }
+            Err(EnsureError::Refused(reason)) => {
+                tracing::warn!(%reason, "Claude Code cannot run without permission prompts here");
+                self.end_turn_of(id, Some(turn_id), "failed", skip_refused(&reason), false)
+                    .await;
                 return;
             }
         };
@@ -753,6 +864,13 @@ impl Worker {
             }
             Err(EnsureError::Failed(reason)) => {
                 fail(format!("Could not start Claude Code: {reason}")).await;
+                None
+            }
+            Err(EnsureError::Refused(reason)) => {
+                if self.with(id, |s| s.turn.is_some()) == Some(true) {
+                    self.end_turn(id, "failed", skip_refused(&reason), false)
+                        .await;
+                }
                 None
             }
         }
@@ -1445,19 +1563,57 @@ impl Worker {
     /// a prompt that never reached the transcript; a dialog's Enter would
     /// choose in it (the account question's first option is "Exit Claude
     /// Code"). The account question of a
-    /// session moved to its account's folder is answered (`owner.rs`); any
-    /// other dialog that stays fails the turn, saying what it asks.
-    async fn wait_ready(self: &Arc<Self>, id: &str, pane: &Pane) -> Result<(), EnsureError> {
+    /// session moved to its account's folder is answered (`owner.rs`), and
+    /// so is Claude Code's Bypass Permissions warning when the person asked
+    /// for it (`accept_bypass`, `skip.rs`); any other dialog that stays
+    /// fails the turn, saying what it asks.
+    async fn wait_ready(
+        self: &Arc<Self>,
+        id: &str,
+        pane: &Pane,
+        accept_bypass: bool,
+    ) -> Result<(), EnsureError> {
         // Meanwhile a dialog that stays gets its terminal card (`permit.rs`).
         let _waiting = ReadyWait::new(self, id);
         let mut until = now_ms() + READY_TIMEOUT_MS;
         loop {
             if !pane.alive() {
+                // What Claude Code said as it left: its refusal of the flag
+                // (as root, say) is the turn's reason.
+                let last = crate::cli::skip::last_lines(&pane.screen());
+                if crate::cli::skip::refused_text(&last) {
+                    return Err(EnsureError::Refused(crate::cli::skip::refused_reason(
+                        &last,
+                    )));
+                }
                 return Err(EnsureError::Failed(
                     "the background session ended before it showed its prompt".into(),
                 ));
             }
             let screen = pane.screen();
+            if accept_bypass && crate::cli::skip::bypass_warning(&screen).is_some() {
+                tracing::info!(session = %id, "Claude Code shows its Bypass Permissions warning; accepting it, as the person asked for no permission prompts");
+                if let Err(error) = crate::cli::owner::choose(
+                    pane,
+                    "Yes, I accept",
+                    |o| o.starts_with("Yes, I accept"),
+                    crate::cli::owner::DOWN,
+                    |s| crate::cli::skip::bypass_warning(s).is_some(),
+                )
+                .await
+                {
+                    return Err(EnsureError::Refused(format!(
+                        "Claude Code's Bypass Permissions warning could not be accepted in its terminal ({error})."
+                    )));
+                }
+                let drawn = now_ms() + crate::cli::owner::DRAW_MS;
+                while now_ms() < drawn && crate::cli::skip::bypass_warning(&pane.screen()).is_some()
+                {
+                    sleep_ms(100).await;
+                }
+                until = until.max(now_ms() + READY_TIMEOUT_MS);
+                continue;
+            }
             if pane::account_question(&screen).is_some() {
                 match self.settle_account_question(id, pane).await {
                     Ok(true) => {
@@ -1493,6 +1649,15 @@ impl Worker {
             sleep_ms(300).await;
         }
     }
+}
+
+/// The end of a turn Claude Code cannot run without permission prompts for
+/// (`skip.rs`): failed, with the code the Chat reads.
+fn skip_refused(reason: &str) -> Value {
+    json!({
+        "reason": reason,
+        "failure": { "code": crate::cli::skip::REFUSED_CODE, "retryable": false },
+    })
 }
 
 /// A dialog's text on one line, for a turn's failure.

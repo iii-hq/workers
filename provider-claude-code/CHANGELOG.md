@@ -16,6 +16,30 @@
 
 ### Added
 
+- **Skip permission prompts** (claude-code-skip-permissions §4): a turn
+  whose payload says `skip_permissions: {on: true}` runs the conversation's
+  Claude Code with `--dangerously-skip-permissions`, after `--settings` and
+  `harness.claude_args` (never twice; a flag in `claude_args` applies
+  whatever the turn says; no key, from an older harness, changes nothing).
+  An agent's sub-agent never gets it. The session saves what it started with
+  (`launch.skip_permissions` in `sessions.json`, absent in older files); a
+  turn that types into Claude Code and wants the other value restarts it at
+  an idle moment, under the same Claude session id (the folder's daemon
+  forgets the background session first, so `--bg --resume` with the new
+  flags continues it instead of starting a copy); a busy session takes the
+  message as it is, and a turn that only follows what runs starts nothing.
+  Claude Code 2.1.347 refuses `--bg` with the flag until its Bypass
+  Permissions warning was accepted, which it records as
+  `skipDangerousModePermissionPrompt: true` in its folder's `settings.json`
+  (a `--settings` file does not count for `--bg`): the worker adds that one
+  key there (through a link to its target, the rest of the file byte for
+  byte) before such a start, and answers the warning "Yes, I accept" should
+  a session's terminal show it. As root (without `IS_SANDBOX=1`, now passed
+  on to `claude`), under a settings file with
+  `permissions.disableBypassPermissionsMode: "disable"`, or when Claude Code
+  refuses the flag, the turn fails with `harness.skip_permissions_refused`
+  before anything of the running session stops. The rules screen reports
+  `mode: "bypassPermissions"` for a conversation started with the flag.
 - **A sub-agent's conversation** (chat-harnesses H32): a turn whose payload
   carries `parent_session_id` (an iii agent's `harness::spawn` with
   `harness: "claude-code"`) marks the conversation delegated, saved in

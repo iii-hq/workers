@@ -124,7 +124,7 @@ fn rules_lock() -> std::sync::MutexGuard<'static, ()> {
 
 /// How many times a settings file changed by someone else (Claude Code, an
 /// editor) while the worker wrote it is read and changed again.
-const SETTINGS_TRIES: usize = 3;
+pub(crate) const SETTINGS_TRIES: usize = 3;
 
 /// `<state>/rules/projects/<sha256(folder)>.json`.
 pub fn project_file(state: &Path, folder: &str) -> PathBuf {
@@ -188,7 +188,7 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
 /// rename (a new file stays the owner's only). An error leaves `path` as it
 /// was; once the rename happened the write counts, a failed folder sync
 /// only logged.
-fn replace_file(
+pub(crate) fn replace_file(
     path: &Path,
     bytes: &[u8],
     unchanged: impl FnOnce() -> bool,
@@ -227,7 +227,7 @@ fn replace_file(
 }
 
 /// Whether `path` holds `before` (None: no file).
-fn holds(path: &Path, before: Option<&[u8]>) -> bool {
+pub(crate) fn holds(path: &Path, before: Option<&[u8]>) -> bool {
     match std::fs::read(path) {
         Ok(now) => before == Some(now.as_slice()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => before.is_none(),
@@ -582,7 +582,7 @@ fn unknown_conversation(session_id: &str) -> Error {
 }
 
 /// `value` as a settings file holds it: pretty, ending with a line break.
-fn json_file(value: &Value) -> serde_json::Result<Vec<u8>> {
+pub(crate) fn json_file(value: &Value) -> serde_json::Result<Vec<u8>> {
     let mut out = serde_json::to_vec_pretty(value)?;
     out.push(b'\n');
     Ok(out)
@@ -1230,7 +1230,17 @@ impl Worker {
             })
             .unwrap_or_else(|| "auto".into());
         // An agent's sub-agent never runs in bypassPermissions (`delegated.rs`).
-        let delegated = self.with(&owner, |s| s.delegated) == Some(true);
+        let (delegated, launch) = self
+            .with(&owner, |s| (s.delegated, s.launch.clone()))
+            .unwrap_or_default();
+        // Started with --dangerously-skip-permissions (the Chat's skip
+        // setting, or `harness.claude_args`): nothing is asked (D9).
+        let mode =
+            if crate::cli::skip::launched(launch.as_ref(), delegated, &self.config.claude_args) {
+                "bypassPermissions".to_string()
+            } else {
+                mode
+            };
         let mode = crate::cli::delegated::shown_mode(delegated, mode);
         let mut directories = self.added_dirs(&owner);
         for file in files.iter().flatten() {
