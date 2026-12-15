@@ -3,7 +3,7 @@
 // and is NEW SINCE #N when none of the lines before the live deployment went live had it. Counts are of the lines
 // read, and the page says so when they are a sample. A pattern opens its lines.
 
-import { Button, type Host, Skeleton } from '@iii-dev/console-ui'
+import { Button, Eyebrow, type Host, Skeleton } from '@iii-dev/console-ui'
 import { Clock, Workflow, X } from 'lucide-react'
 import { type ReactNode, useMemo, useState } from 'react'
 import { useCloud } from './api'
@@ -128,32 +128,49 @@ export function LogsExplore({
   const body = failed ? (
     <div className="lx-note">{failed}</div>
   ) : loading && !lines.length ? (
-    <div className="lx-note">
-      <Skeleton className="iii-cloud-skeleton-row" />
-    </div>
+    <ul className="lx-patterns" aria-busy="true" aria-label="Reading the lines">
+      {[0, 1, 2, 3].map((n) => (
+        <li key={n} className="lx-skel">
+          <Skeleton className="lx-skel-level" />
+          <span className="lx-what">
+            <Skeleton className="lx-skel-line" />
+            <Skeleton className="lx-skel-line lx-skel-sub" />
+          </span>
+        </li>
+      ))}
+    </ul>
   ) : !lines.length ? (
     <div className="lg-empty">
       <h3>No lines to group</h3>
       <p>Nothing in this window passes these filters, so there is no pattern to show.</p>
     </div>
   ) : tab === 'patterns' ? (
-    <ul className="lx-patterns" aria-label="Patterns">
-      {patterns.map((p) => (
-        <PatternRow
-          key={p.key}
-          p={p}
-          span={span}
-          narrow={narrow}
-          before={fresh && reference && !fresh.has(p.key) ? `before #${reference.number}` : null}
-          stamp={fresh?.has(p.key) && reference ? `New since #${reference.number}` : null}
-          onOpen={() => {
-            setPicked(p.key)
-            setTab('lines')
-            setLimit(SHOW)
-          }}
-        />
-      ))}
-    </ul>
+    <>
+      <div className="lx-head lx-head-patterns" aria-hidden>
+        <Eyebrow>Level</Eyebrow>
+        <Eyebrow>Pattern</Eyebrow>
+        <Eyebrow className="lx-head-end">Lines</Eyebrow>
+        <Eyebrow>Over time</Eyebrow>
+        <Eyebrow className="lx-head-end">Since</Eyebrow>
+      </div>
+      <ul className="lx-patterns" aria-label="Patterns">
+        {patterns.map((p) => (
+          <PatternRow
+            key={p.key}
+            p={p}
+            span={span}
+            narrow={narrow}
+            before={fresh && reference && !fresh.has(p.key) ? `before #${reference.number}` : null}
+            stamp={fresh?.has(p.key) && reference ? `New since #${reference.number}` : null}
+            onOpen={() => {
+              setPicked(p.key)
+              setTab('lines')
+              setLimit(SHOW)
+            }}
+          />
+        ))}
+      </ul>
+    </>
   ) : (
     <>
       {pick ? (
@@ -165,6 +182,12 @@ export function LogsExplore({
           </button>
         </div>
       ) : null}
+      <div className="lx-head lx-head-lines" aria-hidden>
+        <Eyebrow>Time</Eyebrow>
+        <Eyebrow>Level</Eyebrow>
+        <Eyebrow>Worker</Eyebrow>
+        <Eyebrow>Message</Eyebrow>
+      </div>
       <ul className="lx-lines" aria-label="Lines">
         {listed.slice(0, limit).map((l, i) => {
           const key = `${l.time ?? ''}#${i}`

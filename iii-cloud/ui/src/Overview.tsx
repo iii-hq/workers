@@ -2,7 +2,7 @@
 // Health, Workers, Data, the other environments, the deployment's facts and the activity. `EnvHome` composes them.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Skeleton } from '@iii-dev/console-ui'
+import { Button } from '@iii-dev/console-ui'
 import { ArrowUpRight, GitBranch, GitCommitHorizontal, ScrollText, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useCloud } from './api'
@@ -50,9 +50,19 @@ import {
   when,
 } from './model'
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
-import { ActivityList, cloudTone, DataList, HealthStrip, OtherEnvironments, WorkersTable } from './OverviewPanels'
+import {
+  ActivityList,
+  cloudTone,
+  DataList,
+  FolderPanel,
+  HealthStrip,
+  OtherEnvironments,
+  PanelSkeleton,
+  Unread,
+  WorkersTable,
+} from './OverviewPanels'
 import { ProposedDialog } from './ProposedDialog'
-import { Guard, Mono, NewTabHint, readOf, Unread } from './parts'
+import { Guard, Mono, NewTabHint, readOf } from './parts'
 import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
 import type { OverviewView, Proposed, Route } from './route'
@@ -552,6 +562,7 @@ export function EnvHome({
   // A deployment list that failed is not "nothing deployed": only an answer says Not deployed yet.
   const fresh = !live && !!env && !!cloud
   const feedRead = readOf(feed)
+  const loading = !live && !!env && !cloud && feedRead !== 'failed'
   // While the watch is open it reads the health and the machines itself, every 15 s: the page uses those.
   const reads = useEnvReads(host, status, envId, !!live && !watch.open, !!live)
   const health = watch.open ? watch.health : reads.health.data
@@ -710,9 +721,7 @@ export function EnvHome({
             ) : !live && env ? (
               feedRead === 'failed' ? (
                 <Unread what="what is deployed" state="failed" retry={feed.refetch} />
-              ) : (
-                <Skeleton className="iii-cloud-skeleton" />
-              )
+              ) : null
             ) : null}
           </Guard>
           <div className="cl-ov-cols">
@@ -732,6 +741,8 @@ export function EnvHome({
                 </Guard>
               ) : fresh ? (
                 <NoWorkersPanel envName={env?.name ?? 'it'} />
+              ) : loading ? (
+                <PanelSkeleton rows={3} label="Reading the workers" />
               ) : null}
               {activity}
             </div>
@@ -742,6 +753,8 @@ export function EnvHome({
                 </Guard>
               )}
               {others}
+              <FolderPanel host={host} status={status} envId={envId} />
+              {loading ? <PanelSkeleton rows={3} label="Reading the deployment" /> : null}
               {live && env ? (
                 <Guard host={host} what="The deployment">
                   <DeploymentPanel

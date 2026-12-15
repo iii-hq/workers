@@ -224,7 +224,7 @@ describe('Manage', () => {
     const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
     await fire(h, { kind: 'project', id: 'p9', terminal: true, summary: '', record: project })
     expect(text()).toContain('dev was opened in another tab or window.')
-    expect(text()).not.toContain('Your agent')
+    expect(text()).not.toContain('Your agent selected')
   })
 
   it('the header description is who is signed in, on Home and on setup too; a project’s places say it in the team menu', async () => {

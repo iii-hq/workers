@@ -2,7 +2,7 @@
 // with what it did to the 5xx share (the hour before it against the hour after). Built from reads the worker can make:
 // deployments, activity, scale events, config versions, health events, the checks run here and the router's traffic.
 
-import { Button, type Host, Skeleton } from '@iii-dev/console-ui'
+import { type Host, Skeleton } from '@iii-dev/console-ui'
 import { useMemo, useState } from 'react'
 import { useCloud } from './api'
 import * as cl from './cloud'
@@ -10,6 +10,7 @@ import { useConfigVersions, useEnvHealth, useScaleEvents, useTraffic } from './c
 import { servingOf, useDeployments } from './EnvOverview'
 import { dayOf, timeOf } from './loglines'
 import { plural } from './model'
+import { ReadFailed } from './OverviewPanels'
 import type { Route } from './route'
 import { changesOf, errorsCompared, type Mark, marksOf, PERIOD_MS, place, TRACKS, trackOf } from './timelineData'
 import type { Activity, Status, TrafficPeriod } from './types'
@@ -99,7 +100,14 @@ export function Timeline({
         role="region"
       >
         {loading ? (
-          <Skeleton className="iii-cloud-skeleton" />
+          <div className="tl-tracks" aria-busy="true">
+            {TRACKS.map((t) => (
+              <div key={t.id} className="tl-track">
+                <Skeleton className="tl-skel-label" />
+                <Skeleton className="tl-skel-lane" />
+              </div>
+            ))}
+          </div>
         ) : (
           <>
             <div className="tl-tracks">
@@ -107,7 +115,9 @@ export function Timeline({
                 const on = trackOf(marks, t.id)
                 return (
                   <div key={t.id} className="tl-track">
-                    <span className="tl-label">{t.label}</span>
+                    <span className="tl-label" title={t.label}>
+                      {t.label}
+                    </span>
                     <span
                       className="tl-lane"
                       role="img"
@@ -139,23 +149,25 @@ export function Timeline({
             </div>
             {serving ? <p className="tl-note">{`Live now: #${serving.number}. Times are in your time zone.`}</p> : null}
             {failed.length ? (
-              <p className="tl-note" role="status">
-                {`Couldn't read ${failed.join(', ')}: ${failed.length === 1 ? 'its track is' : 'their tracks are'} left out.`}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    for (const [, r] of reads) r.refetch()
-                  }}
-                >
-                  Try again
-                </Button>
-              </p>
+              <ReadFailed
+                what={failed.join(', ')}
+                note={`${failed.length === 1 ? 'Its track is' : 'Their tracks are'} left out.`}
+                retry={() => {
+                  for (const [, r] of reads) r.refetch()
+                }}
+              />
             ) : null}
           </>
         )}
       </cl.Panel>
-      <cl.Panel flush title="Changes" count={list.length} aria-label="Changes" role="region">
+      <cl.Panel
+        flush
+        title="Changes"
+        count={list.length}
+        end={<span className="tl-faint">5xx: the hour before → the hour after</span>}
+        aria-label="Changes"
+        role="region"
+      >
         {list.length ? (
           <ul className="tl-changes">
             {list.map((m) => (
@@ -198,16 +210,25 @@ function ChangeRow({
       <cl.Stamp tone={m.tone}>{m.stamp}</cl.Stamp>
       <span className="tl-what">
         {onOpen ? (
-          <button type="button" className="iii-cloud-linkbtn" onClick={onOpen}>
+          <button type="button" className="iii-cloud-linkbtn tl-open" onClick={onOpen}>
             {m.what}
           </button>
         ) : (
           m.what
         )}
-        <span className="tl-faint">{[m.by, when(m.at)].filter(Boolean).join(' · ')}</span>
+        <span className="tl-faint">
+          {m.by ? `${m.by} · ` : ''}
+          <span className="iii-cloud-mono">{when(m.at)}</span>
+        </span>
       </span>
       <span className="tl-did" data-tone={compared?.tone} title={compared?.title}>
-        {compared ? (compared.text === '—' ? compared.text : `5xx ${compared.text}`) : ''}
+        {compared
+          ? compared.text === '—'
+            ? compared.text
+            : compared.text === '='
+              ? '5xx unchanged'
+              : `5xx ${compared.text}`
+          : ''}
       </span>
     </li>
   )

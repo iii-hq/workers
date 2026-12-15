@@ -4,9 +4,11 @@
 
 import { Button, Input, Skeleton } from '@iii-dev/console-ui'
 import { useState } from 'react'
+import * as cl from './cloud'
 import { cloudMissing, localMissing, valuesPlan } from './findings'
 import { plainMessage, plural } from './model'
-import { Dot, Mono, SectionCard } from './parts'
+import { ReadFailed } from './OverviewPanels'
+import { Dot, Mono } from './parts'
 import type { ValueItem } from './types'
 import type { ValuesRead } from './ValuesEditor'
 
@@ -140,36 +142,41 @@ export function ValuesCard({
   // No answer and no error (the read came back for another environment, or in a shape this page doesn't know): said.
   const noAnswer = !read.loading && !read.error && !v
   return (
-    <SectionCard
+    <cl.Panel
       title="Secrets & variables"
       count={v && !unreadable ? (count ?? plan.required.length + plan.asked.length) : undefined}
-      note="Optional, except a secret iii cloud needs"
       end={
-        <button type="button" className="iii-cloud-linkbtn iii-cloud-small iii-cloud-cs-allnames" onClick={onAll}>
+        <Button variant="ghost" size="sm" onClick={onAll}>
           All names
-        </button>
+        </Button>
       }
       flush
+      aria-label="Secrets & variables"
+      role="region"
     >
       <div className="iii-cloud-cs-vals">
         {read.loading && !v ? (
-          <Skeleton className="iii-cloud-cs-skel" />
+          <div className="iii-cloud-cs-vskel" aria-busy="true">
+            <Skeleton className="iii-cloud-cs-skel" />
+            <Skeleton className="iii-cloud-cs-skel iii-cloud-cs-skel-short" />
+            <Skeleton className="iii-cloud-cs-skel iii-cloud-cs-skel-btn" />
+          </div>
         ) : read.error || unreadable || noAnswer ? (
-          <p className="iii-cloud-cs-vline">
-            <span>
-              {read.error
-                ? `The names could not be read: ${plainMessage(read.error)}`
+          <ReadFailed
+            what="the names"
+            note={
+              read.error
+                ? plainMessage(read.error)
                 : noAnswer
-                  ? "The names could not be read: iii cloud's answer was not this environment's names."
-                  : "iii cloud's variables could not be read, so what is set is not known."}
-            </span>
-            <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={read.refetch}>
-              Try again
-            </button>
-          </p>
+                  ? "iii cloud's answer was not this environment's names."
+                  : "iii cloud's variables could not be read, so what is set is not known."
+            }
+            retry={read.refetch}
+          />
         ) : (
           <>
             <div className="iii-cloud-cs-vtext">
+              <p className="iii-cloud-cs-sub">Optional, except a secret iii cloud needs</p>
               {plan.required.length && plan.required.length <= INLINE
                 ? plan.required.map((i) => (
                     <RequiredField key={i.name} item={i} env={env} disabled={!!noWrite} onSave={onSave} />
@@ -315,6 +322,6 @@ export function ValuesCard({
           </>
         )}
       </div>
-    </SectionCard>
+    </cl.Panel>
   )
 }

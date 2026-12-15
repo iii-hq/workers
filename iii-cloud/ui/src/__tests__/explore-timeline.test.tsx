@@ -344,7 +344,7 @@ describe('Overview: Health and Timeline', () => {
     const { [apiPath('/machines/scale-events', DEV.id)]: _gone, ...rest } = cloud
     await mount(b.status, ctx({ ...b.context, view: 'timeline' }), cloudAnswers(rest))
     await settle()
-    expect(el.textContent).toContain("Couldn't read scale events")
+    expect(el.textContent).toContain("Scale events couldn't be read")
     expect(btn('Try again')).toBeTruthy()
   })
 })
