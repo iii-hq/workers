@@ -121,18 +121,31 @@ fn is_catalog_vector(ty: &Type) -> bool {
 }
 
 fn needs_array_nulls(param: &JsonParam, ty: &Type) -> bool {
-    matches!(param, JsonParam::Json(value @ JsonValue::Array(_))
-        if matches!(base_type(ty).kind(), postgres_types::Kind::Array(_))
-            && !is_catalog_vector(ty)
-            && has_null_element(value))
+    let (JsonParam::Json(value @ JsonValue::Array(_)), postgres_types::Kind::Array(member)) =
+        (param, base_type(ty).kind())
+    else {
+        return false;
+    };
+    !is_catalog_vector(ty)
+        && !binary_money_array(member, value)
+        && any_element(value, JsonValue::is_null)
 }
 
-fn has_null_element(value: &JsonValue) -> bool {
+fn any_element(value: &JsonValue, test: fn(&JsonValue) -> bool) -> bool {
     match value {
-        JsonValue::Array(items) => items.iter().any(has_null_element),
-        JsonValue::Null => true,
-        _ => false,
+        JsonValue::Array(items) => items.iter().any(|v| any_element(v, test)),
+        other => test(other),
     }
+}
+
+// Binary money is a signed count of minor units. Its text input is in
+// major units, with a scale set by lc_monetary, so never divide by 100 here.
+fn binary_money_array(member: &Type, value: &JsonValue) -> bool {
+    // All-null arrays also use binary, independent of array_nulls. An empty
+    // dimension has no leaves and still uses the text representation "{}".
+    *base_type(member) == Type::MONEY
+        && (any_element(value, |v| v.is_i64() || v.is_u64())
+            || (any_element(value, JsonValue::is_null) && !any_element(value, |v| !v.is_null())))
 }
 
 #[derive(Debug)]
@@ -162,10 +175,19 @@ impl ToSql for PgBind {
     // Bind parameter data, never SQL literals. A JSON string is the *text*
     // representation of the prepared type. For example, eight ASCII digits
     // are valid binary int8 bytes but represent a completely different id.
-    // Let the server's input routine parse each value, including NUMERIC and
-    // timestamps. The result format is unchanged.
-    fn encode_format(&self, _: &Type) -> postgres_types::Format {
-        postgres_types::Format::Text
+    // Use server text input except for integer money, whose binary format
+    // preserves the existing minor units. The result format is unchanged.
+    fn encode_format(&self, ty: &Type) -> postgres_types::Format {
+        use postgres_types::{Format, Kind};
+        match (self, base_type(ty).kind()) {
+            (Self::Int(_), _) if *base_type(ty) == Type::MONEY => Format::Binary,
+            (Self::Json(v @ JsonValue::Array(_)), Kind::Array(member))
+                if binary_money_array(member, v) =>
+            {
+                Format::Binary
+            }
+            _ => Format::Text,
+        }
     }
 
     fn to_sql(
@@ -179,6 +201,9 @@ impl ToSql for PgBind {
         match self {
             PgBind::Null => return Ok(postgres_types::IsNull::Yes),
             PgBind::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+            PgBind::Int(i) if *base_type(ty) == Type::MONEY => {
+                out.extend_from_slice(&i.to_be_bytes())
+            }
             PgBind::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
             PgBind::Float(f) => out.extend_from_slice(f.to_string().as_bytes()),
             PgBind::Text(s) => put_text(ty, s, out)?,
@@ -277,7 +302,44 @@ fn put_array(
         out.extend_from_slice(b"{}");
         return Ok(());
     }
+    if binary_money_array(member, value) {
+        use bytes::BufMut;
+        // The format applies to the whole parameter. Never interpret integer
+        // elements as major units just because a sibling is a string.
+        if any_element(value, |v| v.is_u64() && !v.is_i64()) {
+            return Err("integer money element exceeds signed 64-bit range".into());
+        }
+        if any_element(value, |v| !v.is_null() && !v.is_i64()) {
+            return Err("money arrays cannot mix integer minor units with other amounts".into());
+        }
+        out.put_i32(i32::try_from(dims.len())?);
+        out.put_i32(i32::from(any_element(value, JsonValue::is_null)));
+        out.put_u32(member.oid());
+        for len in dims {
+            out.put_i32(i32::try_from(len)?);
+            out.put_i32(1); // lower bound
+        }
+        put_money_elements(value, out);
+        return Ok(());
+    }
     put_array_item(member, value, out)
+}
+
+// Row-major binary array payload after shape and element validation.
+fn put_money_elements(value: &JsonValue, out: &mut bytes::BytesMut) {
+    use bytes::BufMut;
+    match value {
+        JsonValue::Array(items) => {
+            for item in items {
+                put_money_elements(item, out);
+            }
+        }
+        JsonValue::Null => out.put_i32(-1),
+        _ => {
+            out.put_i32(8);
+            out.put_i64(value.as_i64().expect("validated money element"));
+        }
+    }
 }
 
 // Quote every non-null element, including "NULL" and empty strings.
@@ -934,6 +996,105 @@ mod tests {
         }
         assert_eq!(cells[5].to_json(), params[5]);
         assert_eq!(cells[6].to_json(), params[6]);
+    }
+
+    #[test]
+    fn pg_money_uses_binary_only_for_integer_minor_units() {
+        use postgres_types::Format;
+        for n in [i64::MIN, -1, 0, 123, i64::MAX] {
+            let param = PgBind::Int(n);
+            let mut out = bytes::BytesMut::new();
+            assert!(matches!(param.encode_format(&Type::MONEY), Format::Binary));
+            param.to_sql(&Type::MONEY, &mut out).unwrap();
+            assert_eq!(&out[..], n.to_be_bytes());
+            assert!(matches!(param.encode_format(&Type::INT8), Format::Text));
+        }
+        let amounts = PgBind::Json(serde_json::json!(["1.23", "4.56"]));
+        assert!(matches!(
+            amounts.encode_format(&Type::MONEY_ARRAY),
+            Format::Text
+        ));
+        for empty in [serde_json::json!([]), serde_json::json!([[], []])] {
+            let param = PgBind::Json(empty);
+            assert!(matches!(
+                param.encode_format(&Type::MONEY_ARRAY),
+                Format::Text
+            ));
+            let mut out = bytes::BytesMut::new();
+            param.to_sql(&Type::MONEY_ARRAY, &mut out).unwrap();
+            assert_eq!(&out[..], b"{}");
+        }
+        let too_large = PgBind::Json(serde_json::json!([123, u64::MAX]));
+        assert!(
+            too_large
+                .to_sql(&Type::MONEY_ARRAY, &mut bytes::BytesMut::new())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("64-bit range")
+        );
+        for mixed in [
+            serde_json::json!(["1.23", 123]),
+            serde_json::json!([[123], [1.25]]),
+        ] {
+            let mut out = bytes::BytesMut::new();
+            assert!(
+                PgBind::Json(mixed)
+                    .to_sql(&Type::MONEY_ARRAY, &mut out)
+                    .is_err()
+            );
+            assert!(out.is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_integer_money_stores_minor_units() {
+        let Some(pool) = fresh_pool().await else {
+            return;
+        };
+        let mut client = pool.acquire().await.unwrap();
+        tx_begin(&mut client, None).await.unwrap();
+        client
+            .batch_execute(
+                "SET LOCAL lc_monetary = 'C';
+                 SET LOCAL array_nulls = off;
+                 CREATE DOMAIN pg_temp.price AS money;
+                 CREATE TEMP TABLE amounts (amount money, credit pg_temp.price, label money,
+                     grid money[], prices pg_temp.price[], absent money[], missing money[]);",
+            )
+            .await
+            .unwrap();
+        tx_execute(
+            &mut client,
+            "INSERT INTO amounts VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                JsonParam::Int(123),
+                JsonParam::Int(-456),
+                JsonParam::Text("123".into()),
+                JsonParam::Json(serde_json::json!([[123, null], [-456, 0]])),
+                JsonParam::Json(serde_json::json!([123, -456])),
+                JsonParam::Json(serde_json::json!([null])),
+                JsonParam::Json(serde_json::json!([[null], [null]])),
+            ],
+            &[],
+        )
+        .await
+        .unwrap();
+        // Inspect the stored values independently of the driver's money decoder.
+        let row = client
+            .query_one(
+                "SELECT amount::numeric = 1.23 AND credit::numeric = -4.56
+                 AND label::numeric = 123.00
+                 AND grid::numeric[] = ARRAY[[1.23, NULL], [-4.56, 0]]
+                 AND prices::numeric[] = ARRAY[1.23, -4.56]
+                 AND absent = ARRAY[NULL]::money[]
+                 AND missing = ARRAY[[NULL], [NULL]]::money[] FROM amounts",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(row.get::<_, bool>(0));
+        tx_rollback(&mut client).await.unwrap();
     }
 
     #[test]
