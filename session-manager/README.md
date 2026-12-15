@@ -403,6 +403,7 @@ adapter:
 
 default_list_limit: 50   # page size when list/messages omit `limit`
 max_list_limit: 500      # hard cap on any requested `limit`
+search_cache_mb: 64      # heap for session::search's cached text
 ```
 
 **Reload policy.** Every field hot-reloads on `configuration:updated`, no
@@ -428,7 +429,22 @@ the entries it returns from the file (the OS page cache keeps hot files fast).
 what the allocator holds (within a few percent on a 925-session data dir).
 Past it the least recently used sessions are dropped and read again on next
 use; the session in use always stays. It is not the whole process: request
-buffers, the search index and the allocator's free memory come on top.
+buffers, the search cache and the allocator's free memory come on top.
+
+**Whole-session passes.** Building a session's search text, forking a
+session and checking whether an attachment is still referenced read the
+transcript a chunk at a time (4 MiB of stored entries per read), never the
+whole session at once. On a 925-session data dir this cut the peak of forking
+the largest session (66 MB file) from +119 MB to +27 MB of heap, with the same
+speed.
+
+**Search cache.** `search_cache_mb` (default 64) caps the heap that
+`session::search` keeps for per-session text; past it the least recently
+searched sessions are dropped and rebuilt from their transcripts on the next
+search. A search visits every session, so a cap below the text of all
+searchable sessions makes each search rebuild the ones that did not fit. On a
+925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
+64 MB and 1.3-1.6 s at 16 MB.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.

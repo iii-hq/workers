@@ -79,25 +79,34 @@ struct Loc {
     len: u64,
 }
 
-/// One entry of the index: where to read it, and what readers need of it
-/// without reading it.
+/// One entry of the index: where to read it, what it costs the cache, and
+/// what readers need of it without reading it.
 #[derive(Debug, Clone)]
 struct IndexedEntry {
     loc: Loc,
+    /// [`index_cost`] of the entry, kept so a replacement or removal can
+    /// take it off the session's total.
+    cost: u32,
     /// Shared, so listing summaries under the cache lock costs a refcount
     /// per entry; the strings are copied after the lock is released.
     summary: std::sync::Arc<EntrySummary>,
 }
 
 /// Materialized state of one session file: everything but the entry
-/// bodies, which stay in the file (see [`IndexedEntry`]).
+/// bodies, which stay in the file (see [`IndexedEntry`]). Each entry id is
+/// one shared string: the map key, its summary, its children's parent link
+/// and the committed set all point at it.
 #[derive(Debug, Default, Clone)]
 struct LoadedSession {
     meta: Option<SessionMeta>,
-    entries: BTreeMap<String, IndexedEntry>,
+    entries: BTreeMap<std::sync::Arc<str>, IndexedEntry>,
     leaf: Option<String>,
-    committed: BTreeSet<String>,
+    committed: BTreeSet<std::sync::Arc<str>>,
     pending_legacy_append: bool,
+    /// Sum of the entries' `cost`.
+    entry_bytes: u64,
+    /// JSONL size of the current meta (a large draft lives there).
+    meta_bytes: u64,
 }
 
 impl LoadedSession {
@@ -105,54 +114,98 @@ impl LoadedSession {
         self.meta.is_none() && self.entries.is_empty() && self.leaf.is_none()
     }
 
-    /// Apply one record. `loc` is where its line sits in the file; only
-    /// entry records use it.
+    /// What the session costs the cache: its index and its meta.
+    fn live_bytes(&self) -> u64 {
+        self.entry_bytes + self.meta_bytes
+    }
+
+    /// Count `entry_bytes` and `meta_bytes` again from scratch, after a
+    /// snapshot mutation dropped entries or the meta.
+    fn recount(&mut self) {
+        self.entry_bytes = self.entries.values().map(|e| u64::from(e.cost)).sum();
+        if self.meta.is_none() {
+            self.meta_bytes = 0;
+        }
+    }
+
+    /// The shared id string for `id`: the index's own when it holds the
+    /// entry, a new one otherwise.
+    fn shared_id(&self, id: &str) -> std::sync::Arc<str> {
+        match self.entries.get_key_value(id) {
+            Some((key, _)) => key.clone(),
+            None => std::sync::Arc::from(id),
+        }
+    }
+
+    /// Index `entry`, whose latest line sits at `loc`; returns its id.
+    fn index(&mut self, entry: &SessionEntry, loc: Loc) -> std::sync::Arc<str> {
+        let id = self.shared_id(entry.id());
+        let parent_id = entry.parent_id().map(|parent| self.shared_id(parent));
+        let cost = index_cost(entry);
+        let summary = std::sync::Arc::new(EntrySummary {
+            id: id.clone(),
+            parent_id,
+            size: loc.len,
+            ..EntrySummary::of(entry)
+        });
+        let replaced = self.entries.insert(
+            id.clone(),
+            IndexedEntry {
+                loc,
+                cost: u32::try_from(cost).unwrap_or(u32::MAX),
+                summary,
+            },
+        );
+        if let Some(old) = replaced {
+            self.entry_bytes -= u64::from(old.cost);
+        }
+        self.entry_bytes += cost;
+        id
+    }
+
+    /// Apply one record. `loc` is where its line sits in the file; entry
+    /// records are indexed by it, and a `meta` record's size is its length.
     fn apply(&mut self, record: Record, loc: Loc) {
-        let index = |entry: &SessionEntry| IndexedEntry {
-            loc,
-            summary: std::sync::Arc::new(EntrySummary {
-                size: loc.len,
-                ..EntrySummary::of(entry)
-            }),
-        };
         match record {
             Record::Meta { meta } => {
                 self.meta = Some(meta);
+                self.meta_bytes = loc.len;
                 if self.pending_legacy_append {
                     self.mark_active_path_committed();
                     self.pending_legacy_append = false;
                 }
             }
             Record::Entry { entry } => {
-                self.entries.insert(entry.id().to_string(), index(&entry));
+                self.index(&entry, loc);
             }
             Record::Leaf { entry_id } => {
                 self.leaf = entry_id;
                 self.pending_legacy_append = true;
             }
             Record::Append { entry, meta } => {
-                let id = entry.id().to_string();
-                self.entries.insert(id.clone(), index(&entry));
-                self.leaf = Some(id.clone());
+                let id = self.index(&entry, loc);
+                self.leaf = Some(id.to_string());
+                self.meta_bytes = json_len(&meta);
                 self.meta = Some(meta);
                 self.committed.insert(id);
                 self.pending_legacy_append = false;
             }
             Record::Commit { entry_id } => {
-                self.committed.insert(entry_id);
+                let id = self.shared_id(&entry_id);
+                self.committed.insert(id);
             }
         }
     }
 
     fn mark_active_path_committed(&mut self) {
-        let mut cursor = self.leaf.clone();
+        let mut cursor = self.leaf.as_deref().map(|leaf| self.shared_id(leaf));
         while let Some(id) = cursor {
             if !self.committed.insert(id.clone()) {
                 break;
             }
             cursor = self
                 .entries
-                .get(&id)
+                .get(&*id)
                 .and_then(|entry| entry.summary.parent_id.clone());
         }
     }
@@ -370,116 +423,28 @@ type ReplayHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 pub const DEFAULT_INDEX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Heap one indexed entry holds, as an allocator counts it: its share of a
-/// B-tree node (nodes run about two thirds full), the shared summary, its
-/// slot in [`LiveSizes`] (a hash map about two thirds full), its place in
-/// the committed set, and the strings they hold (the id four times), each
-/// allocation rounded up to a 16-byte size class.
+/// B-tree node (nodes run about two thirds full), its place in the
+/// committed set, the shared summary, and its id string (shared by all of
+/// them, and by its children's parent links), each allocation rounded up to
+/// a 16-byte size class.
 fn index_cost(entry: &SessionEntry) -> u64 {
     use std::mem::size_of;
     let alloc = |bytes: usize| bytes.div_ceil(16) * 16;
-    let id = alloc(entry.id().len());
-    let parent = alloc(entry.parent_id().map_or(0, str::len));
+    // An `Arc<str>` allocation holds the two reference counts and the text.
+    let id = alloc(2 * size_of::<usize>() + entry.id().len());
     let custom_type = match entry {
         SessionEntry::Custom { custom_type, .. } => alloc(custom_type.len()),
         SessionEntry::Message { .. } => 0,
     };
-    let node_share = (size_of::<String>() + size_of::<IndexedEntry>()) * 3 / 2;
+    let shared = size_of::<std::sync::Arc<str>>();
+    let node_share = (shared + size_of::<IndexedEntry>()) * 3 / 2;
+    let committed = shared * 3 / 2;
     let summary = alloc(2 * size_of::<usize>() + size_of::<EntrySummary>());
-    let size_slot = (size_of::<String>() + size_of::<u64>() + 1) * 3 / 2;
-    let committed = size_of::<String>() * 3 / 2;
-    // Growth slack of the maps and nodes the shares above do not model,
-    // measured: the sum came 72 bytes per entry short of the real heap of
-    // 925 indexed sessions (80k entries).
-    let slack = 64;
-    (node_share + summary + size_slot + committed + slack + 4 * id + parent + custom_type) as u64
-}
-
-/// The live size of a session: what its loaded state holds, by
-/// [`index_cost`] per entry and JSONL bytes for the meta. Superseded
-/// revisions and metas do not count.
-///
-/// Keeps a running total, updated by each replaced size, so a write costs
-/// O(1) whatever the session holds: streaming revisions and appends never
-/// rescan the other entries.
-#[derive(Debug, Default)]
-struct LiveSizes {
-    /// Size of each live entry's last record, as replayed or written. An
-    /// `append` record counts here without its embedded meta.
-    entries: HashMap<String, u64>,
-    /// Size of the current meta: its last `meta` record, or the meta part
-    /// of its last `append`. A large draft lives here.
-    meta: u64,
-    /// The sum of `entries` plus `meta`. Change those only through the
-    /// methods below, which keep it.
-    total: u64,
-}
-
-impl LiveSizes {
-    fn total(&self) -> u64 {
-        self.total
-    }
-
-    /// Set one entry's size, replacing its previous one.
-    fn set_entry(&mut self, id: &str, len: u64) {
-        let old = match self.entries.get_mut(id) {
-            Some(slot) => std::mem::replace(slot, len),
-            None => {
-                self.entries.insert(id.to_string(), len);
-                0
-            }
-        };
-        self.total = self.total - old + len;
-    }
-
-    /// Set the meta's size, replacing its previous one.
-    fn set_meta(&mut self, len: u64) {
-        self.total = self.total - self.meta + len;
-        self.meta = len;
-    }
-
-    /// Account for one record of the file, `len` bytes long. Each entry and
-    /// the meta keep only their latest size.
-    fn record(&mut self, record: &Record, len: u64) {
-        match record {
-            Record::Meta { .. } => self.set_meta(len),
-            Record::Entry { entry } => self.set_entry(entry.id(), index_cost(entry)),
-            Record::Append { entry, meta } => {
-                self.set_meta(json_len(meta));
-                self.set_entry(entry.id(), index_cost(entry));
-            }
-            Record::Leaf { .. } | Record::Commit { .. } => {}
-        }
-        #[cfg(test)]
-        self.assert_consistent();
-    }
-
-    /// Drop what `session` no longer holds.
-    fn retain_live(&mut self, session: &LoadedSession) {
-        let mut dropped = 0;
-        self.entries.retain(|id, len| {
-            let live = session.entries.contains_key(id);
-            if !live {
-                dropped += *len;
-            }
-            live
-        });
-        self.total -= dropped;
-        if session.meta.is_none() {
-            self.set_meta(0);
-        }
-        #[cfg(test)]
-        self.assert_consistent();
-    }
-
-    /// The running total matches a full recount.
-    #[cfg(test)]
-    fn assert_consistent(&self) {
-        assert_eq!(
-            self.total,
-            self.entries.values().sum::<u64>() + self.meta,
-            "LiveSizes running total drifted from a recount"
-        );
-    }
+    // Growth slack of the nodes the shares above do not model, measured: the
+    // sum came 68 bytes per entry short of the real heap of 925 indexed
+    // sessions (80k entries).
+    let slack = 100;
+    (node_share + committed + summary + id + custom_type + slack) as u64
 }
 
 /// Serialized JSON length of `value`, without building the string.
@@ -504,8 +469,7 @@ fn json_len(value: &impl Serialize) -> u64 {
 /// One cached session, with what the eviction needs.
 struct Slot {
     session: LoadedSession,
-    sizes: LiveSizes,
-    /// `sizes.total()`: the session's live size.
+    /// `session.live_bytes()` when last counted into `Cache::bytes`.
     bytes: u64,
     /// `Cache::clock` at the last touch; the smallest is evicted first.
     used: u64,
@@ -568,15 +532,14 @@ impl Cache {
             .session
     }
 
-    fn insert(&mut self, session_id: &str, session: LoadedSession, sizes: LiveSizes) {
+    fn insert(&mut self, session_id: &str, session: LoadedSession) {
         self.clock += 1;
-        let bytes = sizes.total();
+        let bytes = session.live_bytes();
         self.bytes += bytes;
         self.slots.insert(
             session_id.to_string(),
             Slot {
                 session,
-                sizes,
                 bytes,
                 used: self.clock,
             },
@@ -584,14 +547,11 @@ impl Cache {
         self.evict_over_budget(session_id);
     }
 
-    /// Account for a record just appended to a cached session's file. An
-    /// entry record replaces that entry's size (a revision can grow it); a
-    /// meta (or the meta inside an `append`) replaces the meta's size (a
-    /// draft can grow it). Leaf and commit records add nothing.
-    fn wrote(&mut self, session_id: &str, record: &Record, written: u64) {
+    /// Count a cached session again after a record was applied to it (a
+    /// revision or a draft can grow it), and evict past the budget.
+    fn wrote(&mut self, session_id: &str) {
         if let Some(slot) = self.slots.get_mut(session_id) {
-            slot.sizes.record(record, written);
-            let bytes = slot.sizes.total();
+            let bytes = slot.session.live_bytes();
             self.bytes = self.bytes - slot.bytes + bytes;
             slot.bytes = bytes;
         }
@@ -603,8 +563,8 @@ impl Cache {
     fn rewrote(&mut self, session_id: &str) {
         *self.rewrites.entry(session_id.to_string()).or_default() += 1;
         if let Some(slot) = self.slots.get_mut(session_id) {
-            slot.sizes.retain_live(&slot.session);
-            let bytes = slot.sizes.total();
+            slot.session.recount();
+            let bytes = slot.session.live_bytes();
             self.bytes = self.bytes - slot.bytes + bytes;
             slot.bytes = bytes;
         }
@@ -857,21 +817,17 @@ impl FsStore {
     /// and of the current meta. A file of streamed replies is mostly
     /// superseded revisions, so this can be a small part of the file (14 MB
     /// of a 3.7 GB one seen live).
-    fn replay_file(
-        path: &Path,
-        session_id: &str,
-    ) -> Result<(LoadedSession, LiveSizes), StoreError> {
+    fn replay_file(path: &Path, session_id: &str) -> Result<LoadedSession, StoreError> {
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((LoadedSession::default(), LiveSizes::default()));
+                return Ok(LoadedSession::default());
             }
             Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),
         };
 
         let mut reader = std::io::BufReader::new(file);
         let mut loaded = LoadedSession::default();
-        let mut sizes = LiveSizes::default();
         let mut line = Vec::new();
         let mut number = 0usize;
         let mut offset = 0u64;
@@ -893,10 +849,7 @@ impl FsStore {
                 continue;
             }
             match serde_json::from_slice::<Record>(&line) {
-                Ok(record) => {
-                    sizes.record(&record, line.len() as u64);
-                    loaded.apply(record, loc);
-                }
+                Ok(record) => loaded.apply(record, loc),
                 Err(e) => tracing::warn!(
                     session_id,
                     line = number,
@@ -905,8 +858,7 @@ impl FsStore {
                 ),
             }
         }
-        sizes.retain_live(&loaded);
-        Ok((loaded, sizes))
+        Ok(loaded)
     }
 
     /// The meta a full replay of the file would end with, read without
@@ -1046,7 +998,7 @@ impl FsStore {
             let id = session_id.to_string();
             #[cfg(test)]
             let after_replay = self.after_replay.clone();
-            let (replayed, sizes) = tokio::task::spawn_blocking(move || {
+            let replayed = tokio::task::spawn_blocking(move || {
                 let loaded = Self::replay_file(&path, &id);
                 #[cfg(test)]
                 if let Some(hook) = &after_replay {
@@ -1061,7 +1013,7 @@ impl FsStore {
                 return Ok(cache);
             }
             if cache.evictions(session_id) == evictions {
-                cache.insert(session_id, replayed, sizes);
+                cache.insert(session_id, replayed);
                 return Ok(cache);
             }
         }
@@ -1145,13 +1097,13 @@ impl FsStore {
 
     async fn append_and_apply(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
         let mut cache = self.loaded(session_id).await?;
-        let (loc, written) = self.append_record(session_id, &record)?;
+        let (loc, _) = self.append_record(session_id, &record)?;
         #[cfg(test)]
         if let Some(hook) = &self.after_mutation_write {
             hook(session_id);
         }
-        cache.wrote(session_id, &record, written);
         cache.session(session_id).apply(record, loc);
+        cache.wrote(session_id);
         Ok(())
     }
 
@@ -1226,7 +1178,7 @@ impl FsStore {
         for entry_id in &loaded.committed {
             put(
                 &to_line(&Record::Commit {
-                    entry_id: entry_id.clone(),
+                    entry_id: entry_id.to_string(),
                 })?,
                 &mut out,
             )?;
@@ -1276,7 +1228,7 @@ impl FsStore {
                     None => picked
                         .into_iter()
                         .filter_map(|(id, _)| {
-                            let loc = session.entries.get(&id)?.loc;
+                            let loc = session.entries.get(id.as_str())?.loc;
                             Some((id, loc))
                         })
                         .collect(),
@@ -1581,9 +1533,9 @@ impl SessionStore for FsStore {
             entry: entry.clone(),
             meta: meta.clone(),
         };
-        let (loc, written) = self.append_record(session_id, &record)?;
-        cache.wrote(session_id, &record, written);
+        let (loc, _) = self.append_record(session_id, &record)?;
         cache.session(session_id).apply(record, loc);
+        cache.wrote(session_id);
         Ok(CommitAppendResult {
             entry,
             meta,
@@ -1599,7 +1551,7 @@ impl SessionStore for FsStore {
                 let mut all: Vec<(String, Loc)> = s
                     .entries
                     .iter()
-                    .map(|(id, e)| (id.clone(), e.loc))
+                    .map(|(id, e)| (id.to_string(), e.loc))
                     .collect();
                 // File order: one forward pass over the file.
                 all.sort_by_key(|(_, loc)| loc.offset);
@@ -1630,7 +1582,7 @@ impl SessionStore for FsStore {
         self.read_entries(session_id, |s| {
             entry_ids
                 .iter()
-                .filter_map(|id| Some((id.clone(), s.entries.get(id)?.loc)))
+                .filter_map(|id| Some((id.clone(), s.entries.get(id.as_str())?.loc)))
                 .collect()
         })
         .await
@@ -2324,7 +2276,7 @@ mod tests {
         // The index still holds the entry (its body went with the file).
         let summaries = store.list_entry_summaries("s_1").await.unwrap();
         assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].id, "e_1");
+        assert_eq!(&*summaries[0].id, "e_1");
         assert!(store.get_meta("s_1").await.unwrap().is_some());
     }
 
@@ -2527,7 +2479,7 @@ mod tests {
 
         // Each matches what a full replay ends with.
         for id in ["far", "renamed", "gone", "single"] {
-            let replayed = FsStore::replay_file(&path(id), id).unwrap().0.meta;
+            let replayed = FsStore::replay_file(&path(id), id).unwrap().meta;
             let scanned = FsStore::last_meta(&path(id)).unwrap();
             assert_eq!(scanned.map(|m| m.title), replayed.map(|m| m.title), "{id}");
         }
@@ -2855,7 +2807,7 @@ mod tests {
             .path()
             .join(format!("{}.jsonl", encode_session_id("s_1")));
         assert!(std::fs::metadata(&path).unwrap().len() > 50_000);
-        let live: u64 = FsStore::replay_file(&path, "s_1").unwrap().1.total();
+        let live: u64 = FsStore::replay_file(&path, "s_1").unwrap().live_bytes();
         assert!(live < 1_000, "the 1000-byte body counted: {live}");
         let store = FsStore::new(dir.path()).unwrap();
         store.list_entry_summaries("s_1").await.unwrap();
@@ -2892,7 +2844,7 @@ mod tests {
         assert_eq!(store.lock().bytes, grown);
 
         // A delete that drops the entry stops counting it; the meta stays.
-        let meta_bytes = store.lock().slots["s_1"].sizes.meta;
+        let meta_bytes = store.lock().slots["s_1"].session.meta_bytes;
         assert!(meta_bytes > 0);
         store.delete_entries("s_1").await.unwrap();
         assert_eq!(store.lock().slots["s_1"].bytes, meta_bytes);
@@ -2904,7 +2856,7 @@ mod tests {
     /// The running live-size total always equals a full recount, both in
     /// the cache and against a fresh replay of the file, across appends,
     /// growing revisions, meta rewrites, commits, deletes and a snapshot
-    /// rewrite. (`LiveSizes` also checks itself after every change in tests.)
+    /// rewrite.
     #[tokio::test]
     async fn live_size_running_total_matches_a_recount() {
         let dir = tempfile::tempdir().unwrap();
@@ -2918,13 +2870,19 @@ mod tests {
         let check = |store: &FsStore, replay: bool| {
             let cache = store.lock();
             let slot = &cache.slots["s_1"];
-            let recount = slot.sizes.entries.values().sum::<u64>() + slot.sizes.meta;
-            assert_eq!(slot.sizes.total(), recount);
+            let recount = slot
+                .session
+                .entries
+                .values()
+                .map(|e| u64::from(e.cost))
+                .sum::<u64>()
+                + slot.session.meta_bytes;
+            assert_eq!(slot.session.live_bytes(), recount);
             assert_eq!(slot.bytes, recount);
             assert_eq!(cache.bytes, recount);
             if replay {
-                let replayed = FsStore::replay_file(&path, "s_1").unwrap().1;
-                assert_eq!(replayed.total(), recount, "cache and replay disagree");
+                let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+                assert_eq!(replayed.live_bytes(), recount, "cache and replay disagree");
             }
         };
 
@@ -2973,8 +2931,13 @@ mod tests {
         let cache = store.lock();
         if let Some(slot) = cache.slots.get("s_1") {
             assert_eq!(
-                slot.sizes.total(),
-                slot.sizes.entries.values().sum::<u64>() + slot.sizes.meta
+                slot.session.live_bytes(),
+                slot.session
+                    .entries
+                    .values()
+                    .map(|e| u64::from(e.cost))
+                    .sum::<u64>()
+                    + slot.session.meta_bytes
             );
             assert_eq!(cache.bytes, slot.bytes);
         }

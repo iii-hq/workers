@@ -33,8 +33,9 @@ use crate::types::{AttachmentMeta, Role, SessionEntry, SessionMeta};
 /// an index and read whole entries only for the page it returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntrySummary {
-    pub id: String,
-    pub parent_id: Option<String>,
+    /// Shared with the store's index (one string per entry id).
+    pub id: std::sync::Arc<str>,
+    pub parent_id: Option<std::sync::Arc<str>>,
     /// The message's role; `None` for a `kind: "custom"` entry.
     pub role: Option<Role>,
     /// A `kind: "custom"` entry's type; `None` for a message.
@@ -49,8 +50,8 @@ pub struct EntrySummary {
 impl EntrySummary {
     pub fn of(entry: &SessionEntry) -> Self {
         Self {
-            id: entry.id().to_string(),
-            parent_id: entry.parent_id().map(str::to_string),
+            id: std::sync::Arc::from(entry.id()),
+            parent_id: entry.parent_id().map(std::sync::Arc::from),
             role: entry.role(),
             custom_type: match entry {
                 SessionEntry::Custom { custom_type, .. } => Some(custom_type.clone()),

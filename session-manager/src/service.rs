@@ -624,7 +624,7 @@ impl SessionService {
         if wanted.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let ids: Vec<String> = wanted.iter().map(|e| e.id.clone()).collect();
+        let ids: Vec<String> = wanted.iter().map(|e| e.id.to_string()).collect();
         let entries = self.store.get_entries(session_id, &ids).await?;
         Ok((entries.len() == ids.len()).then_some(entries))
     }
@@ -1564,8 +1564,7 @@ impl SessionService {
         req: &MessagesRequest,
     ) -> Result<Option<MessagesResponse>, SessionError> {
         let summaries = self.store.list_entry_summaries(&req.session_id).await?;
-        let by_id: HashMap<&str, &EntrySummary> =
-            summaries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let by_id: HashMap<&str, &EntrySummary> = summaries.iter().map(|e| (&*e.id, e)).collect();
 
         let leaf = match &req.from_entry_id {
             Some(from) => {
@@ -1616,29 +1615,29 @@ impl SessionService {
             None => match &req.after_entry_id {
                 None => 0,
                 Some(after) => {
-                    let position = filtered
-                        .iter()
-                        .position(|e| e.id == after.as_str())
-                        .ok_or_else(|| {
-                            SessionError::InvalidCursor(format!(
-                                "after_entry_id {after} is not on the requested path"
-                            ))
-                        })?;
+                    let position =
+                        filtered
+                            .iter()
+                            .position(|e| *e.id == **after)
+                            .ok_or_else(|| {
+                                SessionError::InvalidCursor(format!(
+                                    "after_entry_id {after} is not on the requested path"
+                                ))
+                            })?;
                     position + 1
                 }
             },
             Some(raw) => {
                 let cursor: MessagesCursor = decode_cursor(raw)?;
-                let position =
-                    filtered
-                        .iter()
-                        .position(|e| e.id == cursor.id)
-                        .ok_or_else(|| {
-                            SessionError::InvalidCursor(format!(
-                                "cursor entry {} is not on the requested path",
-                                cursor.id
-                            ))
-                        })?;
+                let position = filtered
+                    .iter()
+                    .position(|e| *e.id == *cursor.id)
+                    .ok_or_else(|| {
+                        SessionError::InvalidCursor(format!(
+                            "cursor entry {} is not on the requested path",
+                            cursor.id
+                        ))
+                    })?;
                 position + 1
             }
         };
@@ -1748,7 +1747,7 @@ impl SessionService {
         for attempt in 1..=ATTEMPTS {
             let summaries = self.store.list_entry_summaries(&req.session_id).await?;
             let by_id: HashMap<&str, &EntrySummary> =
-                summaries.iter().map(|e| (e.id.as_str(), e)).collect();
+                summaries.iter().map(|e| (&*e.id, e)).collect();
             let Some(leaf) = self.store.get_active_leaf(&req.session_id).await? else {
                 return Ok(MessagesTailResponse {
                     messages: vec![],
@@ -1773,11 +1772,14 @@ impl SessionService {
             // the same signal `session::messages` gives, so callers share one
             // reload-from-the-top fallback.
             let block_of = |entry_id: &str, what: &str| -> Result<usize, SessionError> {
-                let idx = path.iter().position(|e| e.id == entry_id).ok_or_else(|| {
-                    SessionError::InvalidCursor(format!(
-                        "{what} {entry_id} is not on the active path"
-                    ))
-                })?;
+                let idx = path
+                    .iter()
+                    .position(|e| &*e.id == entry_id)
+                    .ok_or_else(|| {
+                        SessionError::InvalidCursor(format!(
+                            "{what} {entry_id} is not on the active path"
+                        ))
+                    })?;
                 Ok(pagination::block_index_of(&blocks, idx)
                     .expect("every path index lies in a block"))
             };
@@ -1861,8 +1863,7 @@ impl SessionService {
         req: &MessagesRangeRequest,
     ) -> Result<Option<MessagesRangeResponse>, SessionError> {
         let summaries = self.store.list_entry_summaries(&req.session_id).await?;
-        let by_id: HashMap<&str, &EntrySummary> =
-            summaries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let by_id: HashMap<&str, &EntrySummary> = summaries.iter().map(|e| (&*e.id, e)).collect();
         let path: Vec<&EntrySummary> = match self.store.get_active_leaf(&req.session_id).await? {
             Some(leaf) => active_path(&by_id, &leaf)?,
             None => Vec::new(),
@@ -1877,7 +1878,7 @@ impl SessionService {
                     req.session_id
                 )));
             }
-            path.iter().position(|e| e.id == entry_id).ok_or_else(|| {
+            path.iter().position(|e| &*e.id == entry_id).ok_or_else(|| {
                 SessionError::InvalidCursor(format!("entry {entry_id} is not on the active path"))
             })
         };
@@ -1916,7 +1917,7 @@ impl SessionService {
                 let cursor: MessagesCursor = decode_cursor(raw)?;
                 let pos = selected
                     .iter()
-                    .position(|&i| path[i].id == cursor.id)
+                    .position(|&i| *path[i].id == *cursor.id)
                     .ok_or_else(|| {
                         SessionError::InvalidCursor(format!(
                             "cursor entry {} is not in the selection",

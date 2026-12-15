@@ -1,10 +1,14 @@
 //! Handing freed heap back to the operating system after work that read a
 //! lot: a pass over a whole session, or a search that built text.
 //!
-//! The allocator keeps memory a large, short-lived read freed, for reuse.
-//! On macOS it returns it only under memory pressure, so the process
-//! footprint stays at its peak long after the work is done. These calls
-//! ask the allocator to return its idle pages now.
+//! The allocator keeps memory a large, short-lived read freed, for reuse,
+//! so the process footprint can stay near its peak after the work is done.
+//! On glibc, `malloc_trim` returns those idle pages now.
+//!
+//! macOS has no working equivalent: `malloc_zone_pressure_relief` released
+//! 0 bytes on macOS 26 (for all zones, the default zone, and each zone),
+//! with 263 MB of footprint over 120 MB of live heap. There the system
+//! reclaims idle pages only under memory pressure, so this is a no-op.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,7 +20,7 @@ const MIN_INTERVAL_MS: u64 = 1_000;
 static LAST_RELEASE_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Ask the allocator to return freed memory to the OS, at most once per
-/// [`MIN_INTERVAL_MS`]. A no-op where the platform has no such call.
+/// [`MIN_INTERVAL_MS`]. A no-op where the platform has no working call.
 pub fn release_free_memory() {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -32,18 +36,6 @@ pub fn release_free_memory() {
     release();
 }
 
-#[cfg(target_os = "macos")]
-fn release() {
-    unsafe extern "C" {
-        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-    }
-    // SAFETY: a null zone means every malloc zone, and a goal of 0 asks for
-    // as much as each zone can give back; the call only returns free pages.
-    unsafe {
-        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
-    }
-}
-
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn release() {
     unsafe extern "C" {
@@ -56,7 +48,7 @@ fn release() {
     }
 }
 
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn release() {}
 
 #[cfg(test)]
