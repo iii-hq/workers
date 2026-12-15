@@ -782,7 +782,7 @@ pub struct PendingGlobal {
     pub waiting_for: Vec<String>,
     /// The Claude Code background sessions on its folder (`claude --bg`: the
     /// Chat's conversations, or one started by hand) still working or
-    /// waiting on the person, as last listed.
+    /// waiting on the person for a permission or a dialog, as last listed.
     #[serde(default)]
     pub waiting_for_sessions: Vec<WaitingSession>,
     /// Why the background sessions on its folder could not be listed: the
@@ -799,7 +799,7 @@ pub struct PendingGlobal {
 pub enum WaitingSessionState {
     /// In a turn (its sub-agents included).
     Working,
-    /// Waiting on the person: a question or a permission.
+    /// Waiting on the person: a permission or a dialog.
     Waiting,
 }
 

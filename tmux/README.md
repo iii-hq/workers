@@ -567,17 +567,19 @@ snapshot). Pinned panes:
   the listing never starts Claude Code's background service, and a folder
   without `jobs/` (no background session ever ran there) is not listed at
   all. One that is working (a status other than `idle`, or its job
-  `working`: a turn, its sub-agents included) or waiting on the person
-  (its job `blocked`, or `waitingFor`) makes the switch wait as a pane in a
-  turn does: the answer and `pending_global` name each one in
+  `working`: a turn, its sub-agents included) or waiting on the person for
+  a permission or a dialog (`waitingFor`) makes the switch wait as a pane
+  in a turn does: the answer and `pending_global` name each one in
   `waiting_for_sessions` (`id`, `name`, `cwd`, `session_id`, `state`:
   `working` or `waiting`). A listing that fails, or a row it can't read,
   holds the switch too, with `sessions_error` saying why, rather than move
   a sign-in from under a session at work; that never calls it off. While
   the switch waits, the worker lists them again every 10 seconds and
-  finishes it once none is busy. Idle ones don't hold it: the Chat runs a
-  conversation pinned to the global account on `~/.claude`, so each one
-  moves there at its next message (one started by hand stops working
+  finishes it once none is busy. Idle ones don't hold it, nor does one
+  whose reply ended with a question (Claude Code marks its job `blocked`,
+  with an `idle` status and no `waitingFor`: the person's turn). The Chat
+  runs a conversation pinned to the global account on `~/.claude`, so each
+  one moves there at its next message (one started by hand stops working
   there: resume it without `CLAUDE_CONFIG_DIR`). The rules never wait for
   one: they pick another account.
 - Pinned to the **old** account (they ran on `~/.claude`): idle ones restart

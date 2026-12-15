@@ -60,9 +60,11 @@
   that account, run by provider-claude-code with `claude --bg`), whose next request failed
   with "Not logged in · Please run /login". The worker now lists them with
   `claude agents --json --all` (`CLAUDE_CONFIG_DIR` = the folder; not on a folder without
-  `jobs/`, and never starting Claude Code's background service): one working or waiting on
-  the person makes the switch wait as a pane in a turn does, and so does a listing that
-  fails. `tmux::accounts::global` and `pending_global` add `waiting_for_sessions`
+  `jobs/`, and never starting Claude Code's background service): one working, or waiting
+  on the person for a permission or a dialog (`waitingFor`), makes the switch wait as a pane
+  in a turn does, and so does a listing that fails; one whose reply ended with a question
+  (its job `blocked`, idle, nothing in `waitingFor`) does not. `tmux::accounts::global` and
+  `pending_global` add `waiting_for_sessions`
   (`{id, name?, cwd?, session_id?, state: working|waiting}`) and `sessions_error`; while it
   waits, the worker lists them again every 10 seconds and finishes the switch once none is
   busy. Idle ones don't hold it (the Chat moves each conversation to `~/.claude` at its next

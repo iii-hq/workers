@@ -727,7 +727,7 @@
           },
           "waiting_for_sessions": {
             "default": [],
-            "description": "The Claude Code background sessions on its folder (`claude --bg`: the Chat's conversations, or one started by hand) still working or waiting on the person, as last listed.",
+            "description": "The Claude Code background sessions on its folder (`claude --bg`: the Chat's conversations, or one started by hand) still working or waiting on the person for a permission or a dialog, as last listed.",
             "items": {
               "$ref": "#/definitions/WaitingSession"
             },
@@ -927,7 +927,7 @@
             "type": "string"
           },
           {
-            "description": "Waiting on the person: a question or a permission.",
+            "description": "Waiting on the person: a permission or a dialog.",
             "enum": [
               "waiting"
             ],

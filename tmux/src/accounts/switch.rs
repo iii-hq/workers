@@ -2253,6 +2253,28 @@ mod tests {
         assert_eq!(calls(&fake).len(), 1);
     }
 
+    /// A reply that ended with a question leaves the job `blocked`, idle,
+    /// with nothing in `waitingFor`: the person's turn, which never holds a
+    /// switch (it could hold it for good).
+    #[tokio::test]
+    async fn a_session_whose_reply_ended_with_a_question_does_not_hold_a_switch() {
+        let (home, accounts) = managed("bg-question");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("idle", "blocked"));
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.waiting);
+        assert_eq!(accounts.registry().global, "personal");
+    }
+
     /// A listing that fails says nothing about what runs there: the switch
     /// waits, says why, and goes on once Claude Code answers.
     #[tokio::test]

@@ -19,10 +19,13 @@
 //!   and a listing on a folder Claude Code never ran on writes a first
 //!   `.claude.json` into it.
 //! - A running session's row has a `pid` and a `status` (`busy` or `idle`);
-//!   `state` is its job's (`working`, `blocked` while it waits on the
-//!   person, `done`) and `waitingFor` says what a waiting one waits on. An
-//!   ended one (listed with `--all`) has neither pid nor status. A session
-//!   whose turn ended while its sub-agents still run reads `busy`.
+//!   `state` is its job's (`working`, `done`, `blocked`) and `waitingFor`
+//!   says what a session waits on (a permission, a dialog). An ended one
+//!   (listed with `--all`) has neither pid nor status. A session whose turn
+//!   ended while its sub-agents still run reads `busy`. A job reads
+//!   `blocked` with an `idle` status and no `waitingFor` also when the
+//!   model ended its reply with a question: the person's turn, nothing at
+//!   work.
 //! - Interactive sessions (`kind: interactive`, no `id`) are Claude Code in a
 //!   terminal: a pane's is looked at with the panes.
 
@@ -72,15 +75,17 @@ impl Row {
     }
 
     /// What it does that a swap would break, `None` while it sits idle:
-    /// waiting on the person (its job `blocked`, `waitingFor` set, status
+    /// waiting on a permission or a dialog (`waitingFor` set, or status
     /// `waiting`), or working (any status but `idle`, or its job
-    /// `working`). An unknown status counts as working.
+    /// `working`). An unknown status counts as working. A job `blocked`
+    /// alone (an `idle` status, no `waitingFor`) is a reply that ended with
+    /// a question, the person's turn: idle, or it could hold a switch for
+    /// good; the next message moves the conversation anyway.
     pub fn busy(&self) -> Option<WaitingSessionState> {
-        let waiting = self.state.as_deref() == Some("blocked")
-            || self
-                .waiting_for
-                .as_deref()
-                .is_some_and(|what| !what.trim().is_empty())
+        let waiting = self
+            .waiting_for
+            .as_deref()
+            .is_some_and(|what| !what.trim().is_empty())
             || self.status.as_deref() == Some("waiting");
         if waiting {
             return Some(WaitingSessionState::Waiting);
@@ -204,8 +209,18 @@ mod tests {
             json!({"pid": 7, "id": "aa", "kind": "background", "status": "busy", "state": "working"}),
         );
         assert_eq!(working.busy(), Some(WaitingSessionState::Working));
-        let blocked = row(json!({"pid": 7, "id": "bb", "status": "idle", "state": "blocked"}));
-        assert_eq!(blocked.busy(), Some(WaitingSessionState::Waiting));
+        let permission = row(
+            json!({"pid": 7, "id": "bb", "status": "idle", "state": "blocked",
+            "waitingFor": "permission prompt"}),
+        );
+        assert_eq!(permission.busy(), Some(WaitingSessionState::Waiting));
+        // A reply that ended with a question: the person's turn, not work.
+        let question = row(json!({"pid": 7, "id": "b2", "status": "idle", "state": "blocked"}));
+        assert_eq!(question.busy(), None);
+        let blank = row(
+            json!({"pid": 7, "id": "b3", "status": "idle", "state": "blocked", "waitingFor": " "}),
+        );
+        assert_eq!(blank.busy(), None);
         let asks = row(
             json!({"pid": 7, "id": "cc", "status": "waiting", "waitingFor": "permission prompt"}),
         );

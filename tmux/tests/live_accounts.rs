@@ -1106,12 +1106,18 @@ async fn a_switch_waits_for_a_background_session_at_work_on_the_new_folder() {
     assert!(registry.pending_global.is_none());
     let listed = account_fns::list(&w.ctx, EmptyInput {}).await.unwrap();
     assert!(listed.pending_global.is_none());
-    // A background session that waits on the person holds a switch back too.
+    // A background session waiting on a permission holds a switch back too;
+    // one whose reply ended with a question (its job `blocked`, idle,
+    // nothing in `waitingFor`) is the person's turn and does not.
     let work = w.paths.account_dir("default").join("jobs");
     write_json(
         &work.join("fake-agents.json"),
-        &serde_json::json!([{"id": "0b1c2d3e", "pid": 4343, "kind": "background", "status": "idle",
-            "state": "blocked", "waitingFor": "permission prompt", "cwd": "/home/dev/acme-api"}]),
+        &serde_json::json!([
+            {"id": "0b1c2d3e", "pid": 4343, "kind": "background", "status": "idle",
+             "state": "blocked", "waitingFor": "permission prompt", "cwd": "/home/dev/acme-api"},
+            {"id": "1c2d3e4f", "pid": 4344, "kind": "background", "status": "idle",
+             "state": "blocked", "cwd": "/home/dev/acme-web"}
+        ]),
     );
     let back = w.global("default").await.unwrap();
     assert_eq!(back.state, account_fns::GlobalState::Waiting);
@@ -1122,6 +1128,18 @@ async fn a_switch_waits_for_a_background_session_at_work_on_the_new_folder() {
             .collect::<Vec<_>>(),
         vec![("0b1c2d3e", WaitingSessionState::Waiting)]
     );
+    // The permission answered: the question left open doesn't keep it.
+    write_json(
+        &work.join("fake-agents.json"),
+        &serde_json::json!([
+            {"id": "0b1c2d3e", "pid": 4343, "kind": "background", "status": "idle", "state": "done"},
+            {"id": "1c2d3e4f", "pid": 4344, "kind": "background", "status": "idle", "state": "blocked"}
+        ]),
+    );
+    w.pending_tick().await;
+    let registry = w.accounts().registry();
+    assert_eq!(registry.global, "default");
+    assert!(registry.pending_global.is_none());
 }
 
 /// G4: a Claude Code on the new account's folder that the worker can't
