@@ -136,9 +136,10 @@ cors:
 middleware: []
 ```
 
-A failed handler is a `500` with a generic body and an `error_id` that matches
-the worker's log line; Unless `expose_error_detail` says otherwise, the body carries the handler's code and
-message, except on iii cloud (`III_CLOUD=1`). A route at its observer's `max_in_flight` (default 64) is
+A failed handler is a `500` with an `error_id` that matches the worker's log
+line. Unless `expose_error_detail` says otherwise, the body carries the
+handler's code and message, except on iii cloud (`III_CLOUD=1`), where it is
+generic. A route at its observer's `max_in_flight` (default 64) is
 a `503` with `Retry-After: 1` and code `OVERFLOW`.
 
 Global `middleware` runs on every route in ascending `priority` order. Per-route

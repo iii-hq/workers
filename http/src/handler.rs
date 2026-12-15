@@ -235,7 +235,7 @@ fn buffered(
             let error_id = generate_error_id();
             let stacktrace = err.invocation_error().and_then(|inv| inv.stacktrace);
             if middleware::is_overflow(&err) {
-                // Load, not a bug: one line per refused request would flood the log.
+                // Load, not a bug: a warning, not an error.
                 tracing::warn!(path = %path, error = %err, error_id = %error_id, "http::on-request call refused");
             } else {
                 tracing::error!(

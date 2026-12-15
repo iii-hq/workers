@@ -168,11 +168,6 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
           number('port', 'Port', 'Zero asks the operating system for an available port.', { min: 0, max: 65535 }),
           number('default_timeout', 'Request timeout (ms)', undefined, { min: 1 }),
           number('concurrency_request_limit', 'Concurrent requests', undefined, { min: 1 }),
-          toggle(
-            'expose_error_detail',
-            'Show error details in 500 responses',
-            'Off, a 500 body is generic with an error_id; the detail stays in the log. Unset: on, off on iii cloud.',
-          ),
         ],
       },
       {
@@ -227,7 +222,6 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
       'cors.allowed_origins[]',
       'cors.allowed_methods[]',
       'concurrency_request_limit',
-      'expose_error_detail',
       'middleware[].function_id',
       'middleware[].phase',
       'middleware[].priority',
