@@ -35,8 +35,11 @@ const writes = (calls: Call[]) => calls.filter((c) => c.id === 'iii-cloud::api::
 const of = (h: { calls: Call[] }, id: string) => h.calls.filter((c) => c.id === id).map((c) => c.payload)
 const ok = (body: unknown = {}) => ({ status: 200, body })
 const card = (title: string) => el.querySelector(`[aria-label="${title}"]`)
-const rows = () => [...el.querySelectorAll('[aria-label="Set"] tbody tr')]
+const rows = () => [...el.querySelectorAll('[aria-label="Names"] tbody tr')]
 const rowOf = (name: string) => rows().find((r) => r.querySelector('td')?.textContent === name)
+/** The optional fold of the names panel. */
+const fold = () => el.querySelector('.iii-cloud-set-fold') as HTMLButtonElement
+const optionalCells = () => el.querySelectorAll('.iii-cloud-set-optional .iii-cloud-set-cell')
 const cells = (name: string) => [...(rowOf(name)?.querySelectorAll('td') ?? [])].map((td) => td.textContent)
 /** The row's one action button (Set, Replace or Edit), in whichever group the name is. */
 const action = (name: string) => el.querySelector(`button[aria-label$=" ${name}"]`)
@@ -66,89 +69,106 @@ describe('the three groups', () => {
   it('needs a value, set and optional: each name once, with its counts', async () => {
     await board('secrets-place')
     await settle()
-    expect(el.querySelector('.iii-cloud-set-bar')?.textContent).toContain('2 need a value · 4 set · 11 optional')
+    expect(el.querySelector('.iii-cloud-set-bar')?.textContent).toContain('All17Secrets15Variables2')
     expect(card('Needs a value')?.textContent).toContain('SESSION_SECRET')
-    expect(card('Needs a value')?.textContent).toContain('registry reads it · your compose file has no default')
-    expect(card('Needs a value')?.textContent).toContain("registry reads it · can be this environment's address")
-    // The screen's one primary.
-    expect(btn('Set 2 values')?.getAttribute('data-variant')).toBe('primary')
+    expect(card('Needs a value')?.textContent).toContain('read by registry · no default in your compose file')
+    expect(card('Needs a value')?.textContent).toContain("read by registry · can be this environment's address")
+    // The screen's one primary is Add name; the editor is a secondary.
+    expect(btn('Add name')?.getAttribute('data-variant')).toBe('primary')
+    expect(btn('Set 2 values')?.getAttribute('data-variant')).toBe('secondary')
     expect(rows().map((r) => r.querySelector('td')?.textContent)).toEqual([
       'GH_APP_PRIVATE_KEY',
       'GITHUB_CLIENT_SECRET',
       'GITHUB_CLIENT_ID',
       'SEARCH_WEIGHT_STARS',
     ])
-    const optional = card('Optional, not set')
-    expect(optional?.textContent).toContain('Your compose file gives each an empty default: dev deploys without them')
-    expect(optional?.querySelectorAll('.iii-cloud-set-cell')).toHaveLength(11)
+    // Optional names fold into one row of the table, closed until the person opens it.
+    expect(fold().textContent).toContain('Optional · not set11')
+    expect(optionalCells()).toHaveLength(0)
+    await click(fold())
+    expect(el.querySelector('.iii-cloud-set-optional')?.textContent).toContain(
+      'Your compose file gives each an empty default: dev deploys without them',
+    )
+    expect(optionalCells()).toHaveLength(11)
     expect(path()).toBe('Home / registry · dev / Secrets & variables')
     expect(place()).toBe('Secrets & variables')
   })
 
-  it('Kind is only Secret or Variable; Takes effect shows on set names only', async () => {
+  it('the table: name with its kind icon, value, read by, when it applies, updated; needs rows have no Applies', async () => {
     await board('secrets-place')
     await settle()
-    expect(cells('GH_APP_PRIVATE_KEY')[1]).toBe('Secret')
-    expect(cells('GITHUB_CLIENT_ID')[1]).toBe('Variable')
-    expect(cells('GH_APP_PRIVATE_KEY')[3]).toBe('after app restarts')
+    const icon = (n: string) => rowOf(n)?.querySelector('svg')?.getAttribute('aria-label')
+    expect(icon('GH_APP_PRIVATE_KEY')).toBe('Secret')
+    expect(icon('GITHUB_CLIENT_ID')).toBe('Variable')
+    expect(cells('GH_APP_PRIVATE_KEY')[2]).toBe('registry')
+    expect(cells('GH_APP_PRIVATE_KEY')[3]).toBe('after a restart of app')
     expect(cells('GITHUB_CLIENT_SECRET')[3]).toBe('live')
-    expect(cells('SEARCH_WEIGHT_STARS')[3]).toBe('next deploy')
-    expect(text()).not.toContain('set by iii cloud')
-    expect(text()).not.toMatch(/\boptional\b.*\bKind\b/)
+    expect(cells('SEARCH_WEIGHT_STARS')[3]).toBe('at the next deploy')
     expect(
-      [...(card('Needs a value')?.querySelectorAll('.iii-cloud-set-row') ?? [])].map((r) => r.textContent).join(),
+      [...(card('Needs a value')?.querySelectorAll('.iii-cloud-set-need') ?? [])].map((r) => r.textContent).join(),
     ).not.toMatch(/live|next deploy|restart/)
-    expect(el.querySelector('thead')?.textContent).toBe('NameKindValueTakes effect')
+    expect(el.querySelector('thead')?.textContent).toBe('NameValueRead byAppliesUpdated')
   })
 
-  it('a set secret says when it was set, never its value; a variable shows its value', async () => {
+  it('a set secret says stored, never its value; a variable shows its value', async () => {
     await board('secrets-place')
     await settle()
-    expect(cells('GH_APP_PRIVATE_KEY')[2]).toMatch(/^Set /)
-    expect(cells('GITHUB_CLIENT_ID')[2]).toBe('Iv1.8a61f9b3a7aba766')
-    expect(cells('SEARCH_WEIGHT_STARS')[2]).toBe('0.35')
+    expect(cells('GH_APP_PRIVATE_KEY')[1]).toBe('•••••••• storedReplace')
+    expect(cells('GITHUB_CLIENT_ID')[1]).toBe('Iv1.8a61f9b3a7aba766Edit')
+    expect(cells('SEARCH_WEIGHT_STARS')[1]).toBe('0.35Edit')
+    expect(cells('GH_APP_PRIVATE_KEY')[4]).not.toBe('—')
   })
 
-  it('the head has Paste a .env, Add a name and a Find field; Find narrows every group', async () => {
+  it('Find and the kind tabs narrow every group; Group by Worker puts a heading over each worker', async () => {
+    await board('secrets-place')
+    await settle()
+    await type(el.querySelector('.iii-cloud-body input[type=search]'), 'github')
+    expect(rows().map((r) => r.querySelector('td')?.textContent)).toEqual(['GITHUB_CLIENT_SECRET', 'GITHUB_CLIENT_ID'])
+    expect(card('Needs a value')).toBeNull()
+    await click(byText('.cl-ftab', 'Variables2'))
+    expect(rows().map((r) => r.querySelector('td')?.textContent)).toEqual(['GITHUB_CLIENT_ID'])
+    await click(byText('.cl-ftab', 'All17'))
+    await click(byText('.iii-cloud-set-groupby button', 'Worker'))
+    expect(rows()[0]?.textContent).toBe('registry')
+    await type(el.querySelector('.iii-cloud-body input[type=search]'), 'zzz')
+    expect(text()).toContain('No name has “zzz” in it.')
+  })
+
+  it('the head has Paste a .env and the one primary, Add name; the tabs are Names and History with their counts', async () => {
     await board('secrets-place')
     await settle()
     expect(btn('Paste a .env')?.getAttribute('data-variant')).toBe('secondary')
-    expect(btn('Add a name')?.getAttribute('data-variant')).toBe('secondary')
-    expect(btn('Add')).toBeNull()
-    await type(el.querySelector('input[type=search]'), 'github')
-    expect(rows().map((r) => r.querySelector('td')?.textContent)).toEqual(['GITHUB_CLIENT_SECRET', 'GITHUB_CLIENT_ID'])
-    expect(card('Needs a value')).toBeNull()
-    expect(card('Optional, not set')).toBeNull()
-    await type(el.querySelector('input[type=search]'), 'zzz')
-    expect(text()).toContain('No name has “zzz” in it.')
+    expect(btn('Add name')?.getAttribute('data-variant')).toBe('primary')
+    expect(btn('Add a name')).toBeNull()
+    const tabs = [...el.querySelectorAll('[aria-label="Secrets & variables views"] [role=tab]')].map(
+      (t) => t.textContent,
+    )
+    expect(tabs).toEqual(['Names17', expect.stringMatching(/^Worker config/), expect.stringMatching(/^History\d+$/)])
   })
 
   it('the file reads names, and what is set shows in one line under the title', async () => {
     await board('secrets-place')
     await settle()
-    expect(el.querySelector('.iii-cloud-set .iii-cloud-ovhead')?.textContent).toContain(
+    expect(el.querySelector('[role=region][aria-label="Names"]')?.textContent).toContain(
       'worker-compose.yaml reads 18 names in dev',
     )
+    expect(el.querySelector('.cl-pagehead-text > :first-child')?.textContent).toBe('registry · dev')
   })
 
-  it('optional is open while something needs a value, and folded when nothing does', async () => {
-    await board('secrets-place')
-    await settle()
-    expect(card('Optional, not set')?.querySelectorAll('.iii-cloud-set-cell')).toHaveLength(11)
-    await click(btn('Hide'))
-    expect(card('Optional, not set')?.querySelectorAll('.iii-cloud-set-cell')).toHaveLength(0)
+  it('optional is closed in the table; Set opens the name in place', async () => {
     await board('secrets-allset')
     await settle()
-    expect(card('Optional, not set')?.querySelectorAll('.iii-cloud-set-cell')).toHaveLength(0)
-    await click(btn('Show'))
-    expect(card('Optional, not set')?.querySelectorAll('.iii-cloud-set-cell')).toHaveLength(11)
+    expect(optionalCells()).toHaveLength(0)
+    await click(fold())
+    expect(optionalCells()).toHaveLength(11)
+    await click(fold())
+    expect(optionalCells()).toHaveLength(0)
   })
 
-  it('nothing needs a value: one quiet row, and no card that waits', async () => {
+  it('nothing needs a value: no all-good box, and no card that waits', async () => {
     await board('secrets-allset')
     await settle()
-    expect(text()).toContain('Nothing needs a value')
-    expect(text()).toContain('dev deploys with what is set')
+    expect(text()).not.toContain('Nothing needs a value')
     expect(card('Needs a value')).toBeNull()
     expect(btn('Set 2 values')).toBeNull()
   })
@@ -157,15 +177,15 @@ describe('the three groups', () => {
     const ask = { ...request('NEW_TOKEN', 'ask', 'waiting', 'Used by the new worker.'), environment_id: DEV.id }
     await open({ secrets: [ask] })
     await settle()
-    expect(card('Needs a value')?.textContent).toContain('Asked by your agent: type it here.')
-    expect(action('NEW_TOKEN')?.textContent).toBe('Set')
+    expect(card('Needs a value')?.textContent).toContain('Asked by your agent: Used by the new worker.')
+    expect(card('Needs a value')?.querySelector('input[type="password"]')).not.toBeNull()
   })
 
   it("iii cloud's own names are one line, the database named apart from the ones set at each deploy", async () => {
     await board('secrets-place')
     await settle()
     expect(text()).toContain(
-      'Set by iii cloud, nothing to do: DATABASE_PRIMARY_URL (the database it made) and at each deploy IIICLOUD_URL, IIICLOUD_ENVIRONMENT and 4 more.',
+      'DATABASE_PRIMARY_URL (the database it made) and at each deploy IIICLOUD_URL, IIICLOUD_ENVIRONMENT and 4 more',
     )
     expect(action('DATABASE_PRIMARY_URL')).toBeNull()
     expect(action('IIICLOUD_URL')).toBeNull()
@@ -179,15 +199,15 @@ describe('the three groups', () => {
     expect(text()).not.toContain('This is the only place that lists every name')
   })
 
-  it('configuration history is folded, says what runs now, and keeps its link to iii cloud', async () => {
+  it('configuration history is the History tab: what runs now and its link to iii cloud', async () => {
     await board('secrets-place')
     await settle()
+    expect(card('Configuration history')).toBeNull()
+    await click([...el.querySelectorAll('[role=tab]')].find((t) => t.textContent?.startsWith('History')))
     const history = card('Configuration history')
     expect(history?.textContent).toContain('v7 is in dev · applied')
     expect(history?.textContent).toContain('by you')
-    expect(history?.querySelector('a')?.textContent).toContain('In iii cloud')
-    expect(history?.querySelector('.iii-cloud-vrow')).toBeNull()
-    await click(btn('Show'))
+    expect(history?.querySelector('a')?.textContent).toContain('History in iii cloud')
     expect(history?.querySelector('.iii-cloud-vrow')).not.toBeNull()
   })
 
@@ -199,14 +219,18 @@ describe('the three groups', () => {
       'What the next deploy runs',
       "Workers' config",
       'Rotate credentials',
-      'Machine',
+      'Restart the engine',
     ]) {
       expect(text()).not.toContain(gone)
     }
     const reads = h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
     expect(reads).toContain(apiPath('/variables', DEV.id))
     expect(
-      reads.filter((p) => /resources|config(?!\/versions$)|machines|domains/.test(p) || p.endsWith(DEV.id)),
+      // `/config` is read once for the Worker config tab's count.
+      reads.filter(
+        (p) =>
+          (/resources|config(?!\/versions$)|machines|domains/.test(p) && !p.endsWith('/config')) || p.endsWith(DEV.id),
+      ),
     ).toEqual([])
   })
 })
@@ -215,7 +239,7 @@ describe('the states', () => {
   it('loading: no counts, four quiet rows', async () => {
     await open({}, devSecretValues, {}, { 'iii-cloud::values': never, 'iii-cloud::api': never })
     await settle()
-    expect(el.querySelectorAll('.iii-cloud-set-srow')).toHaveLength(4)
+    expect(el.querySelectorAll('.cl-skel-row')).toHaveLength(4)
     expect(el.querySelector('.iii-cloud-set-bar')).toBeNull()
     expect(text()).not.toContain('need a value')
     expect(text()).not.toContain('reads 0 names')
@@ -259,7 +283,7 @@ describe('the states', () => {
     })
     await settle()
     expect(text()).not.toContain('OLD_DB_URL')
-    expect(text()).toContain('Nothing needs a value')
+    expect(text()).not.toContain('Nothing needs a value')
   })
 
   it("iii cloud didn't answer: one panel with Retry, and the names as chips with no state", async () => {
@@ -271,7 +295,7 @@ describe('the states', () => {
     expect(text()).not.toContain('Needs a value')
     expect(text()).not.toContain('Takes effect')
     const before = h.calls.filter((c) => c.id === 'iii-cloud::api').length
-    await click(btn('Retry'))
+    await click(btn('Try again'))
     await settle()
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api').length).toBeGreaterThan(before)
   })
@@ -400,7 +424,7 @@ describe('saving from a row', () => {
   it('the kind is chosen where the value is typed: Secret | Variable on the open row, no menu', async () => {
     const h = await board('manage-settings', {}, { 'iii-cloud::api::write': () => ok() })
     await settle()
-    expect(rowOf('STRIPE_SECRET_KEY')?.querySelectorAll('button')).toHaveLength(1)
+    expect(rowOf('STRIPE_SECRET_KEY')?.querySelectorAll('button')).toHaveLength(2)
     await click(action('STRIPE_SECRET_KEY'))
     // A secret opens as a secret: a password field, and the chooser on it.
     expect(el.querySelector('tbody input[type="password"]')).not.toBeNull()
@@ -420,7 +444,7 @@ describe('saving from a row', () => {
     const ask = { ...request('ASSET_BUCKET_KEY', 'ask', 'waiting', 'Where uploads go.'), environment_id: DEV.id }
     const h = await open({ secrets: [ask] }, devSecretValues, {}, { 'iii-cloud::secret::provide': { state: 'set' } })
     await settle()
-    await click(btn('Show'))
+    await click(fold())
     await click(action('ASSET_BUCKET_KEY'))
     await type(el.querySelector('input[type="password"]'), 'bucket-1')
     await click(btn('Save'))
@@ -568,7 +592,7 @@ describe('Add', () => {
   it('a secret first: the name is constrained, the value goes only to secret::provide', async () => {
     const h = await board('manage-settings', {}, { 'iii-cloud::secret::provide': { id: 'sr-add', state: 'set' } })
     await settle()
-    await click(btn('Add a name'))
+    await click(btn('Add name'))
     await type(el.querySelector('.iii-cloud-set-add input'), 'new token-1')
     // Nothing is stripped: the rule and the rejected characters are said under the field, and no value field opens.
     expect(el.querySelector('.iii-cloud-set-add [role=alert]')?.textContent).toContain('Not allowed in a name: “ ” “-”')
@@ -589,7 +613,7 @@ describe('Add', () => {
   it('a variable is written with PUT', async () => {
     const h = await board('manage-settings', {}, { 'iii-cloud::api::write': () => ok() })
     await settle()
-    await click(btn('Add a name'))
+    await click(btn('Add name'))
     const inputs = () => el.querySelectorAll('.iii-cloud-set-add input')
     await type(inputs()[0], 'LOG_LEVEL')
     await click(btn('Variable'))
@@ -604,6 +628,56 @@ describe('Add', () => {
         idempotency_key: expect.any(String),
       },
     ])
+  })
+})
+
+describe('the unsaved bar', () => {
+  it('values typed and not saved sit in one bar: count, names, Discard and Save N values; Discard drops them', async () => {
+    await board('secrets-place')
+    await settle()
+    expect(el.querySelector('.iii-cloud-set-unsaved')).toBeNull()
+    await type(el.querySelector('#need-SESSION_SECRET'), 'sk_1')
+    await type(el.querySelector('#need-APP_BASE_URL'), 'x_2')
+    const bar = el.querySelector('.iii-cloud-set-unsaved')
+    expect(bar?.textContent).toContain('2 values not saved')
+    expect(bar?.textContent).toContain('SESSION_SECRET')
+    expect(btn('Save 2 values')?.getAttribute('data-variant')).toBe('primary')
+    // The Secrets tab says it too, in amber.
+    expect(el.querySelector('.cl-tabs [role=tab][aria-selected=true]')?.textContent).toContain('2 unsaved')
+    await click(btn('Discard'))
+    expect(el.querySelector('.iii-cloud-set-unsaved')).toBeNull()
+    expect((el.querySelector('#need-SESSION_SECRET') as HTMLInputElement).value).toBe('')
+  })
+
+  it('a secret goes through secret::provide, a variable with PUT; one refused stays typed and says why', async () => {
+    const h = await board(
+      'secrets-place',
+      {},
+      {
+        'iii-cloud::api::write': () => ok(),
+        'iii-cloud::secret::provide': { state: 'failed', error: { code: 'X', message: 'iii cloud refused it' } },
+      },
+    )
+    await settle()
+    await type(el.querySelector('#need-SESSION_SECRET'), 'sk_1')
+    await click(btn('Save 1 value'))
+    await settle()
+    expect(of(h, 'iii-cloud::secret::provide')[0]).toMatchObject({ name: 'SESSION_SECRET', value: 'sk_1' })
+    expect(writes(h.calls)).toEqual([])
+    expect(text()).toContain('Not saved')
+    expect(text()).toContain('SESSION_SECRET')
+    expect(el.querySelector('.iii-cloud-set-unsaved')?.textContent).toContain('1 value not saved')
+  })
+
+  it('the secret field has the eye toggle while typing; a variable needs no mask', async () => {
+    await board('secrets-place')
+    await settle()
+    const field = () => el.querySelector('#need-SESSION_SECRET') as HTMLInputElement
+    expect(field().type).toBe('password')
+    await click(byText('.iii-cloud-set-need button', 'Show value'))
+    expect(field().type).toBe('text')
+    await click(byText('.iii-cloud-set-need button', 'Variable'))
+    expect(field().type).not.toBe('password')
   })
 })
 
@@ -628,12 +702,13 @@ describe('a row save and the dialog', () => {
       },
     )
     await settle()
-    await click(action('SESSION_SECRET'))
-    await type(el.querySelector('input[type="password"]'), 'sk_1')
-    await click(btn('Save'))
+    // Typed in place on the name that needs it; saved from the bar, through the secret path only.
+    await type(el.querySelector('#need-SESSION_SECRET'), 'sk_1')
+    await click(btn('Save 1 value'))
     await settle()
-    expect(el.querySelector('input[type="password"]')).toBeNull()
-    expect([...el.querySelectorAll('[role=status]')].at(-1)?.textContent).toContain('Saved. It went to')
+    expect(el.querySelector('.iii-cloud-set-unsaved')).toBeNull()
+    expect(card('Needs a value')?.textContent).not.toContain('SESSION_SECRET')
+    expect([...el.querySelectorAll('[role=status]')].at(-1)?.textContent).toContain('1 value saved.')
     expect(of(h, 'iii-cloud::values').length).toBeGreaterThan(1)
     await click(btn('Set 1 value'))
     const names = [...el.querySelectorAll('[role=dialog] .iii-cloud-val-row')].map((r) => r.getAttribute('data-name'))
@@ -643,7 +718,7 @@ describe('a row save and the dialog', () => {
   it('"Set N values" counts every name that needs one, not the ones Find shows', async () => {
     await board('secrets-place')
     await settle()
-    await type(el.querySelector('input[type=search]'), 'SESSION')
+    await type(el.querySelector('.iii-cloud-body input[type=search]'), 'SESSION')
     expect(btn('Set 2 values')).not.toBeNull()
   })
 })
@@ -744,7 +819,7 @@ describe('a key that cannot write, or a role that cannot', () => {
     await settle()
     expect(text()).toContain("An API key can't write secrets and variables.")
     expect((action('GH_APP_PRIVATE_KEY') as HTMLButtonElement).disabled).toBe(true)
-    expect((btn('Add a name') as HTMLButtonElement).disabled).toBe(true)
+    expect((btn('Add name') as HTMLButtonElement).disabled).toBe(true)
     expect((btn('Paste a .env') as HTMLButtonElement).disabled).toBe(true)
     expect((btn('Set 2 values') as HTMLButtonElement).disabled).toBe(true)
   })
@@ -761,11 +836,11 @@ describe('on a narrow pane', () => {
     ui.narrow = true
     await board('secrets-place')
     await settle()
-    expect(card('Needs a value')?.textContent).toContain('registry reads it · no default')
-    expect(btn('Set 2 values')?.getAttribute('data-variant')).toBe('primary')
+    expect(card('Needs a value')?.textContent).toContain('read by registry · no default in your compose file')
+    expect(btn('Add name')?.getAttribute('data-variant')).toBe('primary')
     const row = el.querySelector('button.iii-cloud-set-prow[aria-label="Replace GH_APP_PRIVATE_KEY"]')
     expect(row?.textContent).toContain('Secret · set')
-    expect(row?.textContent).toContain('after app restarts')
+    expect(row?.textContent).toContain('after a restart of app')
     await click(row)
     expect(el.querySelector('input[type="password"]')).not.toBeNull()
     expect(btn('Delete')).not.toBeNull()
@@ -778,7 +853,7 @@ describe('Add keeps what was typed (GP-03) and offers an outside database (UX-03
   it('the value survives a name edit and a switch to Variable and back', async () => {
     await board('manage-settings', {}, { 'iii-cloud::secret::provide': { id: 'sr-add', state: 'set' } })
     await settle()
-    await click(btn('Add a name'))
+    await click(btn('Add name'))
     await type(inputs()[0], 'MY_TOKEN')
     await type(el.querySelector('.iii-cloud-set-add input[type="password"]'), 'typed-value-1')
     await type(inputs()[0], 'MY_TOKEN_2')
@@ -796,7 +871,7 @@ describe('Add keeps what was typed (GP-03) and offers an outside database (UX-03
   it('closing the form with a typed value asks before it drops it', async () => {
     await board('manage-settings')
     await settle()
-    await click(btn('Add a name'))
+    await click(btn('Add name'))
     await type(inputs()[0], 'MY_TOKEN')
     await type(el.querySelector('.iii-cloud-set-add input[type="password"]'), 'typed-value-1')
     await click(btn('Close'))
@@ -816,7 +891,7 @@ describe('Add keeps what was typed (GP-03) and offers an outside database (UX-03
   it('a database-shaped name offers "my own database" and sends it as external', async () => {
     const h = await board('manage-settings', {}, { 'iii-cloud::secret::provide': { id: 'sr-db', state: 'set' } })
     await settle()
-    await click(btn('Add a name'))
+    await click(btn('Add name'))
     await type(inputs()[0], 'DATABASE_URL')
     expect(text()).toContain('This is my own database (outside iii cloud)')
     await type(el.querySelector('.iii-cloud-set-add input[type="password"]'), 'postgres://mine/app')

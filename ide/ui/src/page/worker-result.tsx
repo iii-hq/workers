@@ -4,7 +4,7 @@
 
 import { IconButton, StatusDot } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, Copy, MessageSquarePlus, Minus, X } from 'lucide-react'
+import { Check, Copy, MessageSquarePlus, Minus, X } from '@iii-workers/icons'
 import { type ReactNode, useId } from 'react'
 import type { FunctionEntry, StepState } from './new-worker'
 

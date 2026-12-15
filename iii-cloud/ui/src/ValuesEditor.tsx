@@ -11,17 +11,18 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  Eyebrow,
   IconButton,
   Input,
   SegmentedControl,
   Select,
   ShadcnTextarea,
-  Skeleton,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronDown, ChevronUp, CircleAlert, ClipboardPaste, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, CircleAlert, ClipboardPaste, X } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ConnectView } from './ConnectView'
+import * as cl from './cloud'
 import { preselected } from './findings'
 import { useActions } from './hub'
 import {
@@ -35,7 +36,7 @@ import {
   when,
   workerError,
 } from './model'
-import { Dot, ErrorPanel, Mono, NewTabHint, Notice, Spinner, useDraft } from './parts'
+import { Dot, ErrorPanel, Mono, Notice, Spinner, useDraft } from './parts'
 import { keepLineBreaks } from './SecretEntry'
 import type { SaveItem, Status, ValueItem, Values, ValuesSaved, WorkerError } from './types'
 
@@ -415,7 +416,9 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
   )
   const group = (title: string, count: number, note: string, end?: ReactNode) => (
     <div className="iii-cloud-val-ghead">
-      <h3>{title}</h3>
+      <h3>
+        <Eyebrow>{title}</Eyebrow>
+      </h3>
       <span className="iii-cloud-count">{count}</span>
       <span className="iii-cloud-val-gnote">{note}</span>
       {end}
@@ -485,19 +488,14 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
       </div>
       <div className="iii-cloud-val-body">
         {read.error ? (
-          <Notice
-            variant="warn"
+          <cl.ReadError
             headline="Couldn't read the names your compose file reads"
             detail={plainMessage(read.error)}
-            action={
-              <Button size="sm" variant="secondary" onClick={read.refetch}>
-                Retry
-              </Button>
-            }
+            retry={read.refetch}
           />
         ) : !v ? (
           read.loading ? (
-            <Skeleton className="iii-cloud-val-skel" />
+            <cl.SkelRows rows={3} />
           ) : null
         ) : pasting ? (
           <div className="iii-cloud-val-paste">
@@ -645,12 +643,7 @@ export function ReadOnly({ host, status, values }: { host: Host; status: Status;
       headline="An API key can't write secrets and variables. Set them on iii cloud's website, or sign in with the browser."
       detail={
         <span className="iii-cloud-row iii-cloud-val-roacts">
-          {url ? (
-            <a className="iii-cloud-val-link" href={url} target="_blank" rel="noreferrer">
-              Open {values.environment}'s values in iii cloud
-              <NewTabHint />
-            </a>
-          ) : null}
+          {url ? <cl.CloudLink href={url}>{values.environment}'s values in iii cloud</cl.CloudLink> : null}
           <Button
             size="sm"
             variant="secondary"
@@ -695,7 +688,7 @@ function KindOf({
     <SegmentedControl
       variant="radio"
       aria-label={`Kind of ${i.name}`}
-      className="iii-cloud-val-kind"
+      className="iii-cloud-val-kind cl-seg"
       value={(fixed ? fixed.kind : kind) as Kind}
       onChange={(k) => {
         if (!fixed) onKind(k)

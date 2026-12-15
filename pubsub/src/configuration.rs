@@ -60,7 +60,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&PubSubConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "PubSub",
-        "description": "PubSub worker settings — the pub/sub backend adapter (`local`: events stay on this engine, or `redis` to carry them to the pubsub workers of other engines). The adapter hot-swaps at runtime: a change rebuilds the backend.",
+        "description": "Keep events local or share them over Redis.",
         "schema": PubSubConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

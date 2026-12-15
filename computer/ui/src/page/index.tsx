@@ -28,12 +28,12 @@ import {
   PageShell,
   PageSidebar,
   StatusBar,
-  StatusDot,
+  LiveBadge,
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Monitor, Plus } from 'lucide-react'
+import { ChevronLeft, Monitor, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ActPayload,
@@ -49,6 +49,7 @@ import {
 } from '../lib/computer'
 import { describeEndpoint, formatAge } from '../lib/format'
 import { claimOnPage } from '../overlay/store'
+import { explainError } from '../lib/explain-error'
 import { Launcher, type LauncherHandle } from './Launcher'
 import { SessionRail } from './SessionRail'
 import { useLiveFrames } from './useLiveFrames'
@@ -77,6 +78,7 @@ export function ComputerPage({
   const [starting, setStarting] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [startError, setStartError] = useState<string | null>(null)
 
   const { ref: rootRef, narrow } = useContainerNarrow()
   // Narrow-mode drill-in: true once a session was explicitly opened (row
@@ -180,6 +182,7 @@ export function ComputerPage({
   const handleStart = async (input: StartSessionInput) => {
     setStarting(true)
     setActionError(null)
+    setStartError(null)
     try {
       const started = await startSession(host.iii, input)
       pendingIdRef.current = started.session_id
@@ -187,7 +190,8 @@ export function ComputerPage({
       setLaunching(false)
       setDrilled(true)
     } catch (err) {
-      setActionError(errorMessage(err))
+      // Said in the launcher, under the button that was pressed.
+      setStartError(errorMessage(err))
     } finally {
       setStarting(false)
       refresh()
@@ -262,46 +266,45 @@ export function ComputerPage({
         title="Computer"
         description="Live desktops you can watch and drive"
         actions={
-          <span
-            className="cp-ui-live"
+          <LiveBadge
+            live={live}
             title={
               live
                 ? 'live — observing the session lifecycle functions; the rail updates as sessions start and stop'
                 : 'not live — the session lifecycle observers are unavailable; the session list refreshes when this tab is focused'
             }
-          >
-            <StatusDot tone={live ? 'ok' : 'ink'} pulse={live} aria-hidden />
-            {live ? 'live' : 'polling'}
-          </span>
+          />
         }
         onClose={onRequestClose}
       />
-
-      {problem ? (
-        <StatusPanel
-          variant="alert"
-          role="alert"
-          className="cp-ui-problem"
-          headline={problem}
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setActionError(null)
-                refresh()
-              }}
-            >
-              Dismiss
-            </Button>
-          }
-        />
-      ) : null}
 
       <div
         className={`cp-ui-browser${narrow ? ' narrow' : ''}${panelSide === 'right' ? ' right' : ''}`}
         ref={rootRef}
       >
+        {problem ? (
+          // Floats over the top of the area: an error that lands late must
+          // not push the rail and the stage down under the pointer.
+          <StatusPanel
+            variant="alert"
+            role="alert"
+            className="cp-ui-problem"
+            headline={explainError(problem).headline}
+            detail={explainError(problem).detail}
+            action={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setActionError(null)
+                  refresh()
+                }}
+              >
+                Dismiss
+              </Button>
+            }
+          />
+        ) : null}
         {railVisible ? (
           <PageSidebar
             label="sessions"
@@ -435,6 +438,8 @@ export function ComputerPage({
                     displays={displays}
                     starting={starting}
                     onStart={(input) => void handleStart(input)}
+                    error={startError}
+                    onDismissError={() => setStartError(null)}
                   />
                 </div>
               </>

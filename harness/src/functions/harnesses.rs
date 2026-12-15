@@ -337,7 +337,7 @@ pub fn iii_entry() -> HarnessEntry {
     HarnessEntry {
         id: III.into(),
         name: "iii".into(),
-        description: "Built in: any model, this engine’s functions, profiles".into(),
+        description: "Built in: any model, your functions and agents".into(),
         worker: "harness".into(),
         state: HarnessState::Ready,
         detail: None,

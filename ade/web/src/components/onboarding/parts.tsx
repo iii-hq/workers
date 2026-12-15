@@ -7,11 +7,13 @@ import {
   Copy,
   LoaderCircle,
   SkipForward,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useReducedMotion } from 'motion/react'
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { KeyChoice } from '@/components/secrets/KeyChoice'
+import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { describeStep, type PlanStep, stepDetail } from '@/lib/onboarding/plan'
 import {
@@ -175,7 +177,7 @@ export function StatusChip({
   return (
     <span
       data-tone={tone}
-      className="inline-flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-muted px-2 font-sans text-xs font-medium leading-none text-muted-foreground"
+      className="inline-flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm border border-border bg-muted px-2 font-sans text-xs font-medium leading-none text-muted-foreground"
     >
       {tone === 'ok' || tone === 'warn' ? (
         <span
@@ -221,12 +223,11 @@ export function Disclosure({
   }
   return (
     <div className="flex flex-col">
-      <button
-        type="button"
+      <Pressable
         aria-expanded={open}
         aria-controls={body}
         onClick={toggle}
-        className="group -mx-1.5 flex h-8 items-center gap-1.5 rounded-md px-1.5 text-left font-sans text-body font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="group -mx-1.5 flex h-8 items-center gap-1.5 rounded-md px-1.5 text-left font-sans text-body font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
       >
         <ChevronRight
           aria-hidden
@@ -241,7 +242,7 @@ export function Disclosure({
             {summary}
           </span>
         ) : null}
-      </button>
+      </Pressable>
       <div
         id={body}
         className="grid grid-rows-[0fr] opacity-0 transition-[grid-template-rows,opacity] duration-200 ease-[var(--motion-ease-standard)] data-open:grid-rows-[1fr] data-open:opacity-100 motion-reduce:transition-none"
@@ -387,7 +388,7 @@ export function EngineLog({
                     className={cn(
                       'break-words',
                       entry.status === 'failed'
-                        ? 'text-rose-700 dark:text-rose-300'
+                        ? 'text-alert'
                         : 'text-muted-foreground ',
                     )}
                   >
@@ -663,10 +664,7 @@ export function LogGlyph({
     return (
       <CircleAlert
         aria-label="failed"
-        className={cn(
-          className,
-          terminal ? 'text-rose-700 dark:text-rose-400' : 'text-alert',
-        )}
+        className={cn(className, terminal ? 'text-alert' : 'text-alert')}
       />
     )
   }
@@ -684,7 +682,7 @@ export function LogGlyph({
         aria-label="queued"
         className={cn(
           className,
-          'p-[3px]',
+          'p-0.75',
           terminal ? 'text-muted-foreground' : 'text-ink-ghost ',
         )}
       />
@@ -693,10 +691,7 @@ export function LogGlyph({
   return (
     <Check
       aria-label="done"
-      className={cn(
-        className,
-        terminal ? 'text-emerald-700 dark:text-emerald-400' : 'text-ink',
-      )}
+      className={cn(className, terminal ? 'text-ok' : 'text-ink')}
     />
   )
 }
@@ -770,18 +765,12 @@ export function CommandLine({
         <span aria-hidden className="select-none text-muted-foreground">
           ${' '}
         </span>
-        <span className="font-medium text-emerald-700 dark:text-emerald-400">
-          {program}
-        </span>
+        <span className="font-medium text-ok">{program}</span>
         {rest.map((token, index) => (
           <span
             // biome-ignore lint/suspicious/noArrayIndexKey: tokens of one fixed string
             key={index}
-            className={
-              token.startsWith('-')
-                ? 'text-sky-700 dark:text-sky-300'
-                : 'text-ink'
-            }
+            className={token.startsWith('-') ? 'text-pick' : 'text-ink'}
           >
             {' '}
             {token}
@@ -796,16 +785,16 @@ export function CommandLine({
       {copied ? (
         <span
           aria-hidden
-          className="shrink-0 font-sans text-xs font-medium text-emerald-700 dark:text-emerald-400"
+          className="shrink-0 font-sans text-xs font-medium text-ok"
         >
           Copied
         </span>
       ) : null}
-      <button
-        type="button"
+      <IconButton
+        label={`Copy ${command}`}
+        tooltip="Copy"
         onClick={copy}
-        aria-label={`Copy ${command}`}
-        className="relative -my-1 flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-surface-hover/70 hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        className="relative -my-1"
       >
         <Copy
           aria-hidden
@@ -818,14 +807,14 @@ export function CommandLine({
           aria-hidden
           strokeWidth={2.5}
           className={cn(
-            'absolute size-4 text-emerald-700 transition-[opacity,transform] duration-150 ease-[var(--motion-ease-standard)] motion-reduce:transition-none dark:text-emerald-400',
+            'absolute size-4 text-ok transition-[opacity,transform] duration-150 ease-[var(--motion-ease-standard)] motion-reduce:transition-none',
             copied ? 'scale-100 opacity-100' : 'scale-25 opacity-0',
           )}
         />
         <span role="status" className="sr-only">
           {copied ? 'Copied' : ''}
         </span>
-      </button>
+      </IconButton>
     </div>
   )
 }
@@ -855,7 +844,7 @@ export function KeyField({
   return (
     <div
       className={cn(
-        'flex flex-col gap-2.5 text-body [&_a]:text-body [&_button]:text-body [&_fieldset]:gap-2 [&_input]:rounded-md [&_input]:border-border [&_input]:bg-background [&_input]:font-sans',
+        'flex flex-col gap-2.5 text-body [&_a]:text-body [&_button]:text-body [&_fieldset]:gap-2 [&_input]:rounded-md [&_input]:border-input [&_input]:bg-transparent dark:[&_input]:bg-input/30 [&_input]:font-sans',
         className,
       )}
     >
@@ -932,13 +921,12 @@ export function FooterHint({
   return (
     <span aria-live="polite" className="flex min-w-0">
       {target ? (
-        <button
-          type="button"
+        <Pressable
           onClick={go}
-          className="flex min-w-0 items-center gap-1.5 rounded-sm font-sans text-body text-muted-foreground transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex min-w-0 items-center gap-1.5 rounded-sm font-sans text-body text-muted-foreground transition-colors duration-150 hover:text-ink"
         >
           {body}
-        </button>
+        </Pressable>
       ) : (
         <span className="flex min-w-0 items-center gap-1.5 font-sans text-body text-muted-foreground">
           {body}

@@ -25,7 +25,7 @@ import {
   SquarePen,
   Sun,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'

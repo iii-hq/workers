@@ -1,4 +1,4 @@
-import { Zap } from 'lucide-react'
+import { Zap } from '@iii-workers/icons'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import {

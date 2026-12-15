@@ -445,7 +445,7 @@ describe('renderer', () => {
     if (Label) {
       expect(renderToStaticMarkup(<Label functionId="agent::execute" />)).toBe(
         '<span style="color:var(--color-ink-faint)">agent::</span>' +
-          '<span style="color:var(--color-ink);font-weight:500">execute</span>',
+          '<span style="color:var(--color-ink)">execute</span>',
       )
     }
   })

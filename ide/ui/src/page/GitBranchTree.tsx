@@ -25,7 +25,7 @@ import {
   FolderGit2,
   GitBranch,
   Tag,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type CSSProperties, memo, useCallback, useDeferredValue, useId, useMemo, useState } from 'react'
 import { glyphOf } from './CommitGraph'
 import type { ContextMenuAnchor } from './ContextMenu'

@@ -1,7 +1,7 @@
 import { Badge, Button, IconButton, Input, StatusPanel, type Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCopyFlash, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { Check, Copy, RefreshCw } from 'lucide-react'
+import { Check, Copy, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { CloudTunnelStatus } from './cloud-model'
 import { requestScope } from './model'

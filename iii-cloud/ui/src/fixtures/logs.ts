@@ -182,7 +182,37 @@ const histogram: LogHistogram = {
 
 const page = (lines: object[], next_cursor: string | null = 'c1') => ({ lines, next_cursor })
 
+/** What `/logs/facets` counts over the 7 days: 6 errors and 198 warnings, as the histogram's buckets add up. */
+const facets = {
+  total: 4_212,
+  levels: [
+    { value: 'error', count: 6 },
+    { value: 'warn', count: 198 },
+    { value: 'info', count: 4_008 },
+    { value: 'debug', count: 0 },
+  ],
+  sources: [
+    { value: 'worker', count: 3_900 },
+    { value: 'engine', count: 312 },
+  ],
+  workers: {
+    values: [
+      { value: 'http', count: 2_410, errors: 1, last_error: null },
+      { value: 'secrets', count: 640, errors: 1, last_error: null },
+    ],
+    other: { values: 0, count: 0 },
+  },
+  deployments: {
+    values: [
+      { value: 'dep-17', count: 3_100 },
+      { value: 'dep-16', count: 1_112 },
+    ],
+    other: { values: 0, count: 0 },
+  },
+}
+
 const logsCloud = (lines: object[], hist: LogHistogram | null, next: string | null = 'c1') => ({
+  [apiPath('/logs/facets', DEV.id)]: facets,
   [apiPath('/deployments', DEV.id)]: list,
   [apiPath('/health', DEV.id)]: health,
   [apiPath('/logs', DEV.id)]: page(lines, next),

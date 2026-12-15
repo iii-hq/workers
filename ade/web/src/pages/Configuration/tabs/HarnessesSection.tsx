@@ -50,13 +50,13 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     <SettingsSection
       id={GENERAL_ANCHOR.harnesses}
       title="Harnesses"
-      description="Who runs a chat. Each harness is a worker. Whichever runs a chat, iii relays it, keeps the transcript where every device can read it, and applies your approvals."
+      description="What runs your chats. iii keeps the transcript and your approvals either way."
     >
       <SettingsList>
         <SettingsRow
           id={GENERAL_ANCHOR.harnessDefault}
           label="Default for new chats"
-          description="The harness a new chat starts on. You can pick another before the first message."
+          description="You can switch before the first message."
           control={
             <span className="flex items-center gap-2 text-sm text-ink">
               <HarnessMark harness={fallback} />

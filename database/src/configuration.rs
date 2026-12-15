@@ -39,7 +39,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Database",
-        "description": "Connection pools for PostgreSQL, MySQL, and SQLite.",
+        "description": "Your PostgreSQL, MySQL and SQLite databases.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

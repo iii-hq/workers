@@ -184,7 +184,7 @@ describe('JevConfigForm', () => {
     expect(html).toContain('Clear key')
     expect(html).toContain('restart judge-typesafe')
     expect(html).toContain('Built-in default (jev-latest)')
-    expect(html).toContain('Checking the worker…')
+    expect(html).toContain('Checking the worker')
     const { html: empty } = render({})
     expect(empty).toContain('placeholder="Use TYPESAFE_API_KEY"')
     expect(empty).not.toContain('Clear key')
@@ -303,7 +303,7 @@ describe('JevConfigForm', () => {
 
   it('keeps an opaque root untouched until it can be edited in the host', () => {
     const { html, onChange } = render(`\${JEV_CONFIGURATION}`)
-    expect(html).toContain('configuration is supplied as a single value')
+    expect(html).toContain('stored as a single value')
     expect(html).not.toContain('<input')
     expect(onChange).not.toHaveBeenCalled()
   })
@@ -394,7 +394,7 @@ describe('JevConfigForm catalog', () => {
       })
       expect(iii.call).toHaveBeenCalledTimes(2)
       // Still listing: the old missing_key answer must not read as accepted.
-      expect(container.querySelector('[data-chip="neutral"]')?.textContent).toBe('Checking the worker…')
+      expect(container.querySelector('[data-chip="neutral"]')?.textContent).toBe('Checking the worker')
       expect(container.querySelector('[data-chip="success"]')).toBeNull()
       await act(async () => answer(catalog))
       expect(container.querySelector('[data-chip="success"]')?.textContent).toBe('Key accepted · 2 models')
@@ -414,7 +414,7 @@ describe('JEV configuration deep links', () => {
 
   it('survives the host swapping an opaque root for an object while mounted', async () => {
     const { container, iii } = await mount(`\${JEV_CONFIGURATION}`)
-    expect(container.innerHTML).toContain('configuration is supplied as a single value')
+    expect(container.innerHTML).toContain('stored as a single value')
     await act(async () =>
       root!.render(
         <JevConfigForm id="judge-typesafe" schema={{}} value={{ api_key: 'k' }} onChange={vi.fn()} iii={iii} />,

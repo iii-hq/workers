@@ -7,7 +7,7 @@ import {
   Switch,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { Check, RefreshCw } from 'lucide-react'
+import { Check, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { JudgeMark, judgeName } from '../session/judges'
 
@@ -113,8 +113,8 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
     return (
       <StatusPanel
         variant="info"
-        headline="Decision model configuration is supplied as a single value"
-        detail="Edit this value in the configuration source. It is preserved until you replace it with an object."
+        headline="This setting is stored as a single value"
+        detail="Edit it in the configuration source."
       />
     )
   }
@@ -142,7 +142,7 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
     registered: true,
   }))
   if (stored && !choices.some((choice) => choice.provider === stored)) {
-    choices.push({ provider: stored, where: `judge-${stored} is not running`, registered: false })
+    choices.push({ provider: stored, where: `${judgeName(stored)} is not running`, registered: false })
   }
   const providerError = props.errors?.get('/provider')
   const unassociatedErrors = [...(props.errors?.entries() ?? [])].filter(
@@ -153,7 +153,7 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
     <div className="judge-ui-form" ref={rootRef}>
       <SettingsSection
         title="Default decision model"
-        description="Answers when a chat or a call names no decision model of its own. A change applies to the next call."
+        description="Used when a chat doesn't pick one."
         // The list's own action sits with its title, not as a row among the
         // judges it lists.
         action={
@@ -235,7 +235,7 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
       </SettingsSection>
       <SettingsSection
         title="Memory"
-        description="A local decision model loads its model on first use and keeps it while it is the default; the others unload after ten idle minutes."
+        description="Local models other than the default unload after 10 idle minutes."
       >
         {/* One row, as the chat picker's switch: what it does beside the
             switch, never a control stranded under a paragraph. */}
@@ -243,8 +243,7 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
           <span className="judge-ui-form-switch-copy">
             <span className="judge-ui-form-judge-label">Keep every local decision model loaded</span>
             <span className="judge-ui-form-switch-description">
-              No request waits for a load. Each decision model holds its memory: about 6 GB for Decider, SemIf or Clef, 1.3 GB
-              for Laya.
+              No waiting for loads. Decider, SemIf and Clef use about 6 GB each, Laya 1.3 GB.
             </span>
           </span>
           <Switch
@@ -263,8 +262,8 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
       {listError ? (
         <StatusPanel
           variant="warn"
-          headline="Could not list decision model providers"
-          detail={`${listError}. The stored value stays selectable; retry once the engine answers.`}
+          headline="Could not list decision models"
+          detail={`${listError}. Your current choice is kept.`}
           action={
             <Button type="button" variant="ghost" size="sm" onClick={refresh}>
               Retry
@@ -274,8 +273,8 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
       ) : providers && !registered ? (
         <StatusPanel
           variant="warn"
-          headline={`judge-${effective} is not running`}
-          detail="Calls answer provider_unavailable until that worker registers. Start it, then refresh, or pick a registered provider."
+          headline={`${judgeName(effective)} is not running`}
+          detail="Calls fail until it starts. Start it and refresh, or pick another."
         />
       ) : null}
       {unassociatedErrors.length > 0 ? (

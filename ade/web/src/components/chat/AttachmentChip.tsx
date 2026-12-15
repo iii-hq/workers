@@ -6,14 +6,19 @@ import {
   Loader2,
   TriangleAlert,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import {
   ImageThumbnailButton,
   ImageViewer,
   useImageViewer,
 } from '@/components/ui/ImageViewer'
+import { Pressable } from '@/components/ui/Pressable'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import {
   type CachedAttachment,
@@ -54,6 +59,16 @@ interface AttachmentChipProps {
    * thumbnail, size and download.
    */
   appearance?: 'default' | 'composer'
+  /**
+   * What the composer chip reads instead of the file name: a picture is
+   * `Image #2`, its full name kept for the viewer and the hover title.
+   */
+  label?: string
+  /**
+   * The send is still storing this file: a light sweeps across the chip
+   * until it lands (transcript chips only).
+   */
+  uploading?: boolean
   className?: string
 }
 
@@ -89,6 +104,8 @@ export function AttachmentChip({
   onRemove,
   sessionId,
   appearance = 'default',
+  label,
+  uploading = false,
   className,
 }: AttachmentChipProps) {
   const lazy = isLazyImage(attachment, sessionId)
@@ -124,18 +141,26 @@ export function AttachmentChip({
       <div
         data-attachment-chip="composer"
         className={cn(
-          'inline-flex h-8 max-w-[28rem] items-center overflow-hidden rounded-lg bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
+          'inline-flex h-8 max-w-[28rem] items-center overflow-hidden rounded-md bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
           className,
         )}
       >
         {viewable ? (
           <>
+            {/* The whole chip but its X opens the picture: a tap on the
+                name is the only way to see it on a phone, which has no
+                hover preview. */}
             <ImageThumbnailButton
               title={thumbnailTitle}
               onClick={onThumbnailClick}
-              className="flex size-8 shrink-0 items-center justify-center rounded-none border-r border-edge"
+              className="h-full min-w-0 justify-start rounded-none"
             >
-              {glyph}
+              <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
+                {glyph}
+              </span>
+              <span className="min-w-0 truncate px-2.5" title={attachment.name}>
+                {label ?? chipName(attachment)}
+              </span>
             </ImageThumbnailButton>
             <ImageViewer
               open={viewer.open}
@@ -147,22 +172,23 @@ export function AttachmentChip({
             />
           </>
         ) : (
-          <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
-            {glyph}
-          </span>
+          <>
+            <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
+              {glyph}
+            </span>
+            <span className="min-w-0 truncate px-2.5" title={attachment.name}>
+              {label ?? chipName(attachment)}
+            </span>
+          </>
         )}
-        <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-          {chipName(attachment)}
-        </span>
         {onRemove ? (
-          <button
-            type="button"
+          <Pressable
             onClick={() => onRemove(attachment.id)}
-            className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
             aria-label={`remove ${attachment.name}`}
           >
             <X size={16} aria-hidden />
-          </button>
+          </Pressable>
         ) : null}
       </div>
     )
@@ -171,10 +197,12 @@ export function AttachmentChip({
     <div
       ref={lazy ? stored.ref : undefined}
       className={cn(
-        'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-xs text-ink max-w-[260px]',
+        'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-xs text-ink max-w-65',
+        uploading && 'upload-shine',
         className,
       )}
       {...(lazy ? { 'data-lazy-image': stored.state.phase } : {})}
+      {...(uploading ? { 'data-uploading': '', 'aria-busy': true } : {})}
     >
       {viewable ? (
         <>
@@ -187,7 +215,7 @@ export function AttachmentChip({
               <img
                 src={thumbnail}
                 alt=""
-                className="size-6 object-cover outline -outline-offset-1 outline-black/10 dark:outline-white/10"
+                className="size-6 object-cover outline -outline-offset-1 outline-foreground/10"
               />
             ) : failed ? (
               <TriangleAlert size={16} aria-hidden className="text-warn" />
@@ -224,14 +252,13 @@ export function AttachmentChip({
         />
       ) : null}
       {onRemove ? (
-        <button
-          type="button"
+        <Pressable
           onClick={() => onRemove(attachment.id)}
-          className="text-ink-faint hover:text-accent transition-colors shrink-0"
+          className="text-ink-faint hover:text-accent-ink transition-colors shrink-0"
           aria-label={`remove ${attachment.name}`}
         >
           <X size={16} aria-hidden />
-        </button>
+        </Pressable>
       ) : null}
     </div>
   )
@@ -316,21 +343,25 @@ function DownloadButton({
     )
   }
   return (
-    <Hint label={`Download ${name}`} side="top">
-      <button
-        type="button"
-        onClick={() => void download()}
-        disabled={state.phase === 'busy'}
-        className="text-ink-faint hover:text-accent transition-colors shrink-0 disabled:cursor-progress"
-        aria-label={`download ${name}`}
-      >
-        {state.phase === 'busy' ? (
-          <Loader2 size={16} aria-hidden className="animate-spin" />
-        ) : (
-          <Download size={16} aria-hidden />
-        )}
-      </button>
-    </Hint>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Pressable
+            onClick={() => void download()}
+            disabled={state.phase === 'busy'}
+            className="text-ink-faint hover:text-accent-ink transition-colors shrink-0"
+            aria-label={`download ${name}`}
+          >
+            {state.phase === 'busy' ? (
+              <Loader2 size={16} aria-hidden className="animate-spin" />
+            ) : (
+              <Download size={16} aria-hidden />
+            )}
+          </Pressable>
+        }
+      />
+      <TooltipContent side="top">{`Download ${name}`}</TooltipContent>
+    </Tooltip>
   )
 }
 

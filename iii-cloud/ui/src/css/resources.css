@@ -1,0 +1,278 @@
+/* Resources (canvas: the console's Resources page): panels of rows with a peek. Every rule starts with
+   [data-iii-ui='iii-cloud']; tokens are the console's. Phone: a container query on the manage container. */
+
+[data-iii-ui='iii-cloud'] .rs-list,
+[data-iii-ui='iii-cloud'] .rs-schemas {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .rs-about {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 16px;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+
+/* The columns: a server's databases and the rest of the kinds. */
+[data-iii-ui='iii-cloud'] .rs-head[data-cols='rest'],
+[data-iii-ui='iii-cloud'] .rs-sum[data-cols='rest'] {
+  grid-template-columns: minmax(0, 1.3fr) 130px minmax(0, 1.3fr) minmax(0, 1.2fr) minmax(0, 1fr) 16px;
+}
+[data-iii-ui='iii-cloud'] .rs-head[data-cols='db'],
+[data-iii-ui='iii-cloud'] .rs-sum[data-cols='db'],
+[data-iii-ui='iii-cloud'] .rs-schema {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.7fr) 96px minmax(0, 1.1fr) 16px;
+}
+[data-iii-ui='iii-cloud'] .rs-head {
+  display: grid;
+  gap: 16px;
+  align-items: center;
+  height: 36px;
+  padding: 0 16px;
+  border-top: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .rs-head > span {
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .rs-item {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .rs-head + .rs-list > .rs-item:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .rs-sum {
+  display: grid;
+  gap: 16px;
+  align-items: center;
+  width: 100%;
+  padding: 12px 16px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .rs-sum:hover,
+[data-iii-ui='iii-cloud'] .rs-item[data-open] > .rs-sum {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .rs-sum:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+[data-iii-ui='iii-cloud'] .rs-chev {
+  color: var(--color-ink-faint);
+  transition: transform var(--motion-duration-fast);
+}
+[data-iii-ui='iii-cloud'] .rs-item[data-open] > .rs-sum .rs-chev {
+  transform: rotate(180deg);
+}
+
+/* A cell: its label shows on a phone only (the table head is the label on a wide screen). */
+[data-iii-ui='iii-cloud'] .rs-cell {
+  display: block;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .rs-cell-label {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .rs-name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .rs-tile {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-field);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .rs-name-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .rs-alias {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .rs-kind,
+[data-iii-ui='iii-cloud'] .rs-sub {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .rs-sub.rs-ink {
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .rs-via {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+[data-iii-ui='iii-cloud'] .rs-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .rs-reading,
+[data-iii-ui='iii-cloud'] .rs-login {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui='iii-cloud'] .rs-login {
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .rs-reading[data-warn],
+[data-iii-ui='iii-cloud'] .rs-login[data-warn] .rs-side {
+  color: var(--cl-warn-ink);
+}
+[data-iii-ui='iii-cloud'] .rs-side {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .rs-data {
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .rs-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+/* A database's schemas, under its row. */
+[data-iii-ui='iii-cloud'] .rs-schema {
+  display: grid;
+  gap: 16px;
+  align-items: center;
+  padding: 8px 16px 8px 52px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .rs-schema > .rs-reading {
+  justify-content: flex-end;
+}
+
+/* The peek: its facts, names and notes. */
+[data-iii-ui='iii-cloud'] .rs-names {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .rs-note {
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .rs .cl-peek .cl-facts {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+/* A fact is its label and its value side by side. */
+[data-iii-ui='iii-cloud'] .rs .cl-peek .cl-fact {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .rs .cl-peek .cl-fact > dt {
+  flex: 0 0 136px;
+}
+[data-iii-ui='iii-cloud'] .rs .cl-peek .cl-fact > dd {
+  min-width: 0;
+  font-size: 13px;
+}
+
+/* Dialogs. */
+[data-iii-ui='iii-cloud'] .rs-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 24px;
+}
+[data-iii-ui='iii-cloud'] .rs-bullets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .rs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .rs-select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-field);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+}
+
+/* Phone: rows stacked, the peek full width. */
+@container iii-cloud-mng (max-width: 639px) {
+  [data-iii-ui='iii-cloud'] .rs-head {
+    display: none;
+  }
+  [data-iii-ui='iii-cloud'] .rs-sum,
+  [data-iii-ui='iii-cloud'] .rs-sum[data-cols] {
+    grid-template-columns: minmax(0, 1fr) 16px;
+    gap: 10px 12px;
+    align-items: start;
+  }
+  [data-iii-ui='iii-cloud'] .rs-sum > .rs-name,
+  [data-iii-ui='iii-cloud'] .rs-sum > .rs-cell {
+    grid-column: 1;
+  }
+  [data-iii-ui='iii-cloud'] .rs-sum > .rs-chev {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  [data-iii-ui='iii-cloud'] .rs-cell {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 12px;
+    align-items: baseline;
+  }
+  [data-iii-ui='iii-cloud'] .rs-cell-label {
+    display: block;
+  }
+  [data-iii-ui='iii-cloud'] .rs-schema {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding-left: 16px;
+  }
+  [data-iii-ui='iii-cloud'] .rs-schema > .rs-reading {
+    justify-content: flex-start;
+  }
+  [data-iii-ui='iii-cloud'] .rs-dialog-body {
+    padding: 0 16px;
+  }
+}

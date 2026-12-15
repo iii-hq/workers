@@ -26,6 +26,7 @@ import {
   el,
   flush,
   homeCell,
+  homeOpen,
   mount,
   root,
   text,
@@ -56,12 +57,18 @@ const deployButton = () =>
 const dep = (over: Partial<Deploy>): Deploy => ({ ...failedDeploy, ...over })
 
 describe('openDeploy (SC-02, UX-06)', () => {
-  it('a held or running deployment opens the Deploy screen; any other opens its record', () => {
-    const d = dep({ environment_id: 'e1', id: 'd1' })
+  it('a held deployment the page never saw opens Review plan; one it started and checked opens the Deploy screen', () => {
+    const d = dep({ environment_id: 'e1', id: 'd1', check_id: null, approved_by_worker: false, from_console: true })
+    expect(openDeploy({ ...d, status: 'needs_action', outcome: 'running', approved_by_worker: true })).toEqual({
+      at: 'deploy',
+      env: 'e1',
+      deploy: 'd1',
+    })
     expect(openDeploy({ ...d, status: 'needs_action', outcome: 'running' })).toEqual({
       at: 'deploy',
       env: 'e1',
       deploy: 'd1',
+      review: true,
     })
     expect(openDeploy({ ...d, status: 'in_progress', outcome: 'running' })).toMatchObject({ at: 'deploy' })
     expect(openDeploy({ ...d, status: 'ready', outcome: 'ready' })).toEqual({ at: 'env', env: 'e1', deploy: 'd1' })
@@ -263,19 +270,28 @@ describe("Home: another project's held deployment (SC-02, UX-06)", () => {
       },
     }
     await mount({ ...b.status, running_deploys: [blocked] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('billing', 'dev', 'now')).toBe(`Held #${billing.deploy.number}`)
+    expect(homeCell('billing', 'dev', 'now')).toBe(`#${billing.deploy.number}`)
     expect(homeCell('billing', 'dev', 'last')).toContain(
       `iii cloud's plan blocks #${billing.deploy.number}: push a fix or cancel it.`,
     )
   })
 
-  it('a held one opens on the Deploy screen after the switch', async () => {
-    const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
+  it('a held one opens Review plan after the switch', async () => {
+    const held = {
+      ...billing,
+      deploy: {
+        ...billing.deploy,
+        status: 'needs_action' as const,
+        check_id: null,
+        approved_by_worker: false,
+        from_console: true,
+      },
+    }
     const h = await mount({ ...b.status, running_deploys: [held] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    await click(document.querySelector('button[aria-label^="Open billing · dev"]'))
+    await click(homeOpen('billing', 'dev'))
     for (let i = 0; i < 5; i++) await flush()
     expect(uses(h).length).toBe(1)
-    expect(where()).toContain('/ Check')
+    expect(where()).toContain('/ Review plan')
   })
 })
 
@@ -291,7 +307,7 @@ describe('Remove says what stays (DJ-07, DJ-11)', () => {
 describe('Sign out always asks (SC-15)', () => {
   const calls = (h: { calls: { id: string }[] }) => h.calls.filter((c) => c.id === 'iii-cloud::disconnect')
   it('nothing going: it still asks, and says what really happens', async () => {
-    const h = await mount(startStatus, ctx({ at: 'start' }), cloudAnswers(startCloud))
+    const h = await mount(startStatus, ctx({ at: 'start', tab: 'account' }), cloudAnswers(startCloud))
     for (let i = 0; i < 5; i++) await flush()
     await click(btn('Sign out'))
     expect(calls(h)).toHaveLength(0)
@@ -301,7 +317,11 @@ describe('Sign out always asks (SC-15)', () => {
   })
 
   it('an agent at work: it asks first, and Stay signs nothing out', async () => {
-    const h = await mount({ ...startStatus, agent: agent('working') }, ctx({ at: 'start' }), cloudAnswers(startCloud))
+    const h = await mount(
+      { ...startStatus, agent: agent('working') },
+      ctx({ at: 'start', tab: 'account' }),
+      cloudAnswers(startCloud),
+    )
     for (let i = 0; i < 5; i++) await flush()
     await click(btn('Sign out'))
     expect(calls(h)).toHaveLength(0)
@@ -346,15 +366,15 @@ describe('Deployments rows (UX-11)', () => {
     expect(row?.querySelector('a[aria-label="Open deployment #6 in iii cloud"]')).not.toBeNull()
   })
 
-  it('Roll back sits beside Open, not in its place; the bars come from the cloud stages; no caption without bars', async () => {
+  it("Roll back is the row's action on the previous live one; the stages are dots; the footer counts what shows", async () => {
     await mount(envPageStatus, ctx({ at: 'deployments', env: DEV.id }), cloud)
     await settle()
     const row = [...el.querySelectorAll('li.iii-cloud-dep')].find((r) => r.textContent?.startsWith('#5'))
-    expect(row?.querySelector('button[aria-label="Open deployment #5"]')).not.toBeNull()
     expect(row?.querySelector('button[aria-label="Roll back to #5"]')).not.toBeNull()
+    expect(row?.querySelector('.cl-pips')).not.toBeNull()
     await mount({ ...envPageStatus, deploys: [] }, ctx({ at: 'deployments', env: DEV.id }, 2), cloud)
     await settle()
-    expect(text()).not.toContain('Bars: each deploy')
+    expect(text()).toContain('Showing 6 of 6')
   })
 })
 
@@ -428,13 +448,30 @@ describe('one stop when the newer deployment is the branch tip (UX-07)', () => {
   })
 })
 
-describe('the phone Places menu (UX-14)', () => {
+describe('the phone account menu (UX-14)', () => {
   it('Sign out has a separator above it', async () => {
     ui.narrow = true
     await board('manage-home')
     for (let i = 0; i < 5; i++) await flush()
-    await click(btn('Places'))
+    await click(el.querySelector('button[aria-label^="Account:"]'))
     const out = [...el.querySelectorAll('[role=menuitem]')].find((i) => i.textContent === 'Sign out')
     expect(out?.previousElementSibling?.tagName).toBe('HR')
+  })
+})
+
+describe('`/` on Home', () => {
+  it("focuses Home's own filter when typed inside the page, and nowhere else", async () => {
+    await mount(startStatus, ctx({ at: 'start' }), cloudAnswers(startCloud))
+    for (let i = 0; i < 5; i++) await flush()
+    const field = el.querySelector('input[aria-label="Filter by project, folder or branch"]')
+    expect(field).not.toBeNull()
+    const press = async (from: Element) => {
+      const e = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+      await act(async () => void from.dispatchEvent(e))
+      return e
+    }
+    expect((await press(document.body)).defaultPrevented).toBe(false)
+    expect((await press(el.querySelector('header button') as Element)).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(field)
   })
 })

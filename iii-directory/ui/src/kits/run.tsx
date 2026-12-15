@@ -5,7 +5,7 @@
  */
 
 import { Button, type Host, StatusPanel } from '@iii-dev/console-ui'
-import { Check, RotateCw } from 'lucide-react'
+import { Check, RotateCw } from '@iii-workers/icons'
 import { useCallback, useState } from 'react'
 import { errorText, kitsApi, useKitsChange } from './api'
 import { initialSteps } from './model'

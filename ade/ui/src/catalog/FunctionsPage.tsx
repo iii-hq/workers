@@ -52,7 +52,7 @@ import {
   Play,
   RefreshCw,
   SquareFunction,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   Fragment,
   type MutableRefObject,
@@ -327,7 +327,6 @@ export function FunctionsPage({
       }
       filters={
         <>
-          <FoldAllButton anyOpen={anyOpen} onClick={foldAll} />
           <SwitchRow label="Include internal" checked={showInternal} onChange={setShowInternal} />
         </>
       }
@@ -354,6 +353,9 @@ export function FunctionsPage({
                 selected={selected === null}
                 onClick={() => setSelected(null)}
               />
+              {/* Fold/unfold every worker group: beside the row that sits
+                  above them all. */}
+              <FoldAllButton anyOpen={anyOpen} onClick={foldAll} />
             </section>
             {shown === 0 ? (
           <EmptyState
@@ -630,19 +632,26 @@ function RecentCalls({
 }
 
 /** `a::b::c` with a break opportunity after every `::`, never mid-word. */
+/** The id as a title: the worker's prefix quiet, the function's own name in
+ * ink (like the list rows), breaking after each `::` on narrow panes. */
 function breakable(id: string): ReactNode {
   const parts = id.split('::')
-  return parts.map((part, i) => (
-    <Fragment key={`${i}-${part}`}>
-      {part}
-      {i < parts.length - 1 ? (
-        <>
-          ::
-          <wbr />
-        </>
+  const name = parts.pop() ?? id
+  return (
+    <>
+      {parts.length > 0 ? (
+        <span className="head-title-ns">
+          {parts.map((part, i) => (
+            <Fragment key={`${i}-${part}`}>
+              {part}::
+              <wbr />
+            </Fragment>
+          ))}
+        </span>
       ) : null}
-    </Fragment>
-  ))
+      {name}
+    </>
+  )
 }
 
 function FunctionDocument({

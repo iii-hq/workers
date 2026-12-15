@@ -1,5 +1,5 @@
+import { ChevronDown, ChevronRight, Copy, FileText } from '@iii-workers/icons'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, Copy, FileText } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { OtelLog } from '../api/otel-logs'
 import { useTraceSource } from '../host'

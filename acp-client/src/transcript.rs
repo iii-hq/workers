@@ -25,6 +25,8 @@ const INLINE_BUDGET: usize = 12 * 1024 * 1024;
 const PLAN: &str = "agent::plan";
 pub const MAX_PLAN_ENTRIES: usize = 50;
 pub const MAX_PLAN_ENTRY_CHARS: usize = 200;
+/// A hook's reason or config details follow the title; the question notice's 120 would cut them.
+const MAX_AGENT_NOTICE_CHARS: usize = 300;
 
 /// session-manager's `StopReason`, as it goes on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +89,8 @@ pub enum Write {
         content: Vec<Value>,
         stop_reason: StopReason,
     },
-    /// Append a user message: the task a sub-agent was given.
+    /// Append a user message: the task a sub-agent was given, or a message
+    /// the person sent into the running turn.
     User {
         entry_id: String,
         content: Vec<Value>,
@@ -140,6 +143,8 @@ pub struct Mapper {
     images: HashMap<String, String>,
     /// The attachment ids of the pictures written in a message or a result.
     written: HashSet<String>,
+    /// The agent's notices so far, only to keep their entry ids unique.
+    notices: u32,
 }
 
 impl Mapper {
@@ -155,6 +160,7 @@ impl Mapper {
             last_text: String::new(),
             images: HashMap::new(),
             written: HashSet::new(),
+            notices: 0,
         }
     }
 
@@ -284,6 +290,7 @@ impl Mapper {
             Some("agent_thought_chunk") => self.chunk(update, "thinking"),
             Some("tool_call" | "tool_call_update") => self.tool_call(update, prepared),
             Some("plan") => self.plan(update),
+            Some("notice") => self.agent_notice(update),
             _ => vec![],
         }
     }
@@ -298,6 +305,26 @@ impl Mapper {
     /// No text, thought, call or card was written this turn.
     pub fn wrote_nothing(&self) -> bool {
         self.n == 0
+    }
+
+    /// A `notice` the agent sent: its title and description as one line.
+    fn agent_notice(&mut self, update: &Value) -> Vec<Write> {
+        let parts: Vec<&str> = ["title", "description"]
+            .iter()
+            .filter_map(|k| update[k].as_str().filter(|s| !s.is_empty()))
+            .collect();
+        let message = single_line(&parts.join(": "), MAX_AGENT_NOTICE_CHARS);
+        if message.is_empty() {
+            return vec![];
+        }
+        self.notices += 1;
+        let tone = match update["severity"].as_str() {
+            Some("info") => "info",
+            Some("error") => "error",
+            _ => "warn",
+        };
+        let data = json!({"reason": "agent_notice", "message": message, "tone": tone});
+        self.notice(&format!("agent_notice_{}", self.notices), data)
     }
 
     pub fn notice(&mut self, suffix: &str, data: Value) -> Vec<Write> {
@@ -1910,5 +1937,55 @@ mod tests {
             panic!("{writes:?}")
         };
         assert_eq!(content, &vec![text("a screenshot"), image("a_1", "QUJD")]);
+    }
+
+    #[test]
+    fn an_agent_notice_is_one_line_with_its_tone() {
+        let mut m = Mapper::new("t1");
+        let notice = |severity: &str, title: &str, description: Option<&str>| {
+            let mut n = json!({"sessionUpdate": "notice", "severity": severity, "title": title});
+            if let Some(d) = description {
+                n["description"] = json!(d);
+            }
+            n
+        };
+        let cases = [
+            (
+                notice("warning", "Codex warning", None),
+                "Codex warning",
+                "warn",
+            ),
+            (
+                notice(
+                    "info",
+                    "Model rerouted",
+                    Some("Switched from a to b (load)."),
+                ),
+                "Model rerouted: Switched from a to b (load).",
+                "info",
+            ),
+            (notice("error", "Broken", None), "Broken", "error"),
+            (notice("x_custom", "Odd", None), "Odd", "warn"),
+            (notice("warning", "two\nlines", None), "two lines", "warn"),
+        ];
+        for (i, (update, message, tone)) in cases.iter().enumerate() {
+            assert_eq!(
+                m.update(update),
+                vec![Write::Notice {
+                    entry_id: format!("e_t1_agent_notice_{}", i + 1),
+                    data: json!({"reason": "agent_notice", "message": message, "tone": tone}),
+                }]
+            );
+        }
+        let long = m.update(&notice("warning", &"x".repeat(1000), None));
+        let [Write::Notice { data, .. }] = long.as_slice() else {
+            panic!("{long:?}")
+        };
+        assert_eq!(data["message"].as_str().unwrap().chars().count(), 300);
+        assert!(
+            m.update(&json!({"sessionUpdate": "notice", "severity": "warning"}))
+                .is_empty()
+        );
+        assert!(m.wrote_nothing());
     }
 }

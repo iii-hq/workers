@@ -1088,7 +1088,8 @@ export function continueIn(name: string): string {
   return `Continue in ${name}`
 }
 
-export const OTHER = 'Other…'
+/** No trailing ellipsis: the chevron beside it already says it opens. */
+export const OTHER = 'Other accounts'
 
 /** "Make Work the global". */
 export function makeGlobal(name: string): string {

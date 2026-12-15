@@ -18,7 +18,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { formatDuration } from '@iii-dev/console-ui/format'
-import { Circle, CircleCheck, CircleDot, CircleQuestionMark } from 'lucide-react'
+import { Circle, CircleCheck, CircleDot, CircleQuestionMark } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import {
   type CallArgs,
@@ -347,7 +347,7 @@ export function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>{functionId.slice(0, split + 2)}</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>{functionId.slice(split + 2)}</span>
+      <span style={{ color: 'var(--color-ink)' }}>{functionId.slice(split + 2)}</span>
     </>
   )
 }

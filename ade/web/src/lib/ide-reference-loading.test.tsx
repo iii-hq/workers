@@ -48,6 +48,8 @@ vi.mock('@iii-dev/console-ui', async () => {
     CodeBlock: () => null,
     ImageViewer: () => null,
     Tooltip: ({ children }: { children: React.ReactNode }) => children,
+    TooltipTrigger: ({ render }: { render: React.ReactElement }) => render,
+    TooltipContent: () => null,
   }
 })
 

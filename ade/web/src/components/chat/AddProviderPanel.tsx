@@ -1,6 +1,7 @@
-import { Check, Plus, RefreshCw } from 'lucide-react'
+import { Check, Plus, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
+import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -63,7 +64,7 @@ function ProviderTile({
 
 /** The dashed action of a search result: the Models dialog's own setup look. */
 const SEARCH_ACTION_CLASS =
-  'flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 dark:border-edge'
+  'flex h-control-touch w-full items-center justify-center gap-2 rounded-md border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge'
 
 /**
  * After Add, how long the panel waits for the new provider to register
@@ -71,6 +72,16 @@ const SEARCH_ACTION_CLASS =
  * moment it appears; past this the row offers Configure instead.
  */
 export const AUTO_CONFIGURE_TIMEOUT_MS = 5_000
+
+/** Every label a row's button can show, for its fixed width. */
+const ROW_ACTION_LABELS = [
+  'Add',
+  'Adding',
+  'Starting',
+  'Installed',
+  'Configure',
+  'Retry',
+] as const
 
 /** Base id for the browser-local `engine::on-workers-changed` handler. */
 const PROVIDER_ADD_WATCH_FN = 'ade::provider-add-watch'
@@ -280,7 +291,7 @@ export function AddProviderPanel({
 
   /**
    * One row's action. It is always the same button whatever the state (Add,
-   * Adding…, Configure, Retry), so the focus stays on it through an add:
+   * Adding, Configure, Retry), so the focus stays on it through an add:
    * swapping it for a label dropped the focus, and the menu's focus trap then
    * moved it to the list's last button, scrolling the added row off screen.
    */
@@ -305,7 +316,7 @@ export function AddProviderPanel({
     if (adding || waiting) {
       const starting = !adding && row.installed
       return {
-        label: starting ? 'Starting…' : 'Adding…',
+        label: starting ? 'Starting' : 'Adding',
         ariaLabel: `${starting ? 'Starting' : 'Adding'} ${row.label}`,
         icon: 'spin' as const,
         pending: true,
@@ -330,7 +341,7 @@ export function AddProviderPanel({
         }
       }
       return {
-        label: row.present ? 'Installed' : 'Starting…',
+        label: row.present ? 'Installed' : 'Starting',
         ariaLabel: `${row.label} ${row.present ? 'installed' : 'starting'}`,
         icon: 'check' as const,
         pending: false,
@@ -374,7 +385,7 @@ export function AddProviderPanel({
         return (
           <li
             key={worker.name}
-            className="flex items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-surface-hover"
+            className="flex items-center gap-3 rounded-md px-2 py-2.5 hover:bg-surface-hover"
           >
             <ProviderTile
               iconSvg={iconSvg}
@@ -412,7 +423,6 @@ export function AddProviderPanel({
                   <Button
                     type="button"
                     variant="secondary"
-                    size="sm"
                     aria-label={action.ariaLabel}
                     aria-busy={action.pending || undefined}
                     // The row being added is never disabled: a disabled
@@ -424,8 +434,26 @@ export function AddProviderPanel({
                       if (!action.inert) action.run()
                     }}
                   >
-                    {actionIcon(action.icon)}
-                    {action.label}
+                    {/* Every label the button can wear sits stacked and
+                        hidden under the shown one, so the button is as wide
+                        as its widest state and Add → Adding → Configure never
+                        moves the row. */}
+                    <span className="grid">
+                      {ROW_ACTION_LABELS.map((ghost) => (
+                        <span
+                          key={ghost}
+                          aria-hidden
+                          className="invisible col-start-1 row-start-1 flex items-center justify-center gap-1.5"
+                        >
+                          <span className="size-4" />
+                          {ghost}
+                        </span>
+                      ))}
+                      <span className="col-start-1 row-start-1 flex items-center justify-center gap-1.5">
+                        {actionIcon(action.icon)}
+                        {action.label}
+                      </span>
+                    </span>
                   </Button>
                 )
               })()}
@@ -447,16 +475,17 @@ export function AddProviderPanel({
         </h3>
         <div
           role="alert"
-          className="flex min-h-11 items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2 text-sm text-ink-faint dark:border-edge"
+          className="flex min-h-11 items-center justify-between gap-3 rounded-md border border-dashed border-border px-3 py-2 text-sm text-ink-faint dark:border-edge"
         >
           <span>The workers registry is unreachable.</span>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={() => loadRegistry()}
-            className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="shrink-0"
           >
             Retry
-          </button>
+          </Button>
         </div>
       </section>
     )
@@ -490,8 +519,7 @@ export function AddProviderPanel({
                   {installed ? 'Installed' : 'Not installed'}
                 </span>
               </h3>
-              <button
-                type="button"
+              <Pressable
                 aria-label={action.ariaLabel}
                 aria-disabled={action.inert || undefined}
                 aria-busy={action.pending || undefined}
@@ -510,7 +538,7 @@ export function AddProviderPanel({
                 {action.label === 'Configure'
                   ? `Configure ${label}`
                   : action.label}
-              </button>
+              </Pressable>
               {failed ? (
                 <p
                   role="alert"
@@ -553,8 +581,7 @@ export function AddProviderPanel({
             <div>
               <Button
                 type="button"
-                variant="pill"
-                size="sm"
+                variant="secondary"
                 onClick={() => loadRegistry()}
               >
                 Retry
@@ -571,12 +598,9 @@ export function AddProviderPanel({
           providerList
         )}
       </div>
-      <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-xs leading-relaxed text-ink-faint">
-        Adding a provider runs <span className="font-mono">compose::add</span> —
-        the same as{' '}
-        <span className="font-mono">iii call compose::add worker=…</span> in
-        your terminal. New providers still need credentials: configure them once
-        they appear in the list.
+      <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-body text-pretty text-ink-faint">
+        Adds the provider as a worker in your project. Set its credentials once
+        it&apos;s added.
       </p>
     </div>
   )

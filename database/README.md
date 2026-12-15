@@ -357,6 +357,10 @@ Parameters (`params`, `insertRow` values) take the same forms back. Integers bey
 
 sqlite returns what each value is stored as (its affinity): `NUMERIC` columns may hold integers or reals, and dates are whatever text was stored. A cell that cannot be decoded never fails the query.
 
+**PostgreSQL money.** For a parameter typed as `money`, a JSON integer counts minor units, as in earlier versions. In a two-decimal locale, `123` stores `1.23`. A string uses PostgreSQL's monetary input syntax, so `"123"` stores `123.00` there. This also applies to domains and arrays. Use one form throughout a `money[]` parameter. Mixing integer minor units with other amounts in one array is rejected. Integer and all-null monetary arrays preserve nulls even with `array_nulls=off`. Text-format arrays containing nulls require `array_nulls=on`.
+
+**PostgreSQL binary values.** Bind `bytea` as standard padded base64, the format returned by a read. Older builds stored the characters of a string parameter directly as bytes. To store the UTF-8 bytes of plain text explicitly, use `convert_to($1::text, 'UTF8')`. Existing rows are unchanged.
+
 ## Row changes
 
 ### `database::on-row-changed`

@@ -288,11 +288,11 @@ import {
   Zap,
   ZoomIn,
   ZoomOut,
-  type LucideIcon,
-} from 'lucide-react'
+  type IconComponent,
+} from '@iii-workers/icons'
 
-/** The 288 Lucide icons of the catalogue, by kebab-case name. */
-export const LUCIDE: Readonly<Record<string, LucideIcon>> = {
+/** The 288 icons of the catalogue, by kebab-case name. */
+export const ICONS: Readonly<Record<string, IconComponent>> = {
   activity: Activity,
   anchor: Anchor,
   'app-window': AppWindow,

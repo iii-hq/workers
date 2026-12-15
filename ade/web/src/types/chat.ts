@@ -134,6 +134,14 @@ export interface Attachment {
    * `file` above never could after a reload.
    */
   attachmentId?: string
+  /**
+   * Where the chip sits in its message's text, as a UTF-16 index: the
+   * composer records it on send, and a transcript read takes it back from
+   * where the `file` block sits among the text blocks. Copy puts it on the
+   * clipboard so a paste lays the chip back in the same place. Absent when
+   * the place is not known.
+   */
+  offset?: number
 }
 
 interface BaseMessage {
@@ -173,6 +181,21 @@ export interface UserMessage extends BaseMessage {
    * the session working or seed its title.
    */
   command?: boolean
+  /**
+   * Client-only, never persisted: the send is still storing the message's
+   * files (`uploading`, `done` of `total`) or reading them for the model
+   * (`reading`). The bubble shows it so a slow upload never looks like a
+   * dropped message; cleared the moment the turn starts or the send fails.
+   */
+  upload?: UploadProgress
+}
+
+export interface UploadProgress {
+  phase: 'uploading' | 'reading'
+  done: number
+  total: number
+  /** The attachment ids not stored yet: their chips shimmer. */
+  pendingIds?: string[]
 }
 
 export interface AssistantMessage extends BaseMessage {
@@ -311,6 +334,14 @@ export interface FunctionCallMessage extends BaseMessage {
  * it is disposed. Records written before 0.26 (`trigger_fired`) are read
  * into this shape by the transcript mapper.
  */
+/** The live observers that will wake a session, as the chat list shows them. */
+export interface ObserverWaiting {
+  /** How many live observers will wake it. */
+  observers: number
+  /** Their event text or label, oldest first; unnamed ones are only counted. */
+  labels: string[]
+}
+
 export interface ObserverFiredData {
   /** The harness observer id (also the engine observer's). */
   observer_id: string
@@ -505,6 +536,9 @@ export interface SkillCatalogEntry {
 export interface SkillCatalogUpdate {
   available: boolean
   entries: SkillCatalogEntry[]
+  /** Set when the harness sent only what changed ("Available skills
+   *  changed: added …; removed …") instead of the whole index. */
+  change?: { added: string[]; removed: string[] }
 }
 
 export type Message =
@@ -522,6 +556,8 @@ export type Message =
 export interface MessagePatch {
   content?: string
   attachments?: Attachment[]
+  /** UserMessage variant; `undefined` clears it. */
+  upload?: UploadProgress
   model?: ModelId
   streaming?: boolean
   durationMs?: number
@@ -673,6 +709,12 @@ export interface Conversation {
    */
   workingDir?: string | null
   /**
+   * A new chat the person set to "No project": it starts unscoped, and the
+   * last-used folder is never pre-filled into it. Local to the draft;
+   * picking a folder clears it.
+   */
+  noProject?: boolean
+  /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
    * turn and extracts new memories back into it. Null = the worker's
@@ -758,6 +800,12 @@ export interface Conversation {
   /** Driver-owned session status (spinner + sidebar indicator). */
   status?: ConversationStatus
   statusReason?: string
+  /**
+   * Live observers that will wake this session (`harness::observers::waiting`):
+   * a finished chat that has them is waiting on an observation, not idle.
+   * Joined onto the list by the chat panel; absent when none.
+   */
+  waitingOn?: ObserverWaiting
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

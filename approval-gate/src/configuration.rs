@@ -112,12 +112,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Approval Gate",
-        "description": "Policy and decision surface settings: the deployment \
-                        approval defaults (permission mode for new sessions \
-                        and the auto-mode trust seed) and the agent permission \
-                        rules, plus the optional policy function the gate \
-                        asks about calls no rule matched and the floor no \
-                        mode lifts (never, always_ask).",
+        "description": "When agents must ask before running functions.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

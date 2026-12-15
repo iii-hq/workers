@@ -39,7 +39,7 @@ pub async fn register_and_fetch(iii: &IIIClient) -> Result<WorkerConfig, Securit
     let mut payload = json!({
         "id": config_id(),
         "name": "Security Scan",
-        "description": "Operator repository allowlist and bounded read-only Harness analysis settings.",
+        "description": "Scheduled repository scans and model budgets.",
         "schema": schema,
         "metadata": { "ui_form": CONFIG_ID },
     });

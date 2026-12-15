@@ -46,7 +46,7 @@ export function UtilView({
   const empty = !running && isEmptyValue(value)
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <MetaRow>
         <StatusPill label={op} variant={running ? 'default' : 'accent'} />
         {req?.path != null ? (
@@ -67,15 +67,15 @@ export function UtilView({
         ) : null}
       </MetaRow>
       {running ? (
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
           · running…
         </div>
       ) : empty ? (
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost">
           · empty
         </div>
       ) : typeof value === 'string' ? (
-        <pre className="overflow-x-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-[12.5px] leading-[1.55] text-ink">
+        <pre className="overflow-x-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-body leading-[1.55] text-ink">
           {value}
         </pre>
       ) : (

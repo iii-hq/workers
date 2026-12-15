@@ -7,7 +7,7 @@
  */
 
 import { Button, Input, type JsonValue, SettingsField, type SettingsFieldControlProps } from '@iii-dev/console-ui'
-import { ClipboardPaste, Upload } from 'lucide-react'
+import { ClipboardPaste, Upload } from '@iii-workers/icons'
 import { type ReactNode, useRef, useState } from 'react'
 import { errText } from '../lib/errors'
 import { isPem, pemSummary } from './connection'

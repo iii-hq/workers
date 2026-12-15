@@ -10,9 +10,9 @@ import {
   ShadcnDropdownMenuTrigger,
   ShadcnSkeleton,
   ShadcnSwitch,
-  ShadcnTooltip,
-  ShadcnTooltipContent,
-  ShadcnTooltipTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
@@ -30,9 +30,8 @@ import {
   Expand,
   FileText,
   FlaskConical,
-  FolderOpen,
+  Folder,
   FolderPlus,
-  Folders,
   ListTree,
   type LucideIcon,
   Maximize2,
@@ -46,7 +45,7 @@ import {
   Terminal,
   TriangleAlert,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -59,6 +58,7 @@ import {
   useState,
 } from 'react'
 import { type StatusStep, statusStep } from '../board-state'
+import { FolderGlyph } from '../plan/parts'
 import { NewProjectDialog } from '../plan-dialogs'
 import {
   type AgentProfile,
@@ -1086,7 +1086,7 @@ function GroupCard({
           {level > 1 && p ? (
             // Under "All projects": the project's own tree.
             <CardAction label="Open project" onClick={() => onChat(node)}>
-              <FolderOpen size={16} />
+              <Folder size={16} />
             </CardAction>
           ) : level === 1 && canChat ? (
             <CardAction
@@ -1102,7 +1102,7 @@ function GroupCard({
       name={node.name}
       open={open}
       sub={isAll ? 'Board' : p?.lead ? `Lead · ${assigneeName(p.lead, agents)}` : 'Project'}
-      tile={isAll ? <Folders size={16} /> : <span className="kb-label__dot" data-tone={node.color ?? undefined} />}
+      tile={<FolderGlyph color={isAll ? null : (node.color ?? null)} />}
     />
   )
 }
@@ -1395,8 +1395,8 @@ function LevelMenu({
   const [open, setOpen] = useState(false)
   return (
     <ShadcnDropdownMenu onOpenChange={setOpen} open={open}>
-      <ShadcnTooltip>
-        <ShadcnTooltipTrigger
+      <Tooltip>
+        <TooltipTrigger
           render={
             <ShadcnDropdownMenuTrigger
               disabled={levels.length === 0}
@@ -1405,9 +1405,9 @@ function LevelMenu({
           }
         >
           <ListTree size={16} />
-        </ShadcnTooltipTrigger>
-        <ShadcnTooltipContent side="bottom">Fold at a level</ShadcnTooltipContent>
-      </ShadcnTooltip>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Fold at a level</TooltipContent>
+      </Tooltip>
       <ShadcnDropdownMenuContent align="end" className="kb-menu">
         <ShadcnDropdownMenuGroup>
           <ShadcnDropdownMenuLabel>Show down to</ShadcnDropdownMenuLabel>

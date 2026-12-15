@@ -7,33 +7,45 @@ import { AddFlow } from './AddFlow'
 import { ConnectView } from './ConnectView'
 import { useActions } from './hub'
 import { needsConnect, signInRequired } from './model'
-import { Notice, PathBar } from './parts'
-import { type AreaProps, pathOf, type Route, type RouteAt } from './route'
+import { Notice } from './parts'
+import type { AreaProps, Route, RouteAt } from './route'
 import type { Status } from './types'
 
-/** First time, from the route: sign in until the person is signed in, then add the project. */
-export function SetupArea(props: AreaProps<RouteAt<'setup'>>) {
-  const { host, status, route, go, narrow } = props
-  const signedOut = needsConnect(status) || (status.connection.status !== 'connected' && signInRequired(status))
-  // Leaving the sign-in goes back to Projects once there is a project to go back to.
-  const cancel: Route | null =
-    route.adding || status.project?.workspace || status.recent_projects?.length ? { at: 'start' } : null
+/** Signed out, or signed in on an expired sign-in: the sign-in comes first. */
+export const setupSignedOut = (status: Status) =>
+  needsConnect(status) || (status.connection.status !== 'connected' && signInRequired(status))
+
+/** Leaving Add a project goes back to Projects once there is a project to go back to. */
+export const setupCancel = (route: RouteAt<'setup'>, status: Status): Route | null =>
+  route.adding || status.project?.workspace || status.recent_projects?.length ? { at: 'start' } : null
+
+/**
+ * First time, from the route: sign in until the person is signed in, then add the project, as a sheet. `over`: the
+ * page is drawn under it (Projects), so the sheet needs no main of its own.
+ */
+export function SetupArea(props: AreaProps<RouteAt<'setup'>> & { over?: boolean }) {
+  const { host, status, route, go, narrow, over, ...rest } = props
+  const signedOut = setupSignedOut(status)
+  const cancel = setupCancel(route, status)
+  if (!signedOut) {
+    const add = (
+      <AddFlow
+        {...rest}
+        host={host}
+        status={status}
+        go={go}
+        narrow={narrow}
+        route={route.newProject && status.project?.workspace ? { ...route, adding: true } : route}
+        cancel={cancel}
+      />
+    )
+    return over ? add : <PageMain className="iii-cloud-main">{add}</PageMain>
+  }
   return (
     <PageMain className="iii-cloud-main">
-      {signedOut ? (
-        <>
-          <PathBar path={pathOf(route, status)} status={status} route={route} go={go} narrow={narrow} rule />
-          <div className="iii-cloud-setup" data-step="signin">
-            <SignIn host={host} status={status} cancel={cancel} go={go} />
-          </div>
-        </>
-      ) : (
-        <AddFlow
-          {...props}
-          route={route.newProject && status.project?.workspace ? { ...route, adding: true } : route}
-          cancel={cancel}
-        />
-      )}
+      <div className="iii-cloud-setup" data-step="signin">
+        <SignIn host={host} status={status} cancel={cancel} go={go} />
+      </div>
     </PageMain>
   )
 }

@@ -329,7 +329,10 @@ describe("codes that keep the worker's own words", () => {
 describe('live data', () => {
   it('upserts a deploy event into the page and observes once per tab', async () => {
     const h = await mount(base, ctx({ at: 'deploy', env: ENV.id, deploy: following.id }))
-    expect(h.observed).toEqual([{ source: 'iii-cloud::on-change', target: 'iii::iii-cloud-ui::events::console-test' }])
+    // The header's bell observes the alerts book too: that is its own listener.
+    expect(h.observed.filter((o) => o.source === 'iii-cloud::on-change')).toEqual([
+      { source: 'iii-cloud::on-change', target: 'iii::iii-cloud-ui::events::console-test' },
+    ])
     expect(text()).not.toContain('7a1f3b2')
     const ev: ChangeEvent = {
       kind: 'deploy',

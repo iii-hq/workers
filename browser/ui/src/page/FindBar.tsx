@@ -6,7 +6,7 @@
 
 import { IconButton, Input } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Search, X } from '@iii-workers/icons'
 import { useEffect, useRef } from 'react'
 import { cn } from '../lib/cn'
 

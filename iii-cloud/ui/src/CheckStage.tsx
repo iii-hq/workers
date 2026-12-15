@@ -17,7 +17,7 @@ import {
   TerminalStream,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
@@ -36,6 +36,7 @@ import {
 import { CheckFound, type FoundFilter, filterFound } from './CheckFound'
 import { CheckHead, PipeLine } from './CheckHead'
 import { ConfigImportDialog } from './ConfigImport'
+import * as cl from './cloud'
 import { sameCommit } from './commits'
 import { servingOf } from './EnvOverview'
 import {
@@ -116,20 +117,7 @@ import {
   wayOf,
   workingOnIds,
 } from './model'
-import {
-  ActionBar,
-  Dot,
-  ErrorPanel,
-  LinkButton,
-  Mono,
-  Notice,
-  PageAction,
-  SectionCard,
-  Spinner,
-  StatePill,
-  StepHeader,
-  useNow,
-} from './parts'
+import { Dot, ErrorPanel, Mono, Notice, PageAction, Spinner, useNow } from './parts'
 import type { Route } from './route'
 import type { AgentRun, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
 import { ValuesCard } from './ValuesCard'
@@ -282,33 +270,6 @@ export function retryPayload(host: Host, s: Status): CheckRequest {
 }
 
 /* ── Where the page is: the header ─────────────────────────────────── */
-
-/** The title (the next thing to do), what goes, and the one primary action: on the right, or in a bar on a phone. */
-export function ScreenHead({
-  title,
-  chip,
-  sub,
-  action,
-  note,
-  narrow,
-}: {
-  title: string
-  chip?: ReactNode
-  sub?: ReactNode
-  action?: ReactNode
-  note?: ReactNode
-  narrow: boolean
-}) {
-  return (
-    <StepHeader
-      title={title}
-      chip={chip ? <span aria-live="polite">{chip}</span> : null}
-      sub={sub}
-      forward={narrow ? null : action}
-      reason={narrow ? null : note}
-    />
-  )
-}
 
 /** The one polite live region of the check, mounted for the whole check: its outcome and the hand-off are said here. */
 function Announcer() {
@@ -502,11 +463,12 @@ function Facts({
     s.deploys.find((x) => x.commit.sha === c.commit && x.commit.message)?.commit
   )?.message
   return (
-    <SectionCard
+    <cl.Panel
       title="What it checked"
-      flush
-      end={
-        <span className="iii-cloud-row">
+      aria-label="What it checked"
+      role="region"
+      foot={
+        <>
           <OpenInIde
             host={host}
             context={workspaceDir(s) ? { type: 'commit', cwd: workspaceDir(s) as string, sha: c.commit } : null}
@@ -517,45 +479,37 @@ function Facts({
               Open on GitHub
             </TextLink>
           ) : null}
-        </span>
+        </>
       }
     >
-      <dl className="iii-cloud-cs-facts">
-        <div className="iii-cloud-cs-fact">
-          <dt>Commit</dt>
-          <dd>
+      <div className="iii-cloud-cs-facts">
+        <cl.Facts>
+          <cl.Fact label="Commit">
             <Mono>{sha7(c.commit)}</Mono>
             {subject ? ` ${subject}` : ''}
-          </dd>
-        </div>
-        <div className="iii-cloud-cs-fact">
-          <dt>Code</dt>
-          <dd>
+          </cl.Fact>
+          <cl.Fact label="Code">
             <CodeWords s={s} c={c} env={env} />
-          </dd>
-        </div>
-        <div className="iii-cloud-cs-fact">
-          <dt>Compose file</dt>
-          <dd className="iii-cloud-cs-factfile">
-            <FileWords s={s} c={c} plain />
-            <OpenInIde
-              host={host}
-              context={{ type: 'file', path: inWorkspace(s, appFile(s).path) }}
-              what="the compose file"
-            />
-            {onChange ? (
-              <Button size="sm" variant="secondary" onClick={(e) => onChange(e.currentTarget)}>
-                Change
-              </Button>
-            ) : null}
-          </dd>
-        </div>
-        <div className="iii-cloud-cs-fact">
-          <dt>Checked</dt>
-          <dd>{checked}</dd>
-        </div>
-      </dl>
-    </SectionCard>
+          </cl.Fact>
+          <cl.Fact label="Compose file">
+            <span className="iii-cloud-cs-factfile">
+              <FileWords s={s} c={c} plain />
+              {onChange ? (
+                <button type="button" className="iii-cloud-linkbtn" onClick={(e) => onChange(e.currentTarget)}>
+                  Change
+                </button>
+              ) : null}
+            </span>
+          </cl.Fact>
+          {c.run?.engine ? (
+            <cl.Fact label="Engine">
+              <Mono>{`iii ${c.run.engine}, as iii cloud`}</Mono>
+            </cl.Fact>
+          ) : null}
+          <cl.Fact label="Checked">{checked}</cl.Fact>
+        </cl.Facts>
+      </div>
+    </cl.Panel>
   )
 }
 
@@ -916,6 +870,38 @@ function Ticks({ text }: { text: string }) {
 }
 
 /** A command to run: on its own line, with its Copy button. */
+/** The finding's words to the clipboard, a button of the peek. */
+function CopyFinding({ text }: { text: string }) {
+  const copy = useCopyFlash(text, 5000)
+  return (
+    <Button variant="secondary" aria-label="Copy this finding" onClick={copy.copy}>
+      <Copy aria-hidden />
+      {copy.state === 'copied' ? 'Copied' : 'Copy'}
+    </Button>
+  )
+}
+
+/** The code around a finding: its lines numbered, the one it is on marked. */
+function Excerpt({ start, lines, hit }: { start: number; lines: string[]; hit?: number | null }) {
+  return (
+    <pre className="iii-cloud-cs-excerpt">
+      {lines.map((x, n) => (
+        <span key={start + n} data-hit={hit === start + n ? '' : undefined}>
+          <i>{start + n}</i>
+          {hit === start + n ? (
+            <>
+              {x.match(/^\s*/)?.[0]}
+              <mark>{x.trimStart()}</mark>
+            </>
+          ) : (
+            x
+          )}
+        </span>
+      ))}
+    </pre>
+  )
+}
+
 function CopyRow({ command }: { command: string }) {
   const copy = useCopyFlash(command, 5000)
   return (
@@ -1106,6 +1092,7 @@ type Found = {
   /** The subline: where it is (`file:line`, `mono`), else the stage or who. */
   where: string
   mono?: boolean
+  code?: string | null
   owner?: 'you' | 'agent'
   /** The tag of the detail: "Locks Deploy · iii cloud's plan". */
   tag: string
@@ -1138,7 +1125,11 @@ function Acts({ acts, deployLocked }: { acts: Act[]; deployLocked: boolean }) {
   return (
     <span className="iii-cloud-cs-acts">
       {acts.map((act) =>
-        act.href ? (
+        act.href && act.label.endsWith('in iii cloud') ? (
+          <cl.CloudLink key={act.label} href={act.href}>
+            {act.label}
+          </cl.CloudLink>
+        ) : act.href ? (
           <Button key={act.label} asChild size="sm" variant="secondary">
             <a href={act.href} target="_blank" rel="noreferrer">
               {act.label}
@@ -1335,6 +1326,7 @@ export function CheckStage(props: CheckStageProps) {
   const envRow = p?.environments.find((e) => e.id === envId)
   const env = envRow?.name ?? p?.environment?.name ?? 'the environment'
   const source = sourceLabel(s, env)
+  const eyebrow = `${p?.cloud_project?.name ?? p?.repository ?? 'Project'} · ${env}`
 
   // The agent starts by itself when the check this page saw running ends with agent-owned problems, if auto_fix is
   // on, and unless the person stopped it since (until they check again or ask).
@@ -1425,6 +1417,8 @@ export function CheckStage(props: CheckStageProps) {
       <div className="iii-cloud-cs" data-place="" data-narrow={narrow ? '' : undefined}>
         <Announcer />
         <CheckHead
+          eyebrow={eyebrow}
+          pill={<cl.StatePill>Not run</cl.StatePill>}
           verdict={`Check ${source} for ${env}`}
           lines={
             <>
@@ -1432,7 +1426,7 @@ export function CheckStage(props: CheckStageProps) {
               <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{UNLOCKS}</p>
             </>
           }
-          actions={narrow ? null : idle}
+          actions={idle}
         />
         {panel}
         {shownError ? <ActionError host={host} status={s} error={shownError} checkAgain={checkAgain} go={go} /> : null}
@@ -1446,7 +1440,6 @@ export function CheckStage(props: CheckStageProps) {
             </Button>
           }
         />
-        <ActionBar narrow={narrow} action={idle} note={UNLOCKS} />
       </div>
     )
   }
@@ -2056,7 +2049,22 @@ export function CheckStage(props: CheckStageProps) {
   ) : (
     `Not ready for ${env} yet`
   )
-  const chip = running ? <StatePill state={{ label: 'Checking', tone: 'live' }} /> : null
+  // The verdict in a word, beside the title (the sentence under it says the rest).
+  const pill = running ? (
+    <cl.StatePill tone="info">Running</cl.StatePill>
+  ) : replaced ? (
+    <cl.StatePill>Out of date</cl.StatePill>
+  ) : ready && !problemsN ? (
+    <cl.StatePill tone="ok">Passed</cl.StatePill>
+  ) : locksN ? (
+    <cl.StatePill tone="alert">Blocks deploy</cl.StatePill>
+  ) : missing.length || needsAsk ? (
+    <cl.StatePill tone="warn">Needs you</cl.StatePill>
+  ) : deployable ? (
+    <cl.StatePill tone="warn">Plan passed</cl.StatePill>
+  ) : (
+    <cl.StatePill>Not ready</cl.StatePill>
+  )
 
   // With a check on screen, what goes is the facts strip under the header.
   const facts = !!c && !replaced
@@ -2108,7 +2116,6 @@ export function CheckStage(props: CheckStageProps) {
   )
 
   // `note` is the reason under the header's action (only a lock says one: the canvas draws no line otherwise);
-  // `barNote` is the phone bar's line under the same action.
   // When nothing in the header is enabled (Deploy is locked), the panel's first way on is the header's primary.
   const recovery = running
     ? undefined
@@ -2119,6 +2126,7 @@ export function CheckStage(props: CheckStageProps) {
   const checkBtn =
     recovery?.onClick === checkAgain ? null : (
       <Button variant="secondary" disabled={running} onClick={checkAgain}>
+        <RefreshCw aria-hidden />
         Check again
       </Button>
     )
@@ -2126,7 +2134,6 @@ export function CheckStage(props: CheckStageProps) {
   const prAgent = activeSameKind(s, 'pull_request')
   let primary: ReactNode
   let note: ReactNode = null
-  let barNote: ReactNode = "Only you can confirm this; your agent can't."
   if (askPr) {
     // Production deploys through a pull request: the main action opens it (then it merges and deploys).
     primary =
@@ -2137,17 +2144,16 @@ export function CheckStage(props: CheckStageProps) {
           {sendLabel(s, 'pull_request', 'Ask your agent to open the pull request')}
         </PageAction>
       )
-    barNote = 'Merging it here deploys; only you can confirm that.'
   } else if (deployable) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.
     const off = lock ?? takenLock ?? prLock ?? deployLock
     primary = (
       <PageAction disabled={!!off || running} onClick={startDeploy}>
+        <Rocket aria-hidden />
         {assisted || merged || atTip ? `Deploy to ${env}` : `Merge and deploy to ${env}…`}
       </PageAction>
     )
     note = off
-    barNote = off ?? barNote
   } else {
     // The reason says what the button waits for in this state; the phone bar says the same under it.
     const waits = running
@@ -2159,10 +2165,10 @@ export function CheckStage(props: CheckStageProps) {
         : UNLOCKS
     if (recovery) {
       primary = <PageAction onClick={recovery.onClick as () => void}>{recovery.label}</PageAction>
-      note = barNote = `Deploy to ${env}: ${waits.charAt(0).toLowerCase()}${waits.slice(1)}`
+      note = `Deploy to ${env}: ${waits.charAt(0).toLowerCase()}${waits.slice(1)}`
     } else {
       primary = <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
-      note = barNote = waits
+      note = waits
     }
   }
   // " · 14 s so far, about 20 s left": while it runs; the time left is the median of this environment's earlier checks.
@@ -2485,7 +2491,7 @@ export function CheckStage(props: CheckStageProps) {
           Ignore this warning for now
         </Button>
         {envPageUrl(s, 'config') ? (
-          <LinkButton href={envPageUrl(s, 'config') as string}>Open in iii cloud</LinkButton>
+          <cl.CloudLink href={envPageUrl(s, 'config') as string}>Open in iii cloud</cl.CloudLink>
         ) : null}
       </span>
     ) : null
@@ -2511,6 +2517,7 @@ export function CheckStage(props: CheckStageProps) {
         mark: 'bad',
         title: g.length > 1 ? `${g[0].title} (${g.length})` : g[0].title,
         ...whereOf(g[0], 'You'),
+        code: g[0].code,
         owner: 'you',
         tag: 'Locks Deploy · yours to fix',
         kind: 'need',
@@ -2558,6 +2565,7 @@ export function CheckStage(props: CheckStageProps) {
         mark: mine && l === leader ? 'work' : 'bad',
         title: typeof l.title === 'string' ? l.title : '',
         ...whereOf(it, stageName(stage) || 'Deployment'),
+        code: it?.code,
         owner: 'agent',
         tag: `${blocks ? 'Locks Deploy' : "Doesn't lock Deploy"} · ${stage === 'run' ? 'local run' : stage === 'plan' ? "iii cloud's plan" : 'deployment'}`,
         kind: run1 ? 'run' : 'line',
@@ -2575,6 +2583,7 @@ export function CheckStage(props: CheckStageProps) {
         mark: note ? 'note' : 'warn',
         title: i.title,
         ...whereOf(i, note ? 'Note' : 'Warning'),
+        code: i.code,
         tag: note ? 'Note' : "Doesn't lock Deploy · warning",
         kind: 'warn',
         explain: i.detail,
@@ -2589,10 +2598,13 @@ export function CheckStage(props: CheckStageProps) {
   const first = listed.find((x) => x.group === 'lock') ?? listed.find((x) => x.group === 'nolock') ?? listed[0]
   const trouble = checkLines.find((l) => l.mark === 'bad') ?? checkLines.find((l) => l.mark === 'work') ?? planLine
   const fallback = first ? `row:${first.id}` : `stage:${trouble.key}`
+  // `closed`: the person shut the row that was open.
   const sel =
-    picked && (picked.startsWith('stage:') || listed.some((x) => `row:${x.id}` === picked)) ? picked : fallback
+    picked === 'closed' || (picked && (picked.startsWith('stage:') || listed.some((x) => `row:${x.id}` === picked)))
+      ? picked
+      : fallback
   const selRow = found.find((x) => `row:${x.id}` === sel) ?? null
-  const selStage = selRow ? selRow.stage : sel.slice('stage:'.length)
+  const selStage = sel.startsWith('stage:') ? sel.slice('stage:'.length) : (selRow?.stage ?? null)
 
   // Deploy's own card: open, or locked with the reason the header gives.
   const deployWords = canDeployNow
@@ -2613,7 +2625,7 @@ export function CheckStage(props: CheckStageProps) {
    * How to fix it, for one row: the check's own words (with the commands to copy), then the one way to the agent, a
    * secondary button with its note, or the agent's state when it has the row. A warning has it too; a note does not.
    */
-  const fixOf = (r: Found) => {
+  const fixOf = (r: Found, acts: ReactNode, placed: { in: boolean }) => {
     const l = r.line
     const it = r.item
     const fix = r.kind !== 'run' && it ? fixWords(it.code, it.fix, it.owner, it.title) : null
@@ -2628,6 +2640,7 @@ export function CheckStage(props: CheckStageProps) {
     if (!l && !asked && !(note && fix) && !theirs) return null
     const mine = !!l && covered(l)
     const id = l ? l.id : (it?.problem?.id ?? null)
+    placed.in = !mine && !!asked
     return (
       <div className="iii-cloud-cs-fix">
         {/* An agent's row with no words for it has no heading over nothing: only its button follows. */}
@@ -2678,8 +2691,10 @@ export function CheckStage(props: CheckStageProps) {
                     : ask()
                 }
               >
+                <Bot aria-hidden />
                 {sendLabel(s, 'ready', 'Ask your agent to fix it')}
               </Button>
+              {acts}
               <span className="iii-cloud-desc">
                 {`fix in ${p?.workspace?.mode === 'checkout' ? 'your folder' : 'the repo'} · deploying doesn't wait for it`}
               </span>
@@ -2698,13 +2713,31 @@ export function CheckStage(props: CheckStageProps) {
       it?.file && c && p?.repository && !r.places
         ? github(s, `blob/${c.commit}/${it.file}${it.line != null ? `#L${it.line}` : ''}`)
         : null
+    // The buttons every peek ends with (on the row of "Ask your agent" when it has one): the line on GitHub, the finding to copy.
+    const acts = (
+      <>
+        {href ? (
+          <Button asChild variant="secondary">
+            <a href={href} target="_blank" rel="noreferrer">
+              <ExternalLink aria-hidden />
+              Open on GitHub
+              <span className="iii-cloud-sr"> (opens in a new tab)</span>
+            </a>
+          </Button>
+        ) : null}
+        <CopyFinding text={[r.title, where].filter(Boolean).join(' · ')} />
+      </>
+    )
+    const placed = { in: false }
+    const fix = fixOf(r, acts, placed)
     return (
       <>
+        {/* The code first, as the board draws it: the row above says what it is; the words under it say more. */}
+        {prob?.excerpt ? <Excerpt start={prob.excerpt.start_line} lines={prob.excerpt.lines} hit={it?.line} /> : null}
         <header className="iii-cloud-cs-dhead">
           <span className="iii-cloud-cs-dtag">
             {ofGroup.length > 1 ? `${r.tag} · ${ofGroup.indexOf(r) + 1} of ${ofGroup.length}` : r.tag}
           </span>
-          <h3 id="iii-cloud-cs-dh">{r.title}</h3>
           {r.explain ? <p className="iii-cloud-cs-explain">{r.explain}</p> : null}
           {where ? (
             <p className="iii-cloud-cs-loc">
@@ -2728,14 +2761,10 @@ export function CheckStage(props: CheckStageProps) {
               ) : null}
             </p>
           ) : null}
-          {prob?.excerpt ? (
-            <pre className="iii-cloud-cs-excerpt">
-              {prob.excerpt.lines.map((x, n) => `${prob.excerpt ? prob.excerpt.start_line + n : n}  ${x}`).join('\n')}
-            </pre>
-          ) : null}
         </header>
         {r.extra}
-        {fixOf(r)}
+        {fix}
+        {placed.in || !(href || it) ? null : <cl.PeekActions>{acts}</cl.PeekActions>}
         {prob && prob.source === 'cloud_plan' && r.line ? (
           <details className="iii-cloud-cs-raw">
             <Summary>What iii cloud said</Summary>
@@ -2817,6 +2846,7 @@ export function CheckStage(props: CheckStageProps) {
       name: `Deploy to ${env}`,
       mark: 'wait' as Mark,
       text: canDeployNow ? 'waits for you' : 'locked',
+      you: canDeployNow,
       detail: deployWords,
       on: sel === 'stage:deploy',
       onPick: () => setPicked('stage:deploy'),
@@ -2826,16 +2856,17 @@ export function CheckStage(props: CheckStageProps) {
     <div className="iii-cloud-cs" data-place="" data-narrow={narrow ? '' : undefined}>
       <Announcer />
       <CheckHead
+        eyebrow={eyebrow}
         verdict={title}
-        chip={chip}
+        pill={pill}
         pipe={replaced ? null : <PipeLine steps={pipe} busy={running} />}
         lines={
           <>
             {sub}
-            {note && !narrow ? <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{note}</p> : null}
+            {note ? <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{note}</p> : null}
           </>
         }
-        actions={narrow ? null : action}
+        actions={action}
       />
       {panel}
       {shownError ? <ActionError host={host} status={s} error={shownError} checkAgain={checkAgain} go={go} /> : null}
@@ -2854,61 +2885,82 @@ export function CheckStage(props: CheckStageProps) {
 
       {bar && !floating ? <AgentBar {...bar} /> : null}
 
-      {!replaced ? (
-        <CheckFound
-          rows={found}
-          shown={listed}
-          filter={kind}
-          onFilter={setKind}
-          query={word}
-          onQuery={setWord}
-          picked={selRow ? selRow.id : null}
-          onPick={(id) => setPicked(`row:${id}`)}
-          empty={running ? 'Nothing found so far; the local run may add some.' : 'Nothing found.'}
-          detail={selRow ? detailOfRow(selRow) : detailOfStage(selStage ?? 'plan')}
-        />
+      {/* A stage opened from the strip (or the one in trouble when nothing was found) shows its detail here. */}
+      {!replaced && sel.startsWith('stage:') ? (
+        <cl.Panel
+          flush
+          title={cards.find((x) => x.id === selStage)?.name ?? `Deploy to ${env}`}
+          aria-label="Stage"
+          role="region"
+        >
+          <section id="iii-cloud-cs-detail" className="iii-cloud-cs-detailpane" aria-labelledby="iii-cloud-cs-dh">
+            {detailOfStage(selStage ?? 'plan')}
+          </section>
+        </cl.Panel>
       ) : null}
 
-      {facts && c ? <Facts host={host} s={s} c={c} env={env} onChange={onChange} checked={checked} /> : null}
+      <div className="iii-cloud-cs-cols">
+        {!replaced ? (
+          <CheckFound
+            rows={found}
+            shown={listed}
+            filter={kind}
+            onFilter={setKind}
+            query={word}
+            onQuery={setWord}
+            picked={selRow ? selRow.id : null}
+            onPick={(id) => setPicked(selRow?.id === id ? 'closed' : `row:${id}`)}
+            empty={running ? 'Nothing found so far; the local run may add some.' : 'Nothing found.'}
+            peek={(id) => {
+              const r = found.find((x) => x.id === id)
+              return r ? detailOfRow(r) : null
+            }}
+          />
+        ) : null}
 
-      {!replaced ? (
-        <ValuesCard
-          env={env}
-          failedAt={
-            run?.status === 'failed' && run.error
-              ? { stage: run.error.stage, label: stageLabel(run.error.stage) }
-              : null
-          }
-          linesShown={tail.length > 0 && run?.status === 'failed'}
-          read={values}
-          count={needsYou(s, read).cloud.length}
-          onSet={(names) => setEditing(names)}
-          onSave={async (item, value) => {
-            const out = await call<ValuesSaved>('save', 'iii-cloud::values::save', {
-              environment_id: envId,
-              manifest: values.data?.manifest,
-              items: [{ name: item.name, from: 'typed', type: item.type, value }],
-            })
-            const failed = out?.results?.find((x) => !x.ok)
-            if (!out || failed) return failed?.error ? plainMessage(failed.error) : 'It was not saved.'
-            values.refetch()
-            checkAgain()
-            return null
-          }}
-          onSkip={async (names, skip) => {
-            const out = await call('skip', 'iii-cloud::values::skip', { environment_id: envId, names, skip })
-            if (out !== null) values.refetch()
-          }}
-          onRunWithout={async (names) => {
-            const out = await call('skip', 'iii-cloud::values::skip', { environment_id: envId, names, skip: true })
-            if (out !== null) {
-              values.refetch()
-              checkAgain()
-            }
-          }}
-          onAll={() => go({ at: 'secrets', env: envId })}
-        />
-      ) : null}
+        <div className="iii-cloud-cs-side">
+          {facts && c ? <Facts host={host} s={s} c={c} env={env} onChange={onChange} checked={checked} /> : null}
+
+          {!replaced ? (
+            <ValuesCard
+              env={env}
+              failedAt={
+                run?.status === 'failed' && run.error
+                  ? { stage: run.error.stage, label: stageLabel(run.error.stage) }
+                  : null
+              }
+              linesShown={tail.length > 0 && run?.status === 'failed'}
+              read={values}
+              count={needsYou(s, read).cloud.length}
+              onSet={(names) => setEditing(names)}
+              onSave={async (item, value) => {
+                const out = await call<ValuesSaved>('save', 'iii-cloud::values::save', {
+                  environment_id: envId,
+                  manifest: values.data?.manifest,
+                  items: [{ name: item.name, from: 'typed', type: item.type, value }],
+                })
+                const failed = out?.results?.find((x) => !x.ok)
+                if (!out || failed) return failed?.error ? plainMessage(failed.error) : 'It was not saved.'
+                values.refetch()
+                checkAgain()
+                return null
+              }}
+              onSkip={async (names, skip) => {
+                const out = await call('skip', 'iii-cloud::values::skip', { environment_id: envId, names, skip })
+                if (out !== null) values.refetch()
+              }}
+              onRunWithout={async (names) => {
+                const out = await call('skip', 'iii-cloud::values::skip', { environment_id: envId, names, skip: true })
+                if (out !== null) {
+                  values.refetch()
+                  checkAgain()
+                }
+              }}
+              onAll={() => go({ at: 'secrets', env: envId })}
+            />
+          ) : null}
+        </div>
+      </div>
 
       {quiet.map((i) =>
         // Without a detail there is nothing to open: a plain line.
@@ -2924,7 +2976,6 @@ export function CheckStage(props: CheckStageProps) {
         ),
       )}
 
-      <ActionBar narrow={narrow} action={action} note={barNote} />
       {importing ? (
         <ConfigImportDialog
           host={host}

@@ -1,8 +1,8 @@
 import { Skeleton } from '@iii-dev/console-ui'
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from 'react'
-import { axisTicks, barAt, barsWindow, brief, dayOf, rangeWords, stepWords, sum } from './loglines'
+import * as cl from './cloud'
+import { axisTicks, barAt, barsWindow, brief, dayOf, rangeWords, stepWords } from './loglines'
 import { plural } from './model'
-import { SectionCard } from './parts'
 import { LOG_LEVELS, type LogsFilter } from './route'
 import type { LogHistogram } from './types'
 
@@ -14,7 +14,7 @@ export const kindsOf = (level: Level) =>
   KINDS.filter((k) => LOG_LEVELS.indexOf(k) >= LOG_LEVELS.indexOf(level ?? 'debug'))
 
 /**
- * The lines of the page's filters counted by level over time: a bar per bucket, the errors at the top of it. The
+ * The lines of the page's filters over time: a neutral bar per bucket, red only for the error share of a bucket. The
  * time is picked on the bars themselves: a drag across them reads that window, a bar alone reads its own span (a
  * touch or a key does the same; Shift and the arrows span). The page reads the new window when `onRange` says it.
  */
@@ -22,10 +22,8 @@ export function LogsChart({
   data,
   loading,
   failed,
-  title,
   level,
   narrow,
-  onLevel,
   onRange,
 }: {
   /** Null while the first read is out. */
@@ -33,11 +31,8 @@ export function LogsChart({
   loading: boolean
   /** The read failed: its words stand where the bars would. */
   failed?: ReactNode
-  /** "Last 7 days", or the window picked. */
-  title: string
   level: Level
   narrow: boolean
-  onLevel: (l: Level) => void
   onRange: (since: string, until: string) => void
 }) {
   const b = data?.buckets ?? []
@@ -46,9 +41,6 @@ export function LogsChart({
   const kinds = kindsOf(level)
   const sumOf = (x: LogHistogram['buckets'][number]) => kinds.reduce((n, k) => n + (x[k] ?? 0), 0)
   const top = Math.max(1, ...b.map(sumOf))
-  const errors = sum(b, 'error')
-  const warns = sum(b, 'warn')
-  const infos = sum(b, 'info') + sum(b, 'debug')
 
   const plot = useRef<HTMLDivElement>(null)
   const cols = useRef<(HTMLButtonElement | null)[]>([])
@@ -135,6 +127,7 @@ export function LogsChart({
     body = <p className="iii-cloud-hist-none">No lines in this window.</p>
   } else {
     const shown = hover === null ? null : tipFor(hover)
+    const per = stepWords(data.step_seconds) === 'hour' ? '1 hour' : stepWords(data.step_seconds)
     body = (
       <>
         {/* biome-ignore lint/a11y/useSemanticElements: <fieldset> would add its own border, padding and min-width */}
@@ -187,17 +180,7 @@ export function LogsChart({
                 {n ? (
                   <span className="iii-cloud-hist-col" style={{ height: `${Math.max(4, (n / top) * 100)}%` }}>
                     {kinds.includes('error') && x.error ? (
-                      <span className="iii-cloud-hist-seg" data-level="error" style={{ flexGrow: x.error }} />
-                    ) : null}
-                    {kinds.includes('warn') && x.warn ? (
-                      <span className="iii-cloud-hist-seg" data-level="warn" style={{ flexGrow: x.warn }} />
-                    ) : null}
-                    {x.info + (x.debug ?? 0) && kinds.includes('info') ? (
-                      <span
-                        className="iii-cloud-hist-seg"
-                        data-level="info"
-                        style={{ flexGrow: x.info + (x.debug ?? 0) }}
-                      />
+                      <span className="iii-cloud-hist-err" style={{ height: `${(x.error / n) * 100}%` }} />
                     ) : null}
                   </span>
                 ) : (
@@ -236,43 +219,18 @@ export function LogsChart({
         </div>
         <p className="iii-cloud-hist-help">
           {narrow
-            ? `Tap a bar to read its ${stepWords(data.step_seconds)}.`
-            : `Drag across the bars to read that window; a bar alone reads its ${stepWords(data.step_seconds)}.`}
+            ? `Each bar is ${per}. Tap one to read it.`
+            : `Each bar is ${per}, the red part is its errors. Drag across the bars to read that window.`}
         </p>
       </>
     )
   }
 
-  const shown = !!data && !!count && !failed
   return (
-    <SectionCard
-      title={title}
-      label="Lines per bucket"
-      className="iii-cloud-hist"
-      busy={loading}
-      sub={shown ? `every ${stepWords(data.step_seconds)}` : undefined}
-      end={
-        shown ? (
-          <span className="iii-cloud-hist-legend">
-            {kinds.includes('error') ? (
-              <span data-level="error">
-                {errors && level !== 'error' ? (
-                  <button type="button" className="iii-cloud-linkbtn" onClick={() => onLevel('error')}>
-                    {plural(errors, 'error')}
-                  </button>
-                ) : (
-                  <span>{errors ? plural(errors, 'error') : 'no errors'}</span>
-                )}
-              </span>
-            ) : null}
-            {kinds.includes('warn') ? <span data-level="warn">{plural(warns, 'warning')}</span> : null}
-            {kinds.includes('info') ? <span data-level="info">{plural(infos, 'info line')}</span> : null}
-          </span>
-        ) : undefined
-      }
-      flush
-    >
-      <div className="iii-cloud-hist-body">{body}</div>
-    </SectionCard>
+    <cl.Panel className="iii-cloud-hist" aria-label="Lines per bucket" role="region">
+      <div className="iii-cloud-hist-body" aria-busy={loading || undefined}>
+        {body}
+      </div>
+    </cl.Panel>
   )
 }

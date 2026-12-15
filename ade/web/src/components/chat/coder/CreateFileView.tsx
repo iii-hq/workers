@@ -7,10 +7,14 @@
  * structured WireError {code, message}; the message names the corrective
  * next call (e.g. C217 → retry with overwrite: true) and is shown verbatim.
  */
-import { TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from '@iii-workers/icons'
 import { formatBytes } from '@/components/chat/sandbox/format'
 import { Chip } from '@/components/chat/sandbox/terminal/Terminal'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { CoderNewFilePreview, CoderOverwritePreview } from './CoderDiff'
 import { OpenInEditorButton } from './OpenInEditorButton'
 import {
@@ -44,8 +48,8 @@ export function CreateFileView({
   const parentsAny = req.files.some((f) => f.parents !== false)
 
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-border">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{req.files.length}</Chip>
         {parentsAny ? <Chip label="parents">true</Chip> : null}
         {running ? (
@@ -72,12 +76,19 @@ export function CreateFileView({
                 <span className="text-ink-ghost text-meta">· unresolved</span>
               ) : null}
               {result.error ? (
-                <Hint label={result.error.message}>
-                  <span className="inline-flex items-center gap-1 text-warn cursor-help">
-                    <TriangleAlert aria-hidden className="size-4" />
-                    {result.error.code}
-                  </span>
-                </Hint>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span className="inline-flex items-center gap-1 text-warn cursor-help">
+                        <TriangleAlert aria-hidden className="size-4" />
+                        {result.error.code}
+                      </span>
+                    }
+                  />
+                  <TooltipContent side="bottom">
+                    {result.error.message}
+                  </TooltipContent>
+                </Tooltip>
               ) : (
                 <span className="text-warn">Error</span>
               )}
@@ -88,7 +99,7 @@ export function CreateFileView({
         if (result?.success) {
           return (
             <div key={file.path}>
-              <div className="bg-paper-2 border-b border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
+              <div className=" border-b border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
                 <Chip label="wrote">{formatBytes(result.bytes_written)}</Chip>
                 <span className="font-mono text-xs text-ink">{file.path}</span>
                 <OpenInEditorButton path={result.path} />

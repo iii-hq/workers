@@ -51,7 +51,10 @@ function fieldKind(definition: JsonObject, value: unknown): ProviderFieldKind {
 }
 
 function fieldLabel(key: string): string {
-  const words = key.replace(/[_-]+/g, ' ').trim()
+  const words = key
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .replace(/\b(api|url|id)\b/gi, (word) => word.toUpperCase())
   return words ? words[0].toUpperCase() + words.slice(1) : key
 }
 

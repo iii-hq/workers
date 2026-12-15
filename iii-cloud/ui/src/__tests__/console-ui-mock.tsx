@@ -247,7 +247,12 @@ export const TabsList = passthrough('div')
 export const TabsTrigger = ({ value, children }: P) => {
   const c = useContext(TabsCtx)
   return (
-    <button type="button" role="tab" aria-selected={c.value === value} onClick={() => c.set?.(value as string)}>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={c.value === value}
+      onClick={() => (c.value === value ? undefined : c.set?.(value as string))}
+    >
       {children}
     </button>
   )
@@ -465,3 +470,5 @@ export const DirectoryPicker = ({ value, onChange, emptyLabel, triggerAppearance
 )
 export const Switch = ({ className: _c, ...p }: P) => <input type="checkbox" {...(strip(p).rest as object)} />
 export const TerminalCommandLine = ({ command }: P) => <code data-command>{command as string}</code>
+export const Wordmark = () => <svg data-wordmark aria-hidden />
+export const Kbd = passthrough('span')

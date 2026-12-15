@@ -351,7 +351,7 @@ describe('BackgroundStore', () => {
     expect(items(store)[0].state).toBe('lost')
   })
 
-  it('"Stopping…" holds against a late output notice; a state notice gives it back', async () => {
+  it('"Stopping" holds against a late output notice; a state notice gives it back', async () => {
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),
       [BACKGROUND_STOP_FN]: () => ({ id: 'b1', state: 'stopping' }),
@@ -373,7 +373,7 @@ describe('BackgroundStore', () => {
     )
   })
 
-  it('shows "Stopping…" before the stop goes out, so a second click asks nothing', async () => {
+  it('shows "Stopping" before the stop goes out, so a second click asks nothing', async () => {
     let answer: (value: unknown) => void = () => {}
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),
@@ -527,7 +527,7 @@ describe('BackgroundStore', () => {
     store.dispose()
   })
 
-  it('holds "Stopping…" after the stop call returns, over a list that still says running, until a state notice', async () => {
+  it('holds "Stopping" after the stop call returns, over a list that still says running, until a state notice', async () => {
     let listed = { items: [wire({ rev: 1 })] }
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => listed,

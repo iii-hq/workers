@@ -1,4 +1,4 @@
-import { ExternalLink, Link2 } from 'lucide-react'
+import { ExternalLink, Link2 } from '@iii-workers/icons'
 import { useMemo } from 'react'
 import type { VisualizationSpan } from '../lib/traceTransform'
 import { EmptyState } from '../ui/EmptyState'

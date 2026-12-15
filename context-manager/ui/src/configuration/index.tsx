@@ -23,13 +23,13 @@ const BUDGET_FIELDS: NumericField[] = [
     key: 'reserved_tokens_cap',
     label: 'Reserve cap (tokens)',
     defaultValue: 20_000,
-    description: 'Maximum model-input reserve after the percentage is applied.',
+    description: 'Upper limit on the reserve.',
   },
   {
     key: 'reserved_pct',
     label: 'Context reserve (%)',
     defaultValue: 10,
-    description: 'Share of the context window reserved for model output.',
+    description: 'Share of the context window kept for the reply.',
   },
 ]
 
@@ -38,43 +38,43 @@ const PRUNING_FIELDS: NumericField[] = [
     key: 'protect_recent_tokens',
     label: 'Protected recent output (tokens)',
     defaultValue: 40_000,
-    description: 'Newest function-output tokens kept during normal pruning. Set to 0 to disable this window.',
+    description: 'Newest function output kept as is. 0 turns this off.',
   },
   {
     key: 'decay_user_turns',
     label: 'Function result decay (user turns)',
     defaultValue: 0,
-    description: 'Prune eligible outputs after this many subsequent user turns. Set to 0 to turn decay off.',
+    description: 'Prune output after this many user turns. 0 turns this off.',
   },
   {
     key: 'protected_user_turns',
     label: 'Protected recent turns',
     defaultValue: 2,
-    description: 'Keep outputs in this many most recent user turns. Set to 0 to disable this protection.',
+    description: 'Keep output from this many recent user turns. 0 turns this off.',
   },
   {
     key: 'min_free_tokens',
     label: 'Minimum useful reduction (tokens)',
     defaultValue: 20_000,
-    description: 'Skip normal pruning when it would release fewer tokens.',
+    description: 'Skip pruning if it would free fewer tokens.',
   },
   {
     key: 'max_output_chars',
     label: 'Verbose output threshold (characters)',
     defaultValue: 2_000,
-    description: 'Longer outputs are immediately eligible outside protection; shorter outputs can still decay.',
+    description: 'Longer output can be pruned right away.',
   },
   {
     key: 'max_result_tokens',
     label: 'Per-result cap (tokens)',
     defaultValue: 20_000,
-    description: 'Hard ceiling for each function result. Set to 0 to disable.',
+    description: 'Hard limit per function result. 0 turns this off.',
   },
   {
     key: 'tail_turns',
     label: 'Verbatim tail (turns)',
     defaultValue: 2,
-    description: 'Recent user and assistant turns retained during compaction.',
+    description: 'Recent turns kept word for word when compacting.',
   },
 ]
 
@@ -83,13 +83,13 @@ const RUNTIME_FIELDS: NumericField[] = [
     key: 'lease_ttl_secs',
     label: 'Compaction lease TTL (seconds)',
     defaultValue: 300,
-    description: 'How long another worker must honor an active compaction lease.',
+    description: 'How long a running compaction blocks others.',
   },
   {
     key: 'summarizer_timeout_ms',
     label: 'Summarizer timeout (milliseconds)',
     defaultValue: 320_000,
-    description: 'Maximum duration of one summarizer request.',
+    description: 'Longest one summary request can run.',
   },
 ]
 
@@ -197,10 +197,7 @@ export function ContextManagerConfigForm(props: ConfigFormProps) {
 
   return (
     <div className="ctx-cfg" ref={rootRef}>
-      <SettingsSection
-        title="Context budget"
-        description="Defaults for context assembly. Request-level options can override matching settings."
-      >
+      <SettingsSection title="Context budget" description="Requests can override these.">
         <SettingsList>
           {fields(BUDGET_FIELDS)}
           <SettingsRow
@@ -208,7 +205,7 @@ export function ContextManagerConfigForm(props: ConfigFormProps) {
             label={<label htmlFor="context-manager-cfg-fallback">Fallback model limits</label>}
             description={
               <span id="context-manager-cfg-fallback-description">
-                Use conservative 8,192 input and 1,024 output limits when model limits cannot be resolved.
+                Uses 8,192 in and 1,024 out when model limits are unknown.
               </span>
             }
             meta={<span id="context-manager-cfg-fallback-default">Default: on.</span>}
@@ -235,17 +232,11 @@ export function ContextManagerConfigForm(props: ConfigFormProps) {
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Pruning and compaction"
-        description="Control which function output is retained verbatim and when compaction is worthwhile."
-      >
+      <SettingsSection title="Pruning and compaction">
         <SettingsList>{fields(PRUNING_FIELDS)}</SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Runtime"
-        description="Set compaction coordination and summarizer request limits. Changes apply to the next call."
-      >
+      <SettingsSection title="Runtime" description="Changes apply to the next call.">
         <SettingsList>
           {fields(RUNTIME_FIELDS)}
           <SettingsRow
@@ -253,7 +244,7 @@ export function ContextManagerConfigForm(props: ConfigFormProps) {
             label={<label htmlFor="context-manager-cfg-lease-dir">Lease directory</label>}
             description={
               <span id="context-manager-cfg-lease-dir-description">
-                Stores compaction lease files. A leading ~/ expands to the home directory.
+                Where compaction lease files go. ~/ is your home folder.
               </span>
             }
             meta={

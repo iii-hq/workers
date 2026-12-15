@@ -1,17 +1,19 @@
 import {
   Badge,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   IconButton,
   ListItem,
+  ShadcnDropdownMenu,
+  ShadcnDropdownMenuContent,
+  ShadcnDropdownMenuGroup,
+  ShadcnDropdownMenuItem,
+  ShadcnDropdownMenuSeparator,
+  ShadcnDropdownMenuTrigger,
   StatusDot,
   TableCell,
   TableRow,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { EllipsisVertical } from 'lucide-react'
+import { Copy, EllipsisVertical, MessageCircle, PanelRight, Replace, Trash2 } from '@iii-workers/icons'
 import type { SessionCronTask, SystemCronObserver } from '../lib/api'
 import { describeCron, nextCronRun, untilLabel } from '../lib/cron'
 import { statusView } from './status'
@@ -96,29 +98,52 @@ export function TaskRow({
         {task.fromChat ? <span className="cron-ui-cell-note">{chatLabel(task)}</span> : null}
       </TableCell>
       <TableCell>
-        <Badge className="cron-ui-target">{targetLabel(task)}</Badge>
+        <Badge className="cron-ui-target" title={targetLabel(task)}>
+          <span className="cron-ui-target-text">{targetLabel(task)}</span>
+        </Badge>
       </TableCell>
       <TableCell>{cadenceLabel(task.expression)}</TableCell>
       <TableCell>{nextRunLabel(task.expression, now)}</TableCell>
       <TableCell className="cron-ui-cell-numeric">{runsLabel(task)}</TableCell>
       <TableCell className="cron-ui-cell-actions">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton
-              label={`Actions for ${task.label ?? task.observerId}`}
-              onClick={(event: React.MouseEvent) => event.stopPropagation()}
-            >
-              <EllipsisVertical className={uiClasses.icon} aria-hidden />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={onOpen}>Open details</DropdownMenuItem>
-            <DropdownMenuItem onSelect={onOpenConversation}>Open conversation</DropdownMenuItem>
-            <DropdownMenuItem onSelect={onReplace}>Replace</DropdownMenuItem>
-            <DropdownMenuItem onSelect={onCopyId}>Copy observer id</DropdownMenuItem>
-            <DropdownMenuItem onSelect={onRemove}>Remove</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <ShadcnDropdownMenu>
+          <ShadcnDropdownMenuTrigger
+            // The row opens its details on click; the menu button must not.
+            onClick={(event) => event.stopPropagation()}
+            render={
+              <IconButton label={`Actions for ${task.label ?? task.observerId}`}>
+                <EllipsisVertical className={uiClasses.icon} aria-hidden />
+              </IconButton>
+            }
+          />
+          {/* Clicks inside the (portalled) menu still bubble to the row in
+              React; stop them here so picking an action does only that. */}
+          <ShadcnDropdownMenuContent align="end" sideOffset={6} onClick={(event) => event.stopPropagation()}>
+            <ShadcnDropdownMenuGroup>
+              <ShadcnDropdownMenuItem onClick={onOpen}>
+                <PanelRight aria-hidden />
+                Open details
+              </ShadcnDropdownMenuItem>
+              <ShadcnDropdownMenuItem onClick={onOpenConversation}>
+                <MessageCircle aria-hidden />
+                Open conversation
+              </ShadcnDropdownMenuItem>
+              <ShadcnDropdownMenuItem onClick={onReplace}>
+                <Replace aria-hidden />
+                Replace
+              </ShadcnDropdownMenuItem>
+              <ShadcnDropdownMenuItem onClick={onCopyId}>
+                <Copy aria-hidden />
+                Copy observer id
+              </ShadcnDropdownMenuItem>
+            </ShadcnDropdownMenuGroup>
+            <ShadcnDropdownMenuSeparator />
+            <ShadcnDropdownMenuItem variant="destructive" onClick={onRemove}>
+              <Trash2 aria-hidden />
+              Remove
+            </ShadcnDropdownMenuItem>
+          </ShadcnDropdownMenuContent>
+        </ShadcnDropdownMenu>
       </TableCell>
     </TableRow>
   )
@@ -146,7 +171,9 @@ export function ObserverRow({
       </TableCell>
       <TableCell className="cron-ui-cell-strong">{observer.workerName}</TableCell>
       <TableCell>
-        <Badge className="cron-ui-target">{observer.functionId}</Badge>
+        <Badge className="cron-ui-target" title={observer.functionId}>
+          <span className="cron-ui-target-text">{observer.functionId}</span>
+        </Badge>
       </TableCell>
       <TableCell>{cadenceLabel(observer.expression)}</TableCell>
       <TableCell>{nextRunLabel(observer.expression, now)}</TableCell>

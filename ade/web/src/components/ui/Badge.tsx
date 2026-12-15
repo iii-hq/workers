@@ -18,7 +18,7 @@ const variantTone: Record<BadgeVariant, string> = {
   ok: 'bg-ok-muted text-ok',
   warn: 'bg-warn-muted text-warn',
   alert: 'bg-alert-muted text-alert',
-  accent: 'bg-accent-muted text-accent',
+  accent: 'bg-accent-muted text-accent-ink',
 }
 
 export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
@@ -37,7 +37,7 @@ export function Badge({
       variant="outline"
       className={cn(
         // Touch-sized on phones, 12px type from `sm` up.
-        'h-auto max-w-full rounded-full border-transparent px-2.5 py-1 font-sans text-base sm:text-xs',
+        'h-auto max-w-full rounded-sm border-transparent px-2.5 py-1 font-sans text-base sm:text-xs',
         variantTone[variant],
         className,
       )}

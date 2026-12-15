@@ -16,7 +16,7 @@ import {
   JsonHighlight,
   Skeleton,
 } from '@iii-dev/console-ui'
-import { ExternalLink } from 'lucide-react'
+import { ExternalLink } from '@iii-workers/icons'
 import {
   browserSessionIdFromCall,
   isBrowserFunction,
@@ -54,7 +54,7 @@ export function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       {ns ? <span style={{ color: 'var(--color-ink-faint)' }}>{ns}</span> : null}
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>{op}</span>
+      <span style={{ color: 'var(--color-ink)' }}>{op}</span>
     </>
   )
 }

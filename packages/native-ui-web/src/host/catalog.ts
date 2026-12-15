@@ -215,5 +215,5 @@ export function checkValue(prop: PropSpec, value: Json): string | null {
   }
 }
 
-/** The Lucide names every catalogue 3 host bundles. */
+/** The icon names every catalogue 3 host bundles. */
 export const ICON_NAMES: readonly string[] = catalog.icons.names

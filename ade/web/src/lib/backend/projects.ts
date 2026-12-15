@@ -44,16 +44,33 @@ export type ProjectColor =
   | 'green'
   | 'amber'
   | 'rose'
+  | 'peach'
+  | 'periwinkle'
+  | 'coral'
+  | 'matcha'
+  | 'orchid'
+  | 'titanium'
 
-/** The six hues (§0.6), in swatch order, with their accessible names (§1.3.2). */
+/**
+ * The twelve swatches, in picker order, with their names. The first six
+ * ids are the original hues, kept so stored projects stay valid; they
+ * paint as Sky, Lavender, Mint, Rose, Honey and Aqua now. Each paints a
+ * top-to-bottom gradient per theme (`--color-project-<id>-top/-bottom`).
+ */
 export const PROJECT_COLORS: readonly { value: ProjectColor; label: string }[] =
   [
-    { value: 'blue', label: 'Blue' },
-    { value: 'purple', label: 'Violet' },
-    { value: 'teal', label: 'Teal' },
-    { value: 'green', label: 'Green' },
-    { value: 'amber', label: 'Amber' },
+    { value: 'blue', label: 'Sky' },
+    { value: 'purple', label: 'Lavender' },
+    { value: 'peach', label: 'Peach' },
+    { value: 'green', label: 'Mint' },
     { value: 'rose', label: 'Rose' },
+    { value: 'periwinkle', label: 'Periwinkle' },
+    { value: 'amber', label: 'Honey' },
+    { value: 'teal', label: 'Aqua' },
+    { value: 'coral', label: 'Coral' },
+    { value: 'matcha', label: 'Matcha' },
+    { value: 'orchid', label: 'Orchid' },
+    { value: 'titanium', label: 'Titanium' },
   ]
 
 export function isProjectColor(value: unknown): value is ProjectColor {

@@ -3,8 +3,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { PageHeader } from '@/components/ui/PageChrome'
-import { TooltipProvider } from '@/components/ui/Tooltip'
 import { type PaneActions, PaneActionsProvider } from '@/lib/pane-actions'
 
 ;(

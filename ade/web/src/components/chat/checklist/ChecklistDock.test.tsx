@@ -65,7 +65,7 @@ describe('ChecklistDock', () => {
   it('does not spin while paused', () => {
     const html = render({ running: false, defaultOpen: true })
     expect(html).not.toContain('animate-spin')
-    expect(html).toContain('lucide-circle-pause')
+    expect(html).toContain('data-iii-icon="circle-pause"')
   })
 
   it('shows every step detail when asked, for a finished list', () => {

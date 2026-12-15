@@ -8,7 +8,7 @@
 
 import { Button, Eyebrow, type Host } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Cpu, FileText, TriangleAlert } from 'lucide-react'
+import { Cpu, FileText, TriangleAlert } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { TokenIcon } from '../page/agent-fields'
 import type { PlanRecord } from './api'

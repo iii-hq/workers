@@ -18,7 +18,8 @@ export function fakeHost(
     iii: {
       browserId: 'console-test',
       call: vi.fn(async (id: string, payload?: Record<string, unknown>) => {
-        calls.push({ id, payload })
+        // The header's bell reads the alerts on every page: a suite that gave no answer for them did not ask.
+        if (id !== 'iii-cloud::alerts' || id in answers) calls.push({ id, payload })
         if (id === 'iii-cloud::status') return typeof status === 'function' ? status() : status
         const a = answers[id]
         if (a instanceof Error) throw a

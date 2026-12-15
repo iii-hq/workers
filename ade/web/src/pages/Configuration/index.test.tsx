@@ -278,9 +278,9 @@ describe('Configuration settings workspace', () => {
 
     const html = renderConfiguration()
 
-    expect(html).not.toContain('lucide-box')
-    expect(html).toContain('lucide-layout-template')
-    expect(html).toContain('lucide-workflow')
+    expect(html).not.toContain('data-iii-icon="box"')
+    expect(html).toContain('data-iii-icon="layout-template"')
+    expect(html).toContain('data-iii-icon="workflow"')
   })
 
   it('keeps the family identity while distinguishing named instances', () => {
@@ -297,7 +297,7 @@ describe('Configuration settings workspace', () => {
     const html = renderConfiguration()
 
     expect(html).toContain('Browser · browser-team-a')
-    expect(html).toContain('lucide-earth')
-    expect(html).not.toContain('lucide-box')
+    expect(html).toContain('data-iii-icon="globe"')
+    expect(html).not.toContain('data-iii-icon="box"')
   })
 })

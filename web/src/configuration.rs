@@ -88,7 +88,7 @@ fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "web",
-        description: "Timeouts, byte caps, user-agent, and loopback policy for the web::fetch worker.",
+        description: "Limits for fetching web pages.",
         schema: WebConfig::json_schema(),
         default_value: WebConfig::default().to_json(),
     }

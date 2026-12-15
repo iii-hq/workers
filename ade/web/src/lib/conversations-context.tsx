@@ -109,6 +109,12 @@ interface ConversationsContextValue extends ConversationsApi {
    */
   shellAvailable: boolean
   /**
+   * The shell presence probe is still in flight: the composer keeps the
+   * folder chip's place (disabled) rather than adding it when the answer
+   * lands and pushing the input down.
+   */
+  shellLoading?: boolean
+  /**
    * Whether the optional `worktree` worker is connected. Gates the picker's
    * worktrees tab, the working-directory worktree badge, claim/release, and
    * the landed / land-blocked live events. Only meaningful on the real
@@ -169,7 +175,8 @@ export function ConversationsProvider({
   const approvalGateAvailable = isApprovalGateAvailable(
     useApprovalGateStatus(backend.id === 'real'),
   )
-  const shellAvailable = isShellAvailable(useShellStatus(backend.id === 'real'))
+  const shellStatus = useShellStatus(backend.id === 'real')
+  const shellAvailable = isShellAvailable(shellStatus)
   const worktreeAvailable = isWorktreeAvailable(
     useWorktreeStatus(backend.id === 'real'),
   )
@@ -439,6 +446,7 @@ export function ConversationsProvider({
     harnessStatus,
     approvalGateAvailable,
     shellAvailable,
+    shellLoading: shellStatus.loading,
     worktreeAvailable,
     memoryAvailable,
     githubAvailable,

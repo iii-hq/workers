@@ -5,7 +5,7 @@
  * icons, in-bar labels, the hover/selection ring recipe) live here too.
  */
 
-import { Flame, Sparkle, SquareFunction, Zap } from 'lucide-react'
+import { Flame, Sparkle, SquareFunction, Zap } from '@iii-workers/icons'
 import { getWorkerColor, SPAN_STATUS_COLORS } from '../../lib/traceColors'
 import { MiddleTruncate } from '../MiddleTruncate'
 import type { TimelineSpan, TimelineSpanKind } from './layout'

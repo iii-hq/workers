@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { type SideChatQuote, sideChatsMadeHere } from '@/lib/chat-aside'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import type { Conversation } from '@/types/chat'
@@ -145,7 +145,7 @@ function render(
   }
   act(() =>
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ChatAside
           conversation={conversation}
           side="right"

@@ -1,0 +1,152 @@
+/* Worker config (third line tab of Secrets & variables): fields by worker, and the bar of changes not applied.
+   Every rule starts with [data-iii-ui='iii-cloud']. */
+[data-iii-ui='iii-cloud'] .iii-cloud-wc {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-rows {
+  display: flex;
+  flex-direction: column;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(200px, 1fr);
+  align-items: start;
+  gap: 8px 20px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-row:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-row[data-changed] {
+  background: var(--color-warn-muted);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-key {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-key > label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-key > button {
+  flex: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-val {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-value {
+  margin: 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-area {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-hidden {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-err {
+  margin: 0;
+  color: var(--cl-alert-ink);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-self: center;
+  gap: 10px;
+  max-width: min(100%, 760px);
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-barline > b {
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-bar[data-narrow] {
+  align-self: stretch;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-barline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-detail {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 40vh;
+  overflow-y: auto;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-dline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc[data-narrow] .iii-cloud-wc-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-bar[data-narrow] .iii-cloud-wc-actions {
+  flex: 1 1 100%;
+  margin-left: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc-bar[data-narrow] .iii-cloud-wc-actions > button {
+  flex: 1;
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wc svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}

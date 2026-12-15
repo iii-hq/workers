@@ -18,6 +18,8 @@ import {
   lastSpokenEntry,
   parseGithubRemote,
   parseNumstat,
+  parseNumstatFiles,
+  parseStatusFiles,
   parseStatusHeader,
   pullRequestCommand,
   readGitSummary,
@@ -315,6 +317,7 @@ describe('git parsing', () => {
       },
       diff: { exit_code: 0, stdout: '5\t1\ta.ts\n' },
       remote: { exit_code: 0, stdout: 'git@github.com:o/r.git\n' },
+      'rev-parse': { exit_code: 0, stdout: '/repo\n' },
     }
     const call = (async (_fn: string, payload?: Record<string, unknown>) => {
       const args = payload?.args as string[]
@@ -327,6 +330,11 @@ describe('git parsing', () => {
       added: 5,
       removed: 1,
       repo: 'o/r',
+      root: '/repo',
+      files: [
+        { path: 'a.ts', status: 'modified', added: 5, removed: 1 },
+        { path: 'b.ts', status: 'created', added: null, removed: null },
+      ],
     })
     outputs.status = { exit_code: 128, stdout: '' }
     expect(await readGitSummary(call, '/tmp')).toBeNull()
@@ -948,5 +956,39 @@ describe('pull request actions', () => {
       }),
     ).toEqual(['o/r#7'])
     expect(dismissedPullRequests(null)).toEqual([])
+  })
+
+  it('reads each changed file: created, modified, deleted, renamed', () => {
+    expect(
+      parseStatusFiles([
+        '## main',
+        '?? new.ts',
+        'A  added.ts',
+        ' M src/edit.ts',
+        'D  gone.ts',
+        'R  old/name.ts -> new/name.ts',
+        ' M "with space.ts"',
+      ]),
+    ).toEqual([
+      { path: 'new.ts', status: 'created', added: null, removed: null },
+      { path: 'added.ts', status: 'created', added: null, removed: null },
+      { path: 'src/edit.ts', status: 'modified', added: null, removed: null },
+      { path: 'gone.ts', status: 'deleted', added: null, removed: null },
+      {
+        path: 'new/name.ts',
+        from: 'old/name.ts',
+        status: 'renamed',
+        added: null,
+        removed: null,
+      },
+      { path: 'with space.ts', status: 'modified', added: null, removed: null },
+    ])
+  })
+
+  it('counts lines per file, skipping binaries and renames', () => {
+    const counts = parseNumstatFiles(
+      '3\t1\ta.ts\n-\t-\timage.png\n2\t2\told.ts => new.ts\n',
+    )
+    expect([...counts]).toEqual([['a.ts', { added: 3, removed: 1 }]])
   })
 })

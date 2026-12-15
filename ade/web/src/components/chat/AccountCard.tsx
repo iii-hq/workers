@@ -1,4 +1,4 @@
-import { Ellipsis } from 'lucide-react'
+import { Ellipsis } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
@@ -8,7 +8,6 @@ import {
 import { RadioGroupItem } from '@/components/shadcn/radio-group'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { FactMeter } from '@/components/ui/FactCard'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
 import { SplitBar } from '@/components/ui/SplitBar'
 import type {
   AccountSplit,
@@ -249,7 +248,7 @@ export function AccountCard({
           {a.name}
         </span>
         {isGlobal ? (
-          <span className="shrink-0 rounded-full bg-muted px-1.5 text-meta text-ink-faint">
+          <span className="shrink-0 rounded-sm bg-muted px-1.5 text-meta text-ink-faint">
             {GLOBAL_TAG}
           </span>
         ) : null}
@@ -331,7 +330,7 @@ function AccountMenu({
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={`More actions for ${a.name}`}
-        render={<QuietIconButton className="-my-1" />}
+        render={<Button variant="quiet" size="icon-sm" className="-my-1" />}
       >
         <Ellipsis aria-hidden className="size-4" />
       </DropdownMenuTrigger>

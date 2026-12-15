@@ -1,6 +1,6 @@
 import type { FunctionCallMessage, FunctionCallRenderer, Host } from '@iii-dev/console-ui'
 import { Button, Card, MetaRow } from '@iii-dev/console-ui'
-import { KeyRound, Rocket, ShieldCheck, ShieldQuestion } from 'lucide-react'
+import { KeyRound, Rocket, ShieldCheck, ShieldQuestion } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { failureTitle } from './FailureCard'
 import { useRecord, useStatusSnapshot } from './hub'

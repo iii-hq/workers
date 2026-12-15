@@ -25,7 +25,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { MessageSquare, RadioTower, RefreshCw } from 'lucide-react'
+import { MessageSquare, RadioTower, RefreshCw } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useControlPlaneOverview, type ControlPlaneOverviewData as ControlPlaneData } from './useControlPlaneOverview'
 import { ControlPlaneHost, useControlPlaneHost } from './host'

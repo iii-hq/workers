@@ -1,5 +1,5 @@
 import { ShadcnButton } from '@iii-dev/console-ui'
-import { CircleAlert, type LucideIcon } from 'lucide-react'
+import { CircleAlert, type LucideIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 
 /** A one-line alert above the content: what went wrong, why, and one way out. */
