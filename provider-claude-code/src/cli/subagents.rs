@@ -136,7 +136,7 @@ async fn process_age_ms(pid: u32) -> Option<u64> {
 }
 
 /// When `file` was last written, in milliseconds since the epoch.
-fn modified_ms(file: &Path) -> Option<u64> {
+pub(crate) fn modified_ms(file: &Path) -> Option<u64> {
     let at = std::fs::metadata(file).ok()?.modified().ok()?;
     Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
 }

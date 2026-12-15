@@ -34,6 +34,12 @@ pub struct Launch {
     /// it then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_permissions: Option<bool>,
+    /// For one started before the setting (`skip_permissions` None):
+    /// whether its transcript said it runs in `bypassPermissions` (the last
+    /// `permission-mode` entry Claude Code wrote) when the worker read it,
+    /// once. None: not read yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_seen: Option<bool>,
 }
 
 /// What a Chat turn wants `claude` to run with.
@@ -335,6 +341,9 @@ pub struct Sess {
     pub prompt_owed: Option<u64>,
     /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
     pub ready_wait: bool,
+    /// A restart the turns want waits for Claude Code to be idle, and the
+    /// Chat was told so (once, until it happens).
+    pub restart_held_told: bool,
 }
 
 impl Sess {
@@ -398,6 +407,7 @@ impl Sess {
             stopped_ms: 0,
             prompt_owed: None,
             ready_wait: false,
+            restart_held_told: false,
             term_card: None,
             term_missed: 0,
             dialog_since: None,

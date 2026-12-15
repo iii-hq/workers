@@ -405,27 +405,43 @@ harness) changes nothing.
   runs (a card's answer, a prompt typed in the terminal) starts nothing.
 - **Never while Claude Code is busy.** No restart (for this setting, an
   account move, a model or an effort) happens while Claude Code works on a
-  turn (`claude agents` lists it `busy`), waits on the person (a question, a
-  permission, a dialog: `waiting`, a `blocked` job, a `waitingFor`), or while
-  one of its sub-agents (Agent tool) still runs: the message goes to the
-  running session as it is, and the restart waits for a turn that finds it
-  idle. Its background shells and monitors may run for ever, so they do not
-  hold it: they end with the restart (the worker logs it). A stop that fails
-  leaves the session as it is too: no copy starts beside a session that may
-  still run, the message goes to it, and a later idle turn restarts it.
+  turn (`claude agents` lists it `busy`), waits on the person (a permission,
+  a dialog: `waiting`, or something in `waitingFor`), or while one of its
+  sub-agents (Agent tool) still runs: the message goes to the
+  running session as it is, the Chat shows once "Claude Code is still
+  working in the background; the new settings apply when it finishes.", and
+  the restart waits for a turn that finds it idle. A sub-agent counts while
+  it shows life: one whose transcript was not written for 10 minutes no
+  longer holds it (logged). A daemon that cannot be asked counts as busy
+  (logged as a warning). A reply that ended with a question in its text
+  does not hold it: Claude Code 2.1.348 marks that job `blocked`, idle and
+  waiting on nothing, and the next message is the person's answer. Only a
+  running row counts: an ended one keeps its job's last state with no pid.
+  An interactive `claude` open in the same folder (listed with no `id`)
+  changes nothing.
+  Its background shells and monitors may run for ever, so they do not hold
+  it, nor the restart that drops removed permission rules: they end with the
+  restart (the worker logs it). A stop that fails leaves the session as it
+  is too: no copy starts beside a session that may still run, the message
+  goes to it, and a later idle turn restarts it.
 - **`claude rm` never deletes a worktree.** `claude rm` also deletes the git
   worktree a session entered with Claude Code's EnterWorktree tool (Claude
   Code 2.1.348 records it in the session's job as `worktreePath`, and
   `claude stop` then says "run 'claude rm <id>' to remove the worktree and
   session") when that worktree holds no uncommitted or unpushed work; a
   worktree made by `claude --worktree` stays. So the worker forgets a
-  session only once the daemon lists it ended, in a row it can read, started
-  and last seen running in the conversation's own folder, with no worktree
-  of its own in its job record or its transcript (`worktree-state`). Any
-  doubt leaves it in the daemon's list (logged): a restart then continues
-  the conversation as a copy, under a new id, as for another model. The same
-  holds for every `claude rm` the worker runs (a move to another account's
-  folder, a deleted conversation, a session started but never named).
+  session only once the daemon lists it ended (`claude agents --all`), in a
+  row it can read that names the conversation's own folder, where it was
+  last seen running too; with a job record (`<folder>/jobs/<id>/state.json`)
+  it can read, that names that folder and no worktree; and with a
+  transcript it can read to the end, whose `worktree-state` entries leave
+  it in no worktree. Anything unknown (a session not listed, a row or a
+  record without its folder, a record or a transcript missing or not
+  readable, a line that is not UTF-8) leaves it as it is, logged as a
+  warning: a restart then continues the conversation as a copy, under a new
+  id, as for another model. The same holds for every `claude rm` the worker
+  runs (a move to another account's folder, a deleted conversation, a
+  session started but never named).
 - **Claude Code's warning.** Claude Code 2.1.347 refuses `claude --bg
   --dangerously-skip-permissions` ("--bg with bypassPermissions requires
   accepting the disclaimer first. Run `claude --dangerously-skip-permissions`
@@ -475,9 +491,12 @@ harness) changes nothing.
 - **The rules screen** (`claude-code::permissions::list`) reports
   `mode: "bypassPermissions"` for a conversation whose Claude Code started
   with the flag. For one started before the setting (nothing recorded), only
-  what its transcript proves counts: its last `permission-mode` entry reads
-  `bypassPermissions`. Nothing proven, nothing claimed, and a turn that wants
-  the setting on restarts such a session once, at an idle point.
+  what its transcript proves counts: its last `permission-mode` entry (the
+  mode it runs in now) reads `bypassPermissions`. The worker reads that
+  once, off the async runtime, before the session's next turn or rules
+  screen, and saves it on the session (`launch.skip_seen`). Nothing proven,
+  nothing claimed, and a turn that wants the setting on restarts such a
+  session once, at an idle point.
 
 What Claude Code still asks in bypass mode (a folder it does not trust yet, a
 tool that asks every time) stays a card, as before.
@@ -739,7 +758,8 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | a `claude-code` turn fails with `Claude Code's settings turn bypass mode off (… sets permissions.disableBypassPermissionsMode) …` | a settings file Claude Code reads there turns bypass mode off: it would ignore the flag | remove that setting, or set the project's permission prompts to Ask |
 | a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | run the command the message gives in a terminal once and choose "Yes, I accept", or remove the flag from `claude_args` |
 | a `claude-code` turn fails with `Claude Code kept showing its Bypass Permissions warning …` | the warning came back after "Yes, I accept" was chosen twice in the session's terminal | open the terminal with the `claude attach` command the message gives, answer it there, and send the message again |
-| the worker logs `the background session is left in the daemon's list: claude rm could delete what it holds`, and a restart continues the conversation under a new id | the session entered a git worktree of its own (EnterWorktree), ran in another folder, or the daemon could not say how it ended: `claude rm` could delete that worktree | nothing to do; `claude agents --all` lists the ended session, and `claude rm <id>` there, by hand, removes it (and its worktree, when that is clean) |
+| the worker logs `the background session is left in the daemon's list: claude rm could delete what it holds`, and a restart continues the conversation under a new id | the session entered a git worktree of its own (EnterWorktree), ran in another folder, or something about it could not be read (the daemon's listing, its job record, its transcript): `claude rm` could delete that worktree, so the worker leaves the stopped session listed | nothing to do; to clear the list, check the worktree its job names (`<folder>/jobs/<id>/state.json`, `worktreePath`), then run `env CLAUDE_CONFIG_DIR=<folder> claude agents --all` and `env CLAUDE_CONFIG_DIR=<folder> claude rm <id>` by hand (`<folder>`: `~/.claude` or the account's folder named in the log); `claude rm` also deletes that worktree when it is clean |
+| the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
 | a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again through the tmux worker, then try again |

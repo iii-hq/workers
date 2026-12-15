@@ -131,6 +131,9 @@ impl Worker {
         // taking the conversation and its pane from the other. The next one
         // finds what the first started.
         let _launching = launching.lock().await;
+        // A session started before the skip setting: what its transcript
+        // says, read once (`skip.rs`).
+        self.settle_skip_seen(id).await;
         let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
             (
                 s.bg.clone(),
@@ -175,14 +178,13 @@ impl Worker {
             .as_ref()
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
         // With or without `--dangerously-skip-permissions`, as the turn asks
-        // (a session started before the setting: as its transcript proves).
+        // (a session started before the setting: as its transcript said).
         let claude_args = &self.config.claude_args;
         let fits_skip = crate::cli::skip::fits(
             want.skip_permissions,
             launch.as_ref(),
             delegated,
             claude_args,
-            || self.jsonl_path(id),
         );
         let fits = fits_flags && fits_setup && fits_folder && fits_skip;
         // The person asked for it in the Chat (never for an agent's sub-agent).
@@ -218,6 +220,13 @@ impl Worker {
                 skip_changes = !fits_skip,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
+            // Said once in the Chat, until the restart happens.
+            if self.with(id, |s| !std::mem::replace(&mut s.restart_held_told, true)) == Some(true) {
+                self.notice(id, RESTART_HELD).await;
+            }
+        } else if fits {
+            // Nothing waits any more (the setting went back, say).
+            self.with(id, |s| s.restart_held_told = false);
         }
         if matches!(step, Start::Attach | Start::Keep) {
             if let Some(bg_id) = &bg_id {
@@ -308,14 +317,15 @@ impl Worker {
         // Whether the session that starts skips permission questions: as it
         // did, resumed with its saved options (what its start recorded, else
         // nothing recorded now either), else as its flags say.
-        let (skip_now, skip_recorded) = if plain_resume {
+        let (skip_now, skip_recorded, skip_seen) = if plain_resume {
             (
-                crate::cli::skip::started_with(launch.as_ref(), delegated, || self.jsonl_path(id)),
+                crate::cli::skip::runs_skipping(launch.as_ref(), delegated),
                 launch.as_ref().and_then(|l| l.skip_permissions),
+                launch.as_ref().and_then(|l| l.skip_seen),
             )
         } else {
             let on = crate::cli::skip::in_flags(&flags);
-            (on, Some(on))
+            (on, Some(on), None)
         };
         // Claude Code takes `--dangerously-skip-permissions` only at its
         // start, and its daemon resumes a session it knows with its saved
@@ -381,7 +391,9 @@ impl Worker {
                 effort: effort.clone(),
                 config_dir: wanted.clone(),
                 skip_permissions: skip_recorded,
+                skip_seen,
             });
+            s.restart_held_told = false;
             if copy {
                 // The copy's transcript starts with the conversation so far:
                 // read it from the start, skipping what was handled.
@@ -396,8 +408,11 @@ impl Worker {
             // had no session to stop, so this one ends here.
             match bg::stop(&target, &new_bg).await {
                 Ok(()) => match bg::rm_safely(&target, &new_bg, &cwd, None, None).await {
-                    Ok(None) => {}
-                    Ok(Some(why)) => {
+                    Ok(bg::Forgot::Removed) => {}
+                    Ok(bg::Forgot::NotListed) => {
+                        tracing::warn!(bg = %new_bg, "a deleted conversation's background session is not listed as ended: it is left as it is")
+                    }
+                    Ok(bg::Forgot::Kept(why)) => {
                         tracing::warn!(bg = %new_bg, %why, "a deleted conversation's background session is left in the daemon's list")
                     }
                     Err(error) => {
@@ -1492,7 +1507,7 @@ impl Worker {
     /// stops getting writes.
     pub async fn forget(self: &Arc<Self>, id: &str) {
         // For the guard on `claude rm`, before the conversation goes.
-        let transcript = self.jsonl_path(id);
+        let transcript = self.transcript_for_rm(id);
         let removed = {
             let mut w = self.world();
             let Some(mut s) = w.sessions.remove(id) else {
@@ -1538,10 +1553,23 @@ impl Worker {
                 if let Some(b) = bg_id {
                     let _ = bg::stop(&config, &b).await;
                     // Its worktree, if it entered one, stays (`bg::rm_safely`).
-                    if let Ok(Some(why)) =
-                        bg::rm_safely(&config, &b, &cwd, None, transcript.as_deref()).await
-                    {
-                        tracing::warn!(session = %id, bg = %b, %why, "the deleted conversation's background session is left in the daemon's list");
+                    let forgot = match &transcript {
+                        Ok(transcript) => {
+                            bg::rm_safely(&config, &b, &cwd, None, transcript.as_deref()).await
+                        }
+                        Err(why) => Ok(bg::Forgot::Kept(why.clone())),
+                    };
+                    match forgot {
+                        Ok(bg::Forgot::Kept(why)) => {
+                            tracing::warn!(session = %id, bg = %b, %why, "the deleted conversation's background session is left in the daemon's list (remove it by hand with claude rm)");
+                        }
+                        Ok(bg::Forgot::NotListed) => {
+                            tracing::warn!(session = %id, bg = %b, "the deleted conversation's background session is not listed as ended: it is left as it is");
+                        }
+                        Ok(bg::Forgot::Removed) => {}
+                        Err(error) => {
+                            tracing::warn!(session = %id, bg = %b, %error, "forgetting the deleted conversation's background session failed");
+                        }
                     }
                 }
                 tracing::info!(session = %id, "conversation deleted; its background session ended");
@@ -1719,6 +1747,11 @@ impl Worker {
         }
     }
 }
+
+/// The notice a turn leaves when the restart it wants (another model,
+/// effort, account folder or skip setting) waits for Claude Code to be idle.
+pub const RESTART_HELD: &str =
+    "Claude Code is still working in the background; the new settings apply when it finishes.";
 
 /// The end of a turn Claude Code cannot run without permission prompts for
 /// (`skip.rs`): failed, with the code the Chat reads.
