@@ -20,9 +20,9 @@ or service the user names for the work is part of the deliverable, never a prefe
 
 ## First move
 
-1. `harness::harnesses::list {}`: only harnesses with `state: "ready"` and `capabilities.delegation: true`
-   run a sub-agent via `harness::spawn { harness: "<id>" }`; `iii` (the default) runs an iii sub-agent.
-   Never assume a harness exists on another instance.
+1. `harness::harnesses::list {}`: an external harness runs a sub-agent, via `harness::spawn { harness: "<id>" }`,
+   only with `state: "ready"` and `capabilities.delegation: true`. `iii` always runs one, although it lists
+   `delegation: false`: omit `harness`. Never assume a harness exists on another instance.
 2. Pick a model only when it matters: `harness::harnesses::models { harness: "<id>" }`; omit `model`
    for the harness default.
 3. With no external harness ready, look for agent workers (`<agent>::task`, such as `pi::task`) with
