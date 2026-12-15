@@ -3,6 +3,8 @@
 //! dialog shows a preview in. Tool inputs and results stay in the worker; the
 //! answer is capped so it never weighs on the engine connection.
 
+use std::collections::HashMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -93,8 +95,9 @@ impl Manager {
     /// The end of a listed session, as the agent replays it; see the module.
     /// Starts the agent in the session's folder and stops it before it answers.
     pub async fn preview(&self, req: PreviewRequest) -> Result<PreviewResponse, String> {
+        let closing = || Err("The acp-client worker is shutting down.".to_string());
         if self.is_closing() {
-            return Err("The acp-client worker is shutting down.".into());
+            return closing();
         }
         let no_agent = || format!("acp-client has no agent {}", req.harness);
         let key = req
@@ -126,6 +129,11 @@ impl Manager {
                 "{name} is replaying another session. Try again in a moment."
             ));
         };
+        // The checks above waited on the engine: a shutdown since then must
+        // not meet an agent started after it.
+        if self.is_closing() {
+            return closing();
+        }
         Ok(match self.load_history(&entry, id, cwd).await {
             Loaded::CannotLoad => PreviewResponse::Unsupported {
                 message: format!("{name} does not replay a session's messages."),
@@ -152,6 +160,7 @@ impl Manager {
 pub fn preview_messages(rows: &[Value]) -> (Vec<PreviewMessage>, bool) {
     let mut truncated = false;
     let mut messages = Vec::new();
+    let mut ids = HashMap::new();
     for (i, row) in rows.iter().enumerate() {
         let message = |role, text: String| PreviewMessage {
             id: format!("h{i}"),
@@ -167,7 +176,7 @@ pub fn preview_messages(rows: &[Value]) -> (Vec<PreviewMessage>, bool) {
             Some("assistant") => {
                 let mut calls: Vec<PreviewCall> = blocks(row)
                     .filter(|b| b["type"] == "function_call")
-                    .map(preview_call)
+                    .map(|b| preview_call(b, short_id(&mut ids, &b["id"])))
                     .collect();
                 if calls.len() > PREVIEW_CALLS {
                     calls.truncate(PREVIEW_CALLS);
@@ -183,7 +192,7 @@ pub fn preview_messages(rows: &[Value]) -> (Vec<PreviewMessage>, bool) {
                 });
             }
             Some("function_result") => messages.push(PreviewMessage {
-                call_id: Some(field(row, "function_call_id")),
+                call_id: Some(short_id(&mut ids, &row["function_call_id"])),
                 function_id: Some(field(row, "function_id")),
                 is_error: Some(row["is_error"].as_bool().unwrap_or(false)),
                 ..message(PreviewRole::FunctionResult, String::new())
@@ -223,7 +232,16 @@ fn field(v: &Value, key: &str) -> String {
     cut(v[key].as_str().unwrap_or_default(), PREVIEW_FIELD_CHARS)
 }
 
-fn preview_call(block: &Value) -> PreviewCall {
+/// A call's id only joins it to its result, so the preview gives each a short
+/// one of its own: two long ids cut at the same place would share an outcome.
+fn short_id<'a>(ids: &mut HashMap<&'a str, String>, full: &'a Value) -> String {
+    let next = format!("c{}", ids.len());
+    ids.entry(full.as_str().unwrap_or_default())
+        .or_insert(next)
+        .clone()
+}
+
+fn preview_call(block: &Value, id: String) -> PreviewCall {
     let args = &block["arguments"];
     let some = |v: &Value| {
         v.as_str()
@@ -231,7 +249,7 @@ fn preview_call(block: &Value) -> PreviewCall {
             .map(|s| cut(s, PREVIEW_FIELD_CHARS))
     };
     PreviewCall {
-        id: field(block, "id"),
+        id,
         function_id: field(block, "function_id"),
         arguments: PreviewArguments {
             title: some(&args["title"]),
@@ -302,10 +320,10 @@ mod tests {
             user(json!([text("a"), text("b")])),
             assistant(json!([{"type": "thinking", "text": "hmm"}, text("one"),
                 {"type": "image", "mime": "image/png", "data": "AAAA"}, text("two"),
-                call("c1", "agent::execute", json!({"title": "Run ls", "kind": "execute",
+                call("toolu_1", "agent::execute", json!({"title": "Run ls", "kind": "execute",
                     "locations": [{"path": "/work/a.txt"}, {"path": "/work/b.txt"}],
                     "input": {"command": "ls -la", "cwd": "/work"}}))])),
-            result("c1", "agent::execute", true),
+            result("toolu_1", "agent::execute", true),
             assistant(json!([{"type": "thinking", "text": "only a thought"}])),
             assistant(json!([{"type": "image", "mime": "image/png", "data": "AAAA"}])),
         ];
@@ -314,9 +332,9 @@ mod tests {
             (
                 json!([
                     {"id": "h0", "role": "user", "text": "a\n\nb"},
-                    {"id": "h1", "role": "assistant", "text": "one\n\ntwo", "calls": [{"id": "c1", "function_id": "agent::execute",
+                    {"id": "h1", "role": "assistant", "text": "one\n\ntwo", "calls": [{"id": "c0", "function_id": "agent::execute",
                         "arguments": {"title": "Run ls", "kind": "execute", "path": "/work/a.txt", "command": "ls -la"}}]},
-                    {"id": "h2", "role": "function_result", "text": "", "call_id": "c1", "function_id": "agent::execute", "is_error": true},
+                    {"id": "h2", "role": "function_result", "text": "", "call_id": "c0", "function_id": "agent::execute", "is_error": true},
                 ]),
                 false
             )
@@ -397,7 +415,7 @@ mod tests {
         let xc = "x".repeat(200) + "…";
         let yc = "y".repeat(200) + "…";
         let c = &messages[0].calls[0];
-        assert_eq!(c.id, xc);
+        assert_eq!(c.id, "c0");
         assert_eq!(c.function_id, xc);
         assert_eq!(
             c.arguments,
@@ -408,8 +426,34 @@ mod tests {
                 command: Some(xc.clone()),
             }
         );
-        assert_eq!(messages[1].call_id.as_deref(), Some(yc.as_str()));
+        assert_eq!(messages[1].call_id.as_deref(), Some("c1"));
         assert_eq!(messages[1].function_id.as_deref(), Some(yc.as_str()));
+    }
+
+    #[test]
+    fn long_ids_with_the_same_start_keep_their_own_results() {
+        let (a, b) = ("x".repeat(200) + "A", "x".repeat(200) + "B");
+        let rows = vec![
+            assistant(json!([
+                call(&a, "agent::read", json!({})),
+                call(&b, "agent::read", json!({}))
+            ])),
+            result(&a, "agent::read", true),
+            result(&b, "agent::read", false),
+        ];
+        let (messages, _) = preview_messages(&rows);
+        let outcome = |call: &PreviewCall| {
+            let of: Vec<_> = messages
+                .iter()
+                .filter(|m| m.call_id.as_deref() == Some(call.id.as_str()))
+                .map(|m| m.is_error)
+                .collect();
+            assert_eq!(of.len(), 1);
+            of[0]
+        };
+        let calls = &messages[0].calls;
+        assert_eq!(outcome(&calls[0]), Some(true));
+        assert_eq!(outcome(&calls[1]), Some(false));
     }
 
     #[test]

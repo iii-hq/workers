@@ -677,12 +677,14 @@ pub mod fake_agent {
         pub fn wrapper(&self, dir: &std::path::Path, name: &str) -> PathBuf {
             use std::os::unix::fs::PermissionsExt;
             let file = dir.join(name);
-            let export = |var: &str, path: PathBuf| format!("export {var}='{}'\n", path.display());
+            let export = |var: &str, path: PathBuf| {
+                format!("export {var}={}\n", super::sh_quoted(path.display()))
+            };
             let body = [
                 export("FAKE_ACP_SCRIPT", self.script_path()),
                 export("FAKE_ACP_LOG", self.log_path()),
                 export("FAKE_ACP_ENV", self.env_path()),
-                format!("exec '{BIN}' \"$@\"\n"),
+                format!("exec {} \"$@\"\n", super::sh_quoted(BIN)),
             ];
             std::fs::write(&file, format!("#!/bin/sh\n{}", body.concat())).unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -731,15 +733,20 @@ pub fn agent_running(agent: &fake_agent::Scripted) -> bool {
     })
 }
 
+/// `path` as one `sh` word, whatever it holds: a temp folder may have a quote.
+pub fn sh_quoted(path: impl std::fmt::Display) -> String {
+    format!("'{}'", path.to_string().replace('\'', r"'\''"))
+}
+
 /// The fake agent behind a script that starts it only once `gate` exists.
 #[cfg(all(unix, feature = "test-fixtures"))]
 pub fn gated(dir: &std::path::Path, gate: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let file = dir.join("gated");
     let body = format!(
-        "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nexec '{}' \"$@\"\n",
-        gate.display(),
-        fake_agent::BIN
+        "#!/bin/sh\nwhile [ ! -e {} ]; do sleep 0.01; done\nexec {} \"$@\"\n",
+        sh_quoted(gate.display()),
+        sh_quoted(fake_agent::BIN)
     );
     std::fs::write(&file, body).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();

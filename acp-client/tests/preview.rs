@@ -64,9 +64,9 @@ async fn a_replay_becomes_the_end_of_the_session_without_iiis_note() {
             {"id": "h2", "role": "user", "text": "Which word did I give you?"},
             {"id": "h3", "role": "assistant", "text": "cobalt"},
             {"id": "h4", "role": "user", "text": "Read notes.txt in this folder."},
-            {"id": "h5", "role": "assistant", "text": "", "calls": [{"id": "call_1", "function_id": "agent::read",
+            {"id": "h5", "role": "assistant", "text": "", "calls": [{"id": "c0", "function_id": "agent::read",
                 "arguments": {"title": "read", "kind": "read", "path": "/work/app/notes.txt"}}]},
-            {"id": "h6", "role": "function_result", "text": "", "call_id": "call_1", "function_id": "agent::read", "is_error": false},
+            {"id": "h6", "role": "function_result", "text": "", "call_id": "c0", "function_id": "agent::read", "is_error": false},
             {"id": "h7", "role": "assistant", "text": "The file says granite."},
         ]})
     );
