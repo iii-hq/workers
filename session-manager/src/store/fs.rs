@@ -761,9 +761,14 @@ impl FsStore {
     }
 
     /// Change the cap of a live store; sessions past it are evicted now,
-    /// least recently used first.
+    /// least recently used first. The same cap again (a reload that
+    /// changed other keys) is a no-op: evicting then would drop an
+    /// oversized session that the insert path keeps while it is in use.
     pub fn set_index_cache_bytes(&self, bytes: u64) {
         let mut cache = self.lock();
+        if cache.budget == bytes {
+            return;
+        }
         cache.budget = bytes;
         cache.evict_over_budget("");
     }
@@ -3553,5 +3558,29 @@ mod tests {
         }
         assert!(store.index_cache_bytes() > 0);
         assert_eq!(store.list_entries("s_0").await.unwrap().len(), 1);
+    }
+
+    /// A reload that keeps the cap (another key changed) evicts nothing:
+    /// an oversized session the insert path kept stays cached. A real
+    /// change still evicts at once.
+    #[tokio::test]
+    async fn an_unchanged_index_cache_cap_evicts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap().with_index_cache_bytes(1);
+        store.put_meta(&meta("s_0", "session")).await.unwrap();
+        store
+            .put_entry("s_0", &entry("e_1", None, "text", 0))
+            .await
+            .unwrap();
+        assert!(store.lock().slots.contains_key("s_0"));
+
+        store.set_index_cache_bytes(1);
+        assert!(
+            store.lock().slots.contains_key("s_0"),
+            "the same cap must not evict the session in use"
+        );
+
+        store.set_index_cache_bytes(2);
+        assert!(store.lock().slots.is_empty(), "a new cap evicts now");
     }
 }
