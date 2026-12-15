@@ -178,9 +178,24 @@ pub const RETRY_AFTER_SECS: u64 = 30;
 /// volume) holds the install lock.
 const INSTALL_BUSY: &str = "another browser worker";
 
+/// A failed first-use install is retried by the next call after this long
+/// (never more than one automatic attempt per cooldown).
+const RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// Seconds left of the cooldown that started when `job` failed.
+fn cooldown_left(job: &InstallProgress) -> Option<u64> {
+    let cooldown = RETRY_COOLDOWN.as_millis() as i64;
+    let age = (now_ms() - job.timestamp).max(0);
+    (age < cooldown).then(|| ((cooldown - age) as u64).div_ceil(1000))
+}
+
 fn install_failed(job: &InstallProgress) -> String {
+    let retry = match cooldown_left(job) {
+        Some(s) => format!("retrying automatically after {s} s, or call"),
+        None => "call".to_string(),
+    };
     format!(
-        "{}: installing Chromium failed: {}{}; call browser::chromium::install to try again",
+        "{}: installing Chromium failed: {}{}; {retry} browser::chromium::install now",
         super::MISSING_CODE,
         job.error.clone().unwrap_or_default(),
         job.hint
@@ -243,9 +258,12 @@ async fn ensure_with(
         return Ok(found);
     }
     // A failed install is not retried by every later call (each would
-    // download and unpack again); `browser::chromium::install` retries it.
+    // download and unpack again): inside the cooldown they get the failure;
+    // after it the next call starts one new job (concurrent calls share it).
     // A lock held by another pod is not a failure: that one is installing.
-    if let Some(job) = latest_job().filter(|j| j.phase == Phase::Failed && !is_busy(j)) {
+    if let Some(job) = latest_job()
+        .filter(|j| j.phase == Phase::Failed && !is_busy(j) && cooldown_left(j).is_some())
+    {
         return Err(install_failed(&job));
     }
     begin();
@@ -1242,6 +1260,43 @@ mod tests {
         assert!(err.starts_with(super::super::MISSING_CODE), "{err}");
         assert!(err.contains("libglib-2.0.so.0"), "{err}");
         assert!(err.contains("browser::chromium::install"), "{err}");
+        assert!(err.contains("retrying automatically after"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn after_the_cooldown_one_call_starts_one_new_job() {
+        let _g = slot_guard().await;
+        let mut old = failed("504 from the download host");
+        old.timestamp = now_ms() - 61_000;
+        *job_slot() = Some(old);
+        let starts = std::cell::Cell::new(0);
+        let cfg = crate::config::WorkerConfig::default();
+        let begin = || {
+            starts.set(starts.get() + 1);
+            claim_job().unwrap();
+            // The new job fails at once: its own cooldown starts now.
+            *job_slot() = Some(failed("504 again"));
+        };
+        let err = ensure_with(&cfg, true, Duration::from_secs(2), begin, || None)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(starts.get(), 1);
+        assert!(err.contains("504 again"), "{err}");
+        assert!(err.contains("retrying automatically after"), "{err}");
+        // Right after, inside the cooldown: no second download.
+        let err = ensure_with(
+            &cfg,
+            true,
+            Duration::from_millis(50),
+            || starts.set(9),
+            || None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(starts.get(), 1);
+        assert!(err.contains("retrying automatically after"), "{err}");
     }
 
     #[tokio::test]
