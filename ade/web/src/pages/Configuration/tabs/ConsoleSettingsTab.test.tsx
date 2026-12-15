@@ -7,6 +7,11 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
+  setHarnessCatalogForTests,
+} from '@/lib/harnesses'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { ConsoleSettingsTab } from './ConsoleSettingsTab'
 ;(
@@ -61,6 +66,7 @@ afterEach(() => {
   host?.remove()
   root = null
   setChatCapabilitiesForTests(null)
+  setHarnessCatalogForTests(null)
   seedChatSettingsForTests(null)
   seedChatProjectsForTests(null)
 })
@@ -105,5 +111,59 @@ describe('Settings › Chat › Auto-compact row', () => {
     expect(row()?.textContent).toContain(
       "Off. Chats compact at the model's limit.",
     )
+  })
+})
+
+// claude-code-skip-permissions §5: the global switch sits beside the Claude
+// Code account settings, on an engine where D8 holds.
+describe('Settings › Chat › Skip permission prompts', () => {
+  const engineWithClaudeCode = (claudeCode: boolean) =>
+    act(() => {
+      setChatCapabilitiesForTests({
+        chatSettings: true,
+        setDescription: true,
+        autocompact: true,
+        harnessRetry: true,
+        harnesses: true,
+      })
+      setHarnessCatalogForTests({
+        default: 'iii',
+        harnesses: [
+          BUILT_IN_HARNESS,
+          {
+            id: 'claude-code',
+            name: 'Claude Code',
+            description: '',
+            worker: 'provider-claude-code',
+            state: 'ready',
+            capabilities: ALL_HARNESS_CAPABILITIES,
+          },
+        ],
+      })
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        autocompact: { mode: 'tokens', tokens: 400_000 },
+        ...(claudeCode ? { claude_code: { skip_permissions: false } } : {}),
+      })
+    })
+
+  it('follows the Claude Code accounts row', () => {
+    engineWithClaudeCode(true)
+    const accounts = document.getElementById(GENERAL_ANCHOR.claudeAccounts)
+    expect(accounts?.textContent).toContain('Claude Code accounts')
+    expect(accounts?.nextElementSibling?.id).toBe(
+      GENERAL_ANCHOR.skipPermissions,
+    )
+    expect(
+      document.getElementById(GENERAL_ANCHOR.skipPermissions)?.textContent,
+    ).toContain('Skip permission prompts')
+  })
+
+  it('is absent on a harness without claude_code (D8)', () => {
+    engineWithClaudeCode(false)
+    expect(
+      document.getElementById(GENERAL_ANCHOR.claudeAccounts),
+    ).not.toBeNull()
+    expect(document.getElementById(GENERAL_ANCHOR.skipPermissions)).toBeNull()
   })
 })

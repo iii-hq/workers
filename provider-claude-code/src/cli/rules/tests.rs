@@ -812,6 +812,116 @@ async fn the_list_names_the_conversations_mode() {
     );
 }
 
+// Prevents: the rules screen saying "auto" (or the accept-edits rule)
+// for a conversation whose Claude Code runs with
+// --dangerously-skip-permissions and asks nothing (D9), or "bypass" for one
+// that does not, or for an agent's sub-agent.
+#[tokio::test]
+async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let launch = |skip: Option<bool>| crate::cli::sess::Launch {
+        version: crate::cli::sess::LAUNCH_VERSION,
+        hooks: true,
+        stream: true,
+        model: None,
+        effort: None,
+        config_dir: None,
+        skip_permissions: skip,
+        skip_seen: None,
+        mode_reset: false,
+    };
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" })],
+            "acceptEdits mode",
+        ),
+        None,
+        "cc_p_3",
+        "Bash",
+    );
+    w.with("c1", |s| s.launch = Some(launch(Some(true))));
+    assert_eq!(
+        w.permissions_list("c1").unwrap()["mode"],
+        "bypassPermissions"
+    );
+    // A sub-agent's list is its parent's.
+    assert_eq!(
+        w.permissions_list("c1_sub").unwrap()["mode"],
+        "bypassPermissions"
+    );
+    w.with("c1", |s| s.launch = Some(launch(Some(false))));
+    assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
+    // Started before the setting: only what its transcript proves, read
+    // once before the list (`settle_skip_seen`, off the async runtime),
+    // never what harness.claude_args say today (D9).
+    w.with("c1", |s| s.launch = Some(launch(None)));
+    assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
+    let mut config = w.config.clone();
+    config.claude_args = vec!["--dangerously-skip-permissions".into()];
+    let with_args = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+    let cwd = root.path().join("acme-web").to_string_lossy().into_owned();
+    let mut s = Sess::new("c2", &cwd);
+    s.claude_session_id = Some("u2".into());
+    s.launch = Some(launch(None));
+    with_args.world().sessions.insert("c2".into(), s);
+    let seen = |w: &Worker| w.with("c2", |s| s.launch.as_ref().and_then(|l| l.skip_seen));
+    // No transcript yet: nothing proven, asked again next time.
+    with_args.settle_skip_seen("c2").await;
+    assert_eq!(seen(&with_args), Some(None));
+    assert_eq!(with_args.permissions_list("c2").unwrap()["mode"], "auto");
+    let transcript = with_args
+        .config
+        .config_dir
+        .join("projects")
+        .join(crate::cli::worker::slug_for(&cwd))
+        .join("u2.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let mode = |m: &str| {
+        std::fs::write(
+            &transcript,
+            format!("{{\"type\":\"permission-mode\",\"permissionMode\":\"{m}\"}}\n"),
+        )
+        .unwrap()
+    };
+    mode("bypassPermissions");
+    // The list itself never reads the transcript.
+    assert_eq!(with_args.permissions_list("c2").unwrap()["mode"], "auto");
+    with_args.settle_skip_seen("c2").await;
+    assert_eq!(seen(&with_args), Some(Some(true)));
+    assert_eq!(
+        with_args.permissions_list("c2").unwrap()["mode"],
+        "bypassPermissions"
+    );
+    // Read once: saved with the session, not read again at every list.
+    mode("auto");
+    with_args.settle_skip_seen("c2").await;
+    assert_eq!(
+        with_args.permissions_list("c2").unwrap()["mode"],
+        "bypassPermissions"
+    );
+    with_args.flush_state().await;
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(with_args.config.state_file()).unwrap()).unwrap();
+    assert_eq!(saved["sessions"][0]["launch"]["skip_seen"], true, "{saved}");
+    // A transcript that runs in another mode reads as no.
+    with_args.with("c2", |s| s.launch = Some(launch(None)));
+    with_args.settle_skip_seen("c2").await;
+    assert_eq!(seen(&with_args), Some(Some(false)));
+    assert_eq!(with_args.permissions_list("c2").unwrap()["mode"], "auto");
+    // An agent's sub-agent never runs in bypass (D5).
+    with_args.with("c2", |s| {
+        s.delegated = true;
+        s.launch = Some(launch(Some(true)));
+    });
+    assert_ne!(
+        with_args.permissions_list("c2").unwrap()["mode"],
+        "bypassPermissions"
+    );
+}
+
 // Prevents: a settings edit written in place (a crash leaves half a file).
 #[test]
 fn files_are_replaced_whole() {
@@ -1161,14 +1271,14 @@ fn removing(root: &Path) -> (Arc<Worker>, std::path::PathBuf) {
 }
 
 // Prevents: the idle restart stopping a session the daemon lists as working
-// (a prompt typed in its terminal) or blocked (a dialog), or one whose turn
+// (a prompt typed in its terminal) or waiting on a dialog, or one whose turn
 // started while the daemon was asked (a terminal turn takes no launch
 // lock), and a listing row it cannot read taken for the session gone.
 #[tokio::test]
 async fn the_idle_restart_never_stops_a_busy_session() {
     for row in [
         "\"pid\":7,\"status\":\"working\"",
-        "\"pid\":7,\"status\":\"idle\",\"state\":\"blocked\"",
+        "\"pid\":7,\"status\":\"idle\",\"state\":\"blocked\",\"waitingFor\":\"dialog open\"",
         "\"pid\":\"7\",\"status\":\"idle\"",
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -1203,6 +1313,52 @@ async fn the_idle_restart_never_stops_a_busy_session() {
         root.path(),
         &listing(root.path(), "\"pid\":7,\"status\":\"idle\""),
     );
+    w.rules_tick().await;
+    assert!(logged(root.path()).iter().any(|c| c == "stop"));
+    // The fake still lists it after the stop: kept until gone.
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+}
+
+// Prevents: the idle restart never happening while an interactive `claude`
+// runs in the same folder (QA-1): Claude Code 2.1.348 lists those with no
+// `id`, and a reply that ended with a question (a `blocked` job, idle,
+// waiting on nothing: QA-3) is no work in progress either.
+#[tokio::test]
+async fn an_interactive_claude_beside_it_never_holds_the_idle_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    let interactive = r#"{"cwd":"/home/dev/acme-web","kind":"interactive","name":"acme-web","pid":4242,"sessionId":"6f1c2a9e-0d4b-4c1e-9a77-3b5f0e8d2c11","startedAt":1765800000000,"status":"busy"}"#;
+    let ours = r#"{"id":"ab12cd34","kind":"background","pid":7,"sessionId":"u1","status":"idle","state":"blocked"}"#;
+    let body = format!(
+        "echo \"$1\" >> '{}'\ncase \"$1\" in agents) echo '[{interactive},{ours}]' ;; esac",
+        root.path().join("log").display()
+    );
+    let w = with_claude(&w, root.path(), &body);
+    w.rules_tick().await;
+    assert!(logged(root.path()).iter().any(|c| c == "stop"));
+    // The fake still lists it after the stop: kept until gone.
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+}
+
+// Prevents: a removed rule kept for ever behind a background shell or
+// monitor (one may run for ever): they never hold the idle restart, which
+// ends them (logged).
+#[tokio::test]
+async fn a_background_shell_never_holds_the_idle_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    let shell: crate::cli::background::Item = serde_json::from_value(json!({
+        "id": "bg_1", "kind": "shell", "n": 1, "tool_call_id": "toolu_1",
+        "transcript_session_id": "u1", "state": "running", "started_at_ms": 1, "rev": 1,
+    }))
+    .unwrap();
+    w.with("c1", |s| s.background.items.push(shell));
+    let w = with_claude(
+        &w,
+        root.path(),
+        &listing(root.path(), "\"pid\":7,\"status\":\"idle\""),
+    );
+    assert_eq!(w.with("c1", |s| s.background.busy()), Some(true));
     w.rules_tick().await;
     assert!(logged(root.path()).iter().any(|c| c == "stop"));
     // The fake still lists it after the stop: kept until gone.
@@ -1581,4 +1737,148 @@ async fn an_unreadable_gate_file_lets_no_copy_take_a_session() {
             "broken: {broken}"
         );
     }
+}
+
+/// A launch record, as a start saves it.
+fn launched() -> crate::cli::sess::Launch {
+    crate::cli::sess::Launch {
+        version: crate::cli::sess::LAUNCH_VERSION,
+        hooks: true,
+        stream: true,
+        model: None,
+        effort: None,
+        config_dir: None,
+        skip_permissions: Some(false),
+        skip_seen: None,
+        mode_reset: false,
+    }
+}
+
+/// A `claude` that logs its first argument to `<root>/log`, lists
+/// `ab12cd34` idle until it is stopped, and none after.
+fn stops(root: &Path) -> String {
+    format!(
+        "echo \"$1\" >> '{log}'\ncase \"$1\" in agents) if [ -e '{stopped}' ]; then echo '[]'; else echo '[{{\"id\":\"ab12cd34\",\"kind\":\"background\",\"pid\":7,\"status\":\"idle\"}}]'; fi ;; stop) touch '{stopped}' ;; esac",
+        log = root.join("log").display(),
+        stopped = root.join("stopped").display(),
+    )
+}
+
+// Prevents: Claude Code coming back in a removed rule's mode (QA-4):
+// 2.1.348 resumes a session in the mode it last ran in, so the restart that
+// drops a removed mode rule marks the next start to pass the mode the
+// remaining rules give; a removed tool rule needs no mode (Claude Code
+// never restores a session rule on a resume).
+#[tokio::test]
+async fn removing_a_mode_rule_has_the_next_start_reset_the_mode() {
+    for (entries, text, resets) in [
+        (
+            vec![json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" })],
+            "acceptEdits mode",
+            true,
+        ),
+        (
+            vec![bash_rule("touch *", "session")],
+            "Bash(touch *)",
+            false,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.record_rule(
+            "c1",
+            &always("session", entries, text),
+            None,
+            "cc_p_1",
+            "Bash",
+        );
+        let path = session_file(&w.config.state_dir, "c1");
+        let id = load(&path).rules[0].id.clone();
+        w.with("c1", |s| {
+            s.bg = Some("ab12cd34".into());
+            s.launch = Some(launched());
+        });
+        let w = with_claude(&w, root.path(), &stops(root.path()));
+        assert_eq!(
+            w.permissions_remove("c1", &id).await.unwrap()["state"],
+            "removing"
+        );
+        w.rules_tick().await;
+        assert!(logged(root.path()).iter().any(|c| c == "stop"), "{text}");
+        assert!(load(&path).rules.is_empty(), "{text}");
+        assert_eq!(
+            w.with("c1", |s| s.launch.as_ref().map(|l| l.mode_reset)),
+            Some(Some(resets)),
+            "{text}"
+        );
+    }
+}
+
+// Prevents: the start after a removed mode rule passing a mode other than
+// the one the rules screen shows (QA-4: it showed `manual` while Claude
+// Code ran `acceptEdits`), one Claude Code would refuse, or a second one
+// beside `harness.claude_args`'.
+#[tokio::test]
+async fn the_mode_after_a_removed_rule_is_the_one_the_rules_give() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let local = root.path().join("acme-web/.claude/settings.local.json");
+    let team = root.path().join("acme-web/.claude/settings.json");
+    let mode_in = |file: &Path, mode: &str| {
+        std::fs::write(
+            file,
+            json!({ "permissions": { "defaultMode": mode } }).to_string(),
+        )
+        .unwrap()
+    };
+    // Nothing set: a background session's own default, auto.
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("auto"));
+    // The folder's settings, local first; `default` is `manual` to the flag.
+    mode_in(&team, "plan");
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("plan"));
+    mode_in(&local, "manual");
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("manual"));
+    mode_in(&local, "default");
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("manual"));
+    // A sub-agent's is its parent's.
+    assert_eq!(w.restart_mode("c1_sub").as_deref(), Some("manual"));
+    // As the rules screen shows it.
+    assert_eq!(w.permissions_list("c1").unwrap()["mode"], "default");
+    // Another conversation rule that still sets a mode wins.
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" })],
+            "acceptEdits mode",
+        ),
+        None,
+        "cc_p_2",
+        "Edit",
+    );
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("acceptEdits"));
+    assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
+    // Bypass in the settings, or a mode Claude Code would not take: left
+    // to them.
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let local = root.path().join("acme-web/.claude/settings.local.json");
+    mode_in(&local, "bypassPermissions");
+    assert_eq!(w.restart_mode("c1"), None);
+    mode_in(&local, "sometimes");
+    assert_eq!(w.restart_mode("c1"), None);
+    // An agent's sub-agent never runs in bypass: `manual` instead.
+    mode_in(&local, "bypassPermissions");
+    w.with("c1", |s| s.delegated = true);
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("manual"));
+    // harness.claude_args name a mode: they are in the flags already.
+    let mut config = w.config.clone();
+    config.claude_args = vec!["--permission-mode".into(), "plan".into()];
+    let with_args = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+    let cwd = root.path().join("acme-web").to_string_lossy().into_owned();
+    with_args
+        .world()
+        .sessions
+        .insert("c1".into(), Sess::new("c1", &cwd));
+    assert_eq!(with_args.restart_mode("c1"), None);
 }

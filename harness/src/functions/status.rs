@@ -47,6 +47,11 @@ pub struct StatusReport {
     /// turns, chat-projects phase 4). Verbose only.
     #[serde(default)]
     pub account: Option<crate::accounts::AccountRef>,
+    /// Whether the turn's Claude Code skips permission prompts, and which
+    /// level decided (`claude-code` harness turns,
+    /// claude-code-skip-permissions §3). Verbose only.
+    #[serde(default)]
+    pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
     pub children: Vec<ChildRef>,
     /// The session owns an armed wake (a one-shot notify subscription, claimed
     /// or not, until its delivery has seeded the woken turn), or its finished
@@ -143,6 +148,7 @@ impl Serialize for StatusReport {
                 &self.pending_function_calls,
             )?;
             serialize_optional(&mut report, "account", &self.account)?;
+            serialize_optional(&mut report, "skip_permissions", &self.skip_permissions)?;
         }
 
         report.serialize_entry("children", &self.children)?;
@@ -363,6 +369,8 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
                     .map(crate::accounts::TurnAccount::public)
             })
             .flatten(),
+        // iii's own loop never runs the claude-code harness.
+        skip_permissions: None,
         children,
         queued,
         result: record.result.clone(),

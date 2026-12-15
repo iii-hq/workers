@@ -1411,3 +1411,77 @@ async fn measure_frame_bytes_at_density_one_and_two() {
         drop(h);
     }
 }
+
+/// `live_view: webrtc`: the worker loads its capture extension into the
+/// Chromium it launches, and `browser::stream::*` hands a viewer a video
+/// offer with the input data channel, holds it on renewals, and lets it go
+/// on stop (twice is fine). An incognito tab, which Chromium cannot
+/// capture, is refused so the console keeps its screencast.
+#[tokio::test]
+async fn webrtc_live_view_offers_video_and_input_and_stops_cleanly() {
+    let Some(h) = boot("  live_view: webrtc\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "rtc-test", "scale": 2 });
+
+    let offer = call(&client, "browser::stream::start", viewer.clone()).await;
+    let sdp = offer["sdp"].as_str().expect("an offer sdp");
+    assert!(sdp.starts_with("v=0"), "{sdp}");
+    assert!(sdp.contains("m=video"), "no video section: {sdp}");
+    assert!(
+        sdp.contains("m=application"),
+        "no data channel section: {sdp}"
+    );
+    assert!(
+        sdp.contains("H264") || sdp.contains("VP8"),
+        "no H264/VP8 codec offered: {sdp}"
+    );
+    assert!(
+        offer["stream_id"].as_str().is_some_and(|s| !s.is_empty()),
+        "{offer}"
+    );
+    assert_eq!(offer["input"], true, "{offer}");
+    let (width, height) = (
+        offer["width"].as_u64().unwrap(),
+        offer["height"].as_u64().unwrap(),
+    );
+    assert!(width > 0 && height > 0, "{offer}");
+    assert!(
+        offer["frame_width"].as_u64().unwrap() >= width,
+        "frames are at least CSS-sized: {offer}"
+    );
+
+    let renewed = call(&client, "browser::stream::renew", viewer.clone()).await;
+    assert_eq!(renewed["alive"], true, "{renewed}");
+
+    let stop = json!({ "session_id": id, "viewer_id": "rtc-test" });
+    call(&client, "browser::stream::stop", stop.clone()).await;
+    call(&client, "browser::stream::stop", stop).await;
+    let renewed = call(&client, "browser::stream::renew", viewer).await;
+    assert_eq!(
+        renewed["alive"], false,
+        "a stopped stream renewed: {renewed}"
+    );
+
+    let private = call(
+        &client,
+        "browser::sessions::start",
+        json!({ "incognito": true }),
+    )
+    .await;
+    let private_id = private["session_id"].as_str().expect("session_id");
+    let refused = try_call(
+        &client,
+        "browser::stream::start",
+        json!({ "session_id": private_id, "viewer_id": "rtc-test" }),
+    )
+    .await;
+    assert!(
+        refused.as_ref().is_err_and(|e| e.contains("incognito")),
+        "an incognito tab was offered a stream: {refused:?}"
+    );
+    client.shutdown_async().await;
+}

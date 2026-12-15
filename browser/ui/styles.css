@@ -522,6 +522,44 @@
   -webkit-user-drag: none;
   border: 0;
 }
+/* The WebRTC live view: the video sits over the last screencast frame and
+   only shows once its own frames arrive, so switching never flashes. No
+   transition: a fade would only hide real latency. */
+[data-iii-ui="browser"] .br-ui-vp-video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+}
+[data-iii-ui="browser"] .br-ui-vp-video.is-live {
+  opacity: 1;
+}
+/* The page at one CSS pixel per page pixel from the top left (the pane
+   drives the tab's viewport): its box is set to the frame's own size, so a
+   resize clips or reveals an edge, never zooms the page. */
+[data-iii-ui="browser"] .br-ui-vp-video.is-anchored {
+  inset: 0 auto auto 0;
+  /* A padded frame is larger than the pane and must stay so (clipped),
+     not be squeezed to it by the global media max-width. */
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+}
+/* The last screencast frame stays underneath only for a reconnect; while
+   the stream is live it would show around a smaller frame. */
+[data-iii-ui="browser"] .br-ui-vp.is-streaming .br-ui-vp-img {
+  visibility: hidden;
+}
+[data-iii-ui="browser"] .br-ui-vp-loading-over {
+  position: absolute;
+}
 [data-iii-ui="browser"] .br-ui-vp-empty {
   width: min(360px, 100% - 32px);
 }

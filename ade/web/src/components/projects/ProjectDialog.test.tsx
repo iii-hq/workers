@@ -8,6 +8,11 @@ import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
 import type { ChatProject } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
+  setHarnessCatalogForTests,
+} from '@/lib/harnesses'
 import { usageFixture } from '@/stories/fixtures/claude-accounts-fixtures'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -626,5 +631,282 @@ describe("the project's Auto-compact (§3.3.2)", () => {
         await new Promise((resolve) => requestAnimationFrame(resolve))
     })
     expect(document.activeElement).toBe(radios()[2])
+  })
+})
+
+describe("the project's Permission prompts (claude-code-skip-permissions §5)", () => {
+  const section = () =>
+    dialog().querySelector(
+      '[data-project-skip-permissions]',
+    ) as HTMLElement | null
+  const label = (name: string) =>
+    [...(section()?.querySelectorAll('label') ?? [])].find(
+      (l) => l.textContent === name,
+    ) as HTMLLabelElement | undefined
+  const radios = () => [
+    ...(section()?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ??
+      []),
+  ]
+  const checked = () => radios().find((r) => r.checked)?.value
+  const confirmDialog = () =>
+    document.body.querySelector('[role="alertdialog"]') as HTMLElement | null
+  const confirmButton = (text: string) =>
+    [...(confirmDialog()?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent === text,
+    ) as HTMLButtonElement | undefined
+  const choose = async (name: string) => {
+    act(() => label(name)?.click())
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    })
+  }
+
+  /** `claudeCode: null` is a harness without the setting (D8). */
+  const engineWith = ({
+    claudeCode = { skip_permissions: false } as {
+      skip_permissions: boolean
+    } | null,
+    harness = true,
+  } = {}) => {
+    setChatCapabilitiesForTests({ chatSettings: true, harnesses: true })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        BUILT_IN_HARNESS,
+        ...(harness
+          ? [
+              {
+                id: 'claude-code',
+                name: 'Claude Code',
+                description: '',
+                worker: 'provider-claude-code',
+                state: 'ready' as const,
+                capabilities: ALL_HARNESS_CAPABILITIES,
+              },
+            ]
+          : []),
+      ],
+    })
+    seedChatSettingsForTests({
+      descriptions: { agent_writes: true },
+      ...(claudeCode ? { claude_code: claudeCode } : {}),
+    })
+  }
+
+  afterEach(() => {
+    setChatCapabilitiesForTests(null)
+    setHarnessCatalogForTests(null)
+    seedChatSettingsForTests(null)
+  })
+
+  it('is absent on a harness without claude_code in its chat settings (D8)', async () => {
+    engineWith({ claudeCode: null })
+    const { save } = render()
+    expect(section()).toBeNull()
+    typeName('acme-web')
+    await act(async () => {
+      button('Create project')?.click()
+    })
+    expect(save.mock.calls[0]?.[0]).not.toHaveProperty('skipPermissions')
+  })
+
+  it('is absent on an engine without the claude-code harness (D8)', () => {
+    engineWith({ harness: false })
+    render()
+    expect(section()).toBeNull()
+  })
+
+  it("has the contract's title, three choices and help, Default naming Ask", () => {
+    engineWith()
+    render()
+    expect(section()?.tagName).toBe('FIELDSET')
+    expect(section()?.querySelector('legend')?.textContent).toBe(
+      'Permission prompts',
+    )
+    expect(radios().map((r) => r.value)).toEqual(['inherit', 'on', 'off'])
+    expect(radios().map((r) => r.labels?.[0]?.textContent)).toEqual([
+      'Default (Ask)',
+      'Skip',
+      'Ask',
+    ])
+    expect(new Set(radios().map((r) => r.name)).size).toBe(1)
+    expect(section()?.textContent).toContain(
+      "Skip runs Claude Code with --dangerously-skip-permissions in this project's conversations.",
+    )
+    expect(section()?.querySelector('code')?.textContent).toBe(
+      '--dangerously-skip-permissions',
+    )
+    // A new project follows the global switch.
+    expect(checked()).toBe('inherit')
+  })
+
+  it('names Skip as the default when the global switch is on', () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    render()
+    expect(radios()[0]?.labels?.[0]?.textContent).toBe('Default (Skip)')
+  })
+
+  it('asks before Skip, scoped to this project, and Cancel keeps the choice', async () => {
+    engineWith()
+    render()
+    await choose('Skip')
+    expect(confirmDialog()?.textContent).toContain('Skip permission prompts?')
+    expect(confirmDialog()?.textContent).toContain(
+      'Claude Code will edit files, run commands and use tools without asking you first, in this project. Turn this on only for folders and tools you trust. Conversations already open switch at their next message.',
+    )
+    expect(confirmButton('Skip prompts')?.className).toContain('bg-destructive')
+    expect(checked()).toBe('inherit')
+    act(() => confirmButton('Cancel')?.click())
+    await choose('Ask')
+    expect(confirmDialog()).toBeNull()
+    expect(checked()).toBe('off')
+  })
+
+  it('creates with Skip once confirmed: skip_permissions {mode: "on"}', async () => {
+    engineWith()
+    const { save } = render()
+    typeName('acme-web')
+    await choose('Skip')
+    act(() => confirmButton('Skip prompts')?.click())
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    })
+    expect(confirmDialog()).toBeNull()
+    expect(checked()).toBe('on')
+    // A click on the chosen Skip is no new choice (a checked radio fires no
+    // change): it must not ask again, which a click handler would.
+    await choose('Skip')
+    expect(confirmDialog()).toBeNull()
+    await act(async () => {
+      button('Create project')?.click()
+    })
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ skipPermissions: { mode: 'on' } }),
+    )
+  })
+
+  it('never asks for Ask, nor for Default when the default is Skip', async () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    render({
+      project: { ...billing, skip_permissions: { mode: 'on' } },
+      initialFolders: undefined,
+    })
+    // A project that already skips opens on Skip, asking nothing.
+    expect(checked()).toBe('on')
+    await choose('Ask')
+    expect(confirmDialog()).toBeNull()
+    expect(checked()).toBe('off')
+    await choose('Default (Skip)')
+    expect(confirmDialog()).toBeNull()
+    expect(checked()).toBe('inherit')
+  })
+
+  it('sends skip_permissions in the create request', async () => {
+    engineWith()
+    engine.calls.length = 0
+    render({ save: saveProject })
+    typeName('acme-web')
+    await choose('Ask')
+    await act(async () => {
+      button('Create project')?.click()
+    })
+    const creates = engine.calls.filter(
+      ([fn]) => fn === 'harness::projects::create',
+    )
+    expect(creates).toHaveLength(1)
+    expect(creates[0]?.[1]).toMatchObject({
+      name: 'acme-web',
+      skip_permissions: { mode: 'off' },
+    })
+  })
+
+  it('reads an older project without the field as Default, and a rename leaves it out', async () => {
+    engineWith()
+    engine.calls.length = 0
+    render({ project: billing, initialFolders: undefined, save: saveProject })
+    expect(checked()).toBe('inherit')
+    typeName('billing')
+    await act(async () => {
+      button('Save')?.click()
+    })
+    const updates = engine.calls.filter(
+      ([fn]) => fn === 'harness::projects::update',
+    )
+    expect(updates).toEqual([
+      ['harness::projects::update', { id: 'prj_billing', name: 'billing' }],
+    ])
+  })
+
+  it('reads a stored mode it cannot tell as Ask, even when the default skips (D10)', () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    render({
+      project: { ...billing, skip_permissions: { mode: 'sometimes' } },
+      initialFolders: undefined,
+    })
+    expect(checked()).toBe('off')
+  })
+
+  it('edits the choice into the patch', async () => {
+    engineWith()
+    const { save } = render({ project: billing, initialFolders: undefined })
+    await choose('Ask')
+    await act(async () => {
+      button('Save')?.click()
+    })
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipPermissions: { mode: 'off' },
+        changed: {
+          name: false,
+          color: false,
+          folders: false,
+          skipPermissions: true,
+        },
+      }),
+    )
+    engine.calls.length = 0
+    act(() => root?.unmount())
+    host?.remove()
+    render({ project: billing, initialFolders: undefined, save: saveProject })
+    await choose('Ask')
+    await act(async () => {
+      button('Save')?.click()
+    })
+    expect(
+      engine.calls.filter(([fn]) => fn === 'harness::projects::update'),
+    ).toEqual([
+      [
+        'harness::projects::update',
+        { id: 'prj_billing', skip_permissions: { mode: 'off' } },
+      ],
+    ])
+  })
+
+  it("shows the harness's bad_setting about skip_permissions under the section", async () => {
+    engineWith()
+    const failing = vi.fn(() =>
+      Promise.reject({
+        code: 'invocation_failed',
+        message: `handler error: ${JSON.stringify({
+          code: 'bad_setting',
+          message: 'Choose inherit, on or off.',
+          field: 'skip_permissions',
+        })}`,
+      }),
+    )
+    render({ save: failing as never })
+    typeName('acme-web')
+    await act(async () => {
+      button('Create project')?.click()
+    })
+    const alert = section()?.querySelector('[role="alert"]')
+    expect(alert?.textContent).toBe('Choose inherit, on or off.')
+    // The group keeps its hint and adds the error.
+    const described = section()?.getAttribute('aria-describedby')?.split(' ')
+    expect(described).toHaveLength(2)
+    expect(described?.[1]).toBe(alert?.id)
+    expect(document.getElementById(described?.[0] ?? '')?.textContent).toBe(
+      "Skip runs Claude Code with --dangerously-skip-permissions in this project's conversations.",
+    )
   })
 })

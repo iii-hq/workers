@@ -44,6 +44,7 @@ import {
   replaceHash,
   useWorkersConfigurationRoute,
 } from '@/hooks/use-hash-route'
+import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
@@ -324,11 +325,15 @@ export function Configuration({
     : true
   // Chat › Projects and Session descriptions render on engines that have them.
   const chatCaps = useChatCapabilities(getDefaultBackend().id === 'real')
+  const skipPermissions = useSkipPermissions(
+    getDefaultBackend().id === 'real',
+  ).visible
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
       descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
+      skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
     }),
@@ -337,6 +342,7 @@ export function Configuration({
       chatCaps.chatSettings,
       chatCaps.setDescription,
       chatCaps.harnessRetry,
+      skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
     ],
