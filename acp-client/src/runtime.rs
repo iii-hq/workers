@@ -35,6 +35,7 @@ use crate::subagents::Subagents;
 use crate::task::Task;
 use crate::transcript::{StopReason, Write};
 use crate::turn;
+use crate::uploads;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
 
 pub const SESSION_SCOPE: &str = "acp_client_session";
@@ -188,6 +189,34 @@ pub struct CancelResponse {
     /// False when that turn is not running here.
     pub cancelling: bool,
 }
+
+/// Every field defaults, so a request without ids is refused, not failed.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SteerRequest {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub turn_id: String,
+    #[serde(default)]
+    pub harness: String,
+    /// The person's message, as the transcript holds it.
+    #[serde(default)]
+    pub message: Value,
+    #[serde(default)]
+    pub user_entry_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SteerResponse {
+    pub accepted: bool,
+    /// Why it was refused, for the harness's log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How long a steer waits for the turn: well under the harness's 3 s, after
+/// which it queues the message anyway, so a late yes cannot deliver it twice.
+const STEER_WAIT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReleaseRequest {
@@ -387,6 +416,9 @@ pub(crate) enum TurnEvent {
     Remove(String),
     /// The person answered a card; the turn says whether it was its open one.
     Answer(AnswerRequest, oneshot::Sender<bool>),
+    /// A message's text blocks the person sent while the turn runs; the
+    /// turn says why it cannot take it now, else sends it to the agent.
+    Steer(Vec<Value>, oneshot::Sender<Result<(), &'static str>>),
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -545,6 +577,46 @@ impl Manager {
         // Dropped unanswered when no such turn runs, or it ended first.
         let delivered = delivered.await.unwrap_or(false);
         AnswerResponse { delivered }
+    }
+
+    /// Hands a message the person sent while `turn_id` runs to that turn,
+    /// which sends it to the agent at once when it can; a refusal makes the
+    /// harness queue it as a turn of its own.
+    pub async fn steer(&self, key: &str, req: SteerRequest) -> SteerResponse {
+        let refuse = |reason: &str| SteerResponse {
+            accepted: false,
+            reason: Some(reason.to_string()),
+        };
+        if req.session_id.is_empty() || req.turn_id.is_empty() {
+            return refuse("missing session or turn ids");
+        }
+        if uploads::has_files(&req.message) {
+            return refuse("a message with files attached waits for a turn of its own");
+        }
+        let content = req.message.get("content").and_then(Value::as_array);
+        let blocks: Vec<&Value> = content.into_iter().flatten().collect();
+        let prompt = uploads::plain(&blocks, false);
+        let blank = |b: &Value| b["text"].as_str().is_none_or(|t| t.trim().is_empty());
+        if prompt.iter().all(blank) {
+            return refuse("the message is empty");
+        }
+        if crate::turn::may_read_as_slash(&prompt) {
+            return refuse("a slash command runs as a turn of its own");
+        }
+        let (reply, taken) = oneshot::channel();
+        let event = TurnEvent::Steer(prompt, reply);
+        if !self.send_event(key, &req.session_id, &req.turn_id, event) {
+            return refuse("no turn with that id runs in this chat");
+        }
+        match timeout(STEER_WAIT, taken).await {
+            Ok(Ok(Ok(()))) => SteerResponse {
+                accepted: true,
+                reason: None,
+            },
+            Ok(Ok(Err(reason))) => refuse(reason),
+            Ok(Err(_)) => refuse("the turn did not take it: it had not prompted yet, or it ended"),
+            Err(_) => refuse("the turn did not answer in time"),
+        }
     }
 
     /// Between turns, stops the session's processes, whatever agent ran it,

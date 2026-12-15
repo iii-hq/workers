@@ -27,4 +27,5 @@ pub mod transcript;
 pub mod turn;
 pub mod ui;
 pub mod uploads;
+pub mod wire;
 pub mod writer;

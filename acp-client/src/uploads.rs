@@ -734,6 +734,20 @@ fn decode(data: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
+/// The message carries a file: a block that is not text, or an
+/// `@attachment` token the apps draw as a pill.
+pub fn has_files(message: &Value) -> bool {
+    let content = message.get("content").and_then(Value::as_array);
+    content.into_iter().flatten().any(|block| {
+        block["type"] != "text"
+            || block["text"].as_str().is_some_and(|text| {
+                mention_contract::parse_prose_mentions(text)
+                    .iter()
+                    .any(|m| m.name == MENTION)
+            })
+    })
+}
+
 /// A message with no file and no token: its text, and its images when the
 /// agent takes images.
 pub fn plain(blocks: &[&Value], images: bool) -> Vec<Value> {

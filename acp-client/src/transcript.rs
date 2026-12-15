@@ -637,7 +637,8 @@ impl Mapper {
             .get("entries")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
-        let t = plan_text(entries);
+        // A long markdown plan comes with only the entries the card shows, and its count.
+        let t = plan_text(entries, update["total"].as_u64().unwrap_or(0) as usize);
         match &mut self.plan {
             Some((_, last)) if *last == t => vec![],
             Some((id, last)) => {
@@ -849,7 +850,8 @@ fn text(t: &str) -> Value {
 }
 
 /// The plan as a checklist: a count, then one line per entry, bounded.
-fn plan_text(entries: &[Value]) -> String {
+/// `total`: the plan's length when `entries` is only its start, else at most `entries.len()`.
+fn plan_text(entries: &[Value], total: usize) -> String {
     if entries.is_empty() {
         return "The plan is empty.".into();
     }
@@ -860,7 +862,8 @@ fn plan_text(entries: &[Value]) -> String {
         .iter()
         .filter(|e| status(e) == Some("completed"))
         .count();
-    let mut lines = vec![format!("Plan: {done} of {} done", entries.len())];
+    let total = total.max(entries.len());
+    let mut lines = vec![format!("Plan: {done} of {total} done")];
     for entry in entries.iter().take(MAX_PLAN_ENTRIES) {
         let mark = match status(entry) {
             Some("completed") => "[x] ",
@@ -872,8 +875,8 @@ fn plan_text(entries: &[Value]) -> String {
         let content = single_line(content.unwrap_or_default(), MAX_PLAN_ENTRY_CHARS);
         lines.push(format!("{mark}{content}"));
     }
-    if entries.len() > MAX_PLAN_ENTRIES {
-        lines.push(format!("… and {} more", entries.len() - MAX_PLAN_ENTRIES));
+    if total > MAX_PLAN_ENTRIES {
+        lines.push(format!("… and {} more", total - MAX_PLAN_ENTRIES));
     }
     lines.join("\n")
 }
@@ -1358,7 +1361,7 @@ mod tests {
             json!("not an object"),
             json!({"content": long, "status": "pending"}),
         ];
-        let out = plan_text(&entries);
+        let out = plan_text(&entries, 0);
         let lines: Vec<&str> = out.split('\n').collect();
         assert_eq!(lines[0], "Plan: 0 of 4 done");
         assert_eq!(lines[1], "[?] x");
@@ -1372,12 +1375,25 @@ mod tests {
         let many: Vec<Value> = (0..60)
             .map(|i| json!({"content": format!("s{i}"), "status": if i < 55 { "completed" } else { "pending" }}))
             .collect();
-        let out = plan_text(&many);
+        let out = plan_text(&many, 0);
         let lines: Vec<&str> = out.split('\n').collect();
         assert_eq!(lines.len(), 1 + 50 + 1);
         assert_eq!(lines[0], "Plan: 55 of 60 done");
         assert_eq!(lines[50], "[x] s49");
         assert_eq!(lines[51], "… and 10 more");
+    }
+
+    #[test]
+    fn a_plan_cut_to_the_card_says_its_whole_length() {
+        let entries: Vec<Value> = (0..MAX_PLAN_ENTRIES)
+            .map(|i| json!({"content": format!("s{i}"), "status": "pending"}))
+            .collect();
+        let mut m = Mapper::new("t1");
+        let out = m.update(&json!({"sessionUpdate": "plan", "entries": entries, "total": 100_000}));
+        let t = m.plan.as_ref().map(|(_, t)| t.as_str()).unwrap();
+        assert!(!out.is_empty());
+        assert!(t.starts_with("Plan: 0 of 100000 done\n"), "{t}");
+        assert!(t.ends_with("\n… and 99950 more"), "{t}");
     }
 
     #[test]

@@ -279,8 +279,11 @@ async fn read(
             woke = &mut woken => break (false, woke.ok()),
             message = live.inbound.recv() => {
                 let Some(message) = message else { break (true, None) };
-                // What the agent sends between turns is activity.
-                last = Instant::now();
+                // What the agent sends between turns is activity; a v2 state
+                // snapshot is not, as an idle agent sends them too.
+                if !matches!(message, Inbound::State { .. }) {
+                    last = Instant::now();
+                }
                 handle(&manager, &conv.key, &mut live, message).await;
                 working.store(live.subagents.working(), Ordering::Relaxed);
                 live.tick().await;
@@ -329,7 +332,10 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
                 .unwrap_or_default(),
         ),
         // No card is open between turns, so a withdrawn request finds none.
-        Inbound::Notification { .. } | Inbound::Fence => return,
+        Inbound::Notification { .. }
+        | Inbound::Fence(_)
+        | Inbound::State { .. }
+        | Inbound::ReplayComplete { .. } => return,
     };
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents

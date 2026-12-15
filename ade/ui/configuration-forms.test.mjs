@@ -248,6 +248,26 @@ test('acp-client has a switch, on by default, that allows every permission reque
   assert.deepEqual(saved, { agents: {}, auto_allow: false })
 })
 
+test('acp-client has a switch, on by default, for ACP version 2 with Codex', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
+  assert.equal(paths.indexOf('protocol_v2'), paths.indexOf('auto_allow') + 1)
+  const protocolV2 = spec.sections[1].fields.find((f) => f.path.join('.') === 'protocol_v2')
+  assert.equal(protocolV2.kind, 'switch')
+  assert.equal(protocolV2.label, 'Speak ACP version 2 with Codex')
+  assert.equal(protocolV2.defaultValue, true)
+  assert.ok(spec.expectedFields.includes('protocol_v2'))
+
+  // The worker's default entry has no key, so the switch shows its default.
+  const normalization = await loadConfigurationNormalization()
+  const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
+  assert.equal('protocol_v2' in shown, false)
+  const values = await loadConfigurationValues()
+  const saved = values.setAtPath(shown, protocolV2.path, false)
+  assert.deepEqual(saved, { agents: {}, protocol_v2: false })
+})
+
 test('acp-client has the switches, on by default, that find agent CLIs', async () => {
   const manifest = await loadManifest()
   const spec = manifest.workerConfigurationSpecs.get('acp-client')

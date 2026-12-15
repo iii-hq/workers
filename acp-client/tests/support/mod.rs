@@ -414,6 +414,12 @@ pub fn messages_echo(host: &Arc<FakeHost>) {
     });
 }
 
+/// The `entry_extra` that makes the `fake` entry want ACP v2, as the Codex
+/// built-in does; only a test build reads its `protocol` key.
+pub fn wants_v2() -> Value {
+    json!({"protocol": 2})
+}
+
 /// The fake agent configured as `fake` on a fake host, its first probe ended.
 #[cfg(feature = "test-fixtures")]
 pub struct Started {

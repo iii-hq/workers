@@ -56,6 +56,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "stop": true,
             "switch_from": true,
             "switch_to": true,
+            // The turn refuses a steer on a v1 connection, so an early yes is safe.
+            "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
         },
     });
     if let Some(detail) = detail {
@@ -192,6 +194,7 @@ mod tests {
             cwd: None,
             disabled: false,
             builtin: false,
+            protocol: 1,
         }
     }
 
@@ -381,14 +384,36 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
         );
+    }
+
+    #[test]
+    fn steer_is_declared_for_a_v2_entry_until_its_agent_refuses_v2() {
+        let v2 = AgentEntry {
+            protocol: 2,
+            ..entry()
+        };
+        assert_eq!(describe(&v2, None)["capabilities"]["steer"], true);
+        assert_eq!(
+            describe(&v2, Some(&probed()))["capabilities"]["steer"],
+            true
+        );
+        let refused = AgentCache {
+            v2_refused: true,
+            ..probed()
+        };
+        assert_eq!(
+            describe(&v2, Some(&refused))["capabilities"]["steer"],
+            false
+        );
+        assert_eq!(describe(&entry(), None)["capabilities"]["steer"], false);
     }
 
     #[test]

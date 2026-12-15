@@ -22,7 +22,6 @@ use crate::media::{self, Pictures};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
-use crate::probe::initialize_params;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
@@ -33,6 +32,7 @@ use crate::runtime::{
 use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
 use crate::uploads::{self, Folder, Prompt};
+use crate::wire::{self, TurnTracker, Wire};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
 
 /// Lines of stderr the reply shows when the agent exits, cut to the last
@@ -117,6 +117,9 @@ enum Failure {
 /// How the prompt loop ended.
 enum Ended {
     Answer(Result<Value, RpcError>),
+    /// A v2 turn's end, said as a v1 prompt answer: the idle state, or the
+    /// error that ended it.
+    Idle(Result<Value, RpcError>),
     /// The cancel grace ran out.
     Killed,
     /// The agent closed its output with no cancel pending.
@@ -133,6 +136,14 @@ enum Ended {
 struct Preparing {
     sent: Value,
     prepared: Pin<Box<dyn Future<Output = Value> + Send>>,
+}
+
+/// A `session/prompt` of a v2 turn waiting for its answer; `own` is the
+/// turn's first prompt, `id` the request id its fence names.
+struct Prompted {
+    id: u64,
+    own: bool,
+    answer: Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send>>,
 }
 
 impl From<RpcError> for Failure {
@@ -243,6 +254,9 @@ pub(crate) async fn run(
     while let Ok(event) = events.try_recv() {
         turn.note(&event);
     }
+    // Nothing reads them from here: a steer or a card answer is turned down
+    // at once, not once the report is out.
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
     // abort this one.
@@ -391,36 +405,49 @@ impl Turn {
     ) -> Result<Option<Live>, Failure> {
         let engine_url = self.manager.iii_url();
         let agent_path = self.manager.agent_path_for(&self.entry);
-        let entry = &self.entry;
-        let harness_id = entry.harness_id();
-        let spec = SpawnSpec {
-            command: &entry.command,
-            args: &entry.args,
-            env: &entry.env,
-            engine_url: engine_url.as_deref(),
-            iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
-            // A process serves one conversation for its whole life.
-            session: Some((&self.req.session_id, &harness_id)),
-            path: agent_path.as_deref(),
-            cwd: Path::new(cwd),
-        };
-        let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
-            SpawnError::NotFound(_) => Failure::Other(format!(
-                "`{}` was not found on the worker's PATH.",
-                entry.command
-            )),
-            SpawnError::Failed(error) => Failure::Other(error),
-        })?;
-        let opened = tokio::select! {
-            opened = self.open(&process, &mut inbound, cwd) => opened,
-            Some(event) = next_stop(events) => {
-                self.note(&event);
+        let harness_id = self.entry.harness_id();
+        let refused = self.manager.v2_refused(&self.entry.key);
+        let mut offer = wire::offer(self.entry.protocol, refused);
+        let (process, inbound, opened) = loop {
+            let entry = &self.entry;
+            let spec = SpawnSpec {
+                command: &entry.command,
+                args: &entry.args,
+                env: &entry.env,
+                engine_url: engine_url.as_deref(),
+                iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
+                // A process serves one conversation for its whole life.
+                session: Some((&self.req.session_id, &harness_id)),
+                path: agent_path.as_deref(),
+                cwd: Path::new(cwd),
+            };
+            let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
+                SpawnError::NotFound(_) => Failure::Other(format!(
+                    "`{}` was not found on the worker's PATH.",
+                    entry.command
+                )),
+                SpawnError::Failed(error) => Failure::Other(error),
+            })?;
+            let opened = tokio::select! {
+                opened = self.open(&process, &mut inbound, cwd, offer) => opened,
+                Some(event) = next_stop(events) => {
+                    self.note(&event);
+                    process.stop(self.timings().stop_grace).await;
+                    return match event {
+                        TurnEvent::Remove(why) => Err(Failure::Other(why)),
+                        _ => Ok(None),
+                    };
+                }
+            };
+            if opened.is_err() && process.rpc.refused_v2() {
+                self.manager
+                    .record_v2(&self.entry.key, &self.entry.fingerprint(), true)
+                    .await;
                 process.stop(self.timings().stop_grace).await;
-                return match event {
-                    TurnEvent::Remove(why) => Err(Failure::Other(why)),
-                    _ => Ok(None),
-                };
+                offer = Wire::V1;
+                continue;
             }
+            break (process, inbound, opened);
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
@@ -491,16 +518,23 @@ impl Turn {
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         cwd: &str,
+        offer: Wire,
     ) -> Result<(String, AgentCache, bool), Failure> {
         let key = self.entry.key.clone();
         let fingerprint = self.entry.fingerprint();
         let mut values = AgentCache::new(&fingerprint);
-        let init = self
-            .call(process, "initialize", initialize_params())
-            .await?;
+        let params = wire::initialize_params(offer);
+        let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);
+        let v2 = process.rpc.wire() == Wire::V2;
         self.manager
-            .record_outcome(&key, |c| c.absorb_initialize(&init))
+            .record_outcome(&key, |c| {
+                c.absorb_initialize(&init);
+                // Only an offer of 2 that was taken clears a refusal.
+                if v2 {
+                    c.v2_refused = false;
+                }
+            })
             .await;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
@@ -540,6 +574,8 @@ impl Turn {
             .record_outcome(&key, |c| {
                 if let Some(session) = &new {
                     c.absorb_session(session);
+                } else if let Some(commands) = &values.available_commands {
+                    c.available_commands = Some(commands.clone());
                 }
                 // A session opened, so the agent works now, whatever the
                 // last probe found.
@@ -596,7 +632,7 @@ impl Turn {
             (false, false) => None,
         };
         if let Some(method) = method {
-            let mut params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+            let mut params = wire::reopen_params(process.rpc.wire(), &id, cwd, false);
             self.allow_uploads(values, &mut params);
             match self
                 .replay(process, inbound, values, method, &id, params)
@@ -645,7 +681,7 @@ impl Turn {
         let answer = loop {
             tokio::select! {
                 Some(message) = inbound.recv(), if !fenced => match message {
-                    Inbound::Fence => fenced = true,
+                    Inbound::Fence(_) => fenced = true,
                     message => replayed(&process.rpc, values, id, message),
                 },
                 answer = &mut answer => break answer,
@@ -655,7 +691,7 @@ impl Turn {
         if !fenced && matches!(answer, Ok(Ok(_) | Err(RpcError::Remote { .. }))) {
             while let Ok(message) = inbound.try_recv() {
                 match message {
-                    Inbound::Fence => break,
+                    Inbound::Fence(_) => break,
                     message => replayed(&process.rpc, values, id, message),
                 }
             }
@@ -722,11 +758,18 @@ impl Turn {
                 continue;
             }
             let session_id = &live.acp_session_id;
+            let wire = live.process.rpc.wire();
             let (method, params) = if live.values.is_config_option(&option.id) {
+                let options = &live.values.config_options;
+                let raw = options.iter().find(|o| o["id"] == option.id.as_str());
+                let option_type = raw.and_then(|o| o["type"].as_str());
                 (
                     "session/set_config_option",
-                    json!({"sessionId": session_id, "configId": option.id, "value": value}),
+                    wire::set_config_option(wire, session_id, &option.id, option_type, &value),
                 )
+            } else if wire == Wire::V2 {
+                // v2 has no set_mode or set_model: only config options are set.
+                continue;
             } else if kind == OptionKind::Mode {
                 (
                     "session/set_mode",
@@ -874,26 +917,93 @@ impl Turn {
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         let rpc = live.process.rpc.clone();
-        let mut answer = pin!(rpc.request("session/prompt", params));
+        // On v2 the answer only says the message was taken in: an idle state
+        // ends the turn, and each answer is read at its fence, in order with
+        // the states around it.
+        let v2 = rpc.wire() == Wire::V2;
+        let mut tracker = TurnTracker::new(&live.acp_session_id);
+        let mut prompts: Vec<Prompted> = Vec::new();
+        let mut answer: Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + '_>> =
+            match v2 {
+                false => Box::pin(rpc.request("session/prompt", params)),
+                true => {
+                    let (id, answer) = rpc.send_fenced("session/prompt", params);
+                    let answer = Box::pin(answer);
+                    prompts.push(Prompted {
+                        id,
+                        own: true,
+                        answer,
+                    });
+                    tracker.sent();
+                    Box::pin(std::future::pending())
+                }
+            };
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
         let mut last_inbound = Instant::now();
         // The messages after an update being prepared wait for it, so the
         // transcript keeps their order.
         let mut preparing: Option<Preparing> = None;
+        // Steers the agent answered with an error, each told by a notice.
+        let mut lost = 0;
+        // The own prompt's error answer, kept for a turn that ends at its idle.
+        let mut failed = None;
         let ended = loop {
+            // Each pass, so other traffic cannot starve it: output a quiet
+            // command still owes its card comes as the next inbound.
+            if v2 {
+                rpc.flush();
+            }
             // Never polled while `kill_at` is unset.
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
             let quiet = sleep_until(last_inbound + turn_idle);
             tokio::select! {
                 Some(message) = live.inbound.recv(), if preparing.is_none() => {
                     last_inbound = Instant::now();
-                    if let Some(update) = self.dispatch(live, message).await {
-                        // From the stop on, no picture is parked.
-                        match kill_at {
-                            Some(_) => self.write_unprepared(&update).await,
-                            None => preparing = Some(self.preparing(update)),
+                    let end = match message {
+                        Inbound::Fence(id) => {
+                            // Another request's fence (an earlier turn's prompt, a
+                            // reopen given up on) is not this turn's.
+                            let at = prompts.iter().position(|p| p.id == id);
+                            match at {
+                                Some(i) => {
+                                    let Prompted { own, answer, .. } = prompts.remove(i);
+                                    // Handed over right after the fence, or dropped as the reader ends.
+                                    let answer = answer.await;
+                                    let ok = answer.is_ok();
+                                    if !own && !ok {
+                                        lost += 1;
+                                        self.steer_lost(lost).await;
+                                    }
+                                    if own && !ok {
+                                        failed = Some(answer);
+                                    }
+                                    tracker.answered(own, ok).map(|end| v2_end(end, failed.take()))
+                                }
+                                None => None,
+                            }
                         }
+                        Inbound::State { session_id, state } => {
+                            tracker.state(&session_id, &state).map(|end| v2_end(end, failed.take()))
+                        }
+                        message => {
+                            // A steer's echo: what the agent says next goes after the person's message.
+                            if v2 && is_echo(&message, &live.acp_session_id) {
+                                let writes = self.mapper.close_open();
+                                self.write(writes).await;
+                            }
+                            if let Some(update) = self.dispatch(live, message).await {
+                                // From the stop on, no picture is parked.
+                                match kill_at {
+                                    Some(_) => self.write_unprepared(&update).await,
+                                    None => preparing = Some(self.preparing(update)),
+                                }
+                            }
+                            None
+                        }
+                    };
+                    if let Some(end) = end {
+                        break Ended::Idle(end);
                     }
                     self.writer.tick().await;
                     live.tick().await;
@@ -919,6 +1029,36 @@ impl Turn {
                         }
                         let _ = reply.send(delivered);
                     }
+                    TurnEvent::Steer(prompt, reply) => {
+                        let refusal = if !v2 {
+                            Some("the agent speaks ACP version 1, which takes no message while it works")
+                        } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
+                            // The agent holds a message until such a turn ends.
+                            Some("the turn runs a slash command")
+                        } else if prompts.iter().any(|p| p.own) {
+                            Some("the agent has not taken the turn's own message in yet")
+                        } else if failed.is_some() {
+                            Some("the agent refused the turn's own message")
+                        } else if self.cancelling {
+                            Some("the turn is stopping")
+                        } else if self.question.is_some() {
+                            Some("a question card of this turn is open")
+                        } else {
+                            None
+                        };
+                        // Sent only once the harness has the yes: it writes the message first.
+                        if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
+                            let (id, answer) = rpc.send_fenced("session/prompt", params);
+                            let answer = Box::pin(answer);
+                            prompts.push(Prompted {
+                                id,
+                                own: false,
+                                answer,
+                            });
+                            tracker.sent();
+                        }
+                    }
                     event => {
                         self.note(&event);
                         self.cancelling = true;
@@ -930,13 +1070,18 @@ impl Turn {
                         // ACP: the client answers a cancelled prompt's
                         // pending permission request `cancelled`.
                         self.withdraw().await;
+                        // v2: the first end candidate ends a stopped turn.
+                        if v2 && let Some(end) = tracker.cancel() {
+                            break Ended::Idle(v2_end(end, failed.take()));
+                        }
                     }
                 },
                 () = kill, if kill_at.is_some() => break Ended::Killed,
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
                 () = quiet, if kill_at.is_none() && self.question.is_none() && preparing.is_none() => break Ended::Quiet,
-                () = rpc.closed(), if kill_at.is_none() => break Ended::Closed,
+                // A v1 stopped turn reads the exit from its prompt's answer; v2 polls none.
+                () = rpc.closed(), if kill_at.is_none() || v2 => break Ended::Closed,
                 () = sleep(batch) => {
                     self.writer.tick().await;
                     live.tick().await;
@@ -956,10 +1101,24 @@ impl Turn {
                 self.write_unprepared(&pending.sent).await;
             }
         }
+        // A steer still unanswered at the end was never recorded, however
+        // the turn ended; a removed conversation is gone with it.
+        if !matches!(ended, Ended::Removed(_)) {
+            let unanswered = prompts.iter().filter(|p| !p.own).count();
+            for _ in 0..unanswered {
+                lost += 1;
+                self.steer_lost(lost).await;
+            }
+        }
         // While the process lives.
         self.withdraw().await;
+        let idled = matches!(ended, Ended::Idle(_));
         let answer = match ended {
-            Ended::Answer(Err(RpcError::Closed)) | Ended::Closed if kill_at.is_none() => {
+            Ended::Answer(Err(RpcError::Closed))
+            | Ended::Idle(Err(RpcError::Closed))
+            | Ended::Closed
+                if kill_at.is_none() =>
+            {
                 self.cancelling = true;
                 while let Ok(message) = live.inbound.try_recv() {
                     self.route(live, message, true).await;
@@ -968,17 +1127,36 @@ impl Turn {
                 let live = slot.take().expect("the turn's process is up");
                 return Err(self.exited(live.process).await);
             }
-            Ended::Answer(answer) => answer,
-            Ended::Closed | Ended::Killed => {
+            // A v2 prompt that could not be sent after a stop: the process is gone too.
+            Ended::Closed | Ended::Killed | Ended::Idle(Err(RpcError::Closed)) => {
                 self.stop_live(slot).await;
                 return Ok(StopReason::Aborted);
             }
+            Ended::Answer(answer) | Ended::Idle(answer) => answer,
             Ended::Quiet => {
                 let params = json!({"sessionId": live.acp_session_id});
                 let _ = rpc.notify("session/cancel", params);
-                // The cancel gets a moment to reach the agent before the stop.
-                let _ = timeout(grace, &mut answer).await;
+                // The cancel gets a moment to reach the agent before the stop:
+                // until the prompt answers on v1, the agent goes idle on v2.
+                if !v2 {
+                    let _ = timeout(grace, &mut answer).await;
+                } else if tracker.cancel().is_none() {
+                    let idle = async {
+                        while let Some(message) = live.inbound.recv().await {
+                            if let Inbound::State { session_id, state } = message
+                                && tracker.state(&session_id, &state).is_some()
+                            {
+                                return;
+                            }
+                        }
+                    };
+                    let _ = timeout(grace, idle).await;
+                }
                 self.stop_live(slot).await;
+                // The agent's own error says more than its silence after it.
+                if let Some(Err(error)) = failed.take() {
+                    return Err(error.into());
+                }
                 let message = format!(
                     "{} said nothing for {} s, so acp-client stopped it.",
                     self.entry.name,
@@ -997,8 +1175,12 @@ impl Turn {
         };
         // The agent got the prompt, also when it refused it: a block too long
         // for it must not come back on every turn. A sign-in error came
-        // before the agent read anything, so the context stays owed.
+        // before the agent read anything, so the context stays owed. On v2 a
+        // stop can end the turn before Codex took its own prompt in: still
+        // unanswered, or answered "request cancelled" (-32800).
         let read = match &answer {
+            _ if prompts.iter().any(|p| p.own) => false,
+            Err(RpcError::Remote { code: -32800, .. }) if v2 => false,
             Ok(_) => true,
             Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
             Err(RpcError::Closed) => false,
@@ -1017,8 +1199,10 @@ impl Turn {
         }
         // The reader hands over every update that came before the answer
         // before it resolves the answer; what a busy child sends after it
-        // must not hold off the turn's end.
-        for _ in 0..live.inbound.len() {
+        // must not hold off the turn's end. A v2 turn read everything before
+        // its end in order: what is queued came after it, between turns.
+        let queued = if idled { 0 } else { live.inbound.len() };
+        for _ in 0..queued {
             let Ok(message) = live.inbound.try_recv() else {
                 break;
             };
@@ -1128,7 +1312,10 @@ impl Turn {
                 }
                 return None;
             }
-            Inbound::Notification { .. } | Inbound::Fence => return None,
+            Inbound::Notification { .. }
+            | Inbound::Fence(_)
+            | Inbound::State { .. }
+            | Inbound::ReplayComplete { .. } => return None,
         };
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
@@ -1211,7 +1398,14 @@ impl Turn {
     /// with an allow option is allowed at once, with no card. Otherwise the
     /// person answers on a card; a request that cannot be one, or that comes
     /// while a card is open, is declined, never allowed on the person's behalf.
-    async fn permission(&mut self, rpc: &RpcClient, mut id: Value, params: Value) {
+    async fn permission(&mut self, rpc: &RpcClient, mut id: Value, mut params: Value) {
+        // On v1 the keys the v2 normalizer sets are the agent's own: they never count.
+        if rpc.wire() != Wire::V2
+            && let Some(map) = params.as_object_mut()
+        {
+            map.remove(wire::V2_TITLE);
+            map.remove(wire::V2_DESCRIPTION);
+        }
         // Counted even when allowed, so the turn's question ids stay unique.
         self.requests += 1;
         let n = self.requests;
@@ -1400,6 +1594,17 @@ impl Turn {
         }
     }
 
+    /// The agent refused the `n`-th message steered into this turn.
+    async fn steer_lost(&mut self, n: u32) {
+        let message = format!(
+            "A message you sent while {} worked did not reach it; send it again.",
+            self.entry.name
+        );
+        let data = json!({"reason": "steer_lost", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice(&format!("steer_lost_{n}"), data);
+        self.writer.apply(writes).await;
+    }
+
     /// Keeps the context window and reports it, the first time and then at
     /// most once per `progress_every`. Never retried: the next one, or the
     /// completed report, carries a newer one.
@@ -1533,13 +1738,36 @@ async fn next_stop(events: &mut UnboundedReceiver<TurnEvent>) -> Option<TurnEven
     }
 }
 
+/// A v2 turn's end as a v1 prompt answer says it: the idle state, whose
+/// `error` stop is a failed prompt, or the prompt answer that ended it.
+fn v2_end(end: wire::End, answer: Option<Result<Value, RpcError>>) -> Result<Value, RpcError> {
+    match end {
+        wire::End::Idle(state) if state["stopReason"] == "error" => {
+            let error = state.get("error").and_then(Value::as_object);
+            Err(RpcError::from_object(&error.cloned().unwrap_or_default()))
+        }
+        wire::End::Idle(state) => Ok(state),
+        // Only an answer ends a turn this way.
+        wire::End::PromptError => answer.unwrap_or(Err(RpcError::Closed)),
+    }
+}
+
 /// No card is open before the prompt, so an answer there finds none: its
-/// reply, dropped, says not delivered.
+/// reply, dropped, says not delivered. A steer there has no prompt to join:
+/// its dropped reply refuses it.
 fn stops(event: TurnEvent) -> Option<TurnEvent> {
     match event {
-        TurnEvent::Answer(..) => None,
+        TurnEvent::Answer(..) | TurnEvent::Steer(..) => None,
         event => Some(event),
     }
+}
+
+/// A `user_message_chunk` of the conversation's own session `session`.
+fn is_echo(message: &Inbound, session: &str) -> bool {
+    matches!(message, Inbound::Notification { method, params }
+        if method == "session/update"
+            && params["sessionId"] == session
+            && params["update"]["sessionUpdate"] == "user_message_chunk")
 }
 
 /// Keeps what a replayed message says about the session `session`'s
@@ -1555,11 +1783,21 @@ fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: In
         {
             let update = &params["update"];
             let kind = update.get("sessionUpdate").and_then(Value::as_str);
-            if let Some("config_option_update" | "current_mode_update" | "usage_update") = kind {
-                values.absorb_update(update);
+            match kind {
+                Some("config_option_update" | "current_mode_update" | "usage_update") => {
+                    values.absorb_update(update);
+                }
+                // v2 puts the resume answer's list here; a v1 load may replay an old one.
+                Some("available_commands_update") if rpc.wire() == Wire::V2 => {
+                    values.absorb_update(update);
+                }
+                _ => {}
             }
         }
-        Inbound::Notification { .. } | Inbound::Fence => {}
+        Inbound::Notification { .. }
+        | Inbound::Fence(_)
+        | Inbound::State { .. }
+        | Inbound::ReplayComplete { .. } => {}
     }
 }
 
@@ -1587,12 +1825,19 @@ fn label(kind: OptionKind) -> &'static str {
 }
 
 /// The first text block starts with `/`, as written.
-fn starts_with_slash(prompt: &[Value]) -> bool {
-    prompt
-        .iter()
-        .find(|block| block["type"] == "text")
-        .and_then(|block| block["text"].as_str())
-        .is_some_and(|text| text.starts_with('/'))
+pub(crate) fn starts_with_slash(prompt: &[Value]) -> bool {
+    first_text(prompt).is_some_and(|text| text.starts_with('/'))
+}
+
+/// The first text block starts with `/` after leading blanks: the agent may
+/// trim them and read a command.
+pub(crate) fn may_read_as_slash(prompt: &[Value]) -> bool {
+    first_text(prompt).is_some_and(|text| text.trim_start().starts_with('/'))
+}
+
+fn first_text(prompt: &[Value]) -> Option<&str> {
+    let block = prompt.iter().find(|block| block["type"] == "text")?;
+    block["text"].as_str()
 }
 
 /// A user message's text and images as ACP blocks, its files left out:

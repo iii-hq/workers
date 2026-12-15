@@ -17,6 +17,7 @@ use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
+use crate::wire::{self, Wire};
 
 pub(crate) const MAX_DETAIL_CHARS: usize = 200;
 /// The name prefix of the empty temporary folders the probe and a list
@@ -60,20 +61,9 @@ impl Default for ProbeTimings {
     }
 }
 
+/// The v1 `initialize` params, which an agent that does not want v2 gets.
 pub fn initialize_params() -> Value {
-    json!({
-        "protocolVersion": 1,
-        "clientCapabilities": {
-            "fs": {"readTextFile": false, "writeTextFile": false},
-            "terminal": false,
-            "auth": {"terminal": true},
-            "elicitation": {"form": {}},
-            // ACP's sub-agents: an agent that knows it shows its own
-            // sub-agents as child sessions; one that does not ignores it.
-            "subagents": {},
-        },
-        "clientInfo": {"name": "iii-acp-client", "version": env!("CARGO_PKG_VERSION")},
-    })
+    wire::initialize_params(Wire::V1)
 }
 
 pub(crate) enum Failure {
@@ -139,28 +129,38 @@ async fn run(
         path: agent_path,
         cwd,
     };
-    let (mut agent, mut inbound) = match process::spawn(&spec) {
-        Ok(started) => started,
-        Err(SpawnError::NotFound(_)) => {
-            let detail = format!("`{}` was not found on the worker's PATH", entry.command);
-            return (ProbeStatus::Install, Some(detail));
+    // The probe always offers what the entry wants: it is how a refusal clears.
+    let mut offer = wire::offer(entry.protocol, false);
+    loop {
+        let (mut agent, mut inbound) = match process::spawn(&spec) {
+            Ok(started) => started,
+            Err(SpawnError::NotFound(_)) => {
+                let detail = format!("`{}` was not found on the worker's PATH", entry.command);
+                return (ProbeStatus::Install, Some(detail));
+            }
+            Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
+        };
+        let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache, offer).await;
+        if outcome.is_err() && agent.rpc.refused_v2() {
+            cache.v2_refused = true;
+            agent.stop(timings.stop_grace).await;
+            offer = Wire::V1;
+            continue;
         }
-        Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
-    };
-    let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache).await;
-    let result = match outcome {
-        Ok(()) => (ProbeStatus::Ready, None),
-        Err(Failure::SignIn) => (
-            ProbeStatus::SignIn,
-            Some(cache.sign_in_detail(&entry.command, &entry.args)),
-        ),
-        Err(Failure::Other(error)) => (
-            ProbeStatus::Failed,
-            Some(with_stderr(&mut agent, error, timings.stop_grace).await),
-        ),
-    };
-    agent.stop(timings.stop_grace).await;
-    result
+        let result = match outcome {
+            Ok(()) => (ProbeStatus::Ready, None),
+            Err(Failure::SignIn) => (
+                ProbeStatus::SignIn,
+                Some(cache.sign_in_detail(&entry.command, &entry.args)),
+            ),
+            Err(Failure::Other(error)) => (
+                ProbeStatus::Failed,
+                Some(with_stderr(&mut agent, error, timings.stop_grace).await),
+            ),
+        };
+        agent.stop(timings.stop_grace).await;
+        return result;
+    }
 }
 
 /// An empty temporary folder named with `TEMP_PREFIX`.
@@ -194,10 +194,13 @@ async fn talk(
     timings: &ProbeTimings,
     cwd: &Path,
     cache: &mut AgentCache,
+    offer: Wire,
 ) -> Result<(), Failure> {
-    let init = call(agent, "initialize", initialize_params(), timings.initialize).await?;
+    let params = wire::initialize_params(offer);
+    let init = call(agent, "initialize", params, timings.initialize).await?;
     cache.absorb_initialize(&init);
-    if cache.caps.auth_status {
+    let asked = cache.caps.auth_status;
+    if asked {
         // Not through `call`: its `-32000` is sign-in, which this method must
         // not answer. Only a clear signed-out answer stops the probe.
         let asked = timeout(
@@ -213,7 +216,17 @@ async fn talk(
         tracing::debug!(agent = %key, %reason, "the probe goes on after auth/status");
     }
     let params = json!({"cwd": cwd, "mcpServers": []});
-    let session = call(agent, "session/new", params, timings.session_new).await?;
+    let session = match call(agent, "session/new", params, timings.session_new).await {
+        Ok(session) => session,
+        Err(failure) => {
+            // The agent may have said it is signed out before it refused.
+            let mut sign_in = false;
+            while let Ok(message) = inbound.try_recv() {
+                sign_in = signed_out(agent, message, asked).unwrap_or(sign_in);
+            }
+            return Err(if sign_in { Failure::SignIn } else { failure });
+        }
+    };
     cache.absorb_session(&session);
     let Some(session_id) = session.get("sessionId").and_then(Value::as_str) else {
         return Err(Failure::Other(
@@ -221,6 +234,8 @@ async fn talk(
         ));
     };
 
+    // Sign-in found from here on is reported after the session is closed.
+    let mut sign_in = false;
     let deadline = Instant::now() + timings.usage_wait;
     while cache.context_size.is_none() || cache.available_commands.is_none() {
         let Ok(Some(message)) = timeout_at(deadline, inbound.recv()).await else {
@@ -230,7 +245,7 @@ async fn talk(
             Inbound::Notification { method, params } if method == "session/update" => {
                 cache.absorb_update(&params["update"]);
             }
-            other => refuse(agent, other),
+            other => sign_in = signed_out(agent, other, asked).unwrap_or(sign_in),
         }
     }
 
@@ -247,11 +262,13 @@ async fn talk(
     let closed = loop {
         tokio::select! {
             closed = &mut close => break closed,
-            Some(message) = inbound.recv() => refuse(agent, message),
+            Some(message) = inbound.recv() => {
+                sign_in = signed_out(agent, message, asked).unwrap_or(sign_in);
+            }
         }
     };
     while let Ok(message) = inbound.try_recv() {
-        refuse(agent, message);
+        sign_in = signed_out(agent, message, asked).unwrap_or(sign_in);
     }
     if let Some(Err(failure)) = closed {
         let error = match failure {
@@ -260,7 +277,28 @@ async fn talk(
         };
         tracing::warn!(agent = %key, %error, "the probe could not close its session");
     }
-    Ok(())
+    match sign_in {
+        true => Err(Failure::SignIn),
+        false => Ok(()),
+    }
+}
+
+/// Whether, after `auth/status`, a notification tells the agent is signed
+/// out (Codex answers `unknown` and says it there), or signed in again; the
+/// latest that tells wins. `None` for anything else, which is `refuse`d.
+fn signed_out(agent: &AgentProcess, message: Inbound, asked: bool) -> Option<bool> {
+    if let Inbound::Notification { method, params } = &message
+        && asked
+        && method == "auth/status_update"
+    {
+        match params["state"].as_str() {
+            Some("unauthenticated") => return Some(true),
+            Some("authenticated" | "not_required") => return Some(false),
+            _ => {}
+        }
+    }
+    refuse(agent, message);
+    None
 }
 
 /// A permission request or a question: nobody can answer it in the probe.
