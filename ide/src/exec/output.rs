@@ -241,6 +241,34 @@ async fn persist_with_clock(
     output: CapturedOutput,
     clock: impl Fn() -> u64,
 ) -> Result<OutputRef, ExecError> {
+    persist_with_io(cfg, session_id, output, clock, &SystemIo).await
+}
+
+#[async_trait::async_trait]
+trait StoreIo: Sync {
+    async fn remove_file(&self, path: &Path) -> std::io::Result<()>;
+    // The deadline decision and commit rename form the final, non-yielding
+    // section. No cleanup or other async filesystem work follows acceptance.
+    fn commit(&self, pending: &Path, committed: &Path) -> std::io::Result<()>;
+}
+struct SystemIo;
+#[async_trait::async_trait]
+impl StoreIo for SystemIo {
+    async fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        tokio::fs::remove_file(path).await
+    }
+    fn commit(&self, pending: &Path, committed: &Path) -> std::io::Result<()> {
+        std::fs::rename(pending, committed)
+    }
+}
+
+async fn persist_with_io(
+    cfg: &OutputRetentionConfig,
+    session_id: &str,
+    output: CapturedOutput,
+    clock: impl Fn() -> u64,
+    io: &impl StoreIo,
+) -> Result<OutputRef, ExecError> {
     cfg.validate()?;
     if session_id.trim().is_empty() || session_id.len() > MAX_OWNER_BYTES {
         return Err(io_error("invalid retained output owner"));
@@ -272,13 +300,14 @@ async fn persist_with_clock(
     }
     let _guard = STORE_LOCK.lock().await;
     let dir = cfg.directory();
-    recover_evictions(&dir).await?;
+    recover_evictions(&dir, RecoveryMode::Save, io).await?;
     let victims = eviction_plan(&dir, cfg, reserved).await?;
     stored.reference.expires_at = clock().saturating_add(cfg.retention_secs);
     let payload = serde_json::to_vec(&stored).map_err(io_error)?;
     let pending = dir.join(format!("{}.tmp", stored.reference.id));
     let published = dir.join(format!("{}.json", stored.reference.id));
     let rollback = dir.join(format!("{}.evict", stored.reference.id));
+    let committed = dir.join(format!("{}.committed", stored.reference.id));
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -296,16 +325,14 @@ async fn persist_with_clock(
         }
         // Stage live victims only after the replacement has been written and
         // synced. Renames preserve their bytes until publication succeeds.
-        if !victims.is_empty() {
-            let mut builder = tokio::fs::DirBuilder::new();
-            #[cfg(unix)]
-            builder.mode(0o700);
-            builder.create(&rollback).await.map_err(io_error)?;
-            for path in &victims {
-                tokio::fs::rename(path, rollback.join(path.file_name().unwrap()))
-                    .await
-                    .map_err(io_error)?;
-            }
+        let mut builder = tokio::fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.create(&rollback).await.map_err(io_error)?;
+        for path in &victims {
+            tokio::fs::rename(path, rollback.join(path.file_name().unwrap()))
+                .await
+                .map_err(io_error)?;
         }
         tokio::fs::rename(&pending, &published)
             .await
@@ -316,33 +343,29 @@ async fn persist_with_clock(
                 "output expired before publication; command already completed",
             ));
         }
-        Ok(())
+        // File presence is only a prepared replacement. This explicit state
+        // transition records that its deadline was accepted. There is no await
+        // between the last clock check, this rename and returning the reference.
+        io.commit(&rollback, &committed).map_err(io_error)
     }
     .await;
     if let Err(error) = result {
-        let _ = tokio::fs::remove_file(&pending).await;
-        // Remove the publication marker before restoring staged records. If
-        // rollback itself fails, leave its directory for the next save to retry.
-        if did_publish {
-            match tokio::fs::remove_file(&published).await {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(io_error(format!(
-                        "{}; removing publication: {e}",
-                        error.message
-                    )));
-                }
-            }
+        let _ = io.remove_file(&pending).await;
+        // Restore victims before trying to remove the rejected candidate. Even
+        // if that unlink fails, .evict can never be mistaken for a commit.
+        if let Err(rollback_error) =
+            rollback_transaction(&rollback, did_publish.then_some(published.as_path()), io).await
+        {
+            return Err(io_error(format!(
+                "{}; rollback: {}",
+                error.message, rollback_error.message
+            )));
         }
-        recover_eviction(&rollback, false).await?;
         return Err(error);
     }
-    // The published record is the commit marker. Cleanup failure must not turn
-    // a committed replacement into a failed save with no returned reference.
-    if let Err(error) = recover_eviction(&rollback, true).await {
-        tracing::warn!(%error.message, "retained output eviction cleanup deferred");
-    }
+    // Leave the committed directory as evidence until a later operation can
+    // delete its victims. In particular, do not wait for cleanup past the final
+    // deadline decision, or erase evidence when a replacement later expires.
     Ok(stored.reference)
 }
 
@@ -373,13 +396,29 @@ fn record_options() -> tokio::fs::OpenOptions {
     options
 }
 
-// Under STORE_LOCK, recover interrupted renames before choosing any victims.
-// A published replacement commits the eviction; otherwise restore old records.
-async fn recover_evictions(dir: &Path) -> Result<(), ExecError> {
+#[derive(Clone, Copy)]
+enum RecoveryMode {
+    Save,
+    Recall,
+}
+
+// A .committed directory, not the replacement's .json file, is the commit
+// decision. .evict always rolls back. This is also the conservative treatment
+// for .evict remnants produced by older versions with ambiguous file markers.
+async fn recover_evictions(
+    dir: &Path,
+    mode: RecoveryMode,
+    io: &impl StoreIo,
+) -> Result<(), ExecError> {
     let mut entries = tokio::fs::read_dir(dir).await.map_err(io_error)?;
     while let Some(entry) = entries.next_entry().await.map_err(io_error)? {
         let name = entry.file_name();
-        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".evict")) else {
+        let Some(name) = name.to_str() else { continue };
+        let (id, committed) = if let Some(id) = name.strip_suffix(".evict") {
+            (id, false)
+        } else if let Some(id) = name.strip_suffix(".committed") {
+            (id, true)
+        } else {
             continue;
         };
         if !valid_id(id) {
@@ -391,18 +430,58 @@ async fn recover_evictions(dir: &Path) -> Result<(), ExecError> {
         if !metadata.is_dir() || metadata.is_symlink() {
             return Err(io_error("invalid retained output eviction directory"));
         }
-        let committed = match tokio::fs::symlink_metadata(dir.join(format!("{id}.json"))).await {
-            Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => true,
-            Ok(_) => return Err(io_error("invalid retained output publication marker")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(io_error(error)),
+        let result = if committed {
+            recover_eviction(&entry.path(), true, io).await
+        } else {
+            rollback_transaction(&entry.path(), Some(&dir.join(format!("{id}.json"))), io).await
         };
-        recover_eviction(&entry.path(), committed).await?;
+        match result {
+            Err(error) if committed && matches!(mode, RecoveryMode::Recall) => {
+                // Cleanup cannot change committed visibility. Keep the state
+                // directory until all deletions succeed, even after expiry.
+                tracing::warn!(%error.message, "retained output eviction cleanup deferred");
+            }
+            result => result?,
+        }
     }
     Ok(())
 }
 
-async fn recover_eviction(rollback: &Path, committed: bool) -> Result<(), ExecError> {
+async fn remove_candidate(path: &Path, io: &impl StoreIo) -> Result<(), ExecError> {
+    match io.remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+async fn rollback_transaction(
+    rollback: &Path,
+    candidate: Option<&Path>,
+    io: &impl StoreIo,
+) -> Result<(), ExecError> {
+    // If preparation failed before creating the directory there are no victims
+    // and no published candidate owned by this transaction.
+    match tokio::fs::symlink_metadata(rollback).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error(error)),
+        Ok(metadata) if !metadata.is_dir() || metadata.is_symlink() => {
+            return Err(io_error("invalid retained output rollback directory"));
+        }
+        Ok(_) => {}
+    }
+    recover_eviction(rollback, false, io).await?;
+    if let Some(candidate) = candidate {
+        remove_candidate(candidate, io).await?;
+    }
+    tokio::fs::remove_dir(rollback).await.map_err(io_error)
+}
+
+async fn recover_eviction(
+    rollback: &Path,
+    committed: bool,
+    io: &impl StoreIo,
+) -> Result<(), ExecError> {
     let mut entries = match tokio::fs::read_dir(rollback).await {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -424,13 +503,9 @@ async fn recover_eviction(rollback: &Path, committed: bool) -> Result<(), ExecEr
             return Err(io_error("invalid staged retained output record"));
         }
         if committed {
-            tokio::fs::remove_file(entry.path())
-                .await
-                .map_err(io_error)?;
+            io.remove_file(&entry.path()).await.map_err(io_error)?;
         } else {
             let destination = rollback.parent().unwrap().join(name);
-            // A conflicting live entry is unexpected for a single-owner store.
-            // Fail closed rather than overwrite a previously published record.
             match tokio::fs::symlink_metadata(&destination).await {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Ok(_) => return Err(io_error("retained output rollback destination exists")),
@@ -441,7 +516,36 @@ async fn recover_eviction(rollback: &Path, committed: bool) -> Result<(), ExecEr
                 .map_err(io_error)?;
         }
     }
-    tokio::fs::remove_dir(rollback).await.map_err(io_error)
+    if committed {
+        tokio::fs::remove_dir(rollback).await.map_err(io_error)?;
+    }
+    Ok(())
+}
+
+// Shared by admission and recall: a future deadline alone cannot make a record
+// readable. Check the full schema, owner/ID, raw lengths and base64 bodies.
+fn parse_record(payload: &[u8], id: &str) -> Result<StoredOutput, ExecError> {
+    let stored: StoredOutput = serde_json::from_slice(payload).map_err(io_error)?;
+    if stored.owner.trim().is_empty()
+        || stored.owner.len() > MAX_OWNER_BYTES
+        || !valid_id(id)
+        || stored.reference.id != id
+    {
+        return Err(io_error("invalid retained output metadata"));
+    }
+    for (encoded, info) in [
+        (&stored.stdout_base64, &stored.reference.stdout),
+        (&stored.stderr_base64, &stored.reference.stderr),
+    ] {
+        let bytes = STANDARD.decode(encoded).map_err(io_error)?;
+        if bytes.len() > MAX_STREAM_BYTES
+            || bytes.len() != info.bytes_stored
+            || info.bytes_seen < info.bytes_stored as u64
+        {
+            return Err(io_error("invalid retained output stream"));
+        }
+    }
+    Ok(stored)
 }
 
 async fn eviction_plan(
@@ -481,14 +585,6 @@ async fn eviction_plan(
             tracing::warn!(record = %name, "removed oversized retained output record");
             continue;
         }
-        #[derive(Deserialize)]
-        struct Deadline {
-            reference: DeadlineRef,
-        }
-        #[derive(Deserialize)]
-        struct DeadlineRef {
-            expires_at: u64,
-        }
         let payload = read_record(
             record_options()
                 .open(entry.path())
@@ -496,19 +592,19 @@ async fn eviction_plan(
                 .map_err(io_error)?,
         )
         .await?;
-        let deadline: Deadline = match serde_json::from_slice(&payload) {
-            Ok(deadline) => deadline,
+        let record = match parse_record(&payload, id.unwrap()) {
+            Ok(record) => record,
             Err(error) => {
                 // A corrupt record is local damage, not a store-wide outage.
                 // Only canonical regular records in this private store reach here.
                 tokio::fs::remove_file(entry.path())
                     .await
                     .map_err(io_error)?;
-                tracing::warn!(record = %name, %error, "removed malformed retained output record");
+                tracing::warn!(record = %name, ?error, "removed malformed retained output record");
                 continue;
             }
         };
-        if now() >= deadline.reference.expires_at {
+        if now() >= record.reference.expires_at {
             tokio::fs::remove_file(entry.path())
                 .await
                 .map_err(io_error)?;
@@ -537,6 +633,14 @@ pub async fn recall(
     cfg: &OutputRetentionConfig,
     req: RecallRequest,
 ) -> Result<RecallResponse, ExecError> {
+    recall_with_io(cfg, req, &SystemIo).await
+}
+
+async fn recall_with_io(
+    cfg: &OutputRetentionConfig,
+    req: RecallRequest,
+    io: &impl StoreIo,
+) -> Result<RecallResponse, ExecError> {
     cfg.validate()?;
     let session_id = owner()?;
     if !valid_id(&req.id) {
@@ -550,7 +654,7 @@ pub async fn recall(
     }
     let _guard = STORE_LOCK.lock().await;
     let dir = cfg.directory();
-    match recover_evictions(&dir).await {
+    match recover_evictions(&dir, RecoveryMode::Recall, io).await {
         Ok(()) => {}
         Err(_) if !dir.exists() => {
             return Err(ExecError::new("S223", "unknown or evicted retained output"));
@@ -566,12 +670,12 @@ pub async fn recall(
         }
     })?;
     let payload = read_record(file).await?;
-    let stored: StoredOutput = serde_json::from_slice(&payload).map_err(io_error)?;
+    let stored = parse_record(&payload, &req.id)?;
     if stored.owner != session_id {
         return Err(ExecError::new("S223", "unknown or evicted retained output"));
     }
     if now() >= stored.reference.expires_at {
-        tokio::fs::remove_file(&path).await.map_err(io_error)?;
+        io.remove_file(&path).await.map_err(io_error)?;
         return Err(ExecError::new("S224", "retained output expired"));
     }
     let (encoded, info) = match req.stream {
@@ -808,6 +912,9 @@ mod tests {
             // A later successful replacement still enforces capacity.
             let new = persist(&cfg, "s", captured(400)).await.unwrap();
             assert!(!path.exists());
+            recover_evictions(&cfg.directory(), RecoveryMode::Save, &SystemIo)
+                .await
+                .unwrap();
             let entries = std::fs::read_dir(cfg.directory())
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
@@ -874,7 +981,8 @@ mod tests {
             let path = cfg.directory().join(format!("{}.json", old.id));
             let original = std::fs::read(&path).unwrap();
             let replacement = format!("out_{}", uuid::Uuid::new_v4());
-            let rollback = cfg.directory().join(format!("{replacement}.evict"));
+            let suffix = if committed { "committed" } else { "evict" };
+            let rollback = cfg.directory().join(format!("{replacement}.{suffix}"));
             std::fs::create_dir(&rollback).unwrap();
             std::fs::rename(&path, rollback.join(path.file_name().unwrap())).unwrap();
             if committed {
@@ -885,14 +993,263 @@ mod tests {
                 .unwrap();
             }
             let _guard = STORE_LOCK.lock().await;
-            recover_evictions(&cfg.directory()).await.unwrap();
+            recover_evictions(&cfg.directory(), RecoveryMode::Save, &SystemIo)
+                .await
+                .unwrap();
             assert!(!rollback.exists());
             assert_eq!(path.exists(), !committed);
             if !committed {
                 assert_eq!(std::fs::read(&path).unwrap(), original);
             }
             // Recovery is idempotent.
-            recover_evictions(&cfg.directory()).await.unwrap();
+            recover_evictions(&cfg.directory(), RecoveryMode::Save, &SystemIo)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[derive(Default)]
+    struct FaultIo {
+        denied: std::sync::Mutex<std::collections::BTreeSet<PathBuf>>,
+        fail_commit: std::sync::atomic::AtomicBool,
+        remove_calls: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl StoreIo for FaultIo {
+        async fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+            self.remove_calls.fetch_add(1, Ordering::SeqCst);
+            if self.denied.lock().unwrap().contains(path) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected unlink failure",
+                ));
+            }
+            tokio::fs::remove_file(path).await
+        }
+        fn commit(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            if self.fail_commit.load(Ordering::SeqCst) {
+                return Err(std::io::Error::other("injected commit rename failure"));
+            }
+            SystemIo.commit(from, to)
+        }
+    }
+
+    fn test_config(dir: &tempfile::TempDir) -> OutputRetentionConfig {
+        OutputRetentionConfig {
+            enabled: true,
+            data_dir: dir.path().join("output").display().to_string(),
+            ..Default::default()
+        }
+    }
+
+    async fn read_as_owner(
+        cfg: &OutputRetentionConfig,
+        id: &str,
+        io: &impl StoreIo,
+    ) -> Result<RecallResponse, ExecError> {
+        let context = iii_sdk::InvocationCtx {
+            function_id: "shell::recall".into(),
+            invocation_id: "test".into(),
+            caller: None,
+            activation: None,
+            observe_depth: 0,
+            metadata: Some(serde_json::json!({"__harness_session":"s"})),
+            traceparent: None,
+            baggage: None,
+        };
+        let request =
+            serde_json::from_value(serde_json::json!({"id":id,"stream":"stdout"})).unwrap();
+        iii_sdk::scope(Some(context), recall_with_io(cfg, request, io)).await
+    }
+
+    #[tokio::test]
+    async fn aborted_replacement_cannot_commit_when_candidate_unlink_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir);
+        prepare(&cfg).await.unwrap();
+        let old = persist(&cfg, "s", captured(400)).await.unwrap();
+        let path = cfg.directory().join(format!("{}.json", old.id));
+        let original = std::fs::read(&path).unwrap();
+        cfg.max_total_bytes = original.len() as u64 + 32;
+        let io = FaultIo::default();
+        let calls = AtomicUsize::new(0);
+        let time = now();
+        let error = persist_with_io(
+            &cfg,
+            "s",
+            captured(400),
+            || {
+                if calls.fetch_add(1, Ordering::SeqCst) == 2 {
+                    let candidate = std::fs::read_dir(cfg.directory())
+                        .unwrap()
+                        .map(Result::unwrap)
+                        .find(|e| e.path().extension().is_some_and(|x| x == "json"))
+                        .unwrap()
+                        .path();
+                    io.denied.lock().unwrap().insert(candidate);
+                    time + cfg.retention_secs
+                } else {
+                    time
+                }
+            },
+            &io,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("rollback"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        // A retry while unlink still fails cannot turn .evict into a commit.
+        assert!(
+            recover_evictions(&cfg.directory(), RecoveryMode::Save, &io)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        io.denied.lock().unwrap().clear();
+        recover_evictions(&cfg.directory(), RecoveryMode::Save, &io)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_as_owner(&cfg, &old.id, &io).await.unwrap().content,
+            "x".repeat(400)
+        );
+        assert_eq!(std::fs::read_dir(cfg.directory()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn committed_cleanup_failure_does_not_block_reads_or_erase_commit_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir);
+        prepare(&cfg).await.unwrap();
+        let old = persist(&cfg, "s", captured(400)).await.unwrap();
+        let other = persist(&cfg, "s", captured(3)).await.unwrap();
+        let old_path = cfg.directory().join(format!("{}.json", old.id));
+        std::fs::File::open(&old_path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(100)),
+            )
+            .unwrap();
+        let other_path = cfg.directory().join(format!("{}.json", other.id));
+        cfg.max_total_bytes = std::fs::metadata(&old_path).unwrap().len()
+            + std::fs::metadata(&other_path).unwrap().len()
+            + 32;
+        let new = persist(&cfg, "s", captured(400)).await.unwrap();
+        let committed = cfg.directory().join(format!("{}.committed", new.id));
+        let staged = committed.join(old_path.file_name().unwrap());
+        assert!(staged.exists());
+        let io = FaultIo::default();
+        io.denied.lock().unwrap().insert(staged.clone());
+        assert_eq!(
+            read_as_owner(&cfg, &new.id, &io).await.unwrap().content,
+            "x".repeat(400)
+        );
+        assert_eq!(
+            read_as_owner(&cfg, &other.id, &io).await.unwrap().content,
+            "xxx"
+        );
+        // Expiring/removing the replacement cannot erase the commit decision.
+        let new_path = cfg.directory().join(format!("{}.json", new.id));
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&new_path).unwrap()).unwrap();
+        value["reference"]["expires_at"] = serde_json::json!(0);
+        std::fs::write(&new_path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(
+            read_as_owner(&cfg, &new.id, &io).await.unwrap_err().code,
+            "S224"
+        );
+        assert!(!new_path.exists());
+        assert!(committed.exists());
+        assert_eq!(
+            read_as_owner(&cfg, &other.id, &io).await.unwrap().content,
+            "xxx"
+        );
+        assert!(!old_path.exists());
+        io.denied.lock().unwrap().clear();
+        assert_eq!(
+            read_as_owner(&cfg, &other.id, &io).await.unwrap().content,
+            "xxx"
+        );
+        assert!(!committed.exists());
+        assert!(!old_path.exists());
+    }
+
+    #[tokio::test]
+    async fn interrupted_unaccepted_publication_restores_live_victims_even_with_candidate_present()
+    {
+        for expired in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = test_config(&dir);
+            prepare(&cfg).await.unwrap();
+            let old = persist(&cfg, "s", captured(3)).await.unwrap();
+            recover_evictions(&cfg.directory(), RecoveryMode::Save, &SystemIo)
+                .await
+                .unwrap();
+            let old_path = cfg.directory().join(format!("{}.json", old.id));
+            let id = format!("out_{}", uuid::Uuid::new_v4());
+            let prepared = cfg.directory().join(format!("{id}.evict"));
+            std::fs::create_dir(&prepared).unwrap();
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&old_path).unwrap()).unwrap();
+            value["reference"]["id"] = serde_json::json!(id);
+            if expired {
+                value["reference"]["expires_at"] = serde_json::json!(0);
+            }
+            let candidate = cfg.directory().join(format!("{id}.json"));
+            std::fs::write(&candidate, serde_json::to_vec(&value).unwrap()).unwrap();
+            std::fs::rename(&old_path, prepared.join(old_path.file_name().unwrap())).unwrap();
+            assert_eq!(
+                read_as_owner(&cfg, &old.id, &SystemIo)
+                    .await
+                    .unwrap()
+                    .content,
+                "xxx"
+            );
+            assert!(!candidate.exists());
+            assert!(!prepared.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_rename_failure_restores_victims_and_success_performs_no_cleanup() {
+        for fail_commit in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(&dir);
+            prepare(&cfg).await.unwrap();
+            let old = persist(&cfg, "s", captured(400)).await.unwrap();
+            let old_path = cfg.directory().join(format!("{}.json", old.id));
+            cfg.max_total_bytes = std::fs::metadata(&old_path).unwrap().len() + 32;
+            let io = FaultIo::default();
+            io.fail_commit.store(fail_commit, Ordering::SeqCst);
+            let result = persist_with_io(&cfg, "s", captured(400), now, &io).await;
+            if fail_commit {
+                assert!(result.unwrap_err().message.contains("commit rename"));
+                assert_eq!(
+                    read_as_owner(&cfg, &old.id, &SystemIo)
+                        .await
+                        .unwrap()
+                        .content,
+                    "x".repeat(400)
+                );
+            } else {
+                let new = result.unwrap();
+                assert_eq!(
+                    io.remove_calls.load(Ordering::SeqCst),
+                    0,
+                    "no deletion in successful save's final path"
+                );
+                let committed = cfg.directory().join(format!("{}.committed", new.id));
+                assert!(committed.join(old_path.file_name().unwrap()).exists());
+                assert_eq!(
+                    read_as_owner(&cfg, &new.id, &SystemIo)
+                        .await
+                        .unwrap()
+                        .content,
+                    "x".repeat(400)
+                );
+                assert!(!committed.exists());
+            }
         }
     }
 

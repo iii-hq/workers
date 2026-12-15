@@ -256,25 +256,36 @@ returns the real command result plus `output_retention_error`, without
   restart. JSON/base64 includes encoding overhead in the disk budget; a
   record exceeding that entire budget cannot be retained. Capacity replacement
   temporarily needs disk headroom for one incoming record in addition to the
-  existing store. Live victims are staged by rename and restored if publication
-  fails; committed `.json` records stay within `max_total_bytes`. Staging files
-  whose cleanup fails can consume additional disk space until a later save or
-  recall retries cleanup. Interrupted staging is recovered from the replacement's
-  publication marker on the next save or recall. This is process-interruption
-  recovery, not a power-loss durability guarantee; directory entries are not
-  fsynced.
+  existing store. Live victims are staged in `<id>.evict` and restored if
+  publication fails. A separate rename to `<id>.committed` records acceptance
+  of the replacement deadline; a `.json` file alone is never commit evidence.
+  Committed `.json` records stay within `max_total_bytes`. Cleanup happens on a
+  later save/recall, after the successful save has returned. A committed cleanup
+  failure is logged and retried without blocking readable records; new saves
+  wait until cleanup succeeds, bounding further staging growth. Commit evidence
+  survives removal/expiry of the replacement until its staged victims are gone.
+  Interrupted `.evict` directories roll back, even with a candidate `.json`.
+  Legacy `.evict` remnants from older versions have no separate acceptance
+  evidence and conservatively roll back too: their candidate reference can be
+  invalidated rather than risking deletion of still-live older output.
+  This is process-interruption recovery, not a power-loss durability guarantee;
+  directory entries are not fsynced.
 - Page reads currently load/decode a record under a process-wide lock.
   Capacity cleanup scans the directory and reads bounded records for their
-  saved expiry deadlines. Malformed/oversized canonical regular records are
+  complete record schema, IDs, owners, base64 bodies and stream lengths before
+  counting a record as live. Malformed/oversized canonical regular records are
   removed with a warning so one corrupt record cannot block later saves; store
   I/O failures still surface as retention errors. This implementation is not intended
   for high-concurrency bulk log paging; binary range files/streaming capture
   are future improvements, not changes claimed by this PR.
 - Expiry cleanup is lazy and uses each record's saved `expires_at`; changing
   `retention_secs` affects new records only. Deadlines start after waiting for
-  the store lock and capacity cleanup. If writing crosses the deadline, the
-  command result is returned with a retention error instead of an expired
-  reference. `expires_at` is an upper bound, not a minimum guarantee: new
+  the store lock and capacity cleanup. Expiry rejection before acceptance
+  returns the command result plus a retention error and restores staged victims.
+  The final deadline decision and one small synchronous commit rename do not
+  yield; no filesystem cleanup is awaited after that decision. Finite TTLs cannot
+  guarantee availability after arbitrary OS/filesystem or caller delays.
+  `expires_at` is an upper bound, not a minimum guarantee: new
   writes can evict the oldest records earlier. `S223` means
   unknown/evicted/not owned; `S224` identifies an expired record still present.
 - Foreground host calls only: no sandbox/background-job retention. The recall

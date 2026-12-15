@@ -341,6 +341,11 @@ async fn capacity_evicts_without_exceeding_encoded_disk_budget() {
     .await
     .output_ref
     .unwrap();
+    // Save returns before deletion; a subsequent recall performs committed
+    // cleanup. Keep the original physical-budget assertion after maintenance.
+    recall(&cfg, "s", json!({"id":b.id,"stream":"stdout"}))
+        .await
+        .unwrap();
     let total: u64 = std::fs::read_dir(dir.path().join("output"))
         .unwrap()
         .map(|p| p.unwrap().metadata().unwrap().len())
@@ -1108,6 +1113,57 @@ async fn malformed_record_does_not_block_new_output_or_valid_recall() {
                 .content,
             "valid"
         );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_record_with_valid_deadline_cannot_displace_readable_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    let script = "i=0; while [ $i -lt 400 ]; do printf x; i=$((i+1)); done";
+    let old = execute(&cfg, "s", script).await.output_ref.unwrap();
+    let old_path = dir.path().join("output").join(format!("{}.json", old.id));
+    std::fs::File::open(&old_path)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100)),
+        )
+        .unwrap();
+    let size = std::fs::metadata(&old_path).unwrap().len();
+    cfg.output_retention.max_total_bytes = 2 * size + 32;
+    let bad = dir
+        .path()
+        .join("output")
+        .join(format!("out_{}.json", uuid::Uuid::new_v4()));
+    // Enough padding to force eviction if this unreadable record is counted.
+    for invalid in [
+        json!({"reference":{"expires_at":u64::MAX},"padding":"x".repeat(size as usize)}),
+        {
+            let mut v: Value = serde_json::from_slice(&std::fs::read(&old_path).unwrap()).unwrap();
+            v["reference"]["id"] = json!(bad.file_stem().unwrap().to_str().unwrap());
+            v["stdout_base64"] = json!("!".repeat(size as usize));
+            v
+        },
+    ] {
+        std::fs::write(&bad, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        let next = execute(&cfg, "s", script).await.output_ref.unwrap();
+        assert!(!bad.exists());
+        assert_eq!(
+            recall(&cfg, "s", json!({"id":old.id,"stream":"stdout"}))
+                .await
+                .unwrap()
+                .content,
+            "x".repeat(400)
+        );
+        assert_eq!(
+            recall(&cfg, "s", json!({"id":next.id,"stream":"stdout"}))
+                .await
+                .unwrap()
+                .content,
+            "x".repeat(400)
+        );
+        std::fs::remove_file(dir.path().join("output").join(format!("{}.json", next.id))).unwrap();
     }
 }
 

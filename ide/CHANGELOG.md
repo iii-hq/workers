@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- Retained-output recovery now uses explicit prepared/committed eviction state,
+  restores rejected replacements even when candidate deletion fails, and keeps
+  committed cleanup failures from blocking readable output. Save no longer
+  waits for irreversible cleanup after its final deadline decision. Admission
+  and recall share complete stored-record validation before capacity accounting.
+
 - Reject unsafe enabled retention directories before reserving file/code paths.
   Corrupt record cleanup no longer blocks subsequent saves. Failed replacements
   restore staged live records; interrupted evictions are recovered on the next
