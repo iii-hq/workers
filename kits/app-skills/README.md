@@ -132,9 +132,9 @@ in this order:
 - **Profile:** `agents/iii-base.md`, installed as the `iii-base` profile next to the project's own; pick it in a new
   chat. It extends the bundled `default` profile and preloads the `harness::harnesses::*`, `harness::spawn`,
   `harness::status`, `directory::kits::list`, `directory::skills::*` and `coder::*` contracts it uses.
-- **First move:** `harness::harnesses::list`; only a harness that is `ready` with `capabilities.delegation` runs a
-  sub-agent (`harness::spawn { harness }`), and `iii` runs an iii sub-agent. With none ready it looks for agent
-  workers such as `<agent>::task`, and proposes installing one instead of assuming it.
+- **First move:** `harness::harnesses::list`; an external harness runs a sub-agent (`harness::spawn { harness }`) only
+  when it is `ready` with `capabilities.delegation`, and `iii` always does (no `harness`). With none ready it looks for
+  agent workers such as `<agent>::task`, and proposes installing one instead of assuming it.
 - **The brief:** the child sees nothing the coordinator sees, so the spec, the references and the decisions go into
   the project first, and the `task` points to them by absolute path, with the deliverables, the limits (no commit or
   push), a plan B for an uncertain capability and the shape of the report.

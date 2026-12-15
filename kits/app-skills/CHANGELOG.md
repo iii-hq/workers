@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- **`iii base`**: `iii` always runs a sub-agent (`harness::spawn` without `harness`), although
+  `harness::harnesses::list` reports `delegation: false` for it: the flag is only about external harnesses. The old
+  sentence let an agent with no external harness read the flag as "cannot spawn" and do the whole job alone.
+
 ## 0.2.2
 
 - **`iii base`**: "A tool the user names" delegates first. A ready external harness (Claude Code and the like) runs
