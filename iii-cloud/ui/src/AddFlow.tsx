@@ -7,7 +7,7 @@ import { Button, ConfirmDialog, Eyebrow, Select, Skeleton } from '@iii-dev/conso
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CloudStep, FolderStep } from './AddFolder'
 import { GitHubStep } from './AddGitHub'
-import { AddPage, type AddTab, AddTabs, NumRow, Where } from './AddParts'
+import { AddPage, type AddTab, AddTabs, NumRow, RowAction, Where } from './AddParts'
 import { type Listed, Refusal, useAccountProjects } from './AddProject'
 import { AddFoot, appFiles, Choices, EnvLive, fileNote, NextSteps, Open, pickFile } from './AddReview'
 import type { Cloud } from './api'
@@ -40,7 +40,7 @@ import {
   sha7,
   tilde,
 } from './model'
-import { ErrorPanel, Mono, Notice, PathMono, StepLink, secretsNote, uncommittedCount } from './parts'
+import { ErrorPanel, Mono, Notice, PathMono, secretsNote, uncommittedCount } from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
 import { FeedReader } from './Sidebar'
 import { placesOf } from './Start'
@@ -813,7 +813,6 @@ export function AddFlow({
       step={2}
       narrow={narrow}
       onClose={onClose}
-      back={{ label: 'Folder', onClick: toStepOne }}
       title={isLive ? `${cp?.name ?? repoName} is already on iii cloud` : `Put ${repoName} on iii cloud`}
       last={isLive ? 'Open' : undefined}
       lead={
@@ -883,7 +882,7 @@ export function AddFlow({
             onChange={changeProject && !needsTeam ? toggle('project') : undefined}
             action={
               changeProject && !needsTeam && creatingProject && !cloudProjects.length ? (
-                <StepLink onClick={toggle('project')}>Change team</StepLink>
+                <RowAction onClick={toggle('project')}>Change team</RowAction>
               ) : undefined
             }
             note={needsTeam ? 'Choose the team the project belongs to.' : projectNote}
@@ -958,13 +957,13 @@ export function AddFlow({
             action={
               noFile || unlisted ? (
                 <span className="iii-cloud-add-acts">
-                  <StepLink disabled={!!actions.busy} onClick={reread}>
+                  <RowAction disabled={!!actions.busy} onClick={reread}>
                     Read again
-                  </StepLink>
+                  </RowAction>
                   {noFile && fromGitHub && host.chat?.compose ? (
-                    <StepLink disabled={launching} onClick={writeIt}>
+                    <RowAction disabled={launching} onClick={writeIt}>
                       Ask your agent to write it
-                    </StepLink>
+                    </RowAction>
                   ) : null}
                 </span>
               ) : undefined
@@ -980,9 +979,9 @@ export function AddFlow({
           why={mode === 'checkout' ? 'It would change this folder.' : 'It never edits your folder.'}
           action={
             mode === 'worktree' ? (
-              <StepLink onClick={() => setAskCheckout(true)}>Edit this folder instead</StepLink>
+              <RowAction onClick={() => setAskCheckout(true)}>Edit this folder instead</RowAction>
             ) : (
-              <StepLink onClick={() => setMode('worktree')}>Use a separate copy instead</StepLink>
+              <RowAction onClick={() => setMode('worktree')}>Use a separate copy instead</RowAction>
             )
           }
           note={

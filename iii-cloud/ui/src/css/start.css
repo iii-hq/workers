@@ -14,9 +14,9 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start .cl-pagehead-actions .iii-cloud-start-add {
   box-sizing: border-box;
-  height: 36px;
-  padding: 0 14px;
-  font-size: 13px;
+  height: 40px;
+  padding: 0 16px;
+  font-size: 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-needs-reading {
   font-weight: 400;
@@ -69,12 +69,12 @@
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
-  height: 28px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--color-edge);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--color-panel);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -95,7 +95,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-filterfield {
+  height: 40px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-filterfield :is(input, [role='group']) {
+  box-sizing: border-box;
+  height: 40px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-filters > .cl-seg {
   margin-left: auto;
@@ -115,14 +122,14 @@
 
 /* The table: a raised panel, a header row, a group per project. One grid for every row. */
 [data-iii-ui='iii-cloud'] .iii-cloud-ptable {
-  --cols: minmax(240px, 1.4fr) minmax(240px, 2fr) minmax(150px, 0.8fr) minmax(130px, 1fr) 64px;
+  --cols: minmax(258px, 1.4fr) minmax(240px, 2fr) minmax(150px, 0.8fr) minmax(130px, 1fr) 64px;
   overflow: hidden;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-md);
   background: var(--color-panel);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ptable[data-traffic] {
-  --cols: minmax(240px, 1.5fr) minmax(220px, 2fr) 150px 72px 84px minmax(150px, 0.8fr) minmax(150px, 1fr) 64px;
+  --cols: minmax(258px, 1.5fr) minmax(220px, 2fr) 150px 72px 84px minmax(150px, 0.8fr) minmax(150px, 1fr) 64px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-main {
   position: relative;
@@ -161,6 +168,13 @@
   align-items: center;
   gap: 12px;
 }
+/* The project's tile: the canvas's 24 px square, 6 px radius, 12/600. */
+[data-iii-ui='iii-cloud'] .iii-cloud-prow-id .iii-cloud-tile {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-id {
   display: flex;
   flex-direction: column;
@@ -174,12 +188,13 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-name {
   color: var(--color-ink);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 17px;
+  font-size: 15px;
+  font-weight: 550;
+  letter-spacing: -0.02em;
+  line-height: 18px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-id > .iii-cloud-mono {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-id > .iii-cloud-home-team {
@@ -193,7 +208,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-envs {
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-chip {
   display: inline-flex;
@@ -263,6 +278,9 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-agent > [data-tone='warn'] {
   color: var(--cl-warn-ink);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-prow-last .iii-cloud-prow-sub {
+  font-size: 13px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-lastline {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -280,7 +298,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-acts {
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-btn {
   display: inline-flex;
@@ -290,7 +308,7 @@
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-field);
   background: none;
   color: var(--color-ink-faint);
   cursor: pointer;
@@ -309,18 +327,15 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-err {
   padding: 0 16px 12px;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-prow-peek .cl-peek-actions svg {
+  width: 14px;
+  height: 14px;
+}
 /* The peek: the cloud's columns and actions, on paper, under the row. */
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-peek {
   background: var(--color-surface);
 }
-/* Peek actions: 28 px outline buttons, none filled. */
-[data-iii-ui='iii-cloud'] .iii-cloud-prow-peek .cl-peek-actions > button {
-  box-sizing: border-box;
-  height: 28px;
-  min-height: 0;
-  padding: 0 10px;
-  font-size: 12px;
-}
+
 [data-iii-ui='iii-cloud'] .iii-cloud-peekline {
   display: flex;
   flex-wrap: wrap;
@@ -331,8 +346,8 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-ptable-foot {
   margin: 0;
   box-sizing: border-box;
-  min-height: 45px;
-  padding: 12px 16px;
+  min-height: 48px;
+  padding: 8px 16px;
   border-top: 1px solid var(--color-edge);
   background: var(--color-surface);
   color: var(--color-ink-faint);
@@ -404,10 +419,13 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-areas:
     'id acts'
-    'envs envs'
-    'agent last';
+    'envs envs';
   gap: 12px;
-  padding: 16px;
+  padding: 14px 16px;
+}
+/* The row is the target: no drawn action on a phone (b10). */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-act {
+  display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-id {
   grid-area: id;
@@ -415,18 +433,13 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-envs {
   grid-area: envs;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-agent {
-  grid-area: agent;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-last {
-  grid-area: last;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-acts {
   grid-area: acts;
   justify-self: end;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-agent:has(.iii-cloud-prow-sub:only-child),
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-last:has(.iii-cloud-prow-sub:only-child) {
+/* A phone's row is the name and the chips (b10); the agent is in the peek, the last deploy on the chip's page. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-agent,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-last {
   display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-prow-chip {
@@ -441,4 +454,10 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-drow > :nth-child(n + 4),
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-drow[data-head] {
   display: none;
+}
+
+/* A Needs-you row's time is in words (13 px sans) after the place's mono. */
+[data-iii-ui='iii-cloud'] .iii-cloud-needs-age {
+  font-family: var(--font-sans);
+  font-size: 13px;
 }

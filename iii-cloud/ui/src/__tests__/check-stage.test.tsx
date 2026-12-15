@@ -437,11 +437,12 @@ describe('Your agent', () => {
       bar?.closest('.iii-cloud-mini-slot'),
     )
     expect(el.querySelector('.iii-cloud-cs')?.contains(region('What the check found') as Element)).toBe(true)
-    // Stop and the way into the full chat are together, at its foot.
-    expect([...(bar?.querySelectorAll('.iii-cloud-mini-foot button') ?? [])].map((b) => b.textContent)).toEqual([
-      'Stop',
-      'Open full chat',
-    ])
+    // Stop is in the composer beside Send, the way into the full chat at the foot.
+    expect(
+      [...(bar?.querySelectorAll('.iii-cloud-mini-field button, .iii-cloud-mini-foot button') ?? [])].map(
+        (b) => b.textContent,
+      ),
+    ).toEqual(['Stop', '', 'Open full chat'])
     const lines = agentLines()
     expect(lines).toHaveLength(1)
     expect(lines[0].querySelector('[data-mark=work]')).toBeTruthy()
@@ -2849,10 +2850,11 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     )
     expect(bar?.textContent).toContain('Asks you')
     expect(bar?.querySelector('.iii-cloud-mini-ask')?.textContent).toContain('Keep Node and pnpm?')
-    expect([...(bar?.querySelectorAll('.iii-cloud-mini-foot button') ?? [])].map((b) => b.textContent)).toEqual([
-      'Stop',
-      'Open full chat',
-    ])
+    expect(
+      [...(bar?.querySelectorAll('.iii-cloud-mini-field button, .iii-cloud-mini-foot button') ?? [])].map(
+        (b) => b.textContent,
+      ),
+    ).toEqual(['Stop', '', 'Open full chat'])
     // Not started: there is no bar. Fixing starts in the detail of a row, a secondary button (one primary per view).
     await stage(B('deploy-problems'))
     expect(region('Your agent')).toBeNull()

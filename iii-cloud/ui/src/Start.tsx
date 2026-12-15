@@ -17,7 +17,7 @@ import {
   SearchField,
   Skeleton,
 } from '@iii-dev/console-ui'
-import { ChevronDown, Cloud, Ellipsis, ExternalLink, Plus } from 'lucide-react'
+import { ChevronDown, Cloud, Ellipsis, ExternalLink, FolderOpen, Plus } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
@@ -1098,7 +1098,22 @@ function PlaceRow({
                 variant="secondary"
                 onClick={() => openInIde(host, { type: 'source-control', cwd: place.path })}
               >
+                <FolderOpen aria-hidden />
                 Open folder
+              </Button>
+            ) : null}
+            {canRemove ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!!switching || !!removing.busy}
+                aria-label={`Remove ${name} in ${tilde(place.path)} from this machine`}
+                onClick={async () => {
+                  const a = await removing.call<ProjectForgotten>('forget', 'iii-cloud::project::forget', target)
+                  if (a) setAsked(a)
+                }}
+              >
+                Remove from this machine
               </Button>
             ) : null}
           </cl.PeekActions>
@@ -1981,7 +1996,12 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
             key={`${n.place}/${n.env}/${n.label}/${n.kind}/${n.n ?? ''}`}
             tone={n.tone}
             title={`${n.word === 'Needs you' ? '' : `${n.word}. `}${n.detail}`}
-            sub={[whereOf(n), n.age].filter(Boolean).join(' · ')}
+            sub={
+              <>
+                {whereOf(n)}
+                {n.age ? <span className="iii-cloud-needs-age">{`${whereOf(n) ? ' · ' : ''}${n.age}`}</span> : null}
+              </>
+            }
             action={<span className="iii-cloud-prow-act">{n.label}</span>}
             onClick={n.onClick}
             disabled={n.off}
