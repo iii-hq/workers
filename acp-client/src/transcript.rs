@@ -89,7 +89,8 @@ pub enum Write {
         content: Vec<Value>,
         stop_reason: StopReason,
     },
-    /// Append a user message: the task a sub-agent was given.
+    /// Append a user message: the task a sub-agent was given, or a message
+    /// the person sent into the running turn.
     User {
         entry_id: String,
         content: Vec<Value>,

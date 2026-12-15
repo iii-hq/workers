@@ -1035,7 +1035,7 @@ impl Turn {
                         }
                         let _ = reply.send(delivered);
                     }
-                    TurnEvent::Steer(prompt, reply) => {
+                    TurnEvent::Steer(prompt, row, reply) => {
                         let refusal = if !v2 {
                             Some("the agent speaks ACP version 1, which takes no message while it works")
                         } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
@@ -1052,8 +1052,9 @@ impl Turn {
                         } else {
                             None
                         };
-                        // Sent only once the harness has the yes: it writes the message first.
+                        // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
                             let answer = Box::pin(answer);

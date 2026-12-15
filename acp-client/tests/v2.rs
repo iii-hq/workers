@@ -1240,8 +1240,17 @@ async fn a_steer_mid_turn_reaches_the_agent_and_splits_the_reply_around_it() {
             json!({"sessionId": "fake-1", "prompt": [{"type": "text", "text": "also this"}]}),
         ]
     );
-    // The harness writes the person's message: the agent's echo is not a row.
-    assert_eq!(ids(&s), ["e_t1_1_assistant", "e_t1_2_assistant"]);
+    // The worker writes the person's message once; the echo is not a row.
+    assert_eq!(
+        ids(&s),
+        ["e_t1_1_assistant", "e_steered", "e_t1_2_assistant"]
+    );
+    let steered = &entry(&s, "e_steered").unwrap()["message"];
+    assert_eq!(steered["role"], "user");
+    assert_eq!(
+        steered["content"],
+        json!([{"type": "text", "text": "also this"}])
+    );
     let before = &entry(&s, "e_t1_1_assistant").unwrap()["message"];
     assert_eq!(
         before["content"],
@@ -1279,6 +1288,7 @@ async fn a_steer_that_lands_after_an_idle_ends_the_turn_once_at_the_last_idle() 
         ids(&s),
         [
             "e_t1_1_assistant",
+            "e_steered",
             "e_t1_2_assistant",
             "e_t1_after_1_assistant"
         ]
@@ -1301,6 +1311,9 @@ async fn a_steer_the_agent_answers_with_an_error_leaves_a_notice_and_the_turn_go
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     let notice = entry(&s, "e_t1_steer_lost_1").expect("the lost-steer notice");
     assert_eq!(notice["custom"]["custom_type"], "notice");
+    // The notice speaks about a row that is there.
+    let at = |id: &str| ids(&s).iter().position(|i| i == id);
+    assert!(at("e_steered").unwrap() < at("e_t1_steer_lost_1").unwrap());
     assert_eq!(
         notice["custom"]["data"],
         json!({"reason": "steer_lost", "tone": "warn",
@@ -1343,6 +1356,9 @@ async fn a_steer_left_unanswered_by_an_agent_that_exits_is_told_once() {
 async fn a_steer_is_refused_without_ids_or_for_a_turn_that_does_not_run() {
     let s = boot(json!({"protocol": 2}), wants_v2(), fast_run()).await;
     let payload = json!({"session_id": "", "turn_id": "t1", "harness": "acp-fake",
+        "message": says("x"), "_caller_worker_id": "w"});
+    steer_refused(&s.host.invoke(STEER, payload).await.unwrap(), "ids");
+    let payload = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-fake",
         "message": says("x"), "_caller_worker_id": "w"});
     steer_refused(&s.host.invoke(STEER, payload).await.unwrap(), "ids");
     steer_refused(&steer(&s, "t1", says("x")).await, "no turn");
@@ -1435,6 +1451,7 @@ async fn a_steer_is_refused_once_the_turn_was_asked_to_stop() {
     steer_refused(&steer(&s, "t1", says("also")).await, "stopping");
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     assert_eq!(logged(&s, "session/prompt").len(), 1);
+    assert!(entry(&s, "e_steered").is_none());
 }
 
 #[tokio::test]

@@ -18,7 +18,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `acp-<key>::harness::steer` hands a plain-text message to the running
   turn, and `describe` says `"steer": true` for such an agent. A message
   with files or a slash command, or one sent while the turn runs a slash
-  command, waits for the turn, as before.
+  command, waits for the turn, as before. A message sent into a running
+  Codex turn is written to the transcript before Codex gets it, so Codex's
+  reply never shows above it.
 - On version 2, a Codex turn ends when Codex reports it idle, command output
   shows in the tool card, permission cards ask Codex's own question and say
   why, and continuing a session with its earlier messages replays them
