@@ -142,6 +142,11 @@ pub struct ExtTurnRecord {
     /// gone (chat-harnesses H22).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::accounts::TurnAccount>,
+    /// Whether the turn's Claude Code skips permission prompts, and which
+    /// level decided (claude-code-skip-permissions §3): set on every turn of
+    /// the `claude-code` harness that reached its worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
     /// Why a failed turn failed, when the harness decided it (an account it
     /// could not use) or the worker reported it: what `harness::status`
     /// answers as `failure`.
@@ -411,6 +416,9 @@ pub async fn send(
             .as_ref()
             .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY)),
     );
+    // Membership on send (D8) takes the default folder only for a session
+    // this send creates, as an iii send does.
+    let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
     // With no folder anywhere, the default an iii chat gets, so a new ADE
     // chat without a folder works on any harness.
     let cwd = sent_root
@@ -443,7 +451,8 @@ pub async fn send(
     }
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
-    let session_id = match req.session_id {
+    // The metadata the session holds now, for membership on send.
+    let (session_id, known_metadata) = match req.session_id {
         Some(id) => {
             super::delete_session_tree::ensure_live(deps, &id).await?;
             // A send that requires an existing session never ensures it:
@@ -464,6 +473,7 @@ pub async fn send(
                         .filter(|h| !h.is_empty())
                         .unwrap_or(III),
                 )?;
+                (id, Some(now.metadata))
             } else {
                 let ensured = session
                     .ensure(
@@ -481,24 +491,41 @@ pub async fn send(
                     &id,
                     ensured.stored_harness.as_deref().unwrap_or(III),
                 )?;
+                (id, Some(ensured.metadata))
             }
-            id
         }
         None => {
-            session
+            let id = session
                 .create(
                     &target.harness,
                     init.title.as_deref(),
                     init.metadata.as_ref(),
                     init.kind.as_deref(),
                 )
-                .await?
+                .await?;
+            (
+                id,
+                init.metadata.as_ref().and_then(Value::as_object).cloned(),
+            )
         }
     };
     drop(topology);
     if guard.is_none() {
         guard = Some(deps.locks.guard(&session_id).await);
     }
+    // Membership on send (D8), as for an iii turn: a conversation without
+    // `project_id` whose working folder belongs to a project joins it before
+    // its turn starts, so the turn's account and skip_permissions follow that
+    // project. `"none"` (kept out on purpose) is never stamped.
+    let stamp_root = cwd.as_deref().filter(|_| folder_known || stored.is_none());
+    super::projects::stamp_on_send(
+        deps,
+        &session,
+        &session_id,
+        known_metadata.as_ref(),
+        stamp_root,
+    )
+    .await;
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
     let mut last = get_record(deps, &session_id).await?;
     // Only a turn that ran before this send takes it in: one `wait_behind`
@@ -913,8 +940,10 @@ async fn append_user(
 /// Write the running record, mark the session working, announce the turn
 /// and hand it to the worker: with the user message and its entry id, or
 /// none for a retry (`retry: true`). A harness that declares `accounts`
-/// gets the turn's Claude Code account. A turn the worker did not take, or
-/// that has no account it can run on, comes back with how it ends.
+/// gets the turn's Claude Code account; the `claude-code` harness gets
+/// `skip_permissions {on, source}` (claude-code-skip-permissions §3). A turn
+/// the worker did not take, or that has no account it can run on, comes
+/// back with how it ends.
 async fn launch(
     deps: &Deps,
     target: &ForeignTarget,
@@ -934,6 +963,18 @@ async fn launch(
     let user_entry_id = message
         .map(|(_, entry_id)| entry_id.to_string())
         .or_else(|| previous.as_ref().and_then(|p| p.user_entry_id.clone()));
+    // Resolved when the turn starts, as its account is (D3); a turn refused
+    // before its worker runs needs none.
+    let skip_permissions = if target.harness == crate::skip_permissions::HARNESS
+        && refused.is_none()
+    {
+        Some(
+            crate::skip_permissions::resolve(deps, session_id, opts.parent_session_id.as_deref())
+                .await,
+        )
+    } else {
+        None
+    };
     let record = ExtTurnRecord {
         session_id: session_id.to_string(),
         turn_id: turn_id.clone(),
@@ -957,6 +998,7 @@ async fn launch(
         retry: target.retry,
         steer: target.steer,
         account: account.clone(),
+        skip_permissions,
         failure: None,
         // Until the worker takes the turn; its end decides whether it stays.
         undelivered_entry_id: message.map(|(_, entry_id)| entry_id.to_string()),
@@ -1013,6 +1055,11 @@ async fn launch(
     }
     if let Some(account) = &account {
         payload["account"] = json!(account.public());
+    }
+    // Always there for `claude-code`, `on: false` included: the provider
+    // tells "ask" from a harness without this feature (no key).
+    if let Some(skip_permissions) = &skip_permissions {
+        payload["skip_permissions"] = json!(skip_permissions);
     }
     let function_id = format!("{}{TURN_SUFFIX}", target.namespace);
     let failed = call_turn(deps, &function_id, payload)
@@ -2024,6 +2071,7 @@ pub async fn status(
                     .map(crate::accounts::TurnAccount::public)
             })
             .flatten(),
+        skip_permissions: record.skip_permissions.filter(|_| req.verbose),
         children: Vec::new(),
         expects_wake: false,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,

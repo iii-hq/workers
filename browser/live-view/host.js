@@ -1,0 +1,1009 @@
+// The browser worker's live-view host.
+//
+// The worker loads this folder as an unpacked extension into its own
+// Chromium, opens host.html once, and drives it over CDP
+// (`Runtime.evaluate` on `iiiLive.*`). For each viewer it captures the tab
+// straight from Chromium's compositor (`chrome.tabCapture`), encodes it with
+// Chromium's own WebRTC stack (hardware H.264 where the machine has it) and
+// sends it peer-to-peer to the viewer: no frame ever crosses the worker or
+// the iii engine, which carry only the offer and the answer.
+//
+// The viewer's mouse, wheel and keyboard come back on the same peer
+// connection's data channels and are dispatched into the tab with
+// `chrome.debugger` (CDP `Input.*`), so input skips the bus as well.
+// Events the worker should hear about (a stream ended, a viewer left) go
+// out through the `__iiiLiveEvent` CDP binding.
+'use strict'
+
+/** Streams by id: { id, tabId, targetId, pc, track, input, control, ... } */
+const streams = new Map()
+/** One capture per tab, shared by every stream of that tab (cloned tracks). */
+const captures = new Map()
+/** One debugger attachment per tab, shared by every stream of that tab. */
+const debuggees = new Map()
+
+const isMac = /Mac/.test(navigator.platform)
+
+function emit(event) {
+  try {
+    globalThis.__iiiLiveEvent?.(JSON.stringify(event))
+  } catch {
+    // The worker is not listening (a host opened by hand): nothing to tell.
+  }
+}
+
+const getTargets = () => new Promise((resolve) => chrome.debugger.getTargets(resolve))
+
+async function tabIdOf(targetId) {
+  const target = (await getTargets()).find((t) => t.id === targetId)
+  if (target?.tabId == null) {
+    throw new Error(`no tab for target ${targetId} (incognito tabs cannot be captured)`)
+  }
+  return target.tabId
+}
+
+// ---------------------------------------------------------------------------
+// Capture
+
+/** Frame size cap for a CSS viewport at a density, even (H.264 needs it). */
+function frameSize(width, height, density) {
+  const even = (n) => Math.max(2, Math.round(n / 2) * 2)
+  return { width: even(width * density), height: even(height * density) }
+}
+
+/** Capture work runs one job at a time per tab: opening, resizing and
+ * reopening a capture must never interleave. */
+const tabJobs = new Map()
+function onTab(tabId, job) {
+  const next = (tabJobs.get(tabId) ?? Promise.resolve()).catch(() => {}).then(job)
+  const tail = next.catch(() => {})
+  tabJobs.set(tabId, tail)
+  tail.then(() => {
+    if (tabJobs.get(tabId) === tail) tabJobs.delete(tabId)
+  })
+  return next
+}
+
+const exactSize = (size) => ({ width: size.width, height: size.height, frameRate: { max: 60 } })
+
+/**
+ * A capture of `size` frames that can grow up to `ceiling` (frame px).
+ * The ceiling is fixed for the capture's life: growing past it takes a new
+ * capture, which freezes the picture for a moment (`regrowCapture`). The
+ * stream opens it at the viewer's screen size, which a pane never
+ * outgrows. Never larger: Chromium sizes every capture buffer to the
+ * ceiling, and copying 8K buffers cost 4x the CPU and a third of the frame
+ * rate (measured with a 7680x4320 ceiling).
+ */
+async function acquireCapture(tabId, size, fps, ceiling = size) {
+  let capture = captures.get(tabId)
+  if (capture && capture.track.readyState === 'live') {
+    capture.refs++
+    return capture
+  }
+  ceiling = {
+    width: Math.max(size.width, ceiling.width),
+    height: Math.max(size.height, ceiling.height),
+  }
+  const self = await chrome.tabs.getCurrent()
+  const streamId = await chrome.tabCapture.getMediaStreamId({
+    targetTabId: tabId,
+    consumerTabId: self.id,
+  })
+  const media = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      mandatory: {
+        chromeMediaSource: 'tab',
+        chromeMediaSourceId: streamId,
+        // A ceiling for the track's life: a later constraint can shrink
+        // the picture, never grow it past this (`regrowCapture`).
+        maxWidth: ceiling.width,
+        maxHeight: ceiling.height,
+        // A floor of another shape: Chromium then sends frames in the
+        // tab's own shape (scaled to fit the ceiling) instead of a fixed
+        // shape with the page letterboxed in it. A padded stream reads the
+        // page's size off that shape (`padStream`).
+        minWidth: 2,
+        minHeight: ceiling.width === ceiling.height ? 4 : 2,
+        maxFrameRate: fps,
+      },
+    },
+  })
+  const track = media.getVideoTracks()[0]
+  await track.applyConstraints(exactSize(size)).catch(() => {})
+  capture = { tabId, track, refs: 1, size, ceiling, fps }
+  captures.set(tabId, capture)
+  track.addEventListener('ended', () => {
+    // The tab closed (or Chromium took the capture away): every stream of
+    // it is over.
+    for (const stream of streams.values()) {
+      if (stream.tabId === tabId) closeStream(stream.id, 'capture-ended')
+    }
+  })
+  return capture
+}
+
+function releaseCapture(tabId) {
+  const capture = captures.get(tabId)
+  if (!capture) return
+  capture.refs--
+  if (capture.refs <= 0) {
+    captures.delete(tabId)
+    capture.track.stop()
+  }
+}
+
+/** Exact sizes: with only a `max`, Chromium keeps the track's old aspect
+ * ratio, and a pane resized to a new shape would get letterboxed frames. */
+/** A tab grown past its capture's ceiling gets a new capture, swapped into
+ * every stream of it in place (the viewer keeps its connection; the old
+ * picture holds for the moment the swap takes). Chromium captures a tab
+ * once at a time, so the old capture ends first. */
+async function regrowCapture(tabId, size) {
+  const old = captures.get(tabId)
+  if (!old) return
+  const mine = [...streams.values()].filter((s) => s.tabId === tabId)
+  for (const stream of mine) await unpad(stream)
+  captures.delete(tabId)
+  for (const stream of mine) stream.track.stop()
+  old.track.stop()
+  // Chromium lets go of the old capture a moment after `stop()`.
+  let fresh = null
+  for (const wait of [0, 50, 150, 400]) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
+    try {
+      fresh = await acquireCapture(tabId, size, old.fps, old.ceiling)
+      break
+    } catch (error) {
+      if (wait !== 400) continue
+      // No capture came back: end the streams so each viewer reconnects
+      // or falls back to the screencast instead of holding a dead picture.
+      for (const stream of mine) {
+        if (streams.has(stream.id)) closeStream(stream.id, 'capture-lost')
+      }
+      throw error
+    }
+  }
+  // A viewer can stop while the new capture is acquired: only the streams
+  // still open hold it, and with none left it goes straight away.
+  const live = mine.filter((stream) => streams.has(stream.id))
+  fresh.refs = live.length
+  if (live.length === 0) {
+    captures.delete(tabId)
+    fresh.track.stop()
+    return
+  }
+  for (const stream of live) {
+    const track = fresh.track.clone()
+    track.contentHint = 'motion'
+    stream.track = track
+    await stream.transceiver?.sender.replaceTrack(track).catch(() => {})
+  }
+}
+
+async function resizeCapture(tabId, size) {
+  const capture = captures.get(tabId)
+  if (!capture) return
+  if (size.width > capture.ceiling.width || size.height > capture.ceiling.height) {
+    await regrowCapture(tabId, size)
+    return
+  }
+  const same = capture.size.width === size.width && capture.size.height === size.height
+  capture.size = size
+  if (same) return
+  await capture.track.applyConstraints(exactSize(size)).catch(() => {})
+}
+
+// ---------------------------------------------------------------------------
+// Input: CDP Input.* through chrome.debugger
+
+/** In-page watcher, in its own isolated world: reports the CSS cursor under
+ * the pointer and the selected text, which a remote picture cannot show. */
+const WATCHER = `(() => {
+  if (globalThis.__iiiLiveWatching) return
+  globalThis.__iiiLiveWatching = true
+  const report = (event) => { try { __iiiLiveWatch(JSON.stringify(event)) } catch {} }
+  const editable = (el) => !!el && (el.isContentEditable ||
+    (el.tagName === 'TEXTAREA') ||
+    (el.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(el.type)))
+  const cursorOf = (event) => {
+    const el = event.target instanceof Element ? event.target : null
+    if (!el) return 'default'
+    const css = getComputedStyle(el).cursor
+    if (css && css !== 'auto') return css
+    if (editable(el)) return 'text'
+    if (el.closest('a[href]')) return 'pointer'
+    const range = document.caretRangeFromPoint?.(event.clientX, event.clientY)
+    const node = range?.startContainer
+    if (node && node.nodeType === 3 && node.textContent.trim()) {
+      const r = document.createRange(); r.selectNodeContents(node)
+      for (const box of r.getClientRects()) {
+        if (event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom) return 'text'
+      }
+    }
+    return 'default'
+  }
+  let cursor = ''
+  addEventListener('mousemove', (event) => {
+    const next = cursorOf(event)
+    if (next !== cursor) { cursor = next; report({ t: 'cursor', cursor }) }
+  }, { capture: true, passive: true })
+  const selected = () => {
+    const el = document.activeElement
+    if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
+      try { return el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0) } catch { return '' }
+    }
+    return String(getSelection() ?? '')
+  }
+  let selection = '', timer = 0
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      const next = selected()
+      if (next !== selection) { selection = next; report({ t: 'selection', text: next.slice(0, 1 << 20) }) }
+    }, 30)
+  }, { capture: true, passive: true })
+})()`
+
+async function attachDebugger(tabId) {
+  let debuggee = debuggees.get(tabId)
+  if (debuggee) {
+    debuggee.refs++
+    return debuggee
+  }
+  const target = { tabId }
+  await chrome.debugger.attach(target, '1.3')
+  debuggee = { tabId, target, refs: 1 }
+  debuggees.set(tabId, debuggee)
+  const send = (method, params) => chrome.debugger.sendCommand(target, method, params)
+  // The watcher runs in an isolated world the page cannot see, on this
+  // document and every one after it.
+  await send('Runtime.addBinding', {
+    name: '__iiiLiveWatch',
+    executionContextName: 'iii-live',
+  }).catch(() => {})
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: WATCHER,
+    worldName: 'iii-live',
+    runImmediately: true,
+  }).catch(() => {})
+  return debuggee
+}
+
+function detachDebugger(tabId) {
+  const debuggee = debuggees.get(tabId)
+  if (!debuggee) return
+  debuggee.refs--
+  if (debuggee.refs <= 0) {
+    debuggees.delete(tabId)
+    chrome.debugger.detach(debuggee.target).catch(() => {})
+  }
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (method !== 'Runtime.bindingCalled' || params?.name !== '__iiiLiveWatch') return
+  let event
+  try {
+    event = JSON.parse(params.payload)
+  } catch {
+    return
+  }
+  for (const stream of streams.values()) {
+    if (stream.tabId === source.tabId) sendControl(stream, event)
+  }
+})
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const debuggee = debuggees.get(source.tabId)
+  if (!debuggee) return
+  debuggees.delete(source.tabId)
+  // Closed tab: the capture ends too and closes the streams. Anything else
+  // (another client took it over): attach again so input keeps working.
+  if (reason === 'target_closed') return
+  const refs = debuggee.refs
+  attachDebugger(source.tabId)
+    .then((again) => {
+      again.refs = refs
+    })
+    .catch(() => {})
+})
+
+/** Chromium on macOS maps editing shortcuts in AppKit, which CDP input
+ * bypasses, so they are named as editing commands (as Puppeteer does). */
+const MAC_COMMANDS = {
+  'Meta+KeyA': ['selectAll'],
+  'Meta+KeyC': ['copy'],
+  'Meta+KeyX': ['cut'],
+  'Meta+KeyV': ['paste'],
+  'Meta+KeyZ': ['undo'],
+  'Meta+Shift+KeyZ': ['redo'],
+  'Meta+ArrowLeft': ['moveToBeginningOfLine'],
+  'Meta+ArrowRight': ['moveToEndOfLine'],
+  'Meta+ArrowUp': ['moveToBeginningOfDocument'],
+  'Meta+ArrowDown': ['moveToEndOfDocument'],
+  'Meta+Shift+ArrowLeft': ['moveToBeginningOfLineAndModifySelection'],
+  'Meta+Shift+ArrowRight': ['moveToEndOfLineAndModifySelection'],
+  'Meta+Shift+ArrowUp': ['moveToBeginningOfDocumentAndModifySelection'],
+  'Meta+Shift+ArrowDown': ['moveToEndOfDocumentAndModifySelection'],
+  'Alt+ArrowLeft': ['moveWordLeft'],
+  'Alt+ArrowRight': ['moveWordRight'],
+  'Alt+Shift+ArrowLeft': ['moveWordLeftAndModifySelection'],
+  'Alt+Shift+ArrowRight': ['moveWordRightAndModifySelection'],
+  'Alt+Backspace': ['deleteWordBackward'],
+  'Meta+Backspace': ['deleteToBeginningOfLine'],
+}
+
+/** CDP modifier bits: Alt=1, Ctrl=2, Meta=4, Shift=8. */
+function commandsFor(code, modifiers) {
+  if (!isMac || !modifiers) return undefined
+  const names = []
+  if (modifiers & 4) names.push('Meta')
+  if (modifiers & 1) names.push('Alt')
+  if (modifiers & 2) names.push('Control')
+  if (modifiers & 8) names.push('Shift')
+  return MAC_COMMANDS[[...names, code].join('+')]
+}
+
+const BUTTONS = ['left', 'middle', 'right', 'back', 'forward']
+
+/**
+ * Chromium's tab capturer locks onto a steady animation: once a region has
+ * repainted at a steady rate for about a second (a held scroll repaints the
+ * whole viewport every frame), it captures only frames that damage that
+ * region, and for 250 ms after the animation stops it drops every other
+ * frame (`AnimatedContentSampler` and the oracle's halt period; nothing a
+ * capture client can turn off). The page's answer to the click or key that
+ * follows a scroll, a pressed button or a typed letter, damages a small rect
+ * and so shows a quarter second late.
+ *
+ * Within that window an input is followed by a few frames of damage over
+ * the whole viewport: an invisible DevTools overlay highlight, shown and
+ * hidden. Those frames match the locked region, so they are captured, and
+ * they carry whatever the page painted in answer.
+ */
+const LOCK_IN_MS = 700
+const HALT_MS = 400
+const PULSE_FRAMES = 8
+const CLEAR = { r: 0, g: 0, b: 0, a: 0 }
+
+async function pulseDamage(debuggee) {
+  const until = performance.now() + PULSE_FRAMES * 16
+  if (debuggee.pulseUntil && debuggee.pulseUntil > performance.now()) {
+    debuggee.pulseUntil = until
+    return
+  }
+  debuggee.pulseUntil = until
+  const send = (method, params) =>
+    chrome.debugger.sendCommand(debuggee.target, method, params).catch(() => {})
+  if (!debuggee.overlay) {
+    debuggee.overlay = send('DOM.enable').then(() => send('Overlay.enable'))
+  }
+  await debuggee.overlay
+  let shown = false
+  while (performance.now() < debuggee.pulseUntil) {
+    shown = !shown
+    if (shown) {
+      send('Overlay.highlightRect', { x: 0, y: 0, width: 100000, height: 100000, color: CLEAR })
+    } else {
+      send('Overlay.hideHighlight')
+    }
+    await new Promise((resolve) => setTimeout(resolve, 16))
+  }
+  if (shown) send('Overlay.hideHighlight')
+  debuggee.pulseUntil = 0
+}
+
+/**
+ * How many moves (and, separately, wheel ticks) may be in flight at once.
+ * Chromium acks a synthetic wheel or move only once the renderer has
+ * handled it, about two frames later; one at a time would cap scrolling
+ * and hover at half the frame rate (measured: 29 scroll updates a second
+ * from 60 wheel ticks, in double-size steps). A few in flight let every
+ * tick through at 60 Hz while a slow page still can't build a backlog.
+ */
+const IN_FLIGHT = 3
+
+/**
+ * The input pump of one stream. Ordered events (buttons, keys, text) are
+ * dispatched at once and never awaited one by one: chrome.debugger keeps
+ * them in order, and awaiting each would cost a renderer frame per event.
+ * Moves and wheel ticks are the high-frequency ones: up to `IN_FLIGHT` of
+ * each go out unanswered; past that the next move replaces the waiting one
+ * (newest wins) and wheel deltas add up, so a burst never queues behind
+ * itself.
+ */
+function inputPump(stream) {
+  const send = (method, params) =>
+    chrome.debugger.sendCommand({ tabId: stream.tabId }, method, params)
+
+  /** A lane of one kind of event: `merge(waiting, next)` folds a burst. */
+  const lane = (merge) => {
+    let busy = 0
+    let waiting = null
+    const go = (params) => {
+      if (busy >= IN_FLIGHT) {
+        waiting = waiting ? merge(waiting, params) : params
+        return
+      }
+      busy++
+      send('Input.dispatchMouseEvent', params)
+        .catch(() => {})
+        .finally(() => {
+          busy--
+          const next = waiting
+          waiting = null
+          if (next) go(next)
+        })
+    }
+    go.drop = () => {
+      waiting = null
+    }
+    return go
+  }
+  const move = lane((_, next) => next)
+  // A wheel run: ticks less than a frame or two apart. A long one locks
+  // the capturer onto the scroll (see `pulseDamage`).
+  let runStart = 0
+  let lastWheel = 0
+  const kick = () => {
+    const now = performance.now()
+    if (now - lastWheel > HALT_MS || lastWheel - runStart < LOCK_IN_MS) return
+    const debuggee = debuggees.get(stream.tabId)
+    if (debuggee) pulseDamage(debuggee)
+  }
+  const wheelLane = lane((waiting, next) => ({
+    ...next,
+    deltaX: waiting.deltaX + next.deltaX,
+    deltaY: waiting.deltaY + next.deltaY,
+  }))
+  const wheel = (params) => {
+    const now = performance.now()
+    if (now - lastWheel > 100) runStart = now
+    lastWheel = now
+    wheelLane(params)
+  }
+
+  return (message) => {
+    if (!stream.inputAllowed) return
+    const modifiers = message.m | 0
+    switch (message.t) {
+      case 'm':
+        move({
+          type: 'mouseMoved',
+          x: message.x,
+          y: message.y,
+          modifiers,
+          buttons: message.b | 0,
+          button: message.b & 1 ? 'left' : message.b & 2 ? 'right' : message.b & 4 ? 'middle' : 'none',
+        })
+        // Hover answers count too, once the scroll itself has paused.
+        if (performance.now() - lastWheel > 32) kick()
+        return
+      case 'd':
+      case 'u':
+        // A press makes any waiting move stale: the press carries its point.
+        move.drop()
+        send('Input.dispatchMouseEvent', {
+          type: message.t === 'd' ? 'mousePressed' : 'mouseReleased',
+          x: message.x,
+          y: message.y,
+          modifiers,
+          buttons: message.b | 0,
+          button: BUTTONS[message.button] ?? 'left',
+          clickCount: message.c || 1,
+        }).catch(() => {})
+        kick()
+        return
+      case 'w':
+        wheel({
+          type: 'mouseWheel',
+          x: message.x,
+          y: message.y,
+          deltaX: message.dx || 0,
+          deltaY: message.dy || 0,
+          modifiers,
+        })
+        return
+      case 'k': {
+        const down = message.type === 'down'
+        const text = down ? message.text || undefined : undefined
+        send('Input.dispatchKeyEvent', {
+          type: down ? (text ? 'keyDown' : 'rawKeyDown') : 'keyUp',
+          key: message.key,
+          code: message.code,
+          windowsVirtualKeyCode: message.kc | 0,
+          nativeVirtualKeyCode: message.kc | 0,
+          text,
+          unmodifiedText: text,
+          location: message.loc | 0,
+          autoRepeat: !!message.rep,
+          isKeypad: message.loc === 3,
+          modifiers,
+          commands: down ? commandsFor(message.code, modifiers) : undefined,
+        }).catch(() => {})
+        if (down) kick()
+        return
+      }
+      case 'i':
+        if (typeof message.text === 'string' && message.text) {
+          send('Input.insertText', { text: message.text }).catch(() => {})
+          kick()
+        }
+        return
+      default:
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Peer connections
+
+function sendControl(stream, event) {
+  const channel = stream.control
+  if (channel?.readyState === 'open') channel.send(JSON.stringify(event))
+}
+
+/** Low-latency start for the sender's bandwidth estimate, written into the
+ * answer's fmtp lines (Chromium reads x-google-* from the remote side). */
+function tuneAnswer(sdp, startKbps, minKbps, maxKbps) {
+  return sdp.replace(/^(a=fmtp:\d+ .*)$/gm, (line) =>
+    /apt=/.test(line) || /x-google-/.test(line)
+      ? line
+      : `${line};x-google-start-bitrate=${startKbps};x-google-min-bitrate=${minKbps};x-google-max-bitrate=${maxKbps}`,
+  )
+}
+
+function preferCodecs(transceiver, order) {
+  const caps = RTCRtpSender.getCapabilities('video')?.codecs ?? []
+  const rank = (codec) => {
+    const name = codec.mimeType.split('/')[1]?.toUpperCase()
+    const i = order.indexOf(name)
+    if (i < 0) return order.length + 1
+    // Prefer the constrained-baseline, packetization-mode=1 H.264 profile:
+    // the one every browser and hardware decoder takes.
+    if (name === 'H264' && !/packetization-mode=1/.test(codec.sdpFmtpLine ?? '')) return i + 0.5
+    if (name === 'H264' && /profile-level-id=42e0/.test(codec.sdpFmtpLine ?? '')) return i + 0.1
+    return i
+  }
+  const sorted = [...caps].sort((a, b) => rank(a) - rank(b))
+  try {
+    transceiver.setCodecPreferences(sorted)
+  } catch {
+    // Older Chromium: the default order (VP8 first) still works.
+  }
+}
+
+function waitForIce(pc, ms) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      if (pc.iceGatheringState === 'complete') resolve()
+    }
+    pc.addEventListener('icegatheringstatechange', done)
+    setTimeout(resolve, ms)
+  })
+}
+
+function closeStream(id, reason) {
+  const stream = streams.get(id)
+  if (!stream) return false
+  streams.delete(id)
+  stopPad(stream)
+  try {
+    stream.pc.close()
+  } catch {}
+  stream.track?.stop()
+  releaseCapture(stream.tabId)
+  if (stream.debugger) detachDebugger(stream.tabId)
+  emit({ event: 'closed', stream_id: id, reason })
+  return true
+}
+
+async function openStream(options) {
+  const {
+    stream_id: id,
+    target_id: targetId,
+    width,
+    height,
+    density = 1,
+    fps = 60,
+    max_bitrate_kbps: maxKbps = 25000,
+    start_bitrate_kbps: startKbps = 8000,
+    min_bitrate_kbps: minKbps = 600,
+    codecs = ['H264', 'VP8'],
+    ice_servers: iceServers = [],
+    input = true,
+    screen = null,
+  } = options
+  if (streams.has(id)) closeStream(id, 'replaced')
+  const tabId = await tabIdOf(targetId)
+  const size = frameSize(width, height, density)
+  const ceiling = screen
+    ? frameSize(Math.max(width, screen.width), Math.max(height, screen.height), density)
+    : size
+  const capture = await onTab(tabId, () => acquireCapture(tabId, size, fps, ceiling))
+  const stream = {
+    id,
+    tabId,
+    targetId,
+    pc: null,
+    track: capture.track.clone(),
+    inputAllowed: !!input,
+    debugger: false,
+    viewport: { width, height },
+    density,
+    opened: Date.now(),
+  }
+  streams.set(id, stream)
+  try {
+    // 'motion': hold the frame rate and let resolution give way under a
+    // tight network, the trade a live browser wants while it scrolls.
+    stream.track.contentHint = 'motion'
+    // A clone keeps the constraints of the capture it came from, which may
+    // be another viewer's size.
+    await stream.track.applyConstraints(exactSize(size)).catch(() => {})
+    const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' })
+    stream.pc = pc
+    const transceiver = pc.addTransceiver(stream.track, { direction: 'sendonly' })
+    preferCodecs(transceiver, codecs)
+    stream.transceiver = transceiver
+    // Two channels: ordered and reliable for presses, keys and text (and
+    // everything the host says back); unordered without retransmits for
+    // hover moves, where a late move is worse than a lost one.
+    stream.control = pc.createDataChannel('input', { ordered: true })
+    stream.hover = pc.createDataChannel('hover', { ordered: false, maxRetransmits: 0 })
+    if (stream.inputAllowed) {
+      const attached = await attachDebugger(tabId).then(
+        () => true,
+        () => false,
+      )
+      stream.debugger = attached
+      if (!attached) stream.inputAllowed = false
+    }
+    const pump = inputPump(stream)
+    const onMessage = (event) => {
+      let message
+      try {
+        message = JSON.parse(event.data)
+      } catch {
+        return
+      }
+      if (message.t === 'ping') {
+        sendControl(stream, { t: 'pong', id: message.id, at: Date.now() })
+        return
+      }
+      if (message.t === 'pad') {
+        if (stream.pad) settlePadLater(stream)
+        else onTab(stream.tabId, () => padStream(stream)).catch(() => {})
+        return
+      }
+      pump(message)
+    }
+    stream.control.onmessage = onMessage
+    stream.hover.onmessage = onMessage
+    stream.control.onopen = () => sendSize(stream)
+    pc.onconnectionstatechange = () => {
+      const state = pc.connectionState
+      emit({ event: 'state', stream_id: id, state })
+      if (state === 'failed' || state === 'closed') closeStream(id, state)
+    }
+    const params = transceiver.sender.getParameters()
+    params.degradationPreference = 'maintain-framerate'
+    params.encodings = (params.encodings?.length ? params.encodings : [{}]).map((encoding) => ({
+      ...encoding,
+      maxBitrate: maxKbps * 1000,
+      maxFramerate: fps,
+      priority: 'high',
+      networkPriority: 'high',
+    }))
+    await transceiver.sender.setParameters(params).catch(() => {})
+    stream.bitrates = { startKbps, minKbps, maxKbps }
+    await pc.setLocalDescription(await pc.createOffer())
+    await waitForIce(pc, 1500)
+    return {
+      sdp: pc.localDescription.sdp,
+      frame_width: size.width,
+      frame_height: size.height,
+      input: stream.inputAllowed,
+    }
+  } catch (error) {
+    closeStream(id, 'open-failed')
+    throw error
+  }
+}
+
+async function answerStream({ stream_id: id, sdp }) {
+  const stream = streams.get(id)
+  if (!stream) throw new Error(`unknown stream ${id}`)
+  const { startKbps, minKbps, maxKbps } = stream.bitrates
+  await stream.pc.setRemoteDescription({
+    type: 'answer',
+    sdp: tuneAnswer(sdp, startKbps, minKbps, maxKbps),
+  })
+  return true
+}
+
+/** The latest size asked of each tab, by target id (see `resizeTab`). */
+const wantedSizes = new Map()
+
+/** The tab's viewport (CSS px) or the viewer's density changed. While the
+ * pane is dragged these come back to back: each waits for the one before
+ * it, and only the newest still waiting is applied. */
+async function resizeTab(args) {
+  const { target_id: targetId } = args
+  const first = [...streams.values()].find((s) => s.targetId === targetId)
+  if (!first) return 0
+  wantedSizes.set(targetId, args)
+  return onTab(first.tabId, async () => {
+    const wanted = wantedSizes.get(targetId)
+    if (!wanted) return 0
+    wantedSizes.delete(targetId)
+    const { width, height, density } = wanted
+    const mine = [...streams.values()].filter((s) => s.targetId === targetId)
+    if (!mine.length) return 0
+    const scale = density ?? Math.max(...mine.map((s) => s.density))
+    const size = frameSize(width, height, scale)
+    await resizeCapture(mine[0].tabId, size)
+    for (const stream of mine) {
+      stream.viewport = { width, height }
+      if (density != null) stream.density = density
+      await stream.track.applyConstraints(exactSize(size)).catch(() => {})
+      if (stream.pad) {
+        stream.pad.sizes.push({ width, height })
+        if (stream.pad.sizes.length > 64) stream.pad.sizes.shift()
+        settlePadLater(stream)
+      }
+      sendSize(stream)
+    }
+    return mine.length
+  })
+}
+
+function sendSize(stream) {
+  sendControl(stream, {
+    t: 'size',
+    w: stream.viewport.width,
+    h: stream.viewport.height,
+    d: stream.density,
+    // The padded picture's size and density, so the viewer can tell its
+    // frames from the plain track's and show both at page scale.
+    pad: stream.pad
+      ? { w: stream.pad.width, h: stream.pad.height, d: stream.pad.density }
+      : false,
+    input: stream.inputAllowed,
+    mac: isMac,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Live resize
+
+/**
+ * While its pane is dragged a stream sends a fixed-size picture: each
+ * captured frame drawn at its own size into the top left of a canvas as
+ * large as the capture can get, the rest filled by stretching the frame's
+ * last column and row (the page's own edge colour). The page then reflows
+ * at the frame rate the way a window does, and the encoded size never
+ * changes: every new size would otherwise cost a new encoder session and a
+ * key frame on the way and a decoder reset on the viewer, about 150 ms of
+ * frozen picture each, so a drag showed 20 frames a second of a page that
+ * caught up in jumps (measured: 55-58 frames a second and the page at
+ * every size in between with the canvas, for ~4 ms a frame here). The
+ * canvas holds at most `PAD_PIXELS`, drawn at a lower density if the
+ * screen is larger (a 3600x2338 canvas took the encoder 35 ms a frame): a
+ * drag shows the page a little softer and live, and the plain track is
+ * back at full density the moment it ends.
+ * The viewer asks for it as a drag starts (`t: 'pad'`); half a second
+ * after the last resize the stream goes back to its plain track, now at
+ * the final size.
+ */
+const PAD_SETTLE_MS = 500
+const PAD_PIXELS = 2_400_000
+
+async function padStream(stream) {
+  if (stream.pad || !stream.transceiver) return
+  const capture = captures.get(stream.tabId)
+  if (!capture || typeof MediaStreamTrackGenerator === 'undefined') return
+  const fit = Math.min(1, Math.sqrt(PAD_PIXELS / (capture.ceiling.width * capture.ceiling.height)))
+  const even = (n) => Math.max(2, Math.floor(n / 2) * 2)
+  const W = even(capture.ceiling.width * fit)
+  const H = even(capture.ceiling.height * fit)
+  const scale = W / capture.ceiling.width
+  // Free of size constraints: frames come in the tab's own shape, scaled to
+  // fit the ceiling, so the page drawn is always the page as it is, never
+  // stretched to a size it has not reached yet.
+  const source = capture.track.clone()
+  await source.applyConstraints({ resizeMode: 'none', frameRate: { max: 60 } }).catch(() => {})
+  const generator = new MediaStreamTrackGenerator({ kind: 'video' })
+  generator.contentHint = 'motion'
+  const canvas = new OffscreenCanvas(W, H)
+  const g = canvas.getContext('2d', { alpha: false, desynchronized: true })
+  const reader = new MediaStreamTrackProcessor({ track: source, maxBufferSize: 1 }).readable.getReader()
+  const writer = generator.writable.getWriter()
+  const pad = {
+    source,
+    generator,
+    reader,
+    writer,
+    timer: undefined,
+    width: W,
+    height: H,
+    density: stream.density * scale,
+    // The viewport sizes asked for lately (CSS px): a frame's shape tells
+    // which one the page had reached when it was drawn.
+    sizes: [{ ...stream.viewport }],
+  }
+  stream.pad = pad
+  ;(async () => {
+    for (;;) {
+      let frame
+      try {
+        const next = await reader.read()
+        if (next.done) return
+        frame = next.value
+      } catch {
+        return
+      }
+      const w = frame.displayWidth
+      const h = frame.displayHeight
+      const page = shapedLike(pad.sizes, w / h)
+      const dw = Math.min(W, Math.round(page.width * pad.density))
+      const dh = Math.min(H, Math.round(page.height * pad.density))
+      g.drawImage(frame, 0, 0, w, h, 0, 0, dw, dh)
+      // The edges come from just inside the drawn page: a scaled frame's
+      // outermost column and row can be black.
+      const ex = Math.max(0, dw - 2)
+      const ey = Math.max(0, dh - 2)
+      if (dw < W) g.drawImage(canvas, ex, 0, 1, dh, dw, 0, W - dw, dh)
+      if (dh < H) g.drawImage(canvas, 0, ey, W, 1, 0, dh, W, H - dh)
+      const out = new VideoFrame(canvas, { timestamp: frame.timestamp })
+      frame.close()
+      if (stream.pad !== pad) {
+        out.close()
+        return
+      }
+      writer.write(out).catch(() => out.close())
+    }
+  })()
+  await stream.transceiver.sender.replaceTrack(generator).catch(() => {})
+  settlePadLater(stream)
+  sendSize(stream)
+}
+
+/** Of `sizes`, the latest whose shape is nearest `aspect`. */
+function shapedLike(sizes, aspect) {
+  let best = sizes[sizes.length - 1]
+  let miss = Infinity
+  for (let i = sizes.length - 1; i >= 0; i--) {
+    const size = sizes[i]
+    const off = Math.abs(Math.log(size.width / size.height / aspect))
+    if (off < miss - 1e-4) {
+      best = size
+      miss = off
+    }
+  }
+  return best
+}
+
+function settlePadLater(stream) {
+  const pad = stream.pad
+  if (!pad) return
+  clearTimeout(pad.timer)
+  pad.timer = setTimeout(() => {
+    onTab(stream.tabId, () => unpad(stream)).catch(() => {})
+  }, PAD_SETTLE_MS)
+}
+
+/** Back to the plain track (sized by the last resize). */
+async function unpad(stream) {
+  const pad = stream.pad
+  if (!pad) return
+  stream.pad = null
+  clearTimeout(pad.timer)
+  if (stream.track.readyState === 'live') {
+    await stream.transceiver?.sender.replaceTrack(stream.track).catch(() => {})
+  }
+  stopPad({ pad })
+  if (streams.get(stream.id) === stream) sendSize(stream)
+}
+
+function stopPad(stream) {
+  const pad = stream.pad
+  if (!pad) return
+  stream.pad = null
+  clearTimeout(pad.timer)
+  pad.reader.cancel().catch(() => {})
+  pad.source.stop()
+  pad.generator.stop()
+}
+
+async function streamStats({ stream_id: id }) {
+  const stream = streams.get(id)
+  if (!stream) return null
+  const report = await stream.pc.getStats()
+  let out = null
+  report.forEach((entry) => {
+    if (entry.type === 'outbound-rtp' && entry.kind === 'video') {
+      out = {
+        encoder: entry.encoderImplementation ?? null,
+        hardware: entry.powerEfficientEncoder ?? null,
+        fps: entry.framesPerSecond ?? 0,
+        width: entry.frameWidth ?? 0,
+        height: entry.frameHeight ?? 0,
+        frames_sent: entry.framesSent ?? 0,
+        bytes_sent: entry.bytesSent ?? 0,
+        limitation: entry.qualityLimitationReason ?? 'none',
+        target_bitrate: entry.targetBitrate ?? 0,
+      }
+    }
+  })
+  return out
+}
+
+/**
+ * Start the hardware encoder once, before any viewer needs it. The first
+ * VideoToolbox H.264 session in a Chromium process takes about two seconds
+ * to come up (measured on Chrome 158, macOS); every later one starts in
+ * tens of milliseconds. A loopback call of a small canvas pays that cost
+ * when the host opens, so a viewer's first frame does not.
+ */
+let warmEncoder = null
+async function warmUp(codecs = ['H264', 'VP8'], ms = 6000) {
+  const html = document.createElement('canvas')
+  html.width = 1280
+  html.height = 720
+  const g = html.getContext('2d')
+  let frame = 0
+  const paint = setInterval(() => {
+    g.fillStyle = frame++ % 2 ? '#123' : '#321'
+    g.fillRect(0, 0, 1280, 720)
+  }, 33)
+  const track = html.captureStream(30).getVideoTracks()[0]
+  const a = new RTCPeerConnection()
+  const b = new RTCPeerConnection()
+  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate).catch(() => {})
+  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate).catch(() => {})
+  const transceiver = a.addTransceiver(track, { direction: 'sendonly' })
+  preferCodecs(transceiver, codecs)
+  const started = performance.now()
+  try {
+    await a.setLocalDescription(await a.createOffer())
+    await b.setRemoteDescription(a.localDescription)
+    await b.setLocalDescription(await b.createAnswer())
+    await a.setRemoteDescription(b.localDescription)
+    const end = started + ms
+    while (performance.now() < end) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      let encoded = 0
+      ;(await a.getStats()).forEach((entry) => {
+        if (entry.type === 'outbound-rtp') {
+          encoded = entry.framesEncoded ?? 0
+          warmEncoder = entry.encoderImplementation ?? warmEncoder
+        }
+      })
+      if (encoded > 0) break
+    }
+  } finally {
+    clearInterval(paint)
+    track.stop()
+    a.close()
+    b.close()
+  }
+  const took = Math.round(performance.now() - started)
+  emit({ event: 'warm', ms: took, encoder: warmEncoder })
+  return { ms: took, encoder: warmEncoder }
+}
+
+const warm = warmUp().catch(() => -1)
+
+globalThis.iiiLive = {
+  version: 1,
+  warm: () => warm,
+  open: openStream,
+  answer: answerStream,
+  resize: resizeTab,
+  close: ({ stream_id: id, reason }) => closeStream(id, reason ?? 'stopped'),
+  stats: streamStats,
+  list: () => [...streams.values()].map((s) => ({ stream_id: s.id, target_id: s.targetId })),
+}

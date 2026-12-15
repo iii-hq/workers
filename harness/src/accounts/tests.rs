@@ -817,6 +817,7 @@ impl Fake {
                     folders: vec!["/w/acme".into()],
                     account: Some(account),
                     autocompact: None,
+                    skip_permissions: None,
                 },
                 None,
             )

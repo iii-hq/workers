@@ -913,6 +913,32 @@
           }
         ]
       },
+      "SkipPermissionsSource": {
+        "description": "Which level decided a turn's setting.",
+        "oneOf": [
+          {
+            "description": "The conversation's project says `on` or `off` (a mode this harness cannot read counts as `off`).",
+            "enum": [
+              "project"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The global Chat setting (no project, or one that inherits).",
+            "enum": [
+              "global"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The conversation's project could not be told (its metadata, a parent's, or the projects could not be read): the turn asks (D10).",
+            "enum": [
+              "unresolved"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "SnapshotAutocompactV1": {
         "description": "`ContextSnapshotV1.autocompact`: the threshold the meters mark.",
         "properties": {
@@ -1176,6 +1202,18 @@
           },
           "session_id": {
             "type": "string"
+          },
+          "skip_permissions": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TurnSkipPermissions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Whether the turn's Claude Code skips permission prompts, and which level decided (`claude-code` harness turns, claude-code-skip-permissions §3). Verbose only."
           },
           "status": {
             "$ref": "#/definitions/TurnStatus"
@@ -1445,6 +1483,23 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "TurnSkipPermissions": {
+        "description": "`skip_permissions {on, source}`: what a `claude-code` turn's payload carries, always (also when `on` is false), and what the verbose `harness::status` shows.",
+        "properties": {
+          "on": {
+            "description": "Run Claude Code with `--dangerously-skip-permissions`.",
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/definitions/SkipPermissionsSource"
+          }
+        },
+        "required": [
+          "on",
+          "source"
+        ],
         "type": "object"
       },
       "TurnStatus": {
