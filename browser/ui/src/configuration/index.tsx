@@ -161,6 +161,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   origin_policies: 'access',
   allow_history_access: 'access',
   allow_cookie_import: 'access',
+  allowed_proxies: 'access',
   scrapling: 'scraping',
 }
 

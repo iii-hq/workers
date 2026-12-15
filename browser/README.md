@@ -100,8 +100,10 @@ visited pages, back/forward stack) and come back after a worker restart.
   the tab. It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
   UDP, which Chromium sends direct (a page can learn the host's own address
   that way); with `socks4` Chromium also resolves hostnames itself, so use
-  `socks5` or `http(s)` when DNS must leave through the proxy too. A regular
-  tab refuses `proxy` (regular tabs share one profile and one network path).
+  `socks5` or `http(s)` when DNS must leave through the proxy too. Chromium
+  also sends loopback and link-local addresses direct, past the proxy, unless
+  `proxy_bypass` has `<-loopback>`. A regular tab refuses `proxy` (regular
+  tabs share one profile and one network path).
   Where a tab's traffic leaves from is the operator's call: only proxies
   listed in `allowed_proxies` are accepted, and the list is empty by
   default. Proxies that need a login are not supported (the worker does not

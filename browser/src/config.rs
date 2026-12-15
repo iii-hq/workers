@@ -399,6 +399,7 @@ pub struct WorkerConfig {
     /// allows none. Entries carry no credentials: the worker does not
     /// answer a proxy's login. Read per call; a tab already open keeps its
     /// proxy until it closes.
+    #[serde(deserialize_with = "proxy_list")]
     pub allowed_proxies: Vec<String>,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
@@ -574,6 +575,28 @@ pub fn normalize_proxy(raw: &str) -> Result<String, String> {
         return Err(SHAPE.to_string());
     }
     Ok(format!("{scheme}://{host}:{port}"))
+}
+
+/// `allowed_proxies` as a list of strings. Any other shape (a single string, a
+/// number, a list holding a non-string) is refused without repeating the value:
+/// an entry may carry a password, and the error is logged.
+fn proxy_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let refused = || {
+        serde::de::Error::custom(
+            "allowed_proxies must be a list of proxy addresses (scheme://host:port)",
+        )
+    };
+    match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|item| match item {
+                serde_json::Value::String(entry) => Ok(entry),
+                _ => Err(refused()),
+            })
+            .collect(),
+        _ => Err(refused()),
+    }
 }
 
 #[cfg(test)]
@@ -1080,5 +1103,27 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("allowed_proxies[1]"), "{error}");
         assert!(!error.contains("s3cret"), "{error}");
+    }
+
+    #[test]
+    fn a_proxy_list_of_another_shape_is_refused_without_its_value() {
+        for raw in [
+            serde_json::json!({ "allowed_proxies": "socks5://user:hunter2@127.0.0.1:1080" }),
+            serde_json::json!({ "allowed_proxies": ["socks5://127.0.0.1:1080", 7] }),
+        ] {
+            let error = serde_json::from_value::<WorkerConfig>(raw)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("allowed_proxies must be a list"), "{error}");
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+        let listed: WorkerConfig = serde_json::from_value(
+            serde_json::json!({ "allowed_proxies": ["socks5://127.0.0.1:1080"] }),
+        )
+        .unwrap();
+        assert_eq!(
+            listed.allowed_proxies,
+            vec!["socks5://127.0.0.1:1080".to_string()]
+        );
     }
 }
