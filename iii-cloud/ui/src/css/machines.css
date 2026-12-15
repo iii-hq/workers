@@ -122,7 +122,7 @@
   background: var(--color-warn);
 }
 [data-iii-ui='iii-cloud'] .cl-mch-meter[data-near] .cl-mch-meter-num {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 /* Bars are shares of the size (the whole height is the limit), so a flat low line stays low. */
 [data-iii-ui='iii-cloud'] .cl-mch-spark {

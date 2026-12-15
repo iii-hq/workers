@@ -2,6 +2,16 @@
    facts, the peek and the page head. Cloud shapes on the console's tokens: panel var(--radius-md), chip 6px, tile
    var(--radius-field); paper is --color-surface, the code ground --color-surface-hover. Every rule starts with [data-iii-ui='iii-cloud']. */
 
+/* The page's state colours, one per meaning, on the console's tokens: info is the console's blue (its
+   --color-call-running is a grey), and text in amber or red uses the strong inks, legible at 4.5:1 in both themes;
+   the plain --color-warn / --color-alert stay for dots, bars and borders. */
+[data-iii-ui='iii-cloud'] {
+  --cl-info: var(--color-glyph-blue);
+  --cl-info-muted: color-mix(in oklab, var(--color-glyph-blue) 12%, transparent);
+  --cl-warn-ink: var(--color-warn-strong);
+  --cl-alert-ink: var(--color-alert-strong);
+}
+
 /* A state dot on the cloud's tone; hollow when nothing is there yet. */
 [data-iii-ui='iii-cloud'] .cl-dot {
   display: inline-block;
@@ -22,7 +32,7 @@
   background: var(--color-alert);
 }
 [data-iii-ui='iii-cloud'] .cl-dot[data-tone='info'] {
-  background: var(--color-call-running);
+  background: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .cl-dot[data-ring] {
   border: 1px solid var(--color-ink-faint);
@@ -78,7 +88,7 @@
 [data-iii-ui='iii-cloud'] .cl-panel[data-tone='warn'] > .cl-panel-head {
   border-bottom-color: var(--color-warn);
   background: var(--color-warn-muted);
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 
 /* Count: the number at the end of a tab or a title. */
@@ -98,11 +108,11 @@
 }
 [data-iii-ui='iii-cloud'] .cl-count[data-tone='warn'] {
   background: var(--color-warn-muted);
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .cl-count[data-tone='alert'] {
   background: var(--color-alert-muted);
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 
 /* Stamp: outlined mono caps. */
@@ -122,15 +132,15 @@
 }
 [data-iii-ui='iii-cloud'] .cl-stamp[data-tone='warn'] {
   border-color: var(--color-warn);
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .cl-stamp[data-tone='alert'] {
   border-color: var(--color-alert);
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .cl-stamp[data-tone='info'] {
-  border-color: var(--color-call-running);
-  color: var(--color-call-running);
+  border-color: var(--cl-info);
+  color: var(--cl-info);
 }
 
 /* State pill, chip, meta pill. */
@@ -160,7 +170,7 @@
   background: var(--color-alert-muted);
 }
 [data-iii-ui='iii-cloud'] .cl-pill[data-tone='info'] {
-  border-color: var(--color-call-running);
+  border-color: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .cl-chip {
   height: 22px;
@@ -209,7 +219,7 @@
   background: var(--color-alert-muted);
 }
 [data-iii-ui='iii-cloud'] .cl-envchip[data-tone='info'] {
-  border-color: var(--color-call-running);
+  border-color: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .cl-envchip-top {
   display: flex;

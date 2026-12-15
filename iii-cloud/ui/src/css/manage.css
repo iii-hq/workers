@@ -425,7 +425,7 @@
   height: 36px;
   border-radius: var(--radius-lg);
   background: var(--color-panel-raised);
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-warncard-title {
   margin: 0;
@@ -652,7 +652,7 @@
 }
 
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-text {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
   font-weight: 500;
 }
 

@@ -366,7 +366,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-error {
   margin: 0;
   font-size: 12px;
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-composer:last-child {
   padding-bottom: 12px;

@@ -76,13 +76,13 @@
   height: 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step .iii-cloud-mark[data-mark='bad'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='ok'] {
   color: var(--color-ok);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='bad'] {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='work'] {
   color: var(--color-ink);
@@ -91,7 +91,7 @@
   color: var(--color-ink-ghost);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='warn'] {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='note'] {
   color: var(--color-ink-faint);
@@ -550,7 +550,7 @@
   outline-offset: -2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-cline .iii-cloud-mark[data-mark='bad'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-lname {
   display: flex;
@@ -587,7 +587,7 @@
   row-gap: 2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-lbody .iii-cloud-mark[data-mark='bad'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-lbody .iii-cloud-cs-foot {
   padding: 0 14px 4px;
@@ -645,7 +645,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-err {
   margin: 0;
   font-size: 12px;
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 /* A secret iii cloud needs: its own mark, in ink. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-vneeds {

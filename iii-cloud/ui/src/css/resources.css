@@ -151,7 +151,7 @@
 }
 [data-iii-ui='iii-cloud'] .rs-reading[data-warn],
 [data-iii-ui='iii-cloud'] .rs-login[data-warn] .rs-side {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .rs-side {
   color: var(--color-ink-faint);

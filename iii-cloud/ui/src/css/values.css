@@ -248,7 +248,7 @@
   flex: none;
   width: 16px;
   height: 16px;
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-err b {
   font-weight: 500;

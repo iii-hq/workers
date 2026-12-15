@@ -119,7 +119,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-fail {
   overflow: hidden;
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
   font-size: 12px;
   line-height: 16px;
   text-overflow: ellipsis;
@@ -136,7 +136,7 @@
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-time[data-tone='alert'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-meter {
   display: block;
@@ -185,7 +185,7 @@
   font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-diagbtn {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-more {
   display: inline-grid;
@@ -241,7 +241,7 @@
   color: var(--color-ok);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-peek-stages li[data-tone='alert'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 /* A phone: the notice's buttons go under its words. */
 @container iii-cloud-mng (max-width: 639px) {

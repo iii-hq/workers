@@ -15,7 +15,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-held-why {
   margin: 0;
   font-size: 13px;
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-held-help {
   font-size: 12px;

@@ -112,7 +112,7 @@
   flex-shrink: 0;
   width: 16px;
   height: 16px;
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-saytext {
   display: flex;

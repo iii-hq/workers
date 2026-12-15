@@ -51,7 +51,7 @@
   background: var(--color-alert);
 }
 [data-iii-ui='iii-cloud'] .tl-mark[data-tone='info'] {
-  background: var(--color-call-running);
+  background: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .tl-ticks {
   display: flex;
@@ -107,7 +107,7 @@
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .tl-did[data-tone='err'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .tl-did[data-tone='ok'] {
   color: var(--color-ok);
@@ -166,10 +166,10 @@
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .lx-level[data-level='error'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .lx-level[data-level='warn'] {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .lx-what {
   display: flex;

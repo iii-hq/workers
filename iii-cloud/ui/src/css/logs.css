@@ -153,7 +153,7 @@
   background: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .lg-pulse[data-state='live'] {
-  background: var(--color-glyph-blue);
+  background: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .lg-pulse[data-state='warn'] {
   background: var(--color-warn);
@@ -218,7 +218,7 @@
   background: var(--color-warn);
 }
 [data-iii-ui='iii-cloud'] .lg-level[data-level='info'] .lg-ldot {
-  background: var(--color-glyph-blue);
+  background: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .lg-lcount {
   color: var(--color-ink-faint);
@@ -387,13 +387,13 @@
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .lg-lvl[data-level='error'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .lg-lvl[data-level='warn'] {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .lg-lvl[data-level='info'] {
-  color: var(--color-glyph-blue);
+  color: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .lg-lvl[data-level='debug'] {
   color: var(--color-ink-faint);
@@ -432,7 +432,7 @@
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow[data-level='error'] .iii-cloud-lrow-btn {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-lrows[data-wrap] .iii-cloud-lrow-btn {
   overflow-wrap: anywhere;

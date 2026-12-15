@@ -11,7 +11,7 @@
   max-width: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-warnword {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start .cl-pagehead-actions .iii-cloud-start-add {
   box-sizing: border-box;
@@ -263,7 +263,7 @@
   gap: 8px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-agent > [data-tone='warn'] {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-lastline {
   overflow: hidden;
@@ -271,13 +271,13 @@
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-lastline[data-tone='alert'] {
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-lastline[data-tone='warn'] {
-  color: var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-lastline[data-tone='info'] {
-  color: var(--color-call-running);
+  color: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-acts {
   align-items: center;

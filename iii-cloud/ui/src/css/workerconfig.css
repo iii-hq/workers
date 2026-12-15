@@ -65,7 +65,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-wc-err {
   margin: 0;
-  color: var(--color-alert);
+  color: var(--cl-alert-ink);
   font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-wc-bar {
