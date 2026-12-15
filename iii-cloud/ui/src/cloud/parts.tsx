@@ -94,12 +94,15 @@ export function EnvChip({
   line,
   tone = 'idle',
   onClick,
+  disabled,
 }: {
   name: string
   number?: string | number
   line: ReactNode
   tone?: CloudTone
   onClick?: () => void
+  /** Stays a button (it keeps focus) but does nothing: `aria-disabled`. */
+  disabled?: boolean
 }) {
   const inner = (
     <>
@@ -112,7 +115,13 @@ export function EnvChip({
     </>
   )
   return onClick ? (
-    <button type="button" className="cl-envchip" data-tone={tone} onClick={onClick}>
+    <button
+      type="button"
+      className="cl-envchip"
+      data-tone={tone}
+      aria-disabled={disabled || undefined}
+      onClick={disabled ? undefined : onClick}
+    >
       {inner}
     </button>
   ) : (
@@ -173,12 +182,15 @@ export const NeedsRow = ({
   sub,
   action,
   onClick,
+  disabled,
 }: {
   tone?: CloudTone
   title: ReactNode
   sub?: ReactNode
   action?: ReactNode
   onClick?: () => void
+  /** Stays a button (it keeps focus) but does nothing: `aria-disabled`. */
+  disabled?: boolean
 }) => {
   const body = (
     <>
@@ -191,7 +203,12 @@ export const NeedsRow = ({
     </>
   )
   return onClick ? (
-    <button type="button" className="cl-row" onClick={onClick}>
+    <button
+      type="button"
+      className="cl-row"
+      aria-disabled={disabled || undefined}
+      onClick={disabled ? undefined : onClick}
+    >
       {body}
     </button>
   ) : (

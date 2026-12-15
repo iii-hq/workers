@@ -81,7 +81,7 @@ describe('Manage', () => {
     expect(path()).toBe('Projects')
     // No project sidebar on Projects; its column beside the cards is the machine's.
     expect(side()).toBeNull()
-    await click(el.querySelector('button[aria-label^="Open registry · production"]'))
+    await click(homeOpen('registry', 'production'))
     expect(uses(h)).toEqual([])
     // A project's places have the top bar (canvas Ov1): the team and role, the project, the environment.
     expect(description()).toBe('you@example.com · team iii')
@@ -341,7 +341,7 @@ describe('no deploy pill in the path bar (no board has one; Projects says which 
 describe('Start: the project in use with a deploy going on', () => {
   it('the row says Deploying, what runs and for how long; the row opens the environment', async () => {
     await board('start-deploying')
-    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6')
+    expect(homeCell('registry', 'production', 'now')).toBe('#6')
     expect(homeCell('registry', 'production', 'last')).toMatch(/^starting the workers · \d+ min so far$/)
     expect(btn('Follow deploy')).toBeNull()
     await click(homeOpen('registry', 'production'))
@@ -362,7 +362,7 @@ describe("every project's deploys going on (running_deploys)", () => {
     const [, billing] = b.status.running_deploys ?? []
     const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
     await mount({ ...b.status, running_deploys: [held] }, b.context ? ctx(b.context) : {}, cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('billing', 'dev', 'now')).toBe('Held #8')
+    expect(homeCell('billing', 'dev', 'now')).toBe('#8')
     expect(homeCell('billing', 'dev', 'last')).toMatch(/^iii cloud holds #8 until you approve it\. · since /)
   })
 
@@ -380,7 +380,7 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [held, billing] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('registry', other.name, 'now')).toBe(`Held #${here.deploy.number}`)
+    expect(homeCell('registry', other.name, 'now')).toBe(`#${here.deploy.number}`)
     expect(homeCell('registry', other.name, 'last')).toContain(
       `iii cloud holds #${here.deploy.number} until you approve it.`,
     )
@@ -445,7 +445,7 @@ describe("every project's deploys going on (running_deploys)", () => {
     // The mark carries the dot, and its way to Projects says why (canvas b10).
     expect(el.querySelector('button.cl-mark [data-tone=warn]')).not.toBeNull()
     await click(el.querySelector('button[aria-label="Cloud, all projects. A deployment needs you"]'))
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Projects')
+    expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe('Projects')
   })
 
   it("Home: a running deployment and a held one on the same project: each environment's row says its own, Needs you first", async () => {
@@ -463,10 +463,11 @@ describe("every project's deploys going on (running_deploys)", () => {
     }
     await mount({ ...withOther, running_deploys: [here, held] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
     expect(homeCell('registry', 'staging', 'last')).toContain('iii cloud holds #5 until you approve it.')
-    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6')
-    expect(
-      [...(homeGroup('registry')?.querySelectorAll('.iii-cloud-home-env') ?? [])].map((x) => x.textContent),
-    ).toEqual(['staging', 'production'])
+    expect(homeCell('registry', 'production', 'now')).toBe('#6')
+    expect([...(homeGroup('registry')?.querySelectorAll('.cl-envchip-name') ?? [])].map((x) => x.textContent)).toEqual([
+      'staging',
+      'production',
+    ])
   })
 
   it('Start: every row with a deploy going on says it; Open on another project takes it up first', async () => {

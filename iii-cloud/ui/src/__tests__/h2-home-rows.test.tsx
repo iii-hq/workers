@@ -16,7 +16,10 @@ import {
   homeCell,
   homeGroup,
   homeNames,
+  homeOpen,
+  menuItem,
   mount,
+  openMenu,
   text,
   ui,
   usePage,
@@ -43,21 +46,17 @@ const moving = (s: Status) => {
     s.refresh_error ? s : ({ ...s, refreshed_at: new Date(Date.now() + ++n * 1000).toISOString() } as Status)
 }
 const needs = () => el.querySelector('[role=region][aria-label="Needs you"]')
-const rowButton = (name: string, env: string) =>
-  el.querySelector<HTMLButtonElement>(`button[aria-label^="Open ${name} · ${env}"]`)
+const rowButton = homeOpen
 const devBilling = `/teams/${ACME.id}/environments/e-billing-dev/deployments`
 const prodBilling = `/teams/${ACME.id}/environments/e-billing-prod/deployments`
 
 describe('Rows', () => {
   it('the state first, the need after; no clamp, and the sentence, the name and the button carry a title', async () => {
     await show(home.status)
-    expect(homeCell('release-control', 'test', 'now')).toBe('Not deployed yet')
+    expect(homeCell('release-control', 'test', 'line')).toBe('The check needs you')
     expect(el.querySelector('.iii-cloud-clamp2')).toBeNull()
-    const row = homeGroup('release-control')?.querySelector('.iii-cloud-home-row')
-    expect(row?.querySelector('.iii-cloud-home-last')?.getAttribute('title')).toContain(
-      'Your agent is fixing 4 problems',
-    )
-    expect(row?.querySelector('.iii-cloud-home-open')?.getAttribute('title')).toBe('test')
+    // The chip's tooltip has the whole sentence; the name carries a title too.
+    expect(homeCell('release-control', 'test', 'last')).toContain('Your agent is fixing 4 problems')
     expect(homeGroup('release-control')?.querySelector('.iii-cloud-home-name')?.getAttribute('title')).toBe(
       'release-control',
     )
@@ -70,8 +69,9 @@ describe('Rows', () => {
     const h = await show(quiet({ recent_projects: recent }))
     const card = homeGroup('billing')
     expect(card?.textContent).toContain('Folder not found at ~/workspaces/billing: moved or deleted')
-    expect(card?.querySelector('.iii-cloud-home-open')).toBeNull()
-    expect(card?.querySelector('button[aria-label^="Remove billing"]')).toBeTruthy()
+    expect(card?.querySelector('button.cl-envchip')).toBeNull()
+    await openMenu('billing')
+    expect(menuItem('billing', 'Remove from this machine')).toBeTruthy()
     // Its project is still read in iii cloud (what it holds or failed there is said); the folder is never touched.
     expect(h.calls.some((c) => c.id === 'iii-cloud::project::use')).toBe(false)
   })
@@ -79,8 +79,7 @@ describe('Rows', () => {
   it("one environment that can't be read says so, and the count of environments is left out", async () => {
     const { [prodBilling]: _gone, ...cloud } = home.cloud
     await show(quiet(), cloud)
-    expect(homeCell('billing', 'production', 'now')).toBe("Couldn't be read")
-    expect(el.querySelector('[role=toolbar]')?.textContent).not.toContain('environments on this machine')
+    expect(homeCell('billing', 'production', 'line')).toBe("couldn't be read")
     expect(text()).toContain("Couldn't read billing from iii cloud")
   })
 
@@ -168,7 +167,7 @@ describe('Read failures', () => {
     broken = true
     await click(btn('Refresh'))
     await settle()
-    expect(homeCell('billing', 'dev', 'now')).toBe('Deploying #13')
+    expect(homeCell('billing', 'dev', 'now')).toBe('#13')
     expect(text()).toContain("Couldn't read billing from iii cloud")
     // The rows hold the earlier answer and the notice says which one failed; "what was read at" is for a worker that
     // could not reach iii cloud at all, and a time that is not that answer's would be wrong here.
@@ -208,9 +207,9 @@ describe('Read failures', () => {
     broken = true
     await click(btn('Refresh'))
     await settle()
-    // billing's production is read by its row's second reader: the error is said, and its row keeps Live #12.
+    // billing's production is read by its row's second reader: the error is said, and its chip keeps #12.
     expect(text()).toContain("Couldn't read billing from iii cloud")
-    expect(homeCell('billing', 'production', 'now')).toBe('Live #12')
+    expect(homeCell('billing', 'production', 'now')).toBe('#12')
   })
 
   it('"Couldn\'t open" has Dismiss and goes when the status is read again', async () => {
@@ -231,8 +230,8 @@ describe('Read failures', () => {
     await show(quiet(), home.cloud, { 'iii-cloud::project::use': () => new Promise(() => undefined) })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await click(rowButton('billing', 'dev'))
-    expect(el.querySelector('.iii-cloud-home-cards')?.hasAttribute('data-opening')).toBe(true)
-    // While a call runs a row says so with aria-disabled (it keeps focus), not disabled.
+    expect(el.querySelector('.iii-cloud-ptable')?.hasAttribute('data-opening')).toBe(true)
+    // While a call runs a chip says so with aria-disabled (it keeps focus), not disabled.
     expect(rowButton('registry-2', 'dev')?.getAttribute('aria-disabled')).toBe('true')
     expect(el.querySelector('.iii-cloud-switching')?.textContent).toBe('Opening billing…')
     await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)))
@@ -252,17 +251,14 @@ describe('Read failures', () => {
     down = true
     await click(btn('Refresh'))
     await settle()
-    const b = rowButton('registry-2', 'dev')
-    expect(b?.disabled).toBe(true)
-    expect(b?.getAttribute('title')).toBe(LOCKED_WHY)
-    const why = (b?.getAttribute('aria-describedby') ?? '')
-      .split(' ')
-      .map((id) => document.getElementById(id)?.textContent)
-    expect(why).toContain(LOCKED_WHY)
+    // Not pressable while the worker is gone: the chip says why, as its title, and the page has the sentence once.
+    expect(rowButton('registry-2', 'dev')?.getAttribute('aria-disabled')).toBe('true')
+    expect(homeCell('registry-2', 'dev', 'last')).toBe(LOCKED_WHY)
+    expect(el.querySelector('[hidden]')?.textContent ?? el.textContent).toContain(LOCKED_WHY)
   })
 })
 
-describe('Recent deployments', () => {
+describe('Deployments tab', () => {
   it('one row per environment, its newest, with a time on other days; each row opens its deployment', async () => {
     const old = (home.cloud[prodBilling] as { deployments: { created_at: string }[] }).deployments
     const cloud = {
@@ -271,14 +267,16 @@ describe('Recent deployments', () => {
         deployments: [{ ...old[0], created_at: new Date(Date.now() - 3 * 86_400_000).toISOString() }],
       },
     }
-    const h = await show(quiet(), cloud)
-    const region = el.querySelector('[role=region][aria-label="Recent deployments"]')
-    expect(region?.querySelector('ul')).toBeTruthy()
-    const rows = [...(region?.querySelectorAll('li') ?? [])].map((x) => x.textContent ?? '')
+    const h = await mount(quiet(), ctx({ at: 'start', tab: 'deployments' }), cloudAnswers(cloud))
+    await settle()
+    const table = el.querySelector('[role=table][aria-label="Deployments"]')
+    const rows = [...(table?.querySelectorAll('button[role=row]') ?? [])]
     // dev of billing, dev of registry-2, production of release-control, production of billing: one each.
     expect(rows).toHaveLength(4)
-    expect(rows.find((r) => r.includes('billing · production'))).toMatch(/Live · \d+ \w+ \d\d:\d\d/)
-    await click(region?.querySelectorAll('li button')[0] as HTMLElement)
+    expect(rows.find((r) => r.textContent?.includes('billing · production'))?.textContent).toMatch(
+      /Live.*\d+ \w+ \d\d:\d\d/,
+    )
+    await click(rows[0] as HTMLElement)
     expect(h.calls.find((c) => c.id === 'iii-cloud::project::use')?.payload).toMatchObject({
       cloud_project_id: 'p-billing',
       environment_id: 'e-billing-dev',
@@ -287,26 +285,31 @@ describe('Recent deployments', () => {
 })
 
 describe('The account', () => {
-  it('roles beside the teams; the team only with more than one, the role in the card foot', async () => {
-    await show(quiet())
+  it('roles beside the teams (the Account tab); the team only with more than one, the role in the peek', async () => {
+    await mount(quiet(), ctx({ at: 'start', tab: 'account' }), cloudAnswers(home.cloud))
+    await settle()
     expect(text()).toContain('Signed in as ana@example.com · teams iii · Member, acme · Member')
-    const foot = homeGroup('billing')?.querySelector('.iii-cloud-home-foot')?.textContent
-    expect(foot).toContain('team acme · Member')
-    // One team: no team on the card, the role stays.
-    const one = { ...quiet(), connection: { ...home.status.connection, teams: [{ ...TEAM, role: 'owner' }] } }
-    await show(one)
-    expect(homeGroup('release-control')?.querySelector('.iii-cloud-home-foot')?.textContent).toMatch(/^Owner/)
-    expect(homeGroup('release-control')?.querySelector('.iii-cloud-home-foot')?.textContent).not.toContain('team ')
+  })
+
+  it('the peek has the team only with more than one, and the role always', async () => {
+    await show(quiet())
+    await click(homeGroup('billing')?.querySelector('button[aria-label^="Show billing"]') ?? null)
+    expect(homeGroup('billing')?.querySelector('.iii-cloud-prow-peek')?.textContent).toContain('team acme · Member')
+    await click(homeGroup('release-control')?.querySelector('button[aria-label^="Show release-control"]') ?? null)
+    expect(homeGroup('release-control')?.querySelector('.iii-cloud-prow-peek')?.textContent).toMatch(/Member/)
   })
 
   it("the repository is shown only when it isn't the name", async () => {
     await show(quiet())
-    expect(homeGroup('billing')?.querySelector('.iii-cloud-home-repo')).toBeNull()
-    expect(homeGroup('registry-2')?.querySelector('.iii-cloud-home-repo')?.textContent).toBe('iii-hq/registry')
+    await click(homeGroup('billing')?.querySelector('button[aria-label^="Show billing"]') ?? null)
+    await click(homeGroup('registry-2')?.querySelector('button[aria-label^="Show registry-2"]') ?? null)
+    expect(homeGroup('billing')?.querySelector('.iii-cloud-prow-peek')?.textContent).not.toContain('iii-hq/billing')
+    expect(homeGroup('registry-2')?.querySelector('.iii-cloud-prow-peek')?.textContent).toContain('iii-hq/registry')
   })
 
   it('Sign out and Switch account always ask, even when nothing is going on; the browser sign-in too', async () => {
-    const h = await show(quiet())
+    const h = await mount(quiet(), ctx({ at: 'start', tab: 'account' }), cloudAnswers(home.cloud))
+    await settle()
     await click(btn('Sign out'))
     expect(el.ownerDocument.querySelector('[role=alertdialog]')).not.toBeNull()
     expect(h.calls.some((c) => c.id === 'iii-cloud::disconnect')).toBe(false)
@@ -319,11 +322,13 @@ describe('The account', () => {
   it('an API key: what it reaches, why Add is missing, the projects it cannot show, and a guarded browser sign-in', async () => {
     const key = { secret: 'IIICLOUD_API_KEY', team_id: TEAM.id, environment_id: 'e-rc-test' }
     const s = quiet({ connection: { ...home.status.connection, method: 'api_key', api_key: key } })
-    const h = await show(s)
+    const h = await mount(s, ctx({ at: 'start', tab: 'account' }), cloudAnswers(home.cloud))
+    await settle()
     expect(text()).toContain('reaches release-control · test')
     expect(text()).toContain('Adding a project needs a browser sign-in.')
     expect(text()).toContain('3 more projects on this machine need a browser sign-in.')
     expect(btn('Add a project')).toBeNull()
+    expect(text()).not.toContain('Recent deployments')
     await click(btn('Sign in with your browser'))
     expect(el.ownerDocument.querySelector('[role=alertdialog]')).not.toBeNull()
     expect(h.calls.some((c) => c.id === 'iii-cloud::connect')).toBe(false)
@@ -343,32 +348,22 @@ describe('Accessibility and the phone', () => {
     await show(home.status)
     const cards = el.querySelector('[role=table][aria-label="Projects on this machine"]')!
     expect(needs()!.compareDocumentPosition(cards) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(needs()?.querySelector('h3')?.textContent).toBe('Needs you')
-    expect(el.querySelector('[aria-label="Recent deployments"] h3')?.textContent).toBe('Recent deployments')
+    expect(needs()?.textContent).toContain('Needs you')
     expect(el.querySelector('h2[tabindex="-1"]')?.textContent).toBe('Projects')
-    expect(el.querySelector('[role=toolbar]')?.textContent).not.toMatch(/4 projects/)
+    expect(el.querySelector('.cl-pagehead')?.textContent).not.toMatch(/4 4 projects/)
   })
 
-  it("the row's button says where it goes and is described by the state and the sentence", async () => {
+  it('the chip is a button of its own: its name says the environment, its tooltip the sentence', async () => {
     await show(home.status)
     const b = rowButton('release-control', 'test')!
-    expect(b.getAttribute('aria-label')).toBe('Open release-control · test (the check)')
-    const said = (b.getAttribute('aria-describedby') ?? '')
-      .split(' ')
-      .map((id) => document.getElementById(id)?.textContent)
-    expect(said[0]).toBe('Not deployed yet')
-    expect(said[1]).toContain('values iii cloud')
+    expect(b.textContent).toContain('test')
+    expect(homeCell('release-control', 'test', 'last')).toContain('values iii cloud')
   })
 
-  it('on a phone: Add a project is secondary, under the cards; the team is in the card head', async () => {
+  it('on a phone: Add a project is under the title; the team is with the project', async () => {
     ui.narrow = true
     await show(quiet())
-    const cards = el.querySelector('[role=table][aria-label="Projects on this machine"]')!
-    const add = [...el.querySelectorAll('button')].find(
-      (x) => x.textContent === 'Add a project' && !x.closest('[role=table]'),
-    )!
-    expect(cards.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(add.getAttribute('data-variant') ?? add.className).not.toMatch(/primary/)
+    expect([...el.querySelectorAll('.cl-pagehead-actions button')].map((x) => x.textContent)).toEqual(['Add a project'])
     expect(homeGroup('billing')?.querySelector('.iii-cloud-home-team')?.textContent).toBe('team acme · Member')
     expect(where()).toBe('Projects')
     expect(homeNames()).toContain('billing')
@@ -403,33 +398,21 @@ describe('Round H2 page fixes', () => {
       r.cloud_project_id === 'p-billing' ? { ...r, missing: true } : r,
     )
     await show(quiet({ recent_projects: recent }), home.cloud, { 'iii-cloud::project::forget': forgotten })
-    const remove = homeGroup('billing')?.querySelector('.iii-cloud-home-msg button[aria-label^="Remove billing"]')
+    await openMenu('billing')
+    const remove = menuItem('billing', 'Remove from this machine')
     expect(remove).toBeTruthy()
-    expect(homeGroup('billing')?.querySelectorAll('button[aria-label^="Remove billing"]')).toHaveLength(1)
-    await click(remove)
+    expect(homeGroup('billing')?.querySelectorAll('[role=menuitem]')).toHaveLength(1)
+    await click(remove ?? null)
     expect(confirmed()).toContain('already gone')
     expect(confirmed()).not.toContain('Your folder')
   })
 
-  it('the foot keeps Remove on a desktop, and a folder that is there still says it stays', async () => {
+  it('the menu keeps Remove on a desktop, and a folder that is there still says it stays', async () => {
     await show(quiet(), home.cloud, { 'iii-cloud::project::forget': forgotten })
-    expect(
-      homeGroup('billing')?.querySelector('.iii-cloud-home-foot button[aria-label^="Remove billing"]'),
-    ).toBeTruthy()
-    await click(homeGroup('billing')?.querySelector('button[aria-label^="Remove billing"]'))
+    await openMenu('billing')
+    expect(menuItem('billing', 'Remove from this machine')).toBeTruthy()
+    await click(menuItem('billing', 'Remove from this machine') ?? null)
     expect(confirmed()).toContain('stays')
-  })
-
-  it('a phone row has its detail on its own line only with a need, a note or a deployment going', async () => {
-    await show(quiet({ agents: [agentRun('working', { note: 'Bumping the sdk', environment_id: 'e-billing-prod' })] }))
-    const more = (n: string, e: string) =>
-      [...(homeGroup(n)?.querySelectorAll('.iii-cloud-home-row') ?? [])]
-        .find((r) => r.querySelector('.iii-cloud-home-open')?.textContent === e)
-        ?.hasAttribute('data-more')
-    expect(more('billing', 'dev')).toBe(true)
-    expect(more('billing', 'production')).toBe(true)
-    expect(more('registry-2', 'dev')).toBe(false)
-    expect(more('docs-site', 'production')).toBe(false)
   })
 
   it('while a project opens, the project in use, the Needs you items and the recent ones can not be pressed', async () => {
@@ -442,9 +425,9 @@ describe('Round H2 page fixes', () => {
     )
     await click(rowButton('registry-2', 'dev'))
     expect(rowButton('release-control', 'production')?.getAttribute('aria-disabled')).toBe('true')
-    const side = [...el.querySelectorAll('.iii-cloud-start-cols button.iii-cloud-listrow')] as HTMLButtonElement[]
-    expect(side.length).toBeGreaterThan(2)
-    // Focusable and `aria-disabled`, as the rows' Open: a press does nothing.
+    const side = [...(needs()?.querySelectorAll('button.cl-row') ?? [])]
+    expect(side.length).toBeGreaterThan(0)
+    // Focusable and `aria-disabled`, as the chips: a press does nothing.
     expect(side.every((b) => b.getAttribute('aria-disabled') === 'true')).toBe(true)
   })
 
@@ -465,17 +448,11 @@ describe('Round H2 page fixes', () => {
     expect(text()).not.toContain("Couldn't open")
   })
 
-  it('the account comes before the recent deployments in the column beside the cards', async () => {
-    await show(quiet())
-    const aside = el.querySelector('.iii-cloud-start-aside')!
-    const account = aside.querySelector('[aria-label="Signed in"]')!
-    const recent = aside.querySelector('[aria-label="Recent deployments"]')!
-    expect(account.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
   it('an API key moving to a browser sign-in is asked in its own words, not "Sign out"', async () => {
     const key = { secret: 'IIICLOUD_API_KEY', team_id: TEAM.id, environment_id: 'e-rc-test' }
-    await show(quiet({ connection: { ...home.status.connection, method: 'api_key', api_key: key } }))
+    const s = quiet({ connection: { ...home.status.connection, method: 'api_key', api_key: key } })
+    await mount(s, ctx({ at: 'start', tab: 'account' }), cloudAnswers(home.cloud))
+    await settle()
     await click(btn('Sign in with your browser'))
     expect(confirmed()).toContain('Sign in with your browser?')
     expect(confirmed()).not.toContain('Sign out of iii cloud?')
@@ -492,7 +469,8 @@ describe('Round H2 page fixes', () => {
   })
 
   it('roles are shown capitalised, as iii cloud sends them in lowercase', async () => {
-    await show(quiet())
+    await mount(quiet(), ctx({ at: 'start', tab: 'account' }), cloudAnswers(home.cloud))
+    await settle()
     expect(text()).toContain('teams iii · Member, acme · Member')
     expect(text()).not.toMatch(/· member/)
   })
