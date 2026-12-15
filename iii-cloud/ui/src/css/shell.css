@@ -179,14 +179,14 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-place {
   gap: 16px;
-  padding: 16px 12px 12px;
+  padding: 24px 22px 12px;
 }
 /* Content is at most 1360 wide and centred: past it the gutter grows (the scope tabs use the same line). */
 [data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-place {
-  padding-inline: max(40px, calc((100% - 1360px) / 2));
+  padding-inline: max(36px, calc((100% - 1360px) / 2 + 36px));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-place {
-  padding-inline: 12px;
+  padding-inline: 22px;
 }
 /* One page ground: --color-panel (Home and the Overview had a mix toward the surface). */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell .iii-cloud-body.iii-cloud-place {
@@ -556,18 +556,18 @@
   height: 32px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--radius-field);
+  border-radius: var(--radius-md);
   background: none;
   color: var(--color-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   cursor: pointer;
 }
 /* The environment's state dot: 7 across. */
 [data-iii-ui='iii-cloud'] .iii-cloud-topsel > .rounded-full {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-topsel:hover {
   background: var(--color-surface-hover);
@@ -594,32 +594,35 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xs);
-  background: var(--color-surface);
-  font-size: 11px;
+  border-radius: 6px;
+  background: var(--color-surface-hover);
+  font-size: 12px;
   font-weight: 600;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-topletter[data-round] {
-  border-color: var(--color-ink);
-  border-radius: var(--radius-full);
-  background: var(--color-ink);
-  color: var(--color-panel);
+  color: var(--color-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-toprole {
-  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
   padding: 0 7px;
   border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
+  border-radius: 6px;
   color: var(--color-ink-faint);
-  font-size: 11px;
-  line-height: 18px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
   box-sizing: border-box;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-topsep {
-  color: var(--color-ink-disabled);
+  margin: 0 2px;
+  color: var(--color-edge);
+  font-size: 18px;
+  font-weight: 300;
 }
 
 /* A place's title in the shell: the top bar says where, the page says what. */
@@ -640,9 +643,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] header:has(.iii-cloud-top) :is(button[aria-label='Refresh'], button[aria-label='Settings']) {
   width: 44px;
   height: 44px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-topletter {
-  display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-topname {
   min-width: 0;
@@ -725,10 +725,10 @@
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 12px;
+  gap: 6px;
   box-sizing: border-box;
   height: 56px;
-  padding: 0 16px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--color-edge);
   background: var(--color-panel);
 }
@@ -743,9 +743,9 @@
   align-items: center;
   gap: 8px;
   height: 36px;
-  padding: 0 8px 0 4px;
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-field);
+  border-radius: var(--radius-md);
   background: none;
   color: var(--color-ink);
   font: inherit;
@@ -757,11 +757,23 @@
 [data-iii-ui='iii-cloud'] .cl-mark-glyph {
   height: 14px;
   width: auto;
+  margin-inline: 0;
 }
 [data-iii-ui='iii-cloud'] .cl-mark-word {
   font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.02em;
+}
+/* The 1x20 rule after the mark (canvas .vsep: 6 + 8 + 1 + 8 + the header's 6 = 35 to the team switcher). */
+[data-iii-ui='iii-cloud'] .cl-vsep {
+  flex-shrink: 0;
+  width: 1px;
+  height: 20px;
+  margin: 0 8px 0 14px;
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-vsep {
+  display: none;
 }
 [data-iii-ui='iii-cloud'] .cl-mark > .cl-dot {
   position: absolute;
@@ -771,7 +783,7 @@
 [data-iii-ui='iii-cloud'] .cl-switchers {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-switchers {
@@ -783,6 +795,11 @@
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-full);
 }
+[data-iii-ui='iii-cloud'] .cl-switchers > .iii-cloud-topsel:last-child:not(:first-child) {
+  padding: 0 10px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+}
 [data-iii-ui='iii-cloud'] .cl-iconbtn,
 [data-iii-ui='iii-cloud'] .cl-avatar {
   position: relative;
@@ -791,18 +808,19 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-full);
   background: var(--color-panel);
   color: var(--color-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .cl-avatar {
+  margin-left: 4px;
   background: var(--color-surface-selected);
 }
 [data-iii-ui='iii-cloud'] .cl-iconbtn:hover,
@@ -811,19 +829,19 @@
   background: var(--color-surface-hover);
 }
 [data-iii-ui='iii-cloud'] .cl-iconbtn > svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 [data-iii-ui='iii-cloud'] .cl-bell-n {
   position: absolute;
   top: -6px;
-  right: -6px;
+  right: -5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  min-width: 18px;
-  height: 18px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 4px;
   border-radius: var(--radius-full);
   background: var(--color-warn);
@@ -867,21 +885,36 @@
   font-size: 12px;
   font-weight: 500;
 }
-[data-iii-ui='iii-cloud'] .cl-open {
+[data-iii-ui='iii-cloud'] .cl-head [data-slot='button'].cl-open {
+  border-width: 0;
   flex-shrink: 0;
+  height: 32px;
+  padding-inline: 10px;
+  color: var(--color-ink);
+  font-size: 13px;
   white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-open svg {
+  width: 14px;
+  height: 14px;
 }
 
 /* Find: a field with its key and the matches under it. */
 [data-iii-ui='iii-cloud'] .cl-find {
   position: relative;
-  flex: 0 1 340px;
+  flex: 0 1 300px;
   min-width: 140px;
+}
+[data-iii-ui='iii-cloud'] .cl-find div:has(> input) {
+  height: 32px;
+}
+[data-iii-ui='iii-cloud'] .cl-find div:has(> svg) {
+  padding-left: 10px;
 }
 [data-iii-ui='iii-cloud'] .cl-find-key {
   position: absolute;
   top: 50%;
-  right: 10px;
+  right: 6px;
   transform: translateY(-50%);
   pointer-events: none;
 }
@@ -947,7 +980,7 @@
   box-sizing: border-box;
   height: 44px;
   /* The first label starts on the content's line: its 40 px gutter (centred past 1360 + 2 x 40), less the tab's 12 px. */
-  padding: 0 max(40px, calc((100% - 1360px) / 2)) 0 calc(max(40px, (100% - 1360px) / 2) - 12px);
+  padding: 0 max(36px, calc((100% - 1360px) / 2 + 36px));
   border-bottom: 1px solid var(--color-edge);
   background: var(--color-panel);
 }
@@ -962,7 +995,7 @@
 }
 [data-iii-ui='iii-cloud'] .cl-tabs [role='tablist'] {
   display: flex;
-  gap: 4px;
+  gap: 24px;
   width: max-content;
   height: 44px;
   padding: 0;
@@ -975,19 +1008,20 @@
   gap: 8px;
   box-sizing: border-box;
   height: 44px;
-  padding: 0 12px;
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-field);
+  border-radius: 0;
   font-size: 14px;
   font-weight: 400;
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .cl-tabs [role='tab'][aria-selected='true'] {
-  font-weight: 600;
+  font-weight: 550;
 }
 /* The console's mark under the tab on: at the row's hairline, not below it. */
 [data-iii-ui='iii-cloud'] .cl-tabs [role='tab']::after {
-  bottom: 0;
+  inset-inline: 0;
+  bottom: -1px;
 }
 [data-iii-ui='iii-cloud'] .cl-tabs-end {
   display: inline-flex;
@@ -996,7 +1030,7 @@
   gap: 8px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .cl-tabs {
-  padding: 0 8px 0 0;
+  padding: 0 22px;
 }
 
 /* A phone: the switcher takes the room the fill would, and shows the name, not the role. */
@@ -1028,4 +1062,33 @@
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A phone's header (canvas b10, b11): 12 in at both ends, 8 between, the switcher at 13. */
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] {
+  gap: 8px;
+  padding: 0 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .iii-cloud-topsel {
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .iii-cloud-topsel:has(.iii-cloud-topletter) {
+  border: 0;
+  border-radius: var(--radius-md);
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-avatar {
+  margin-left: 0;
+}
+/* The mark on a phone is its 14 px glyph; the 44 px to touch is a hit area around it, so the switcher sits where the canvas puts it (36). */
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-mark {
+  min-width: 0;
+  margin-right: 2px;
+}
+[data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-mark::before {
+  content: '';
+  position: absolute;
+  inset: 0 -15px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .cl-pagehead {
+  row-gap: 40px;
 }

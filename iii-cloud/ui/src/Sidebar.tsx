@@ -487,7 +487,7 @@ export function ProjectShell({
   ]
   const consoleUrl = envScope ? envPageUrl(status, '', envName) : c.cloud_url
   const openLink = consoleUrl ? (
-    <Button asChild variant="secondary" size="sm" className="cl-open">
+    <Button asChild variant="ghost" size="sm" className="cl-open">
       <a href={consoleUrl} target="_blank" rel="noreferrer">
         Open in iii cloud
         <ExternalLink aria-hidden />

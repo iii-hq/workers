@@ -209,6 +209,7 @@ describe('the frame', () => {
     }
     await show(<cl.CloudHeader narrow={false} {...props} />)
     expect(el.querySelector('.cl-mark')?.textContent).toBe('Cloud')
+    expect(el.querySelector('.cl-mark + .cl-vsep')).not.toBeNull()
     expect(el.querySelector('[data-find]')).not.toBeNull()
     await click(el.querySelector('.cl-mark'))
     expect(home).toHaveBeenCalledOnce()

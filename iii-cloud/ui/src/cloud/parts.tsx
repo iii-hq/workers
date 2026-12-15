@@ -274,15 +274,18 @@ export function Segmented<T extends string>({
   onChange,
   options,
   label,
+  mono,
 }: {
   value: T
   onChange: (v: T) => void
   options: { value: T; label: string }[]
   label: string
+  /** Geist Mono items: a range (1h, 24h, 7d). */
+  mono?: boolean
 }) {
   return (
     <SegmentedControl
-      className="cl-seg"
+      className={mono ? 'cl-seg cl-seg-mono' : 'cl-seg'}
       aria-label={label}
       value={value}
       onChange={onChange}
@@ -317,7 +320,13 @@ export const RangeToggle = <T extends string = 'live' | '1h' | '24h' | '7d'>({
   onChange: (v: T) => void
   ranges?: T[]
 }) => (
-  <Segmented label="Range" value={value} onChange={onChange} options={ranges.map((r) => ({ value: r, label: r }))} />
+  <Segmented
+    mono
+    label="Range"
+    value={value}
+    onChange={onChange}
+    options={ranges.map((r) => ({ value: r, label: r }))}
+  />
 )
 
 /** A row of dots, one per step or deployment (the stages of a pipeline, the last runs of an environment). */
