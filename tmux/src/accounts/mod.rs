@@ -620,20 +620,28 @@ impl Accounts {
     /// The sessions running on account `id`'s folder outside tmux
     /// ([`background::list`]): the Chat's conversations on that account, any
     /// `claude --bg` started there by hand, Claude Code in a terminal.
-    pub async fn background_sessions(&self, id: &str) -> Result<Vec<background::Row>, String> {
+    pub async fn background_sessions(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<Vec<background::Row>, String> {
         self.background_sessions_within(id, background::LIST_TIMEOUT)
             .await
     }
 
     /// [`Accounts::background_sessions`] that must answer within `timeout`.
+    /// A folder that is not [`Accounts::listable`] lists none, and Claude
+    /// Code is not run there.
     pub async fn background_sessions_within(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         timeout: std::time::Duration,
     ) -> Result<Vec<background::Row>, String> {
         let Some(paths) = self.paths.as_ref() else {
             return Ok(Vec::new());
         };
+        if !self.listable(id).await {
+            return Ok(Vec::new());
+        }
         background::list(
             self.logins.claude_with_env(),
             &paths.home,
@@ -641,6 +649,21 @@ impl Accounts {
             timeout,
         )
         .await
+    }
+
+    /// Whether Claude Code may be asked for the sessions on account `id`'s
+    /// folder: it holds a sign-in (nothing of a folder without one moves in
+    /// a switch, and a switch to it is refused) and its `.claude.json` (a
+    /// listing on a folder without one writes a first one there). Read now.
+    pub async fn listable(self: &Arc<Self>, id: &str) -> bool {
+        let (this, id) = (self.clone(), id.to_string());
+        tokio::task::spawn_blocking(move || {
+            this.paths()
+                .is_some_and(|paths| paths.account_json(&id).is_file())
+                && this.folder_signed_in(&id)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// The switch that waits (`pending`) waits for `sessions` on its

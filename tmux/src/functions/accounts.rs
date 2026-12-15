@@ -271,7 +271,7 @@ pub struct GlobalOutput {
     pub waiting_for: Vec<String>,
     /// Claude Code sessions on the new account's folder outside tmux the switch waits for: background sessions (the Chat's conversations on that account, or a `claude --bg` started there by hand), and Claude Code in a terminal (`id` `pid-<pid>`).
     pub waiting_for_sessions: Vec<crate::model::WaitingSession>,
-    /// Why the background sessions on the new account's folder could not be listed: the switch waits until they can be.
+    /// Why the sessions on the new account's folder outside tmux could not be listed: the switch waits until they can be (or, for a switch that went on after minutes of such failures, what it did not know, as `last_switch.sessions_error`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessions_error: Option<String>,
 }

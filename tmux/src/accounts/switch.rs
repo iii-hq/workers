@@ -87,8 +87,10 @@ pub struct Outcome {
     /// Claude Code's background sessions on the new account's folder the
     /// switch waits for.
     pub waiting_for_sessions: Vec<WaitingSession>,
-    /// Why the background sessions on the new account's folder could not be
-    /// listed: the switch waits until they can be.
+    /// Why the sessions on the new account's folder could not be listed:
+    /// the switch waits until they can be, or, for one that went on after
+    /// minutes of such failures, what it did not know (as
+    /// `last_switch.sessions_error`).
     pub sessions_error: Option<String>,
 }
 
@@ -822,8 +824,10 @@ pub async fn make_global(
 
 /// The sessions outside tmux on account `to`'s folder, listed before the
 /// swap gate is taken; `None` for an account the registry does not have
-/// (the switch refuses it).
-pub async fn list_before_gate(accounts: &Accounts, to: &str) -> Option<Listed> {
+/// (the switch refuses it). A folder that is not [`Accounts::listable`]
+/// lists none without running Claude Code: the switch refuses one that is
+/// not signed in.
+pub async fn list_before_gate(accounts: &Arc<Accounts>, to: &str) -> Option<Listed> {
     let to = to.trim();
     if !accounts.registry().has(to) {
         return None;
@@ -965,8 +969,11 @@ pub async fn switch_locked(
         Some(listed) => listed,
         None => accounts.background_sessions(&to).await,
     };
-    let mut sessions = Sessions::from(&listed, &pids);
-    sessions.give_up_on_errors(accounts, &to, waited_since);
+    // A wait notes the listing as it is: a failure keeps counting towards
+    // the give-up also while a pane holds the switch.
+    let listed_now = Sessions::from(&listed, &pids);
+    let mut sessions = listed_now.clone();
+    let gave_up = sessions.give_up_on_errors(accounts, &to, waited_since);
     if !busy.is_empty() || sessions.hold() {
         return wait(
             accounts,
@@ -974,7 +981,7 @@ pub async fn switch_locked(
             &to,
             &by,
             busy,
-            sessions,
+            listed_now,
             sorted.following,
         )
         .await;
@@ -993,7 +1000,7 @@ pub async fn switch_locked(
                         &to,
                         &by,
                         vec![*pane],
-                        Sessions::default(),
+                        listed_now,
                         sorted.following,
                     )
                     .await;
@@ -1037,9 +1044,14 @@ pub async fn switch_locked(
     let last = accounts
         .background_sessions_within(&to, LAST_LIST_TIMEOUT)
         .await;
-    let mut sessions = Sessions::from(&last, &pids);
-    // What `last_switch` says it did not know: this listing's failure.
-    let unlisted = sessions.give_up_on_errors(accounts, &to, waited_since);
+    let last_now = Sessions::from(&last, &pids);
+    let mut sessions = last_now.clone();
+    // What `last_switch` says the switch did not know: the failure it gave
+    // up on, in this listing or the first (the switch went on for it even
+    // when this one then answered).
+    let unlisted = sessions
+        .give_up_on_errors(accounts, &to, waited_since)
+        .or(gave_up);
     if sessions.hold() {
         tracing::info!(account = %to, "a session outside tmux on the new account's folder got busy while the switch stopped its panes; they go back, and the switch waits");
         put_back(tmux, accounts, stopped_to).await;
@@ -1050,7 +1062,7 @@ pub async fn switch_locked(
             &to,
             &by,
             Vec::new(),
-            sessions,
+            last_now,
             sorted.following,
         )
         .await;
@@ -1213,7 +1225,7 @@ pub async fn switch_locked(
         after_turn: waiting,
         waiting_for: Vec::new(),
         waiting_for_sessions: Vec::new(),
-        sessions_error: None,
+        sessions_error: unlisted,
     })
 }
 
@@ -2255,7 +2267,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n[ -n \"$FAKE_SETTLE\" ] && exit 0\necho \"$CLAUDE_CONFIG_DIR $*\" >> '{d}/calls'\nn=$(wc -l < '{d}/calls' | tr -d ' ')\nif [ -e '{d}/fail' ]; then echo 'the background service did not answer' >&2; exit 1; fi\nif [ -e \"{d}/sleep.$n\" ]; then exec sleep 30; fi\nif [ -e \"{d}/answer.$n\" ]; then cat \"{d}/answer.$n\"; exit 0; fi\ncat '{d}/answer' 2>/dev/null || echo '[]'\n",
+                "#!/bin/sh\n[ -n \"$FAKE_SETTLE\" ] && exit 0\necho \"$CLAUDE_CONFIG_DIR $*\" >> '{d}/calls'\nn=$(wc -l < '{d}/calls' | tr -d ' ')\nif [ -e '{d}/fail' ] || [ -e \"{d}/fail.$n\" ]; then echo 'the background service did not answer' >&2; exit 1; fi\nif [ -e \"{d}/sleep.$n\" ]; then exec sleep 30; fi\nif [ -e \"{d}/answer.$n\" ]; then cat \"{d}/answer.$n\"; exit 0; fi\ncat '{d}/answer' 2>/dev/null || echo '[]'\n",
                 d = dir.display()
             ),
         )
@@ -2275,10 +2287,10 @@ mod tests {
         std::fs::create_dir_all(home.paths.account_dir("personal").join("jobs")).unwrap();
     }
 
-    /// One background session on Personal's folder, its process alive (the
-    /// test's own).
+    /// One background session on Personal's folder, its process alive (one
+    /// that runs as `claude`).
     fn session(status: &str, state: &str) -> Value {
-        json!([{"id": "ab12cd34", "pid": std::process::id(), "kind": "background",
+        json!([{"id": "ab12cd34", "pid": super::super::background::tests::claude_pid(), "kind": "background",
             "sessionId": "ab12cd34-0000", "name": "Fix the login page", "cwd": "/home/dev/acme-web",
             "status": status, "state": state}])
     }
@@ -2357,7 +2369,7 @@ mod tests {
         // Waiting on the person now (a permission): still held, and news.
         write(
             &fake.join("answer"),
-            &json!([{"id": "ab12cd34", "pid": std::process::id(), "kind": "background",
+            &json!([{"id": "ab12cd34", "pid": super::super::background::tests::claude_pid(), "kind": "background",
                 "status": "waiting", "state": "blocked", "waitingFor": "permission prompt"}]),
         );
         assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
@@ -2525,10 +2537,11 @@ mod tests {
         let (home, accounts) = managed("bg-terminal");
         let fake = fake_agents(&home, &accounts);
         with_jobs(&home);
-        let outside = std::process::id();
+        let outside = super::super::background::tests::claude_pid();
+        let started = now_ms();
         let terminal = |pid: u32, status: &str| {
             json!({"cwd": "/home/dev/acme-api", "kind": "interactive", "name": "acme-api", "pid": pid,
-                "sessionId": "5f0c2d1e-0000", "startedAt": 1_797_000_000_000u64, "status": status})
+                "sessionId": "5f0c2d1e-0000", "startedAt": started, "status": status})
         };
         write(&fake.join("answer"), &json!([terminal(outside, "busy")]));
         let outcome = switch_locked(
@@ -2733,11 +2746,11 @@ mod tests {
         assert_eq!(accounts.sessions_waiting(&second), (Vec::new(), None));
     }
 
-    /// The pending round lists a switch's sessions at most every 10
-    /// seconds (Claude Code is asked, not a file read), and at once for a
-    /// switch that was never listed.
+    /// A switch that waits is ready for another look at its sessions only
+    /// once that is due (every 10 seconds; `pending_tick` lists them only
+    /// then, see `tests/live_accounts.rs`), and another switch at once.
     #[tokio::test]
-    async fn a_switch_that_waits_lists_its_sessions_every_10_seconds() {
+    async fn a_waiting_switchs_sessions_are_due_again_every_10_seconds() {
         let (home, accounts) = managed("bg-every");
         let fake = fake_agents(&home, &accounts);
         with_jobs(&home);
@@ -2746,15 +2759,97 @@ mod tests {
         assert!(super::super::daemon::global_may_be_ready(&accounts).await);
         assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
         assert!(!super::super::daemon::global_may_be_ready(&accounts).await);
-        accounts.set_sessions_every(std::time::Duration::ZERO);
-        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
-        assert!(super::super::daemon::global_may_be_ready(&accounts).await);
-        accounts.set_sessions_every(std::time::Duration::from_secs(10));
-        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
-        assert!(!super::super::daemon::global_may_be_ready(&accounts).await);
         // Another switch is listed at once.
         wait_for_personal(&accounts, 8);
         assert!(super::super::daemon::global_may_be_ready(&accounts).await);
+    }
+
+    /// A switch that waited minutes for listings that only failed goes on.
+    /// The last listing, right before the swap, may answer by then: the
+    /// switch still went on without knowing, and says so.
+    #[tokio::test]
+    async fn a_switch_that_gave_up_on_failed_listings_says_so_when_the_last_one_answers() {
+        let (home, accounts) = managed("bg-gave-up");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        accounts.set_unlisted_limit(std::time::Duration::from_millis(200));
+        write(&fake.join("fail.1"), &json!({}));
+        write(&fake.join("fail.2"), &json!({}));
+        write(&fake.join("answer.3"), &session("idle", "done"));
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.waiting);
+        let waits = pending(&accounts);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let listed = accounts.background_sessions("personal").await;
+        assert!(listed.is_err(), "the second listing fails too");
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Pending {
+                by: waits.by.clone(),
+                at_ms: waits.at_ms,
+            },
+            Some(listed),
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls(&fake).len(), 3, "the last listing answered");
+        assert!(!outcome.waiting);
+        let why = outcome.sessions_error.unwrap();
+        assert!(why.contains("did not answer"), "{why}");
+        let registry = accounts.registry();
+        assert_eq!(registry.global, "personal");
+        assert_eq!(registry.last_switch.unwrap().sessions_error, Some(why));
+    }
+
+    /// A folder that holds no sign-in is never listed: the switch to it is
+    /// refused as not signed in, and Claude Code is not run there (a
+    /// listing could write a first `.claude.json`). Nor is a folder without
+    /// its `.claude.json`.
+    #[tokio::test]
+    async fn a_folder_without_a_sign_in_is_refused_without_listing_it() {
+        let (home, accounts) = managed("bg-unsigned");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("busy", "working"));
+        let credentials = home.paths.account_dir("personal").join(".credentials.json");
+        let chain = std::fs::read(&credentials).unwrap();
+        std::fs::remove_file(&credentials).unwrap();
+        assert_eq!(
+            list_before_gate(&accounts, "personal").await,
+            Some(Ok(Vec::new()))
+        );
+        let refused = make_global(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code(), "not_signed_in");
+        assert!(calls(&fake).is_empty(), "{:?}", calls(&fake));
+        // Signed in, but without its `.claude.json`: nothing listed.
+        std::fs::write(&credentials, chain).unwrap();
+        std::fs::remove_file(home.paths.account_json("personal")).unwrap();
+        assert_eq!(
+            list_before_gate(&accounts, "personal").await,
+            Some(Ok(Vec::new()))
+        );
+        assert!(calls(&fake).is_empty(), "{:?}", calls(&fake));
+        assert!(!home.paths.account_json("personal").exists());
     }
 
     /// The rules list a pick's folder only when it is signed in and holds
@@ -2766,13 +2861,13 @@ mod tests {
         if !json.is_file() {
             write(&json, &json!({}));
         }
-        assert!(super::super::daemon::listable(&accounts, "personal").await);
+        assert!(accounts.listable("personal").await);
         std::fs::remove_file(&json).unwrap();
-        assert!(!super::super::daemon::listable(&accounts, "personal").await);
+        assert!(!accounts.listable("personal").await);
         write(&json, &json!({}));
         std::fs::remove_file(home.paths.account_dir("personal").join(".credentials.json")).unwrap();
-        assert!(!super::super::daemon::listable(&accounts, "personal").await);
-        assert!(!super::super::daemon::listable(&accounts, "nobody").await);
+        assert!(!accounts.listable("personal").await);
+        assert!(!accounts.listable("nobody").await);
     }
 
     #[test]

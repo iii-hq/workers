@@ -505,11 +505,16 @@ class Session:
 def agents(args):
     """`claude agents --json [--all]`: the rows in
     <config>/jobs/fake-agents.json, only the running ones (a pid or a status)
-    without --all."""
+    without --all. Each call is noted in <config>/jobs/fake-agents.calls."""
     if "--json" not in args:
         sys.stderr.write("this fake claude lists background sessions only with --json\n")
         return 1
     jobs = os.path.join(CONFIG, "jobs")
+    try:
+        with open(os.path.join(jobs, "fake-agents.calls"), "a") as f:
+            f.write(" ".join(args) + "\n")
+    except OSError:
+        pass
     if os.path.exists(os.path.join(jobs, "fake-agents.fail")):
         sys.stderr.write("the background service did not answer\n")
         return 1

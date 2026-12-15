@@ -762,6 +762,9 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A fork elsewhere in the test process may hold the new file open
+        // for a moment ("text file busy").
+        crate::accounts::background::tests::settle(&program);
         let started = std::time::Instant::now();
         let (code, out) = run_security(&program, &["find-generic-password"], None).unwrap();
         assert_eq!(code, Some(0));

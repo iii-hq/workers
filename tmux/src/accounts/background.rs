@@ -33,7 +33,14 @@
 //!   no `state` and no `waitingFor`. One in a tmux pane is looked at with
 //!   the panes, so a row whose pid is a pane's Claude Code is left to them.
 //! - A row can outlive its process (a Claude Code killed before it cleared
-//!   its record): one whose pid is gone does nothing.
+//!   its record): one whose pid is gone does nothing, and so does one whose
+//!   pid another program took since (pids are reused): a process that is
+//!   not Claude Code, or one that started after the row's `startedAt`. A
+//!   running session's `startedAt` is when its process took it (a woken
+//!   one's too), a moment after that process started: background sessions
+//!   run in spare processes the daemon starts ahead (`claude bg-spare`).
+//!   Claude Code's process is named after its version (`2.1.348`) and runs
+//!   as `claude`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -80,6 +87,9 @@ pub struct Row {
     /// What a waiting session waits on, such as `permission prompt`.
     #[serde(default)]
     pub waiting_for: Option<String>,
+    /// When its process took the session, in ms since the epoch.
+    #[serde(default)]
+    pub started_at: Option<u64>,
 }
 
 impl Row {
@@ -102,7 +112,7 @@ impl Row {
     /// that ended with a question, the person's turn: idle, or it could hold
     /// a switch for good; the next message moves the conversation anyway.
     pub fn busy(&self) -> Option<WaitingSessionState> {
-        if self.pid.is_some_and(gone) {
+        if self.pid.is_some_and(|pid| gone(pid, self.started_at)) {
             return None;
         }
         let waiting = self
@@ -137,18 +147,71 @@ impl Row {
     }
 }
 
-/// Process `pid` is gone (`kill(pid, 0)` answers `ESRCH`). One that runs as
-/// another user (`EPERM`) is not.
-fn gone(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
+/// How much later than its row's `startedAt` a session's process may seem
+/// to have started: process start times are read in whole seconds.
+const START_SLACK_MS: u64 = 5_000;
+
+/// The process of a row whose session started at `started_at_ms` (when the
+/// row says) is gone, or is no longer the session's: there is no process
+/// `pid`, it is not Claude Code (another program took the pid), or it
+/// started after the session did. Read now, the same way on Linux and
+/// macOS (`/proc`, `proc_pidinfo`).
+fn gone(pid: u32, started_at_ms: Option<u64>) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always),
+    );
+    let Some(process) = system.process(pid) else {
+        return true;
     };
-    if pid <= 0 {
-        return false;
+    let cmd: Vec<String> = process
+        .cmd()
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let exe = process.exe().map(|exe| exe.to_string_lossy().into_owned());
+    if !claude_code(&process.name().to_string_lossy(), &cmd, exe.as_deref()) {
+        return true;
     }
-    // SAFETY: kill has no memory preconditions; signal 0 only checks the pid.
-    let answer = unsafe { libc::kill(pid, 0) };
-    answer != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    let started_s = process.start_time();
+    match started_at_ms {
+        Some(at_ms) if started_s > 0 => {
+            started_s.saturating_mul(1000) > at_ms.saturating_add(START_SLACK_MS)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the process named `name` that runs `cmd` from `exe` is Claude
+/// Code: its name or its program says `claude` (`claude`, as it runs), so
+/// does the script an interpreter runs (`node …/claude-code/cli.js`), or
+/// its executable is the native install's (`…/claude/versions/<version>`).
+/// Other arguments and the program's folders are not looked at: any
+/// command may name a file under `~/.claude`.
+fn claude_code(name: &str, cmd: &[String], exe: Option<&str>) -> bool {
+    let says = |text: &str| text.to_lowercase().contains("claude");
+    if says(name) {
+        return true;
+    }
+    if let Some(program) = cmd.first() {
+        let base = program.rsplit('/').next().unwrap_or(program);
+        if says(base) {
+            return true;
+        }
+        let interpreter = matches!(base, "node" | "nodejs" | "bun" | "deno");
+        let script = cmd[1..].iter().find(|arg| !arg.starts_with('-'));
+        if interpreter && script.is_some_and(|script| says(script)) {
+            return true;
+        }
+    }
+    exe.is_some_and(|exe| exe.contains("/claude/versions/"))
 }
 
 /// The running sessions among `rows` (`claude agents --json`'s answer):
@@ -280,9 +343,49 @@ pub(crate) mod tests {
         }
     }
 
-    /// A process that runs while the test does: this one.
+    /// A process that [`gone`] takes for Claude Code (it runs as `claude`),
+    /// for the rows of sessions that run: a new one each time. It ends by
+    /// itself once the test binary has.
+    pub(crate) fn claude_process() -> u32 {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sh")
+            .arg0("claude")
+            .args(["-c", "while kill -0 $PPID 2>/dev/null; do sleep 1; done"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("sh runs");
+        let pid = child.id();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        // Until it runs as `claude`, it is this test binary's fork.
+        for _ in 0..200 {
+            if !gone(pid, None) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        pid
+    }
+
+    /// One [`claude_process`] for the whole test binary.
+    pub(crate) fn claude_pid() -> u32 {
+        static PID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *PID.get_or_init(claude_process)
+    }
+
+    /// A process that runs while the test does, Claude Code to [`gone`].
     fn live() -> u32 {
-        std::process::id()
+        claude_pid()
+    }
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
     }
 
     /// A process that ran and is gone.
@@ -343,10 +446,87 @@ pub(crate) mod tests {
             serde_json::from_value(json!({"id": "aa", "pid": pid, "kind": "background",
             "status": "busy", "state": "working"}))
             .unwrap();
-        assert!(gone(pid));
+        assert!(gone(pid, None));
         assert_eq!(busy.busy(), None);
-        assert!(!gone(live()));
-        assert!(!gone(0), "never a process group");
+        assert!(!gone(live(), None));
+        assert!(gone(0, None), "no such process");
+    }
+
+    /// The pid of a session whose process ended, taken since by another
+    /// program: one that is not Claude Code (this test's own process), or a
+    /// Claude Code that started after the session did.
+    #[test]
+    fn a_row_whose_pid_another_process_took_is_not_busy() {
+        let busy = |pid: u32, started_at: Option<u64>| -> Row {
+            serde_json::from_value(json!({"id": "aa", "pid": pid, "kind": "background",
+                "status": "busy", "state": "working", "startedAt": started_at}))
+            .unwrap()
+        };
+        let mine = std::process::id();
+        assert!(gone(mine, None), "not Claude Code");
+        assert_eq!(busy(mine, Some(now_ms())).busy(), None);
+        let claude = claude_process();
+        let working = Some(WaitingSessionState::Working);
+        assert_eq!(busy(claude, None).busy(), working);
+        assert_eq!(
+            busy(claude, Some(now_ms())).busy(),
+            working,
+            "its process took it once started"
+        );
+        assert_eq!(
+            busy(claude, Some(now_ms() - 60_000)).busy(),
+            None,
+            "the session is older than the process"
+        );
+    }
+
+    /// How Claude Code runs (2.1.348's native install on Linux, the npm
+    /// package), and what is not it.
+    #[test]
+    fn claude_code_is_told_by_its_name_program_script_or_executable() {
+        let cmd = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let native = Some("/home/dev/.local/share/claude/versions/2.1.348");
+        assert!(claude_code(
+            "2.1.348",
+            &cmd(&["claude", "bg-spare"]),
+            native
+        ));
+        assert!(claude_code("2.1.348", &cmd(&["claude"]), None));
+        assert!(claude_code(
+            "2.1.348",
+            &cmd(&["/home/dev/.local/share/claude/versions/2.1.348"]),
+            native
+        ));
+        assert!(claude_code("claude", &[], None));
+        assert!(claude_code(
+            "node",
+            &cmd(&[
+                "node",
+                "--no-warnings",
+                "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+            ]),
+            Some("/usr/bin/node")
+        ));
+        // A test run filtered by a name, a checkout under `.claude/`, an
+        // editor on a file of Claude Code's.
+        assert!(!claude_code(
+            "tmux-1a2b3c4d",
+            &cmd(&[
+                "/home/dev/.claude/worktrees/w/target/debug/deps/tmux-1a2b3c4d",
+                "claude_code"
+            ]),
+            Some("/home/dev/.claude/worktrees/w/target/debug/deps/tmux-1a2b3c4d")
+        ));
+        assert!(!claude_code(
+            "vim",
+            &cmd(&["vim", "/home/dev/.claude/settings.json"]),
+            Some("/usr/bin/vim")
+        ));
+        assert!(!claude_code(
+            "node",
+            &cmd(&["node", "server.js", "--claude"]),
+            None
+        ));
     }
 
     #[test]
@@ -376,14 +556,14 @@ pub(crate) mod tests {
     /// panes' to look at.
     #[test]
     fn claude_code_in_a_terminal_is_busy_unless_it_runs_in_a_pane() {
-        let (outside, pane) = (live(), 1);
+        let (outside, pane, started) = (live(), claude_process(), now_ms());
         let rows = vec![
             json!({"cwd": "/home/dev/acme-api", "kind": "interactive", "name": "acme-api", "pid": outside,
-                "sessionId": "5f0c2d1e-0000", "startedAt": 1_797_000_000_000u64, "status": "busy"}),
+                "sessionId": "5f0c2d1e-0000", "startedAt": started, "status": "busy"}),
             json!({"cwd": "/home/dev/acme-web", "kind": "interactive", "name": "acme-web", "pid": pane,
-                "sessionId": "6a1d3e2f-0000", "startedAt": 1_797_000_000_000u64, "status": "busy"}),
+                "sessionId": "6a1d3e2f-0000", "startedAt": started, "status": "busy"}),
             json!({"cwd": "/home/dev/acme-web", "kind": "interactive", "name": "notes", "pid": outside,
-                "sessionId": "7b2e4f30-0000", "startedAt": 1_797_000_000_000u64, "status": "idle"}),
+                "sessionId": "7b2e4f30-0000", "startedAt": started, "status": "idle"}),
         ];
         let running = running(&rows).unwrap();
         assert_eq!(running.len(), 3);

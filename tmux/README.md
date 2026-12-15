@@ -566,11 +566,16 @@ snapshot). Pinned panes:
   terminal outside tmux with that `CLAUDE_CONFIG_DIR`. The worker lists them
   with Claude Code's own `claude agents --json --all`, run with the folder
   as `CLAUDE_CONFIG_DIR`; the listing never starts Claude Code's background
-  service, and a folder where nothing can run is not listed at all (no
-  `jobs/`, no `daemon.lock`, no `sessions/<pid>.json`: a listing there
-  would write a first `.claude.json`). A terminal session whose process is
-  a tmux pane's Claude Code is left to the panes, and a row whose process is
-  gone holds nothing. One that is working (a status other than `idle`, or
+  service, and a folder is not listed at all where nothing can run (no
+  `jobs/`, no `daemon.lock`, no `sessions/<pid>.json`), where no sign-in
+  is (a switch to it is refused as `not_signed_in`), or without its
+  `.claude.json` (a listing there would write a first one). A terminal
+  session whose process is a tmux pane's Claude Code is left to the panes,
+  and a row whose process is gone holds nothing, nor does one whose pid
+  another program took since: a process that is not Claude Code (by its
+  name, its program, the script an interpreter runs or the native
+  install's executable), or one that started more than 5 seconds after the
+  row's `startedAt`. One that is working (a status other than `idle`, or
   its job `working`: a turn, its sub-agents included) or waiting on the
   person for a permission or a dialog (`waitingFor`) makes the switch wait
   as a pane in a turn does: the answer and `pending_global` name each one
@@ -583,7 +588,9 @@ snapshot). Pinned panes:
   they never wait on Claude Code) and finishes it once none is busy. After
   5 minutes of listings that only failed (none showed a session at work),
   it goes on anyway, logs a warning, and `last_switch.sessions_error` keeps
-  the last failure. Stopping the panes takes seconds, so the folder is
+  the failure it gave up on (also when the last listing then answers). A
+  pane that keeps the switch waiting meanwhile does not start that count
+  again. Stopping the panes takes seconds, so the folder is
   listed once more, within 5 seconds, right before the sign-in moves: a
   session at work by then (a message sent in the Chat meanwhile) puts the
   stopped panes back, and the switch waits for it. Idle ones don't hold
@@ -595,8 +602,7 @@ snapshot). Pinned panes:
   conversation that keeps working, or starts again each time the last one
   ends, keeps the switch waiting, as a busy pane does; switching to the
   current global account calls it off. The rules never wait for one: they
-  pick another account, listing a pick's folder only when it is signed in
-  and holds its `.claude.json`, within 20 seconds for all picks.
+  pick another account, within 20 seconds of listings for all picks.
   Known gaps: Claude Code in a terminal is listed only while the worker
   finds a `claude` to ask, and a terminal session's row says nothing of a
   permission it waits on (only `busy` or `idle`), so one waiting on the

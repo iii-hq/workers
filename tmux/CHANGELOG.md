@@ -60,19 +60,22 @@
   that account, run by provider-claude-code with `claude --bg`), whose next request failed
   with "Not logged in · Please run /login". The worker now lists what runs there outside
   tmux with `claude agents --json --all` (`CLAUDE_CONFIG_DIR` = the folder; only on a folder
-  with `jobs/`, a `daemon.lock` or a `sessions/<pid>.json`, and never starting Claude Code's
-  background service): background sessions, and Claude Code in a terminal outside tmux (a
+  with `jobs/`, a `daemon.lock` or a `sessions/<pid>.json`, that is signed in and holds its
+  `.claude.json`, and never starting Claude Code's background service): background sessions, and Claude Code in a terminal outside tmux (a
   pane's own Claude Code is left to the panes). One working, or waiting on the person for a
   permission or a dialog (`waitingFor`), makes the switch wait as a pane in a turn does, and
   so does a listing that fails; one whose reply ended with a question (its job `blocked`,
-  idle, nothing in `waitingFor`) does not, nor does a row whose process is gone.
+  idle, nothing in `waitingFor`) does not, nor does a row whose process is gone or whose pid
+  another program took since (not Claude Code, or started after the row's `startedAt`).
   `tmux::accounts::global` and `pending_global` add `waiting_for_sessions`
   (`{id, name?, cwd?, session_id?, state: working|waiting}`) and `sessions_error`; while it
   waits, the worker lists them again every 10 seconds, before it takes the lock switches and
   moves share, and finishes the switch once none is busy. The folder is listed once more,
   within 5 seconds, right before the sign-in moves: a session that started working while the
   panes stopped puts them back, and the switch waits. After 5 minutes of listings that only
-  failed, the switch goes on, and `last_switch.sessions_error` (new) keeps the failure. Idle
+  failed, the switch goes on, and `last_switch.sessions_error` (new) keeps the failure it gave
+  up on, also when the last listing then answers; a pane that keeps it waiting meanwhile does
+  not start that count again. Idle
   sessions don't hold it (the Chat moves each conversation to `~/.claude` at its next
   message), and the rules pick another account instead of one with a busy session (a pick
   is listed only when signed in with its `.claude.json`, within 20 seconds for all picks).

@@ -418,7 +418,7 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
         if !unready.contains(&decision.to) {
             // A folder that isn't signed in is no pick, and one without its
             // `.claude.json` is not listed (the listing would write one).
-            if listable(accounts, &decision.to).await {
+            if accounts.listable(&decision.to).await {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() {
                     tracing::debug!(account = %decision.to, "the sessions on the picks' folders took too long to list; the rules switch on a later look");
@@ -513,17 +513,6 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
 /// Whether the rules may list account `id`'s folder: it is signed in, and
 /// holds the `.claude.json` Claude Code keeps there (a listing on a folder
 /// without one writes it).
-pub(super) async fn listable(accounts: &Arc<Accounts>, id: &str) -> bool {
-    let (this, id) = (accounts.clone(), id.to_string());
-    tokio::task::spawn_blocking(move || {
-        this.paths()
-            .is_some_and(|paths| paths.account_json(&id).is_file())
-            && this.folder_signed_in(&id)
-    })
-    .await
-    .unwrap_or(false)
-}
-
 /// Whether a switch waits (G4) and may be ready: some Claude Code it waits
 /// for is gone or idle, or nothing is known of them (a worker started
 /// since). A small file read per pane, no collection; background sessions
