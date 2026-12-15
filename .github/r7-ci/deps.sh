@@ -9,6 +9,7 @@ cd /deps
 if [[ $1 == peer ]]; then
   phase=32
   /usr/bin/musl-gcc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O2 -static /infra/peer.c -o /deps/peer
+  /usr/bin/musl-gcc -std=c11 -Wall -Wextra -Werror -O2 -static /infra/ns-reference.c -o /deps/ns-reference
   exit 0
 fi
 [[ $1 == live-folder ]]
