@@ -34,6 +34,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   transcript gets one notice line as the compaction ends, saying it was
   done or why it failed. Version 1 agents are told the worker takes notices
   and compaction updates.
+- **Why a turn ended early.** A turn the agent ended because it refused the
+  request, hit the token limit or hit its limit of model requests ends with a
+  notice line that says which. Before, it looked like any other end.
 
 ### Removed
 

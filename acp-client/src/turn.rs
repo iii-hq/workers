@@ -30,7 +30,9 @@ use crate::runtime::{
     save_row, stop_idle,
 };
 use crate::subagents::Subagents;
-use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
+use crate::transcript::{
+    End, Mapper, StopReason, Write, early_stop_notice, stop_reason, stopped_notice,
+};
 use crate::uploads::{self, Folder, Prompt};
 use crate::wire::{self, TurnTracker, Wire};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -187,6 +189,9 @@ struct Turn {
     /// The "new agent session" notice, written once the turn knows whether
     /// the agent gets the earlier messages.
     held_notice: Option<NoResume>,
+    /// Why the agent ended the turn early, from its stop reason: written
+    /// after the turn's output.
+    early_stop: Option<Value>,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -239,6 +244,7 @@ pub(crate) async fn run(
         question: None,
         cancelling: false,
         held_notice: None,
+        early_stop: None,
         manager,
         entry,
         req,
@@ -1222,9 +1228,10 @@ impl Turn {
         if kill_at.is_some() {
             return Ok(StopReason::Aborted);
         }
-        Ok(stop_reason(
-            answer?.get("stopReason").and_then(Value::as_str),
-        ))
+        let answer = answer?;
+        let acp = answer.get("stopReason").and_then(Value::as_str);
+        self.early_stop = early_stop_notice(acp);
+        Ok(stop_reason(acp))
     }
 
     /// A stop before the prompt went out: the agent never gets it. The
@@ -1687,6 +1694,11 @@ impl Turn {
         self.writer.apply(writes).await;
         if status == Cancelled {
             let notice = self.mapper.notice("stopped", stopped_notice());
+            self.writer.apply(notice).await;
+        }
+        // Never with `empty`: an early stop is not `StopReason::End`.
+        if let Some(data) = self.early_stop.take().filter(|_| status == Completed) {
+            let notice = self.mapper.notice("stopped_early", data);
             self.writer.apply(notice).await;
         }
         if empty {

@@ -906,6 +906,22 @@ pub fn stopped_notice() -> Value {
     json!({"reason": "stopped", "message": "stopped by user."})
 }
 
+/// The notice for a turn the agent ended early, by ACP's `stopReason`:
+/// the turn's status and stop reason alone do not tell the causes apart.
+pub fn early_stop_notice(acp: Option<&str>) -> Option<Value> {
+    let message = match acp? {
+        "refusal" => {
+            "The agent refused this request. It may not remember this message in the next turn."
+        }
+        "max_tokens" => "The agent stopped: its reply reached the token limit.",
+        "max_turn_requests" => {
+            "The agent stopped: it reached its limit of model requests for one turn."
+        }
+        _ => return None,
+    };
+    Some(json!({"reason": acp, "message": message, "tone": "warn"}))
+}
+
 fn text(t: &str) -> Value {
     json!({"type": "text", "text": t})
 }
@@ -1062,6 +1078,33 @@ mod tests {
             serde_json::to_value(StopReason::FunctionCall).unwrap(),
             json!("function_call")
         );
+    }
+
+    #[test]
+    fn an_early_stop_says_why_and_a_normal_one_says_nothing() {
+        let cases = [
+            (
+                "refusal",
+                "The agent refused this request. It may not remember this message in the next turn.",
+            ),
+            (
+                "max_tokens",
+                "The agent stopped: its reply reached the token limit.",
+            ),
+            (
+                "max_turn_requests",
+                "The agent stopped: it reached its limit of model requests for one turn.",
+            ),
+        ];
+        for (reason, message) in cases {
+            assert_eq!(
+                early_stop_notice(Some(reason)),
+                Some(json!({"reason": reason, "message": message, "tone": "warn"}))
+            );
+        }
+        for other in [Some("end_turn"), Some("cancelled"), Some("x"), None] {
+            assert_eq!(early_stop_notice(other), None);
+        }
     }
 
     #[test]

@@ -133,3 +133,85 @@ async fn a_compaction_the_agent_replays_on_resume_is_not_written_again() {
         .collect();
     assert_eq!(compactions, ["e_t1_compaction_c1"]);
 }
+
+fn early(reason: &str) -> Option<&'static str> {
+    match reason {
+        "refusal" => Some(
+            "The agent refused this request. It may not remember this message in the next turn.",
+        ),
+        "max_tokens" => Some("The agent stopped: its reply reached the token limit."),
+        "max_turn_requests" => {
+            Some("The agent stopped: it reached its limit of model requests for one turn.")
+        }
+        _ => None,
+    }
+}
+
+/// The turn's notices, as `(entry id, data)`.
+fn notices(s: &Started, turn: &str) -> Vec<(String, Value)> {
+    let prefix = format!("e_{turn}_");
+    let entries = s.host.transcript("s1").into_iter();
+    entries
+        .filter(|e| e["custom"]["custom_type"] == "notice")
+        .map(|e| {
+            (
+                e["id"].as_str().unwrap().to_string(),
+                e["custom"]["data"].clone(),
+            )
+        })
+        .filter(|(id, _)| id.starts_with(&prefix))
+        .collect()
+}
+
+// Prevents: a refusal or a limit that ends the turn reading as a normal end, or as an empty turn.
+#[tokio::test]
+async fn a_turn_the_agent_ended_early_says_why_once() {
+    let reasons = ["refusal", "max_tokens", "max_turn_requests", "end_turn"];
+    // A refusal that said nothing, and limits after some text.
+    let steps: Vec<Value> = reasons
+        .iter()
+        .map(|r| {
+            let updates = if *r == "refusal" {
+                vec![]
+            } else {
+                vec![msg("part")]
+            };
+            json!({"updates": updates, "stop_reason": r})
+        })
+        .collect();
+    let s = boot(json!({"prompts": steps}), json!({}), fast_run()).await;
+    for (i, reason) in reasons.iter().enumerate() {
+        let turn = format!("t{i}");
+        assert_eq!(run_turn(&s, &turn).await["status"], "completed", "{reason}");
+        let expected: Vec<(String, Value)> = early(reason)
+            .map(|message| {
+                let data = json!({"reason": reason, "message": message, "tone": "warn"});
+                (format!("e_{turn}_stopped_early"), data)
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(notices(&s, &turn), expected, "{reason}");
+    }
+    let last = s
+        .host
+        .transcript("s1")
+        .into_iter()
+        .rev()
+        .find(|e| e.get("message").is_some());
+    assert_eq!(last.unwrap()["message"]["stop_reason"], "end");
+}
+
+#[tokio::test]
+async fn a_v2_turn_says_why_it_ended_early_from_its_idle() {
+    let script = json!({"protocol": 2, "prompts": [{"updates": [msg("part")], "stop_reason": "max_tokens"}]});
+    let s = boot(script, wants_v2(), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    let message = early("max_tokens").unwrap();
+    assert_eq!(
+        notices(&s, "t1"),
+        [(
+            "e_t1_stopped_early".to_string(),
+            json!({"reason": "max_tokens", "message": message, "tone": "warn"})
+        )]
+    );
+}
