@@ -453,3 +453,74 @@ III_ENGINE_HTTP_URL=http://127.0.0.1:3111/mcp \
 
 The BDD harness connects straight to the engine, so it runs in the mode
 `III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC` would select.
+
+## Restricted reads
+
+Use `--restricted policy.yaml` for a coding client that should only make
+synchronous reads. This is an alternative transport in the same binary.
+It binds `127.0.0.1` at the specified port, accepts JSON responses over
+Streamable HTTP at `/mcp` and never registers the usual http routes or
+observer sink. Keep the listener private. A remote client needs a trusted
+HTTPS proxy that forwards the exact path and preserves Authorization and
+Mcp-Session-Id. Browser origins and query strings are refused. GET returns
+405 because this mode offers no server stream.
+
+```yaml
+port: 8082
+clients_function: accounts::active-clients
+guard_function: policy::check
+reads:
+  "books::list": books
+hints:
+  library: ["books::list"]
+```
+
+Give each client a different cryptographically random 32-byte bearer,
+encoded as 64 lowercase hex characters. Keep it in the client's credential
+store. Supply a trusted `clients_function` that accepts an empty object
+from this worker only, with observation and trace payloads disabled. It
+returns `{clients: [{id, digest}]}` for active clients only. The digest is
+the lowercase SHA-256 hex string of the ASCII bearer. Authentication runs
+on every request, including DELETE. A session belongs to the client id and
+digest that opened it. Revocation takes effect on the next fresh lookup (three-second timeout).
+In-flight reads can complete. An unavailable client list refuses access.
+Concurrent authentication attempts share a single lookup. Each account
+can occupy at most half the shared session limit, rounded up, and 16 of
+32 simultaneous requests. Two busy accounts can fill either pool. Apply
+connection and rate limits at the trusted proxy as well.
+The audit log records the account id, tool, known function id and outcome.
+Policies see an opaque per-session id. Use non-sensitive account ids.
+
+Restricted mode requires rbac-proxy even in local development. Give the
+worker only exact `allowed_functions` for the reads, both configured
+functions, `engine::functions::info`, `engine::observers::list`,
+`harness::hook::on-pre-call`, `approval::gate`, `approval::evaluate`,
+`directory::search_functions`, `directory::skills::list` and
+`directory::skills::get`. Keep `expose_functions` empty, scope the grants to
+the default namespace, and disable function registration. The read map pairs
+each exact function id with its expected worker name. At call time the
+function must also have `metadata.read_only: true`, be model-visible,
+and have no `on_behalf` or `returns_credential` marker. Only include
+trusted reads whose output is safe for the client. A content filter cannot
+detect arbitrary secrets in free text or prevent indirect calls made by
+an allowed function. Keep raw dispatch, credential access and administrative
+functions out of both lists.
+
+This mode supports a specific two-hook policy. The guard must observe
+`harness::hook::on-pre-call` ahead of `approval::gate`, both active,
+unfiltered, fail-closed, for every session and function. Any additional
+pre-call observer visible through the proxy stops reads. The guard accepts
+`{session_id, call: {function_id, namespace}}` and must return
+`{decision: "continue"}` without mutations. Each read, including a
+directory or schema lookup, then needs `approval::evaluate` to return
+`{verdict: "allow"}` for that session, function and arguments. An approval
+requirement refuses the call without opening a pending approval. A missing
+hook or unexpected response refuses the call as well.
+
+The four tools are `search` (query, optional worker namespace and offset),
+`describe` (function_id), `skills` (list, or read a listed id) and `call`
+(function_id and input). Search combines the directory's installed results
+with optional phrase hints and a worker fallback. Directory settings govern
+whether search queries also reach a registry or a judge. Results larger
+than 100,000 bytes are refused. Disabled operations cannot be invoked
+through the ordinary gateway tool names.

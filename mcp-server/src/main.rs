@@ -38,6 +38,10 @@ struct Cli {
     #[arg(long)]
     url: Option<String>,
 
+    /// Serve only authenticated, policy-checked reads on loopback. Requires RBAC.
+    #[arg(long, value_name = "POLICY")]
+    restricted: Option<std::path::PathBuf>,
+
     #[arg(long)]
     manifest: bool,
 }
@@ -162,6 +166,16 @@ async fn run() -> Result<()> {
         }
     };
     tracing::info!(rbac = ?mode, "rbac check passed");
+
+    if let Some(path) = cli.restricted {
+        anyhow::ensure!(
+            matches!(mode, rbac_guard::RbacMode::Proxied { .. }),
+            "restricted mode requires rbac-proxy"
+        );
+        let result = iii_mcp_server::restricted::serve(iii.clone(), &cfg, &path).await;
+        iii.shutdown_async().await;
+        return result;
+    }
 
     // Then where the endpoint is reachable from: the http worker's bind.
     let status = Bus::call(

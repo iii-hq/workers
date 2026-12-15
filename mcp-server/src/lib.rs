@@ -32,6 +32,7 @@ pub mod jsonrpc;
 pub mod manifest;
 pub mod origin;
 pub mod rbac_guard;
+pub mod restricted;
 pub mod sessions;
 pub mod sink_guard;
 pub mod transport;
