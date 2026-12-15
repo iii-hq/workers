@@ -13,6 +13,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { refreshChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import {
   type AutocompactSetting,
   fieldTokens,
@@ -38,6 +39,11 @@ import {
   updateProject,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import {
+  type ProjectSkipPermissions,
+  parseProjectSkipPermissions,
+  type SkipPermissionsMode,
+} from '@/lib/skip-permissions'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ProjectAccountSection } from './ProjectAccountSection'
@@ -46,6 +52,7 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -88,6 +95,11 @@ export async function saveProject(input: {
   account?: ProjectAccount
   /** Auto-compact (§3.3.2); left out when the engine has no phase 3. */
   autocompact?: AutocompactSetting
+  /**
+   * Permission prompts (claude-code-skip-permissions §2); left out where the
+   * section doesn't show (D8).
+   */
+  skipPermissions?: ProjectSkipPermissions
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -95,6 +107,7 @@ export async function saveProject(input: {
     folders: boolean
     account?: boolean
     autocompact?: boolean
+    skipPermissions?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -111,6 +124,9 @@ export async function saveProject(input: {
         ...(input.autocompact && input.changed?.autocompact !== false
           ? { autocompact: input.autocompact }
           : {}),
+        ...(input.skipPermissions && input.changed?.skipPermissions !== false
+          ? { skip_permissions: input.skipPermissions }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -121,6 +137,9 @@ export async function saveProject(input: {
         // `inherit` is the harness's default: a new project sends a choice.
         ...(input.autocompact && input.autocompact.mode !== 'inherit'
           ? { autocompact: input.autocompact }
+          : {}),
+        ...(input.skipPermissions
+          ? { skip_permissions: input.skipPermissions }
           : {}),
       })
   void refreshChatProjects()
@@ -140,6 +159,7 @@ interface Errors {
   folders?: string
   account?: string
   autocompact?: string
+  skipPermissions?: string
   form?: string
 }
 
@@ -182,6 +202,11 @@ export function ProjectDialog({
   const autocompactRef = useRef<HTMLInputElement>(null)
   const autocompactFieldRef = useRef<HTMLInputElement>(null)
   const autocompactSectionRef = useRef<HTMLDivElement>(null)
+  // claude-code-skip-permissions §5: Permission prompts, where the harness
+  // has the setting and the engine has the claude-code harness (D8).
+  const skip = useSkipPermissions(realBackend && open)
+  const withSkipPermissions = skip.visible
+  const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -208,6 +233,7 @@ export function ProjectDialog({
     setAutocompactMode(autocompact.mode)
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
+    setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
     setErrors({})
     setSaving(false)
   }, [open])
@@ -322,6 +348,7 @@ export function ProjectDialog({
         bringExisting: bring && bringable > 0,
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
+        ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -342,6 +369,14 @@ export function ProjectDialog({
                       autocompact,
                       parseAutocompactSetting(project.autocompact),
                     ),
+                  }
+                : {}),
+              ...(withSkipPermissions
+                ? {
+                    skipPermissions:
+                      skipMode !==
+                      parseProjectSkipPermissions(project.skip_permissions)
+                        .mode,
                   }
                 : {}),
             }
@@ -553,6 +588,20 @@ export function ProjectDialog({
                 firstRef={accountRef}
               />
             </div>
+          ) : null}
+
+          {withSkipPermissions ? (
+            <ProjectSkipPermissionsSection
+              mode={skipMode}
+              onModeChange={(next) => {
+                setSkipMode(next)
+                if (errors.skipPermissions) {
+                  setErrors((c) => ({ ...c, skipPermissions: undefined }))
+                }
+              }}
+              globalSkip={skip.skipPermissions}
+              error={errors.skipPermissions}
+            />
           ) : null}
 
           {withAutocompact ? (
