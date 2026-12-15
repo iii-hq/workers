@@ -292,12 +292,11 @@ async fn endpoint<B: Bus + 'static>(
     Json(json_rpc_success(id, value)).into_response()
 }
 
-pub async fn serve(
-    bus: Arc<iii_sdk::IIIClient>,
-    cfg: &McpConfig,
-    path: &Path,
-) -> anyhow::Result<()> {
-    let mut policy: Policy = serde_yaml_ng::from_slice(&std::fs::read(path)?)?;
+/// Only the verified, in-memory snapshot can be served.
+pub struct Bundle(Policy);
+
+pub fn verify_bundle(cfg: &McpConfig, path: &Path, digest: &str) -> anyhow::Result<Bundle> {
+    let policy = skills::load(path, digest)?;
     anyhow::ensure!(
         policy.port != 0
             && policy.public_host.as_ref().is_none_or(|name| {
@@ -330,7 +329,14 @@ pub async fn serve(
             && cfg.session_idle_ttl_secs > 0,
         "invalid restricted mode configuration"
     );
-    policy.skills = skills::load(path, &policy.reads)?;
+    Ok(Bundle(policy))
+}
+
+pub async fn serve(
+    bus: Arc<iii_sdk::IIIClient>,
+    cfg: &McpConfig,
+    Bundle(policy): Bundle,
+) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, policy.port)).await?;
     let server = Arc::new(Server {
         bus,

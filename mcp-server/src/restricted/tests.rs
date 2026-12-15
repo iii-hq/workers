@@ -297,17 +297,54 @@ async fn health_reports_current_hook_state_without_running_a_read() {
     assert_eq!(b.calls().len(), 1);
 }
 
+#[cfg(unix)]
+fn fixture(dir: &Path) -> String {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    let mut hash = Sha256::new();
+    for name in [
+        "mcp-server",
+        "seed.yaml",
+        "skills",
+        "skills/books",
+        "skills/books/SKILL.md",
+    ] {
+        let file = dir.join(name);
+        let meta = fs::metadata(&file).unwrap();
+        let mode = meta.mode() & 0o7777;
+        if meta.is_dir() {
+            hash.update(format!("D {name} {mode:o}\n"));
+        } else {
+            let digest = Sha256::digest(fs::read(file).unwrap());
+            hash.update(format!("F {name} {mode:o} {digest:x}\n"));
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
+#[cfg(unix)]
+fn seed_bundle(root: &Path) -> std::path::PathBuf {
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::write(root.join("mcp-server"), "binary").unwrap();
+    let seed = root.join("seed.yaml");
+    std::fs::write(&seed, json!({"port":8000, "clients_function":"accounts::clients", "guard_function":"policy::guard","reads":{"books::list":"books"}}).to_string()).unwrap();
+    seed
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn skills_ignore_project_overrides_disabled_files_and_ungranted_ids() {
     use std::fs;
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
     let bundle = root.join("workers/server");
-    let seed = bundle.join("policy.yaml");
+    let seed = seed_bundle(&bundle);
     for (folder, body) in [
         (root.join(".agents/skills/books"), "project"),
         (root.join("skills/books"), "override"),
         (bundle.join("skills/books"), "packed"),
-        (bundle.join("skills/absent"), "ungranted"),
     ] {
         fs::create_dir_all(&folder).unwrap();
         fs::write(
@@ -316,8 +353,7 @@ async fn skills_ignore_project_overrides_disabled_files_and_ungranted_ids() {
         )
         .unwrap();
     }
-    let mut p = policy();
-    p.skills = skills::load(&seed, &p.reads).unwrap();
+    let p = skills::load(&seed, &fixture(&bundle)).unwrap();
     let b = base();
     let get = |id: &str| json!({"name":"skills","arguments":{"id":id}});
     let list = json!({"name":"skills"});
@@ -346,10 +382,22 @@ async fn skills_ignore_project_overrides_disabled_files_and_ungranted_ids() {
         "no metadata",
     ] {
         fs::write(&file, contents).unwrap();
-        assert!(skills::load(&seed, &p.reads).unwrap().is_empty());
+        assert!(
+            skills::load(&seed, &fixture(&bundle))
+                .unwrap()
+                .skills
+                .is_empty()
+        );
     }
-    p.reads.insert("bad::list".into(), "../books".into());
-    assert!(skills::load(&seed, &p.reads).is_err());
+    for owner in ["../books", "other"] {
+        let policy = json!({
+            "port": 8000, "clients_function": "accounts::clients",
+            "guard_function": "policy::guard", "reads": {"other::list": owner}
+        });
+        fs::write(&seed, policy.to_string()).unwrap();
+        let error = skills::load(&seed, &fixture(&bundle)).err().unwrap();
+        assert_eq!(error.to_string(), "skill outside the read map");
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -357,12 +405,15 @@ async fn skills_ignore_project_overrides_disabled_files_and_ungranted_ids() {
 #[test]
 fn packed_skills_reject_links_at_each_level_and_non_regular_files() {
     use std::{fs, os::unix::fs::symlink};
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
-    let seed = root.join("policy.yaml");
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
     let outside = root.join("project/books");
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("SKILL.md"), "---\nname: books\n---\nprivate").unwrap();
-    let reads = policy().reads;
+    let bundle = root.join("bundle");
+    let seed = seed_bundle(&bundle);
     for (link, dest) in [
         ("skills", "missing"),
         ("skills", "project"),
@@ -370,13 +421,53 @@ fn packed_skills_reject_links_at_each_level_and_non_regular_files() {
         ("skills/books", "project/books"),
         ("skills/books/SKILL.md", "project/books/SKILL.md"),
     ] {
-        let link = root.join(link);
+        let link = bundle.join(link);
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         symlink(root.join(dest), &link).unwrap();
-        assert!(skills::load(&seed, &reads).is_err());
+        let digest = if dest == "missing" {
+            String::new()
+        } else {
+            fixture(&bundle)
+        };
+        assert!(skills::load(&seed, &digest).is_err());
         fs::remove_file(link).unwrap();
     }
-    fs::create_dir(root.join("skills/books/SKILL.md")).unwrap();
-    assert!(skills::load(&seed, &reads).is_err());
+    fs::create_dir(bundle.join("skills/books/SKILL.md")).unwrap();
+    assert!(skills::load(&seed, &fixture(&bundle)).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_rejects_external_hard_links_large_skills_and_changes_before_restart() {
+    use std::fs;
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let bundle = root.join("worker");
+    let seed = seed_bundle(&bundle);
+    let skill = bundle.join("skills/books/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "---\nname: books\n---\noriginal").unwrap();
+    let pin = fixture(&bundle);
+    let initial = skills::load(&seed, &pin).unwrap();
+    let recorded = bundle.join(".content-sha256");
+    fs::write(&recorded, format!("{pin}\n")).unwrap();
+    assert!(skills::load(&seed, &pin).is_ok());
+    fs::write(&skill, "---\nname: books\n---\nreplaced").unwrap();
+    assert_eq!(initial.skills["books"], "original");
+    assert!(skills::load(&seed, &pin).is_err());
+    assert!(skills::load(&seed, &fixture(&bundle)).is_err());
+    fs::remove_file(recorded).unwrap();
+    fs::hard_link(&skill, root.join("outside")).unwrap();
+    assert!(skills::load(&seed, &fixture(&bundle)).is_err());
+    fs::remove_file(root.join("outside")).unwrap();
+    fs::write(&skill, vec![b'a'; 65536]).unwrap();
+    assert!(skills::load(&seed, &fixture(&bundle)).is_ok());
+    for len in [65537, 1024 * 1024] {
+        fs::write(&skill, vec![b'a'; len]).unwrap();
+        assert!(skills::load(&seed, &fixture(&bundle)).is_err());
+    }
     fs::remove_dir_all(root).unwrap();
 }

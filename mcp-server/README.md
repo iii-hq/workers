@@ -456,7 +456,7 @@ The BDD harness connects straight to the engine, so it runs in the mode
 
 ## Restricted reads
 
-Use `--restricted policy.yaml` for a coding client that should only make
+Use `--restricted seed.yaml --bundle-sha256 <digest>` on Unix for a coding client that should only make
 synchronous reads. This is an alternative transport in the same binary.
 It binds `127.0.0.1` at the specified port, accepts JSON responses over
 Streamable HTTP at `/mcp` and never registers the usual http routes or
@@ -523,11 +523,35 @@ and the authenticated JSON-RPC method `mcp::status` report whether the
 expected hooks are active. This checks registrations only. The method
 requires a session and registers no engine function.
 
-For skills, place immutable `skills/<worker>/SKILL.md` files beside the
-policy. Worker names use ASCII letters, digits, hyphens and underscores.
-At startup the server loads regular files for workers in the read map,
-rejecting symlinks. Each present worker directory must contain a regular
-`SKILL.md` or startup fails. Use YAML front matter between lines of three hyphens.
+Supply the expected lowercase SHA-256 from a trusted launch configuration
+outside the bundle. Add `--check-bundle` to verify offline. The worker hashes
+the files it opens before connecting, then serves the same bytes from memory.
+It refuses symlinks, hard-linked files, unexpected entries and changed bytes
+or permissions. Keep the executable and launch configuration protected.
+A checksum cannot protect against someone who can replace the verifier itself.
+
+The bundle contains `mcp-server` (up to 256 MiB), `seed.yaml` (4 MiB) and
+`skills/` with up to 1,024 worker directories. Each worker in that folder
+must occur in the read map and contain only `SKILL.md` (64 KiB). Worker
+names use ASCII letters, digits, hyphens and underscores. The policy path
+must not traverse symlinks or contain `..`. To compute the digest at build
+time, hash the following UTF-8 records in order, each ending in one LF.
+Use octal permission bits without a leading zero and lowercase SHA-256
+of the raw file bytes. Sort worker names by ASCII within each group.
+
+```text
+F mcp-server <mode> <sha256>
+F seed.yaml <mode> <sha256>
+D skills <mode>
+D skills/<worker> <mode>                (one per worker)
+F skills/<worker>/SKILL.md <mode> <sha256>   (one per worker)
+```
+
+The two parenthetical notes above are omitted from the records. Root
+`.commit` and `.content-sha256` are excluded. If present, the latter must
+contain the same digest followed by one LF.
+
+Use YAML front matter between lines of three hyphens in each skill.
 Missing or malformed front matter and `disable-model-invocation: true`
 hide a document. Restart to reload. Project overrides have no effect.
 The guard and gate still check the corresponding `directory::skills::list`
