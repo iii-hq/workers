@@ -462,11 +462,15 @@ It binds `127.0.0.1` at the specified port, accepts JSON responses over
 Streamable HTTP at `/mcp` and never registers the usual http routes or
 observer sink. Keep the listener private. A remote client needs a trusted
 HTTPS proxy that forwards the exact path and preserves Authorization and
-Mcp-Session-Id. Browser origins and query strings are refused. GET returns
+Mcp-Session-Id. Send Host as the local address with its port
+(`127.0.0.1` or `localhost`), or set `public_host` to the exact DNS name
+of the HTTPS proxy (port 443). Other hosts, duplicate Host headers,
+browser origins and query strings are refused. GET returns
 405 because this mode offers no server stream.
 
 ```yaml
 port: 8082
+public_host: mcp.example.org  # optional
 clients_function: accounts::active-clients
 guard_function: policy::check
 reads:
@@ -494,9 +498,8 @@ Policies see an opaque per-session id. Use non-sensitive account ids.
 Restricted mode requires rbac-proxy even in local development. Give the
 worker only exact `allowed_functions` for the reads, both configured
 functions, `engine::functions::info`, `engine::observers::list`,
-`harness::hook::on-pre-call`, `approval::gate`, `approval::evaluate`,
-`directory::search_functions`, `directory::skills::list` and
-`directory::skills::get`. Keep `expose_functions` empty, scope the grants to
+`harness::hook::on-pre-call`, `approval::gate`, `approval::evaluate`
+and `directory::search_functions`. Keep `expose_functions` empty, scope the grants to
 the default namespace, and disable function registration. The read map pairs
 each exact function id with its expected worker name. At call time the
 function must also have `metadata.read_only: true`, be model-visible,
@@ -515,7 +518,21 @@ pre-call observer visible through the proxy stops reads. The guard accepts
 directory or schema lookup, then needs `approval::evaluate` to return
 `{verdict: "allow"}` for that session, function and arguments. An approval
 requirement refuses the call without opening a pending approval. A missing
-hook or unexpected response refuses the call as well.
+hook or unexpected response refuses the call as well. The startup log
+and the authenticated JSON-RPC method `mcp::status` report whether the
+expected hooks are active. This checks registrations only. The method
+requires a session and registers no engine function.
+
+For skills, place immutable `skills/<worker>/SKILL.md` files beside the
+policy. Worker names use ASCII letters, digits, hyphens and underscores.
+At startup the server loads regular files for workers in the read map,
+rejecting symlinks. Each present worker directory must contain a regular
+`SKILL.md` or startup fails. Use YAML front matter between lines of three hyphens.
+Missing or malformed front matter and `disable-model-invocation: true`
+hide a document. Restart to reload. Project overrides have no effect.
+The guard and gate still check the corresponding `directory::skills::list`
+and `directory::skills::get` operations. Leave both out of the proxy grants.
+The worker never queries the directory for skill content.
 
 The four tools are `search` (query, optional worker namespace and offset),
 `describe` (function_id), `skills` (list, or read a listed id) and `call`

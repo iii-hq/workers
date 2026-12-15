@@ -59,6 +59,55 @@ pub(super) fn sensitive(v: &Value) -> bool {
     }
 }
 
+async fn hooks<B: Bus>(bus: &B, policy: &Policy) -> Result<(), &'static str> {
+    let observers = bus
+        .call(
+            "engine::observers::list",
+            json!({"function_id":PRE}),
+            Some(3000),
+        )
+        .await
+        .map_err(|_| "hook lookup failed")?;
+    let hooks = observers["observers"]
+        .as_array()
+        .ok_or("hook lookup failed")?;
+    let active = |target: &str| {
+        hooks.iter().any(|h| {
+            h["function_id"] == PRE
+                && h["namespace"] == "default"
+                && h["filters"] == json!({})
+                && if target == "approval::gate" {
+                    h["args"].get("priority").is_none_or(|v| v == 0)
+                } else {
+                    h["args"]["priority"].as_i64().is_some_and(|v| v < 0)
+                }
+                && h["state"] == "active"
+                && h["target"]["function_id"] == target
+                && (h["target"]["namespace"].is_null() || h["target"]["namespace"] == "default")
+                && h["args"]["functions"] == json!(["*"])
+                && h["args"]["on_error"] == "fail_closed"
+                && h["args"]["sessions"].is_null()
+        })
+    };
+    if !active("approval::gate") {
+        return Err("gate absent or inactive");
+    }
+    if !active(&policy.guard_function) {
+        return Err("guard absent or inactive");
+    }
+    if hooks.len() != 2 {
+        return Err("unexpected hook");
+    }
+    Ok(())
+}
+
+pub(super) async fn status<B: Bus>(bus: &B, policy: &Policy) -> Value {
+    match hooks(bus, policy).await {
+        Ok(()) => json!({"ready": true, "message":"door up, guard and gate active"}),
+        Err(reason) => json!({"ready": false, "message":format!("door up, refusing: {reason}")}),
+    }
+}
+
 struct Reader<'a, B> {
     bus: &'a B,
     policy: &'a Policy,
@@ -67,37 +116,7 @@ struct Reader<'a, B> {
 
 impl<B: Bus> Reader<'_, B> {
     async fn check(&self, id: &str, input: &Value) -> Result<(), &'static str> {
-        let observers = self
-            .bus
-            .call(
-                "engine::observers::list",
-                json!({"function_id":PRE}),
-                Some(3000),
-            )
-            .await
-            .map_err(|_| CLOSED)?;
-        let hooks = observers["observers"].as_array().ok_or(CLOSED)?;
-        let active = |target: &str| {
-            hooks.iter().any(|h| {
-                h["function_id"] == PRE
-                    && h["namespace"] == "default"
-                    && h["filters"] == json!({})
-                    && if target == "approval::gate" {
-                        h["args"].get("priority").is_none_or(|v| v == 0)
-                    } else {
-                        h["args"]["priority"].as_i64().is_some_and(|v| v < 0)
-                    }
-                    && h["state"] == "active"
-                    && h["target"]["function_id"] == target
-                    && (h["target"]["namespace"].is_null() || h["target"]["namespace"] == "default")
-                    && h["args"]["functions"] == json!(["*"])
-                    && h["args"]["on_error"] == "fail_closed"
-                    && h["args"]["sessions"].is_null()
-            })
-        };
-        if hooks.len() != 2 || !active(&self.policy.guard_function) || !active("approval::gate") {
-            return Err(CLOSED);
-        }
+        hooks(self.bus, self.policy).await.map_err(|_| CLOSED)?;
         let guard = self
             .bus
             .call(
@@ -248,36 +267,17 @@ impl<B: Bus> Reader<'_, B> {
     }
 
     async fn skills(&self, args: &Value) -> Reply {
-        let listed = self.read("directory::skills::list", json!({})).await?;
-        let mut ids = Vec::new();
-        for skill in listed["skills"].as_array().ok_or(CLOSED)? {
-            let Some(id) = skill["id"].as_str() else {
-                continue;
-            };
-            if skill["disable_model_invocation"] == true
-                || !self
-                    .policy
-                    .reads
-                    .values()
-                    .any(|worker| id == worker || id == format!("{worker}/index"))
-            {
-                continue;
-            }
-            if args["id"] == id {
-                let doc = self
-                    .read("directory::skills::get", json!({"id":id}))
-                    .await?;
-                if doc["id"] != id || doc["disable_model_invocation"] == true {
-                    return Err(DENIED);
-                }
-                return Ok(json!({"id":id,"body":doc["body"]}));
-            }
-            ids.push(id)
+        // Apply the same policy as the corresponding directory operations
+        // without giving the worker access to any directory skill source.
+        self.check("directory::skills::list", &json!({})).await?;
+        if let Some(id) = args.get("id") {
+            let id = id.as_str().ok_or(DENIED)?;
+            let body = self.policy.skills.get(id).ok_or(DENIED)?;
+            self.check("directory::skills::get", &json!({"id":id}))
+                .await?;
+            return Ok(json!({"id":id,"body":body}));
         }
-        if args.get("id").is_some() {
-            return Err(DENIED);
-        }
-        Ok(json!({"skills":ids}))
+        Ok(json!({"skills":self.policy.skills.keys().collect::<Vec<_>>()}))
     }
 }
 

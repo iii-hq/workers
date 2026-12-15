@@ -1,6 +1,7 @@
 //! An opt-in read-only transport. The client bearer terminates here, before
 //! any engine request. The normal gateway and observer routes are never
 //! registered in this mode.
+mod skills;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -32,6 +33,10 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 struct Policy {
     port: u16,
+    #[serde(default)]
+    public_host: Option<String>,
+    #[serde(skip)]
+    skills: BTreeMap<String, String>,
     clients_function: String,
     guard_function: String,
     // Exact function id -> expected worker name. No wildcard grants.
@@ -61,6 +66,26 @@ fn one<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
+}
+
+fn expected_host(policy: &Policy, req: &Request) -> bool {
+    let Some(host) = one(req.headers(), "host") else {
+        return false;
+    };
+    if req
+        .uri()
+        .authority()
+        .is_some_and(|a| !a.as_str().eq_ignore_ascii_case(host))
+    {
+        return false;
+    }
+    host == format!("127.0.0.1:{}", policy.port)
+        || host.eq_ignore_ascii_case(&format!("localhost:{}", policy.port))
+        || policy.public_host.as_ref().is_some_and(|name| {
+            host.strip_suffix(":443")
+                .unwrap_or(host)
+                .eq_ignore_ascii_case(name)
+        })
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -120,7 +145,10 @@ async fn endpoint<B: Bus + 'static>(
     State(server): State<Arc<Server<B>>>,
     req: Request,
 ) -> Response {
-    if req.headers().contains_key("origin") || req.uri().query().is_some() {
+    if !expected_host(&server.policy, &req)
+        || req.headers().contains_key("origin")
+        || req.uri().query().is_some()
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     let (parts, body) = req.into_parts();
@@ -220,6 +248,7 @@ async fn endpoint<B: Bus + 'static>(
     );
     let value = match rpc.method.as_str() {
         "ping" => json!({}),
+        "mcp::status" => tools::status(server.bus.as_ref(), &server.policy).await,
         "tools/list" => tools::list(),
         "tools/call" => {
             let result =
@@ -268,20 +297,32 @@ pub async fn serve(
     cfg: &McpConfig,
     path: &Path,
 ) -> anyhow::Result<()> {
-    let policy: Policy = serde_yaml_ng::from_slice(&std::fs::read(path)?)?;
+    let mut policy: Policy = serde_yaml_ng::from_slice(&std::fs::read(path)?)?;
     anyhow::ensure!(
         policy.port != 0
+            && policy.public_host.as_ref().is_none_or(|name| {
+                !name.is_empty()
+                    && name.split('.').all(|label| {
+                        !label.is_empty()
+                            && label
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+            })
             && policy.guard_function != policy.clients_function
             && policy.guard_function != "approval::gate"
             && policy.guard_function != "approval::evaluate"
             && !policy.guard_function.is_empty()
             && !policy.clients_function.is_empty()
             && !policy.reads.is_empty()
-            && policy.reads.iter().all(|(id, owner)| !owner.is_empty()
-                && id.contains("::")
-                && !id.contains(['*', '/'])
-                && id != &policy.clients_function
-                && id != &policy.guard_function)
+            && policy
+                .reads
+                .iter()
+                .all(|(id, owner)| skills::valid_id(owner)
+                    && id.contains("::")
+                    && !id.contains(['*', '/'])
+                    && id != &policy.clients_function
+                    && id != &policy.guard_function)
             && cfg.api_path == "/mcp"
             && cfg.middleware_function_ids.is_empty()
             && cfg.allowed_origins.is_empty()
@@ -289,6 +330,7 @@ pub async fn serve(
             && cfg.session_idle_ttl_secs > 0,
         "invalid restricted mode configuration"
     );
+    policy.skills = skills::load(path, &policy.reads)?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, policy.port)).await?;
     let server = Arc::new(Server {
         bus,
@@ -300,10 +342,16 @@ pub async fn serve(
         idle: Duration::from_secs(cfg.session_idle_ttl_secs),
         limit: cfg.max_sessions,
     });
+    let status = tools::status(server.bus.as_ref(), &server.policy).await;
+    let message = status["message"].as_str().unwrap_or_default();
+    if status["ready"] == true {
+        tracing::info!("mcp::status {message}");
+    } else {
+        tracing::warn!("mcp::status {message}");
+    }
     let app = Router::new()
         .route("/mcp", any(endpoint))
         .with_state(server);
-    tracing::info!("restricted MCP listener ready");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

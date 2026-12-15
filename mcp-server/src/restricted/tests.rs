@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 fn policy() -> Policy {
     Policy {
         port: 8000,
+        public_host: Some("mcp.example.org".into()),
+        skills: BTreeMap::new(),
         clients_function: "accounts::clients".into(),
         guard_function: "policy::guard".into(),
         reads: BTreeMap::from([("books::list".into(), "books".into())]),
@@ -151,6 +153,7 @@ async fn post(
 ) -> Response {
     let mut r = Request::builder()
         .method(Method::POST)
+        .header("host", "127.0.0.1:8000")
         .header("authorization", format!("Bearer {key}"));
     if let Some(id) = sid {
         r = r.header(SESSION_HEADER, id)
@@ -198,6 +201,14 @@ async fn credentials_stop_at_transport_and_sessions_require_the_same_active_acco
     assert_eq!(s.bus.calls().len(), 1);
     let init = post(&s, &a, None, msg("initialize", json!({}))).await;
     let id = one(init.headers(), SESSION_HEADER).unwrap();
+    let status = msg("mcp::status", json!({}));
+    assert_eq!(post(&s, &b, Some(id), status.clone()).await.status(), 404);
+    let health = post(&s, &a, Some(id), status).await;
+    let health = to_bytes(health.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&health).unwrap()["result"]["ready"],
+        true
+    );
     let call = msg("tools/call", request());
     assert_eq!(post(&s, &b, Some(id), call.clone()).await.status(), 404);
     let good = post(&s, &a, Some(id), call.clone()).await;
@@ -238,4 +249,134 @@ async fn directory_failure_keeps_the_manifest_fallback_but_policy_failure_does_n
             .iter()
             .any(|(id, _)| id == "engine::functions::info")
     );
+}
+
+#[test]
+fn only_expected_hosts_with_the_right_port_are_admitted() {
+    let allowed = |headers: &[&str], uri: &str| {
+        let mut builder = Request::builder().uri(uri);
+        for host in headers {
+            builder = builder.header("host", *host);
+        }
+        expected_host(&policy(), &builder.body(Body::empty()).unwrap())
+    };
+    for h in [
+        "localhost:8000",
+        "127.0.0.1:8000",
+        "mcp.example.org",
+        "MCP.example.org:443",
+    ] {
+        assert!(allowed(&[h], "/mcp"));
+    }
+    for h in [
+        "localhost",
+        "127.0.0.1:9000",
+        "mcp.example.org:80",
+        "mcp.example.org.invalid",
+        "@mcp.example.org",
+    ] {
+        assert!(!allowed(&[h], "/mcp"));
+    }
+    assert!(!allowed(&[], "/mcp"));
+    assert!(!allowed(&["localhost:8000", "localhost:8000"], "/mcp"));
+    assert!(!allowed(
+        &["localhost:8000"],
+        "http://other.example.org/mcp"
+    ));
+}
+
+#[tokio::test]
+async fn health_reports_current_hook_state_without_running_a_read() {
+    assert_eq!(tools::status(&base(), &policy()).await["ready"], true);
+    let mut only_guard = hooks();
+    only_guard["observers"].as_array_mut().unwrap().remove(0);
+    let b = base().on("engine::observers::list", move |_| Ok(only_guard.clone()));
+    let result = tools::status(&b, &policy()).await;
+    assert_eq!(result["ready"], false);
+    assert!(result["message"].as_str().unwrap().contains("gate absent"));
+    assert_eq!(b.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn skills_ignore_project_overrides_disabled_files_and_ungranted_ids() {
+    use std::fs;
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let bundle = root.join("workers/server");
+    let seed = bundle.join("policy.yaml");
+    for (folder, body) in [
+        (root.join(".agents/skills/books"), "project"),
+        (root.join("skills/books"), "override"),
+        (bundle.join("skills/books"), "packed"),
+        (bundle.join("skills/absent"), "ungranted"),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("SKILL.md"),
+            format!("---\nname: books\n---\n{body}"),
+        )
+        .unwrap();
+    }
+    let mut p = policy();
+    p.skills = skills::load(&seed, &p.reads).unwrap();
+    let b = base();
+    let get = |id: &str| json!({"name":"skills","arguments":{"id":id}});
+    let list = json!({"name":"skills"});
+    assert_eq!(
+        tools::run(&b, &p, "s", &list).await.unwrap(),
+        json!({"skills":["books"]})
+    );
+    assert_eq!(
+        tools::run(&b, &p, "s", &get("books")).await.unwrap()["body"],
+        "packed"
+    );
+    for bad in ["..", "../books", "books/../books", "absent", "books/index"] {
+        assert!(tools::run(&b, &p, "s", &get(bad)).await.is_err());
+    }
+    assert!(
+        !b.calls()
+            .iter()
+            .any(|(id, _)| id.starts_with("directory::"))
+    );
+    let denied = base().on("policy::guard", |_| Ok(json!({"decision":"deny"})));
+    assert!(tools::run(&denied, &p, "s", &get("books")).await.is_err());
+    let file = bundle.join("skills/books/SKILL.md");
+    for contents in [
+        "---\ndisable-model-invocation: true\n---\nprivate",
+        "---\nbad: [\n---\nprivate",
+        "no metadata",
+    ] {
+        fs::write(&file, contents).unwrap();
+        assert!(skills::load(&seed, &p.reads).unwrap().is_empty());
+    }
+    p.reads.insert("bad::list".into(), "../books".into());
+    assert!(skills::load(&seed, &p.reads).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn packed_skills_reject_links_at_each_level_and_non_regular_files() {
+    use std::{fs, os::unix::fs::symlink};
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let seed = root.join("policy.yaml");
+    let outside = root.join("project/books");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("SKILL.md"), "---\nname: books\n---\nprivate").unwrap();
+    let reads = policy().reads;
+    for (link, dest) in [
+        ("skills", "missing"),
+        ("skills", "project"),
+        ("skills/books", "missing"),
+        ("skills/books", "project/books"),
+        ("skills/books/SKILL.md", "project/books/SKILL.md"),
+    ] {
+        let link = root.join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(root.join(dest), &link).unwrap();
+        assert!(skills::load(&seed, &reads).is_err());
+        fs::remove_file(link).unwrap();
+    }
+    fs::create_dir(root.join("skills/books/SKILL.md")).unwrap();
+    assert!(skills::load(&seed, &reads).is_err());
+    fs::remove_dir_all(root).unwrap();
 }
