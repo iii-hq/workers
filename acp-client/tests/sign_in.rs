@@ -26,28 +26,45 @@ fn timings() -> SignInTimings {
     }
 }
 
-/// The fake agent, signed out through `account` (a file not made yet), and
-/// speaking v2 when `v2`.
-struct SignedOut {
+/// The fake agent, signed in or out through `account`, and speaking v2 when `v2`.
+struct OnAccount {
     s: Started,
     account: PathBuf,
     _dir: tempfile::TempDir,
 }
 
-async fn signed_out(script: Value, v2: bool) -> SignedOut {
+async fn signed_out(script: Value, v2: bool) -> OnAccount {
     signed_out_with(script, v2, timings()).await
 }
 
-async fn signed_out_with(mut script: Value, v2: bool, sign_in: SignInTimings) -> SignedOut {
+async fn signed_out_with(script: Value, v2: bool, sign_in: SignInTimings) -> OnAccount {
+    on_account(script, v2, sign_in, false).await
+}
+
+async fn signed_in(script: Value, v2: bool) -> OnAccount {
+    on_account(script, v2, timings(), true).await
+}
+
+/// `account` is made before the boot when `signed_in`.
+async fn on_account(
+    mut script: Value,
+    v2: bool,
+    sign_in: SignInTimings,
+    signed_in: bool,
+) -> OnAccount {
     let dir = tempfile::tempdir().unwrap();
     let account = dir.path().join("account");
+    if signed_in {
+        std::fs::write(&account, "").unwrap();
+    }
     script["account"] = json!(account);
     if v2 {
         script["protocol"] = json!(2);
     }
     let s = boot_on(script, v2, sign_in).await;
-    assert_eq!(row_state(&s).await, "sign_in");
-    SignedOut {
+    let state = if signed_in { "ready" } else { "sign_in" };
+    assert_eq!(row_state(&s).await, state);
+    OnAccount {
         s,
         account,
         _dir: dir,
@@ -135,7 +152,7 @@ fn answer_to(s: &Started, id: &str) -> Option<Value> {
 #[tokio::test]
 async fn one_method_starts_at_once_and_ends_signed_in() {
     for v2 in [false, true] {
-        let SignedOut { s, account, _dir } = signed_out(json!({}), v2).await;
+        let OnAccount { s, account, _dir } = signed_out(json!({}), v2).await;
         let started = s.manager.sign_in_start("fake").await.unwrap();
         assert_eq!((started.agent.as_str(), started.version), ("fake", 1));
         assert_eq!(s.manager.sign_in_count("fake"), 0);
@@ -151,7 +168,7 @@ async fn one_method_starts_at_once_and_ends_signed_in() {
 #[tokio::test]
 async fn several_methods_wait_for_a_choice_and_a_link_only_one_comes_first() {
     let device = json!({"id": "device", "name": "Device code", "description": "Open a page"});
-    let SignedOut { s, _dir, .. } = signed_out(json!({"link_methods": [device]}), false).await;
+    let OnAccount { s, _dir, .. } = signed_out(json!({"link_methods": [device]}), false).await;
     let started = s.manager.sign_in_start("fake").await.unwrap();
     let choose = until(&s, started, |st| st.state != Phase::Starting).await;
     assert_eq!(choose.state, Phase::Choose, "{choose:?}");
@@ -184,7 +201,7 @@ async fn a_link_shows_with_its_message_and_code_and_is_accepted() {
             "ask_before": {login(v2): link_question(LINK, MESSAGE)},
             "answers": {login(v2): {"hang": true}},
         });
-        let SignedOut { s, _dir, .. } = signed_out(script, v2).await;
+        let OnAccount { s, _dir, .. } = signed_out(script, v2).await;
         let started = s.manager.sign_in_start("fake").await.unwrap();
         let waiting = until(&s, started, |st| st.secret.is_some()).await;
         assert_eq!(waiting.state, Phase::Waiting, "v2 {v2}");
@@ -222,7 +239,7 @@ async fn a_second_link_replaces_the_first() {
         "before": {"authenticate": [frame("l1", LINK, MESSAGE), frame("l2", second, "Enter WXYZ-2345 instead")]},
         "answers": {"authenticate": {"hang": true}},
     });
-    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let OnAccount { s, _dir, .. } = signed_out(script, false).await;
     let started = s.manager.sign_in_start("fake").await.unwrap();
     let waiting = until(&s, started, |st| {
         st.secret.as_ref().and_then(|x| x.url.as_deref()) == Some(second)
@@ -238,7 +255,7 @@ async fn a_second_link_replaces_the_first() {
 async fn a_link_that_is_not_http_fails_the_sign_in() {
     for url in ["javascript:alert(1)", "file:///etc/passwd"] {
         let script = json!({"ask_before": {"authenticate": link_question(url, MESSAGE)}});
-        let SignedOut { s, account, _dir } = signed_out(script, false).await;
+        let OnAccount { s, account, _dir } = signed_out(script, false).await;
         let end = run_to_end(&s).await;
         assert_eq!(
             failure(&end),
@@ -257,7 +274,7 @@ async fn a_link_that_is_not_http_fails_the_sign_in() {
 #[tokio::test]
 async fn success_the_probe_contradicts_is_a_failure() {
     let script = json!({"answers": {"authenticate": {"result": {}}}});
-    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let OnAccount { s, _dir, .. } = signed_out(script, false).await;
     let end = run_to_end(&s).await;
     assert_eq!(failure(&end), "The agent still asks for a sign-in.");
     assert_eq!(row_state(&s).await, "sign_in");
@@ -269,7 +286,7 @@ async fn an_agent_with_nothing_to_offer_says_so() {
         {"id": "k", "name": "Key", "_meta": {"api-key": {}}},
         {"id": "t", "name": "Terminal", "type": "terminal", "args": ["login"]},
     ]);
-    let SignedOut { s, _dir, .. } = signed_out(json!({"auth_methods": methods}), false).await;
+    let OnAccount { s, _dir, .. } = signed_out(json!({"auth_methods": methods}), false).await;
     let detail = s.manager.cache("fake").await.unwrap().detail.unwrap();
     let end = run_to_end(&s).await;
     assert_eq!(
@@ -283,7 +300,7 @@ async fn an_agent_with_nothing_to_offer_says_so() {
 async fn an_agent_that_dies_fails_the_sign_in_at_once() {
     let script =
         json!({"stderr": ["token store is locked"], "answers": {"authenticate": {"exit": 3}}});
-    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let OnAccount { s, _dir, .. } = signed_out(script, false).await;
     let at = Instant::now();
     let end = run_to_end(&s).await;
     assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
@@ -297,7 +314,7 @@ async fn an_agent_that_writes_what_is_not_acp_fails_at_once() {
         "before": {"authenticate": [format!("Open {LINK} and enter ABCD-EFGH")]},
         "answers": {"authenticate": {"hang": true}},
     });
-    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let OnAccount { s, _dir, .. } = signed_out(script, false).await;
     let at = Instant::now();
     let end = run_to_end(&s).await;
     assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
@@ -307,7 +324,7 @@ async fn an_agent_that_writes_what_is_not_acp_fails_at_once() {
 #[tokio::test]
 async fn the_agents_error_is_the_reason() {
     let error = json!({"error": {"code": -32000, "message": "denied"}});
-    let SignedOut { s, _dir, .. } =
+    let OnAccount { s, _dir, .. } =
         signed_out(json!({"answers": {"authenticate": error}}), false).await;
     assert_eq!(failure(&run_to_end(&s).await), "denied");
 }
@@ -315,7 +332,7 @@ async fn the_agents_error_is_the_reason() {
 #[tokio::test]
 async fn methods_under_the_snake_case_key_are_found() {
     let script = json!({"auth_methods_key": "auth_methods"});
-    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let OnAccount { s, _dir, .. } = signed_out(script, false).await;
     let end = run_to_end(&s).await;
     assert_eq!(end.state, Phase::Done, "{end:?}");
 }
@@ -331,7 +348,7 @@ async fn waiting(s: &Started) -> SignInState {
 
 #[tokio::test]
 async fn cancel_ends_it_and_a_start_after_it_begins_anew() {
-    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let OnAccount { s, _dir, .. } = signed_out(hanging(), false).await;
     let first = waiting(&s).await;
     let cancelled = s.manager.sign_in_cancel(&first.id).await.unwrap();
     assert_eq!(cancelled.state, Phase::Cancelled);
@@ -387,7 +404,7 @@ async fn a_cancel_while_checking_still_counts_and_probes() {
 
 #[tokio::test]
 async fn a_second_start_returns_the_running_one() {
-    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let OnAccount { s, _dir, .. } = signed_out(hanging(), false).await;
     let first = waiting(&s).await;
     let second = s.manager.sign_in_start("fake").await.unwrap();
     assert_eq!(second, first);
@@ -400,7 +417,7 @@ async fn it_ends_when_its_time_is_up() {
         whole: Duration::from_secs(1),
         ..timings()
     };
-    let SignedOut { s, _dir, .. } = signed_out_with(hanging(), false, short).await;
+    let OnAccount { s, _dir, .. } = signed_out_with(hanging(), false, short).await;
     let end = run_to_end(&s).await;
     assert_eq!(failure(&end), "The sign-in took longer than 1 second.");
     #[cfg(target_os = "linux")]
@@ -413,7 +430,7 @@ async fn an_ended_one_is_gone_after_a_while() {
         kept: Duration::from_millis(200),
         ..timings()
     };
-    let SignedOut { s, _dir, .. } = signed_out_with(json!({}), false, short).await;
+    let OnAccount { s, _dir, .. } = signed_out_with(json!({}), false, short).await;
     let end = run_to_end(&s).await;
     assert_eq!(s.manager.sign_in_status(&end.id, 0).await.unwrap(), end);
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -426,7 +443,7 @@ async fn an_ended_one_is_gone_after_a_while() {
 
 #[tokio::test]
 async fn status_waits_for_something_new_and_then_answers_the_same() {
-    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let OnAccount { s, _dir, .. } = signed_out(hanging(), false).await;
     let first = waiting(&s).await;
     let at = Instant::now();
     let same = s
@@ -449,7 +466,7 @@ async fn status_waits_for_something_new_and_then_answers_the_same() {
 
 #[tokio::test]
 async fn a_changed_or_removed_entry_ends_it() {
-    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let OnAccount { s, _dir, .. } = signed_out(hanging(), false).await;
     let first = waiting(&s).await;
     let mut changed = s.config.clone();
     changed["agents"]["fake"]["env"]["SOMETHING"] = json!("else");
@@ -473,7 +490,7 @@ async fn a_changed_or_removed_entry_ends_it() {
 
 #[tokio::test]
 async fn shutdown_ends_it() {
-    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let OnAccount { s, _dir, .. } = signed_out(hanging(), false).await;
     let first = waiting(&s).await;
     s.manager.shutdown().await;
     let end = s.manager.sign_in_status(&first.id, 0).await.unwrap();
@@ -555,7 +572,7 @@ async fn nothing_secret_is_logged() {
     );
     let methods = json!([{"id": "device-code-only-here", "name": "Device code"}]);
     let script = json!({"auth_methods": methods, "ask_before": {"authenticate": link_question(link, message)}});
-    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let OnAccount { s, _dir, .. } = signed_out(script, false).await;
     let end = run_to_end(&s).await;
     assert_eq!(end.state, Phase::Done, "{end:?}");
 
@@ -564,4 +581,132 @@ async fn nothing_secret_is_logged() {
     for secret in ["unlogged.example", "QWER-TYUI", "Unlogged words"] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
+}
+
+fn logout(v2: bool) -> &'static str {
+    if v2 { "auth/logout" } else { "logout" }
+}
+
+/// The fake agent's text, as its row names it.
+const NAME: &str = "Fake";
+
+#[tokio::test]
+async fn signing_out_ends_signed_out() {
+    for v2 in [false, true] {
+        let OnAccount { s, account, _dir } = signed_in(json!({"logout": true}), v2).await;
+        let row = s.manager.sign_out("fake").await.unwrap();
+        assert_eq!(row.state, "sign_in", "v2 {v2}");
+        assert!(row.can_sign_in && !row.can_sign_out, "{row:?}");
+        assert_eq!(logged(&s, logout(v2)), [json!({})]);
+        assert!(!account.exists());
+        assert_eq!(s.manager.sign_in_count("fake"), 1);
+    }
+}
+
+#[tokio::test]
+async fn signing_out_is_refused_while_a_sign_in_runs() {
+    let mut script = hanging();
+    script["logout"] = json!(true);
+    let OnAccount { s, account, _dir } = signed_in(script, false).await;
+    let running = waiting(&s).await;
+    assert_eq!(
+        s.manager.sign_out("fake").await.unwrap_err(),
+        format!("A sign-in to {NAME} is running. Cancel it first.")
+    );
+    assert!(logged(&s, "logout").is_empty());
+    assert!(account.exists());
+    s.manager.sign_in_cancel(&running.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_sign_out_is_not_asked_to() {
+    let OnAccount { s, account, _dir } = signed_in(json!({}), false).await;
+    assert_eq!(
+        s.manager.sign_out("fake").await.unwrap_err(),
+        format!("{NAME} cannot sign out from here.")
+    );
+    assert!(logged(&s, "logout").is_empty());
+    assert!(account.exists());
+    assert_eq!(s.manager.sign_in_count("fake"), 0);
+}
+
+#[tokio::test]
+async fn a_failed_sign_out_says_only_our_words() {
+    let error = json!({"error": {"code": -32603, "message": "the keyring said no"}});
+    for answer in [error, json!({"exit": 3}), json!({"hang": true})] {
+        let script = json!({"logout": true, "stderr": ["the keyring said no"],
+            "answers": {"logout": answer}});
+        let OnAccount { s, _dir, .. } = signed_in(script, false).await;
+        assert_eq!(
+            s.manager.sign_out("fake").await.unwrap_err(),
+            format!("{NAME} did not sign out.")
+        );
+        assert_eq!(row_state(&s).await, "ready");
+        assert_eq!(s.manager.sign_in_count("fake"), 0);
+    }
+}
+
+/// A prompt that answers after `delay_ms`, with `error` when it has one.
+fn slow_prompt(delay_ms: u64, error: Option<Value>) -> Value {
+    let chunk = json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "ok"}});
+    let mut step = json!({"delay_ms": delay_ms, "updates": [chunk]});
+    if let Some(error) = error {
+        step["error"] = error;
+    }
+    json!({"logout": true, "prompts": [step]})
+}
+
+async fn prompted(s: &Started) {
+    eventually("the prompt went out", || async {
+        !logged(s, "session/prompt").is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_chat_gets_a_new_process_after_a_sign_in() {
+    let OnAccount { s, _dir, .. } = signed_in(json!({"logout": true}), false).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    s.manager.sign_out("fake").await.unwrap();
+    assert_eq!(run_to_end(&s).await.state, Phase::Done);
+
+    let mark = s.log().len();
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    let after: Vec<Value> = s.log().split_off(mark);
+    let methods: Vec<&str> = after.iter().filter_map(|f| f["method"].as_str()).collect();
+    assert!(methods.contains(&"initialize"), "{methods:?}");
+    let resumed = after.iter().find(|f| f["method"] == "session/resume");
+    assert_eq!(resumed.expect("a resume")["params"]["sessionId"], "fake-1");
+}
+
+#[tokio::test]
+async fn a_turn_that_runs_through_a_sign_out_ends_normally() {
+    let OnAccount { s, account, _dir } = signed_in(slow_prompt(1500, None), false).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    assert_eq!(s.manager.sign_out("fake").await.unwrap().state, "sign_in");
+    assert!(!account.exists());
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(row_state(&s).await, "sign_in");
+}
+
+#[tokio::test]
+async fn a_late_signed_out_from_an_older_process_changes_nothing() {
+    let error = json!({"code": -32000, "message": "Authentication required"});
+    let OnAccount { s, _dir, .. } = signed_in(slow_prompt(3000, Some(error)), false).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    assert_eq!(run_to_end(&s).await.state, Phase::Done);
+    assert!(
+        s.host
+            .reports("s1")
+            .iter()
+            .all(|r| r["kind"] != "completed"),
+        "the turn must end after the sign-in"
+    );
+    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    assert_eq!(row_state(&s).await, "ready");
 }

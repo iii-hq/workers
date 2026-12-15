@@ -3,6 +3,7 @@
 //! the only one told that links can be shown and given the display.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,9 +15,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use crate::builtin::iii_cli_env;
+use crate::cache::AgentCache;
 use crate::config::AgentEntry;
 use crate::elicitation;
-use crate::manager::Manager;
+use crate::manager::{AgentRow, Manager};
 use crate::permission::single_line;
 use crate::probe::{self, Failure};
 use crate::process::{self, AgentProcess, DISPLAY_ENV, SpawnError, SpawnSpec};
@@ -351,50 +353,7 @@ async fn work(
     let folder =
         probe::temp_folder().map_err(|e| format!("Could not make a temporary folder: {e}"))?;
     let tmp_path = tmp.insert(folder).path().to_path_buf();
-    let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
-    let spec = SpawnSpec {
-        command: &entry.command,
-        args: &entry.args,
-        env: &entry.env,
-        engine_url: engine_url.as_deref(),
-        iii_env: iii_cli_env(manager.options.builtins, entry),
-        session: None,
-        path: path.as_deref(),
-        cwd: &tmp_path,
-        also: DISPLAY_ENV,
-    };
-    let mut offer = wire::offer(entry.protocol, false);
-    let (init, mut inbound) = loop {
-        let (started, inbound) = match process::spawn(&spec) {
-            Ok(started) => started,
-            Err(SpawnError::NotFound(_)) => {
-                return Err(format!(
-                    "`{}` was not found on the worker's PATH.",
-                    entry.command
-                ));
-            }
-            Err(SpawnError::Failed(e)) => return Err(e),
-        };
-        let started = agent.insert(started);
-        started.rpc.take_links();
-        let limit = manager.options.probe.initialize;
-        match probe::call(started, "initialize", wire::sign_in_params(offer), limit).await {
-            Ok(init) => break (init, inbound),
-            Err(_) if started.rpc.refused_v2() && offer == Wire::V2 => {
-                if let Some(old) = agent.take() {
-                    old.stop(grace).await;
-                }
-                offer = Wire::V1;
-            }
-            Err(failure) => {
-                let error = match failure {
-                    Failure::SignIn => "initialize asked for a sign-in".to_string(),
-                    Failure::Other(error) => error,
-                };
-                return Err(probe::with_stderr(started, error, grace).await);
-            }
-        }
-    };
+    let (init, mut inbound) = start(manager, entry, &tmp_path, true, agent).await?;
     let process = agent.as_mut().expect("the process started");
     let offered =
         crate::cache::field(&init, "authMethods", "auth_methods").and_then(Value::as_array);
@@ -501,6 +460,145 @@ async fn work(
         _ => Err(row
             .detail
             .unwrap_or_else(|| format!("The agent is {}.", row.state))),
+    }
+}
+
+/// Starts the agent in `cwd` as the probe does and gives its `initialize`
+/// answer; a refused offer of v2 starts it again on v1. `links`: the
+/// sign-in's own process, told that links can be shown and given the display.
+async fn start(
+    manager: &Manager,
+    entry: &AgentEntry,
+    cwd: &Path,
+    links: bool,
+    agent: &mut Option<AgentProcess>,
+) -> Result<(Value, mpsc::UnboundedReceiver<Inbound>), String> {
+    let grace = manager.options.probe.stop_grace;
+    let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
+    let spec = SpawnSpec {
+        command: &entry.command,
+        args: &entry.args,
+        env: &entry.env,
+        engine_url: engine_url.as_deref(),
+        iii_env: iii_cli_env(manager.options.builtins, entry),
+        session: None,
+        path: path.as_deref(),
+        cwd,
+        also: if links { DISPLAY_ENV } else { &[] },
+    };
+    let mut offer = wire::offer(entry.protocol, false);
+    loop {
+        let (started, inbound) = match process::spawn(&spec) {
+            Ok(started) => started,
+            Err(SpawnError::NotFound(_)) => {
+                return Err(format!(
+                    "`{}` was not found on the worker's PATH.",
+                    entry.command
+                ));
+            }
+            Err(SpawnError::Failed(e)) => return Err(e),
+        };
+        let started = agent.insert(started);
+        let params = if links {
+            started.rpc.take_links();
+            wire::sign_in_params(offer)
+        } else {
+            wire::initialize_params(offer)
+        };
+        let limit = manager.options.probe.initialize;
+        match probe::call(started, "initialize", params, limit).await {
+            Ok(init) => return Ok((init, inbound)),
+            Err(_) if started.rpc.refused_v2() && offer == Wire::V2 => {
+                if let Some(old) = agent.take() {
+                    old.stop(grace).await;
+                }
+                offer = Wire::V1;
+            }
+            Err(failure) => {
+                let error = match failure {
+                    Failure::SignIn => "initialize asked for a sign-in".to_string(),
+                    Failure::Other(error) => error,
+                };
+                return Err(probe::with_stderr(started, error, grace).await);
+            }
+        }
+    }
+}
+
+/// Whether the agent of `cache` can sign out over ACP: `auth.logout` on
+/// v1; on v2 `auth/logout` comes with any sign-in method.
+pub(crate) fn signs_out(cache: &AgentCache) -> bool {
+    cache.caps.logout || (cache.protocol_version == Some(2) && !cache.auth_methods.is_empty())
+}
+
+impl Manager {
+    /// Signs the agent out, then probes it; under its probe lock throughout.
+    pub async fn sign_out(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
+        if self.is_closing() {
+            return Err("acp-client is stopping.".into());
+        }
+        let (entry, _) = self.snapshot(key)?;
+        let name = &entry.name;
+        let running = self
+            .sign_ins
+            .records()
+            .values()
+            .any(|r| r.agent == key && !r.state.borrow().state.ended());
+        if running {
+            return Err(format!("A sign-in to {name} is running. Cancel it first."));
+        }
+        let one = self.probe_lock(key);
+        let _one = one.lock().await;
+        let grace = self.options.probe.stop_grace;
+        let did_not = || format!("{name} did not sign out.");
+        let tmp = probe::temp_folder().map_err(|_| did_not())?;
+        let mut agent = None;
+        let started = start(self, &entry, tmp.path(), false, &mut agent).await;
+        let outcome = match started {
+            Err(_) => Err(did_not()),
+            Ok((init, mut inbound)) => {
+                let process = agent.as_ref().expect("the process started");
+                let mut told = AgentCache::new("");
+                told.absorb_initialize(&init);
+                if signs_out(&told) {
+                    let logout = match process.rpc.wire() {
+                        Wire::V1 => "logout",
+                        Wire::V2 => "auth/logout",
+                    };
+                    let limit = self.options.probe.initialize;
+                    let answer = timeout(limit, process.rpc.request(logout, json!({})));
+                    tokio::pin!(answer);
+                    let answer = loop {
+                        tokio::select! {
+                            answer = &mut answer => break answer,
+                            Some(message) = inbound.recv() => probe::refuse(process, message),
+                        }
+                    };
+                    match answer {
+                        Ok(Ok(_)) => Ok(()),
+                        Ok(Err(RpcError::Remote { code, .. })) => {
+                            tracing::warn!(agent = %key, code, "the agent did not sign out");
+                            Err(did_not())
+                        }
+                        Ok(Err(RpcError::Closed)) | Err(_) => {
+                            tracing::warn!(agent = %key, "the agent did not sign out");
+                            Err(did_not())
+                        }
+                    }
+                } else {
+                    Err(format!("{name} cannot sign out from here."))
+                }
+            }
+        };
+        if let Some(agent) = agent.take() {
+            agent.stop(grace).await;
+        }
+        // After the stop: the agent may still write in it.
+        drop(tmp);
+        outcome?;
+        tracing::info!(agent = %key, "the agent signed out");
+        self.sign_ins.raise(key);
+        self.probe_row(key).await
     }
 }
 
@@ -611,6 +709,40 @@ mod tests {
         };
         assert!(has_display(&entry(json!({"DISPLAY": ":0"}))));
         assert!(has_display(&entry(json!({"WAYLAND_DISPLAY": "wayland-0"}))));
+    }
+
+    #[test]
+    fn traces_mask_what_the_agent_wrote() {
+        let (url, message, code) = ("https://example.com/device", "Enter ABCD-EFGH", "ABCD-EFGH");
+        let state = |phase, secret| SignInState {
+            id: "the-id".into(),
+            agent: "a".into(),
+            state: phase,
+            version: 2,
+            methods: vec![],
+            no_display: false,
+            other_ways: false,
+            secret: Some(secret),
+        };
+        let waiting = Secret {
+            url: Some(url.into()),
+            message: Some(message.into()),
+            code: Some(code.into()),
+        };
+        let failed = Secret {
+            message: Some(message.into()),
+            ..Secret::default()
+        };
+        for state in [state(Phase::Waiting, waiting), state(Phase::Failed, failed)] {
+            let value = serde_json::to_value(&state).unwrap();
+            let (traced, _) = iii_helpers::observability::redact_and_truncate(&value, None);
+            for secret in ["example.com", "ABCD", "Enter"] {
+                assert!(!traced.contains(secret), "{secret} in {traced}");
+            }
+            assert!(traced.contains("the-id"), "{traced}");
+            let phase = serde_json::to_value(state.state).unwrap();
+            assert!(traced.contains(phase.as_str().unwrap()), "{traced}");
+        }
     }
 
     #[test]
