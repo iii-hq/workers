@@ -5,9 +5,14 @@ fn unsupported(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::Unsupported, message.into())
 }
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Bound for the kernel to empty a killed leaf. On timeout the leaf stays and
+/// retire fails closed.
+const RETIRE_DEADLINE: Duration = Duration::from_secs(10);
 
 fn location(cgroups: &str) -> io::Result<&Path> {
     let path = cgroups
@@ -129,6 +134,9 @@ impl Group {
         let _ = self.kill_checked();
     }
     pub fn retire(&self) -> io::Result<()> {
+        self.retire_within(RETIRE_DEADLINE)
+    }
+    fn retire_within(&self, limit: Duration) -> io::Result<()> {
         let mut slot = self
             .owner
             .lock()
@@ -136,19 +144,48 @@ impl Group {
         let owner = slot
             .take()
             .ok_or_else(|| unsupported("sealed-stop/cgroup-witness"))?;
-        let killed = self.kill_checked();
-        let removed = (0..100).find_map(|_| match fs::remove_dir(&self.path) {
-            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                None
+        let until = Instant::now() + limit;
+        // Open the witness first; always request the kill, then rmdir once.
+        let events = File::open(self.path.join("cgroup.events"));
+        let removed = self
+            .kill_checked()
+            .and(events)
+            .and_then(|events| unpopulated(&events, until))
+            .and_then(|()| fs::remove_dir(&self.path));
+        owner.finish(removed.map_err(|_| unsupported("sealed-stop/cgroup-retire")))
+    }
+}
+
+/// Wait until the kernel reports `populated 0` in `cgroup.events`. POLLPRI is
+/// its documented change signal; the 100 ms cap only re-reads the file if a
+/// signal is missed. Only the read can end the wait with success.
+fn unpopulated(mut events: &File, until: Instant) -> io::Result<()> {
+    let mut text = String::new();
+    loop {
+        text.clear();
+        events.seek(SeekFrom::Start(0))?;
+        events.read_to_string(&mut text)?;
+        match text.lines().find_map(|l| l.strip_prefix("populated ")) {
+            Some("0") => return Ok(()),
+            Some("1") => (),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let mut fd = libc::pollfd {
+            fd: events.as_raw_fd(),
+            events: libc::POLLPRI,
+            revents: 0,
+        };
+        let ms = left.min(Duration::from_millis(100)).as_millis() as libc::c_int;
+        if unsafe { libc::poll(&mut fd, 1, ms) } < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
             }
-            result => Some(result),
-        });
-        owner.finish(if killed.is_ok() && matches!(removed, Some(Ok(()))) {
-            Ok(())
-        } else {
-            Err(unsupported("sealed-stop/cgroup-retire"))
-        })
+        }
     }
 }
 impl Drop for Group {
@@ -164,6 +201,102 @@ impl Drop for Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::sealed_jail::drain::{LeafDrain, LeafOwner};
+    use crate::wire::{SealBoundary, SealRun};
+    use std::os::unix::fs::FileExt;
+
+    // Regular files stand in for the kernel's leaf interface.
+    fn fake_leaf() -> (tempfile::TempDir, Group, LeafDrain) {
+        let d = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let run = SealRun {
+            vm_id: "demo".into(),
+            instance: 1.try_into().unwrap(),
+            seal_id: "a".repeat(32).try_into().unwrap(),
+        };
+        let ticket = LeafDrain::arm(d.path(), &run, SealBoundary::Vm).unwrap();
+        let owner =
+            LeafOwner::claim(&File::open(d.path()).unwrap(), &run, SealBoundary::Vm).unwrap();
+        let path = d.path().join("iii-sealed-leaf");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("cgroup.kill"), "").unwrap();
+        fs::write(path.join("cgroup.events"), "populated 1\nfrozen 0\n").unwrap();
+        let group = Group {
+            path,
+            owner: std::sync::Mutex::new(Some(owner)),
+        };
+        (d, group, ticket)
+    }
+
+    #[test]
+    fn retire_removes_the_leaf_once_the_kernel_reports_it_empty() {
+        let (_d, group, ticket) = fake_leaf();
+        let path = group.path.clone();
+        // The "kernel": some time after the kill, the leaf empties and its
+        // files go; populated flips in the file the waiter holds open.
+        let kernel = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(5);
+            while fs::read(path.join("cgroup.kill")).unwrap() != b"1" {
+                assert!(Instant::now() < until, "no kill request");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            let events = OpenOptions::new()
+                .write(true)
+                .open(path.join("cgroup.events"))
+                .unwrap();
+            fs::remove_file(path.join("cgroup.kill")).unwrap();
+            fs::remove_file(path.join("cgroup.events")).unwrap();
+            events.write_all_at(b"0", 10).unwrap();
+        });
+        let started = Instant::now();
+        group.retire().unwrap();
+        // The old loop gave up after 1 s of EBUSY; this waits for the signal.
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        kernel.join().unwrap();
+        assert!(!group.path.exists());
+        assert!(ticket.confirm().is_ok());
+    }
+
+    #[test]
+    fn a_leaf_that_stays_populated_fails_closed_at_the_deadline() {
+        let (_d, group, ticket) = fake_leaf();
+        let started = Instant::now();
+        let err = group.retire_within(Duration::from_millis(250)).unwrap_err();
+        assert_eq!(err.to_string(), "sealed-stop/cgroup-retire");
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        assert_eq!(fs::read(group.path.join("cgroup.kill")).unwrap(), b"1");
+        assert!(group.path.exists());
+        assert_eq!(ticket.confirm(), Err("sealed-stop/cgroup-witness"));
+        // The owner is spent: a second retire or the drop cannot report success.
+        assert!(group.retire().is_err());
+        assert_eq!(ticket.confirm(), Err("sealed-stop/cgroup-witness"));
+    }
+
+    #[test]
+    fn an_unrecognized_witness_or_a_missing_endpoint_fails_closed_at_once() {
+        for case in 0..4 {
+            let (_d, group, ticket) = fake_leaf();
+            match case {
+                0 => fs::write(group.path.join("cgroup.events"), "frozen 0\n").unwrap(),
+                1 => fs::write(group.path.join("cgroup.events"), "populated x\n").unwrap(),
+                2 => fs::remove_file(group.path.join("cgroup.events")).unwrap(),
+                _ => fs::remove_file(group.path.join("cgroup.kill")).unwrap(),
+            }
+            let started = Instant::now();
+            let err = group.retire().unwrap_err();
+            assert_eq!(err.to_string(), "sealed-stop/cgroup-retire", "case {case}");
+            assert!(started.elapsed() < Duration::from_secs(1), "case {case}");
+            assert!(group.path.exists(), "case {case}");
+            assert_eq!(ticket.confirm(), Err("sealed-stop/cgroup-witness"));
+            if case < 3 {
+                // The kill is requested even when the witness is unusable.
+                assert_eq!(fs::read(group.path.join("cgroup.kill")).unwrap(), b"1");
+            }
+        }
+    }
     #[test]
     fn delegation_requires_a_real_leaf_and_no_ascent() {
         assert_eq!(

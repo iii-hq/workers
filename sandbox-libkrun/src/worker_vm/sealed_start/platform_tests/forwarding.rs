@@ -106,6 +106,37 @@ fn only_normal_exits_can_finish_a_session() {
     assert_eq!(last_line(&noisy), format!("a?[31m?b??{}", "z".repeat(190)));
 }
 
+// Every stage a waiter can report (the supervisors and the jail drain codes
+// they forward) reaches the harness error: Process::wait turns it into a boot
+// error, the manager into io::Error::other, and its anyhow main prints
+// `Error: {:?}` as its last line, after any line of the boot owner, which
+// shares its stderr.
+#[test]
+fn every_stop_stage_is_the_managers_last_line() {
+    let sources = [
+        include_str!("../process.rs"),
+        include_str!("../../sealed_start.rs"),
+        include_str!("../../../cli/sealed_jail/drain.rs"),
+    ];
+    let stages: std::collections::BTreeSet<_> = sources
+        .iter()
+        .flat_map(|s| s.split('"'))
+        .filter(|s| s.starts_with("sealed-stop/"))
+        .collect();
+    assert!(stages.len() >= 15, "{stages:?}");
+    for stage in stages {
+        let error = anyhow::Error::from(std::io::Error::other(super::super::boot_error(stage)));
+        let said = format!("Error: sealed boot parent disconnected\nError: {error:?}\n");
+        assert_eq!(
+            manager_failure(
+                std::os::unix::process::ExitStatusExt::from_raw(1 << 8),
+                said.as_bytes()
+            ),
+            Some(format!("exit status: 1: Error: VM boot failed: {stage}"))
+        );
+    }
+}
+
 // `cleanup` yields the manager's failure, if any (see `manager_failure`).
 pub(super) async fn finish(
     ctrl: &mut AsyncStream,
@@ -286,7 +317,7 @@ async fn lost_evidence_or_unconfirmed_cleanup_fails_closed() -> Result<()> {
 #[tokio::test]
 async fn a_failed_teardown_names_the_managers_reason_and_the_session_error() -> Result<()> {
     let deadline = Clock::now() + Duration::from_secs(1);
-    let stage = "exit status: 1: Error: Custom { kind: Other, error: BootFailed(\"sealed-stop/cgroup-witness\") }";
+    let stage = "exit status: 1: Error: VM boot failed: sealed-stop/cgroup-witness";
     let (mut ctrl, mut base) = AsyncStream::pair()?;
     let err = finish(
         &mut ctrl,
