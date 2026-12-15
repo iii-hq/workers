@@ -407,8 +407,9 @@ max_list_limit: 500      # hard cap on any requested `limit`
 
 **Reload policy.** Every field hot-reloads on `configuration:updated`, no
 restart required. `default_list_limit` / `max_list_limit` swap the shared
-snapshot the list/messages calls read. A change to the `adapter` (fs↔bridge, a
-new `data_dir` or `index_cache_mb`, a bridge url/timeout) rebuilds the store and event plumbing and
+snapshot the list/messages calls read, and `index_cache_mb` is set on the live
+store. Any other change to the `adapter` (fs↔bridge, a new `data_dir`, a bridge
+url/timeout) rebuilds the store and event plumbing and
 swaps it in atomically; the new store's current state is then replayed through
 the `session::on-*` event functions so open observers (the console
 sidebar/transcript, the harness, ...) stay live without a refetch. A reload that cannot be built
