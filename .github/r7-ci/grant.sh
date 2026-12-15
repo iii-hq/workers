@@ -161,13 +161,41 @@ r7_effects_diff() {
   printf '%s\n' "${out[*]}"
 }
 
-# The comparison of step 5, with the compiled hashes given.
+# The kind and name of each entry that differs between two inventories
+# (`+` only in the second, `-` only in the first): a profile or namespace
+# label, a knob path, a tree path (and a link's target). Never a hash or a
+# knob's value. Names stay shell-quoted, so each one is one line.
+# usage: r7_effects_names <inventory> <inventory>
+r7_effects_names() {
+  local line mark rest
+  while IFS= read -r line; do
+    case $line in
+      '< '*) mark=-;;
+      '> '*) mark=+;;
+      *) continue;;
+    esac
+    line=${line:2}
+    case $line in
+      'profile '*) rest=${line#profile }; rest=${rest% *}; printf '%s profile %s\n' "$mark" "${rest% *}";;
+      'namespace '*) printf '%s %s\n' "$mark" "$line";;
+      'value '*) rest=${line#value }; printf '%s value %s\n' "$mark" "${rest%% *}";;
+      'tree l '*) printf '%s link %s\n' "$mark" "${line#tree l * * * }";;
+      'tree '*) rest=${line#tree ? * * * }; printf '%s tree %s\n' "$mark" "${rest% *}";;
+      *) printf '%s other\n' "$mark";;
+    esac
+  done < <(LC_ALL=C diff -- "$1" "$2" || :)
+}
+
+# The comparison of step 5, with the compiled hashes given. The expected
+# state goes in as a here-string: bash writes it whole before cmp starts.
+# cmp stops at the first difference, and a still-writing producer would then
+# print a write error into the result (the runner ignores SIGPIPE).
 # usage: r7_effects_check <role> <S0> <S1> <launcher sha256> <compiled sha256 per name>
 r7_effects_check() {
   local role=$1 s0=$2 s1=$3 expected
   expected=$(r7_expected_s1 "$role" "$s0" "${@:4}")
-  if ! cmp -s -- <(printf '%s\n' "$expected") "$s1"; then
-    printf 'R7 root step effects: differ; %s\n' "$(r7_effects_diff <(printf '%s\n' "$expected") "$s1")" >&2
+  if ! cmp -s -- - "$s1" <<< "$expected"; then
+    printf 'R7 root step effects: differ; %s\n' "$(r7_effects_diff /dev/stdin "$s1" <<< "$expected")" >&2
     return 1
   fi
   printf 'R7 root step effects: exact (%s)\n' "$role"
@@ -219,10 +247,12 @@ r7_nc9_loaded() {
 
 # NC9 verdict: the profile is loaded, the effects check failed for exactly
 # the new namespace and its profile, and after the removal the inventory
-# equals S1 again. A failure names the check's fixed counts, never a line.
-# usage: r7_nc9_verdict <effects status> <effects output> <S1> <inventory after removal> <loaded: yes|no>
+# equals S1 again. A failure also prints the check's status and output
+# (printable ASCII only) and the names of the entries that differ from S1,
+# with the profile and after the removal (r7_effects_names), bounded.
+# usage: r7_nc9_verdict <effects status> <effects output> <S1> <inventory after removal> <loaded: yes|no> <inventory with the profile>
 r7_nc9_verdict() {
-  local status=$1 out=$2 loaded=$5 seen=no removed=no check=other
+  local status=$1 out=$2 loaded=$5 seen=no removed=no check=other with after
   local counts='^R7 root step effects: differ; (namespace=[0-9]+ profile=[0-9]+ value=[0-9]+ tree=[0-9]+)$'
   local exact='^R7 root step effects: exact \((reference|candidate)\)$'
   if [[ $out =~ $counts ]]; then check=${BASH_REMATCH[1]}; elif [[ $out =~ $exact ]]; then check=exact; fi
@@ -234,6 +264,15 @@ r7_nc9_verdict() {
   fi
   printf 'R7 control NC9: new namespace profile loaded=%s; seen=%s; removed=%s; check=%s; passed=false\n' \
     "$loaded" "$seen" "$removed" "$check" >&2
+  with=$(r7_effects_names "$3" "$6")
+  after=$(r7_effects_names "$3" "$4")
+  {
+    printf 'R7 control NC9: check status=%s; entries changed with the profile=%s; after the removal=%s\n' \
+      "$status" "$(grep -c . <<< "$with" || :)" "$(grep -c . <<< "$after" || :)"
+    if [[ -n $out ]]; then LC_ALL=C tr -c ' -~\n' '?' <<< "$out" | r7_bounded 'R7 control NC9 check output'; fi
+    if [[ -n $with ]]; then r7_bounded 'R7 control NC9 with the profile' <<< "$with"; fi
+    if [[ -n $after ]]; then r7_bounded 'R7 control NC9 after the removal' <<< "$after"; fi
+  } >&2
   return 1
 }
 
@@ -253,7 +292,7 @@ r7_namespace_control() {
   out=$(r7_effects_check "$role" "$s0" "$base/s1.nc9" "$r7_launcher" "${r7_hashes[@]}" 2>&1) || status=$?
   rmdir -- "$ns"
   r7_snapshot "$base/s1.after-nc9"
-  r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9" "$loaded"
+  r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9" "$loaded" "$base/s1.nc9"
 }
 
 # Step 7. Nothing in the inventory changed after S1: not in the controls,
@@ -315,13 +354,14 @@ r7_baseline() {
   } | LC_ALL=C sort > "$1"
 }
 
-# At most 40 lines of stdin, each after `<prefix>: `, then how many were left out.
+# At most 40 lines of stdin, each after `<prefix>: `, then how many were left
+# out. `#` becomes `\x23`: the runner parses `##[` anywhere in a line.
 # usage: r7_bounded <prefix>
 r7_bounded() {
   local line n=0
   while IFS= read -r line; do
     n=$((n + 1))
-    if (( n <= 40 )); then printf '%s: %s\n' "$1" "$line"; fi
+    if (( n <= 40 )); then printf '%s: %s\n' "$1" "${line//[#]/\\x23}"; fi
   done
   if (( n > 40 )); then printf '%s: %d more\n' "$1" "$((n - 40))"; fi
 }
