@@ -97,8 +97,8 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (29 `session::*` functions: lifecycle,
-messages, branching/fork, attachments) is documented in the spec and on each
+The full function surface (32 `session::*` functions: lifecycle,
+messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
 Two functions write a session's title, description and metadata.
@@ -121,7 +121,57 @@ lists; the write and its event happen all the same. Write metadata with
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
 or set it to false to include sub-agents. This combines with `status`,
 `kinds`, `harnesses` and `metadata` filters before ordering and pagination,
-so `limit` counts matching root sessions.
+so `limit` counts matching root sessions. `side_chats: false` also leaves
+out side chats (metadata `side_chat_of`), which a chat shows inside their
+conversation rather than as rows.
+
+A conversation is archived when its root session has `metadata.archived_at`
+(epoch ms). `session::archive { session_id }` sets it and
+`session::unarchive { session_id }` removes it (`at`, epoch ms and at most
+now, records an earlier date for an import or a demo seed), both under the session's
+write lock without bumping `updated_at` (so an unarchived conversation
+returns to its old place), both answering `{ meta, changed }` and calling
+`session::on-meta-updated` only when something changed; archiving again
+keeps the first date. The event's `timestamp` is read under that lock, so
+a later commit never carries an earlier time; two in the same millisecond
+carry the same one, and a client that gets an archive and an unarchive of
+one session with equal times cannot order them (it re-reads the session).
+They take only a root: a session whose metadata has
+`spawned_by`, `parent_session_id` or `side_chat_of` is
+`session/invalid_request`, an unknown one `session/not_found`. Sub-agents
+and side chats are never marked: a session counts as archived when it or an
+ancestor (followed through `parent_session_id`, else `side_chat_of`, each a
+non-empty string; a cycle or a missing parent ends the walk) has the key.
+Only these two functions write it: `session::patch-meta` (`set` or `unset`),
+`session::create`, `session::ensure` (when it creates) and
+`session::set-harness` (`unset`) refuse `archived_at` with
+`session/invalid_request`; `session::set-meta` keeps the stored value
+whatever map it is given, and `session::fork` drops it.
+
+`session::list` and `session::search` take `archived: "exclude" | "only" |
+"any"` (default `any`, so the harness's tree walk and cascade delete still
+see every child). The mention menus always leave archived conversations out:
+`session::mention::search` never offers a session that counts as archived,
+and `session::attachments::mention::search` offers nothing for one. `session::list` also takes `order: "archived_desc"` (the
+own `archived_at`, newest first, then `updated_at`, then id; the unarchived
+last) and `"size_desc"` (the tree size, largest first, then id),
+`include_size` (each row gets `size`; only the page's trees are read unless
+`size_desc` or `include_totals` needs them all) and `include_totals`
+(`totals: { count, bytes? }` over the whole filtered set; `bytes`, the union
+of the trees, only with `include_size`); `limit: 0` with `include_totals`
+answers the count alone. A cursor carries the keys of its order as they were
+(for `size_desc`, the size read when its page was made): in `size_desc` and
+`archived_desc`, pages can skip or repeat a session whose size or archive
+date changed between calls, so dedupe by id.
+
+`session::sizes { session_ids }` (at most 500) answers `{ sizes: { [id]:
+{ bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known
+id: the session's tree (itself, its sub-agents and side chats, found by
+walking down from the id, so the cost follows that tree), each log as
+stored (superseded records included) plus every attachment file, which is
+what `harness::delete-session-tree` frees. Sizes come from a `stat`, never
+a log replay; a bridged instance asks its main
+(`session::store::stored-sizes`).
 
 A session records the harness that runs it: the agent loop, its tools and
 its sign-in. `session::create` and `session::ensure` take `harness` (a worker

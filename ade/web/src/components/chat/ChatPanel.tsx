@@ -118,6 +118,7 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const {
     conversations,
+    conversationRecords,
     activeId,
     active,
     watchConversation,
@@ -170,8 +171,10 @@ export function ChatPanel({
     ownKey !== undefined && ownId
       ? conversations.find((conversation) => conversation.id === ownId)
       : undefined
+  // A pinned column keeps showing its chat when another client archives it:
+  // the sidebar drops the conversation, the record stays (chat-archive §7).
   const displayedConversation = pinned
-    ? (conversations.find(
+    ? ((conversationRecords ?? conversations).find(
         (conversation) => conversation.id === conversationId,
       ) ?? null)
     : (ownConversation ?? active)

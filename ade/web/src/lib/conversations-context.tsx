@@ -20,6 +20,7 @@ import {
 import {
   type ConversationsApi,
   startingModel,
+  useConversationOpener,
   useConversations,
 } from '@/hooks/use-conversations'
 import {
@@ -259,6 +260,9 @@ export function ConversationsProvider({
   createNewRef.current = api.createNew
   const conversationsRef = useRef(api.conversations)
   conversationsRef.current = api.conversations
+  // By id, archived conversations included (a pinned panel shows one).
+  const conversationRecordsRef = useRef(api.conversationRecords)
+  conversationRecordsRef.current = api.conversationRecords
   const decisionCopies = api.conversations
     .filter(
       (conversation) =>
@@ -360,7 +364,7 @@ export function ConversationsProvider({
       composerModel(conversationId) {
         const requested = conversationId?.trim()
         return composerModelFor(
-          conversationsRef.current,
+          conversationRecordsRef.current ?? conversationsRef.current,
           requested || activeIdRef.current,
           startingModelRef.current(),
         )
@@ -410,9 +414,15 @@ export function ConversationsProvider({
     }
   }, [injectableUiRuntime])
 
-  const openConversation = useCallback((sessionId: string) => {
-    conversationAdapterRef.current?.selectConversation(sessionId)
-  }, [])
+  // An archived conversation opens in a panel of its own (chat-archive §7).
+  const openConversation = useConversationOpener({
+    conversations: api.conversations,
+    conversationRecords: api.conversationRecords,
+    activeId: api.activeId,
+    select: (sessionId) =>
+      conversationAdapterRef.current?.selectConversation(sessionId),
+    openInPanel: openConversationInPanel,
+  })
   // A `@session(id=…)` pill anywhere in the tab opens its chat through this.
   useEffect(() => setMentionSessionOpener(openConversation), [openConversation])
 

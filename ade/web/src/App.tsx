@@ -1837,13 +1837,14 @@ function ScreenBody({
 }: ScreenBodyProps) {
   // The active conversation's working dir, forwarded live so ext pages
   // (e.g. the shell explorer) can follow the chat's folder in a split.
-  const { active, conversations } = useConversationsCtx()
+  const { active, conversations, conversationRecords } = useConversationsCtx()
   const conversationId = sessionIdForChatScreen(screen)
   const decisionBinding = useDecisionChatBinding(conversationId ?? '')
   const decisionCopy =
     conversationId &&
-    conversations.find((row) => row.id === conversationId)?.sessionMetadata
-      ?.side_chat_question
+    (conversationRecords ?? conversations).find(
+      (row) => row.id === conversationId,
+    )?.sessionMetadata?.side_chat_question
   const setDirty = useCallback(
     (dirty: boolean | string) =>
       setPaneDirty(

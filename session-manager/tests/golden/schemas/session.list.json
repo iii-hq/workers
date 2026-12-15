@@ -3,12 +3,23 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "ArchivedFilter": {
+        "description": "Which sessions `session::list` and `session::search` keep by archive state: `exclude` leaves out every session that counts as archived, `only` keeps only those, `any` (the default) keeps every session. A session counts as archived when it or an ancestor (followed through `metadata.parent_session_id`, else `metadata.side_chat_of`) has `metadata.archived_at`, so a sub-agent or a side chat of an archived conversation is archived with it.",
+        "enum": [
+          "exclude",
+          "only",
+          "any"
+        ],
+        "type": "string"
+      },
       "ListOrder": {
-        "description": "Sort order for `session::list`.",
+        "description": "Sort order for `session::list`. `archived_desc`: the session's own `metadata.archived_at`, newest first, then `updated_at` newest first, then id; sessions without it last. `size_desc`: the size of the session's tree (`size.bytes`), largest first, then id; computed even when `include_size` is false. Ties break by id, descending in every order but `created_asc`. A cursor holds its last row's keys as they were: in `size_desc` and `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
         "enum": [
           "created_asc",
           "created_desc",
-          "updated_desc"
+          "updated_desc",
+          "archived_desc",
+          "size_desc"
         ],
         "type": "string"
       },
@@ -33,8 +44,19 @@
       }
     },
     "properties": {
+      "archived": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ArchivedFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Keep sessions by archive state. Default `any`. A session counts as archived when it or an ancestor (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`."
+      },
       "cursor": {
-        "description": "Opaque pagination cursor from a previous response.",
+        "description": "Opaque pagination cursor from a previous response, bound to its order. With `size_desc` or `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
         "type": [
           "string",
           "null"
@@ -50,6 +72,20 @@
           "null"
         ]
       },
+      "include_size": {
+        "description": "Give each listed session `size`: its tree's disk space. Only the page's trees are read, unless `order` is `size_desc` or `include_totals` is set (those read every tree the filters keep).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "include_totals": {
+        "description": "Add `totals` over the whole filtered set, not just the page.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "kinds": {
         "description": "Only sessions whose kind is one of these. Omit for every kind; an empty list matches nothing.",
         "items": {
@@ -61,7 +97,7 @@
         ]
       },
       "limit": {
-        "description": "Page size. Default 50, clamped to the configured maximum.",
+        "description": "Page size. Default 50, clamped to the configured maximum. `0` with `include_totals` returns no sessions, only `totals`.",
         "format": "uint",
         "minimum": 0.0,
         "type": [
@@ -90,6 +126,13 @@
       },
       "roots": {
         "description": "When true, only sessions without a `spawned_by` key in metadata. Omit or set false for every session, including sub-agents.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "side_chats": {
+        "description": "When false, leave out side chats (metadata `side_chat_of`), which a chat shows inside their conversation, never as list rows, so `totals` counts only rows. Omit or set true for every session.",
         "type": [
           "boolean",
           "null"
@@ -158,17 +201,32 @@
         ],
         "type": "object"
       },
-      "SessionKind": {
-        "description": "Who a session is for. `user` (the default) is a human-facing chat — what the console lists by default; `automation` is a machine-driven run; `e2e` is a session created by an end-to-end suite (harness-e2e). Consumers filter on it (`session::list` `kinds`); the store never changes behaviour on it.",
-        "enum": [
-          "user",
-          "automation",
-          "e2e"
+      "ListTotals": {
+        "description": "Counts over every session the filters keep, whatever the page.",
+        "properties": {
+          "bytes": {
+            "description": "The disk space of their trees, each session counted once; only with `include_size`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "count": {
+            "description": "Sessions the filters keep.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
         ],
-        "type": "string"
+        "type": "object"
       },
-      "SessionMeta": {
-        "description": "A session's metadata record.",
+      "ListedSession": {
+        "description": "One listed session: its metadata record, plus `size` when the request asked `include_size`.",
         "properties": {
           "created_at": {
             "description": "Milliseconds since epoch.",
@@ -235,6 +293,17 @@
           "session_id": {
             "type": "string"
           },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SessionSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The disk space of the session's tree (itself, its sub-agents and side chats); only with `include_size`."
+          },
           "status": {
             "$ref": "#/definitions/SessionStatus"
           },
@@ -265,6 +334,51 @@
         ],
         "type": "object"
       },
+      "SessionKind": {
+        "description": "Who a session is for. `user` (the default) is a human-facing chat — what the console lists by default; `automation` is a machine-driven run; `e2e` is a session created by an end-to-end suite (harness-e2e). Consumers filter on it (`session::list` `kinds`); the store never changes behaviour on it.",
+        "enum": [
+          "user",
+          "automation",
+          "e2e"
+        ],
+        "type": "string"
+      },
+      "SessionSize": {
+        "description": "The disk space a conversation takes: its session and every session that has it as an ancestor (sub-agents, side chats), which is what deleting the conversation's tree frees.",
+        "properties": {
+          "attachment_bytes": {
+            "description": "The size on disk of every attachment file of the tree (data and sidecar).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "bytes": {
+            "description": "`transcript_bytes + attachment_bytes`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Sessions in the tree, the conversation itself included.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "transcript_bytes": {
+            "description": "The length of each session log of the tree as stored, superseded records included.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attachment_bytes",
+          "bytes",
+          "sessions",
+          "transcript_bytes"
+        ],
+        "type": "object"
+      },
       "SessionStatus": {
         "description": "Coarse session lifecycle status, rendered directly by consumers.",
         "enum": [
@@ -286,9 +400,20 @@
       },
       "sessions": {
         "items": {
-          "$ref": "#/definitions/SessionMeta"
+          "$ref": "#/definitions/ListedSession"
         },
         "type": "array"
+      },
+      "totals": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ListTotals"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Present with `include_totals`."
       }
     },
     "required": [

@@ -137,9 +137,11 @@ export function SpawnActivityDisplay({
     requestSessionId: req?.session_id,
     parentSessionId,
     functionCallId,
-    conversations: ctx?.conversations ?? [],
+    conversations: ctx?.conversationRecords ?? ctx?.conversations ?? [],
   })
-  const child = ctx?.conversations.find(
+  // Archived conversations included: an open chat shows its sub-agents
+  // whether or not the sidebar lists them (chat-archive §7).
+  const child = (ctx?.conversationRecords ?? ctx?.conversations)?.find(
     (conversation) => conversation.id === childSessionId,
   )
   const signal = useLiveSubagentActivity(childSessionId, child?.status)

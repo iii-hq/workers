@@ -333,7 +333,9 @@ export function ChatAside({
     () => new Set(),
   )
   const listed = forkId
-    ? ctx.conversations.find((c) => c.id === forkId)
+    ? (ctx.conversationRecords ?? ctx.conversations).find(
+        (c) => c.id === forkId,
+      )
     : undefined
   const fork =
     (listed && !discarding.has(listed.id) ? listed : null) ??
@@ -474,7 +476,9 @@ export function ChatAside({
     : []
   const openChat =
     engine && openId
-      ? (ctx.conversations.find((c) => c.id === openId) ?? null)
+      ? ((ctx.conversationRecords ?? ctx.conversations).find(
+          (c) => c.id === openId,
+        ) ?? null)
       : null
   useEffect(
     () => (engine && openId ? watchConversation(openId) : undefined),
