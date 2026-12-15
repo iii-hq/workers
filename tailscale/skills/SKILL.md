@@ -45,9 +45,13 @@ unless `serve::reset` is called with `confirm=true`.
 ## Boundaries
 
 - Read functions (`status`, `peers::list`, `netcheck`, `ping`, `whois`,
-  `dns::status`, `prefs::get`, `serve::list`, `devices::list`, …) are allowed by
-  default. Everything else changes the node or the network and is
-  approval-gated; do not chain approvals for a person, ask once per action.
+  `dns::status`, `prefs::get`, `serve::list`, …) are allowed by default.
+  Everything else changes the node or the network and is approval-gated; do
+  not chain approvals for a person, ask once per action.
+- Every `devices::*` function goes to approval, reads included, unless an
+  operator granted it: the admin API reads every device the credential sees.
+- A device write that answers `refreshed: null` has applied; `refresh_error`
+  says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's
   explicit yes in that conversation, and say that anyone with the link can
   open it.

@@ -3,10 +3,93 @@
 mod stand_in;
 
 use serde_json::json;
+use std::time::Duration;
+
 use stand_in::{hook_token, world};
-use tailscale::functions::devices::{self, DeviceInput, ListInput, RoutesInput, TagsInput};
+use tailscale::api::Api;
+use tailscale::functions::devices::{
+    self, AuthorizeInput, ChangeOutput, DeviceInput, IpInput, KeyExpiryInput, ListInput,
+    RenameInput, RoutesInput, TagsInput,
+};
 use wiremock::matchers::{body_json, body_string_contains, header, method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
+
+/// Every write that reads the device back, by the path it POSTs to under `/device/nHub`.
+const READ_BACK_WRITES: [&str; 6] = ["/authorized", "/expire", "/name", "/tags", "/key", "/ip"];
+
+async fn write(api: &Api, rest: &str) -> Result<ChangeOutput, String> {
+    let device = || "nHub".to_string();
+    match rest {
+        "/authorized" => {
+            devices::authorize(
+                api,
+                AuthorizeInput {
+                    device: device(),
+                    authorized: true,
+                },
+            )
+            .await
+        }
+        "/expire" => devices::expire(api, DeviceInput { device: device() }).await,
+        "/name" => {
+            devices::rename(
+                api,
+                RenameInput {
+                    device: device(),
+                    name: "hub2".into(),
+                },
+            )
+            .await
+        }
+        "/tags" => {
+            devices::tags_set(
+                api,
+                TagsInput {
+                    device: device(),
+                    tags: vec!["tag:hub".into()],
+                },
+            )
+            .await
+        }
+        "/key" => {
+            devices::key_expiry_set(
+                api,
+                KeyExpiryInput {
+                    device: device(),
+                    disabled: true,
+                },
+            )
+            .await
+        }
+        "/ip" => {
+            devices::ip_set(
+                api,
+                IpInput {
+                    device: device(),
+                    ipv4: "100.64.0.9".into(),
+                },
+            )
+            .await
+        }
+        other => panic!("no write posts to {other}"),
+    }
+}
+
+/// Mounts a POST that succeeds and a read back that answers `read_back`.
+async fn mount_write(server: &wiremock::MockServer, rest: &str, read_back: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v2/device/nHub{rest}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/device/nHub"))
+        .respond_with(read_back)
+        .expect(1)
+        .mount(server)
+        .await;
+}
 
 fn device_json() -> serde_json::Value {
     json!({
@@ -321,4 +404,171 @@ fn each_forbidden_part_of_the_api_origin_is_refused_on_its_own() {
     }
     config.api.base_url = "https://api.tailscale.com".into();
     config.validate().unwrap();
+}
+
+#[tokio::test]
+async fn a_write_answers_the_device_it_read_back() {
+    let w = world(hook_token(), |_| {}).await;
+    for rest in READ_BACK_WRITES {
+        mount_write(
+            &w.server,
+            rest,
+            ResponseTemplate::new(200).set_body_json(device_json()),
+        )
+        .await;
+        let answer = write(&w.api, rest).await.unwrap();
+        assert!(answer.applied, "{rest}");
+        assert_eq!(answer.refreshed.unwrap().hostname, "hub", "{rest}");
+        assert_eq!(answer.refresh_error, None, "{rest}");
+        w.server.verify().await;
+        w.server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn a_write_whose_read_back_fails_has_still_applied() {
+    let w = world(hook_token(), |_| {}).await;
+    for rest in READ_BACK_WRITES {
+        mount_write(
+            &w.server,
+            rest,
+            ResponseTemplate::new(503).set_body_json(json!({"message": "try later"})),
+        )
+        .await;
+        let answer = write(&w.api, rest).await.unwrap();
+        assert!(answer.applied, "{rest}");
+        assert!(answer.refreshed.is_none(), "{rest}");
+        let why = answer.refresh_error.unwrap();
+        assert!(why.starts_with("unavailable:"), "{rest}: {why}");
+        assert!(why.contains("try later"), "{rest}: {why}");
+        w.server.verify().await;
+        w.server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn a_write_whose_read_back_times_out_has_still_applied() {
+    let w = world(hook_token(), |api| api.timeout_ms = 200).await;
+    for rest in READ_BACK_WRITES {
+        mount_write(
+            &w.server,
+            rest,
+            ResponseTemplate::new(200)
+                .set_body_json(device_json())
+                .set_delay(Duration::from_secs(5)),
+        )
+        .await;
+        let answer = write(&w.api, rest).await.unwrap();
+        assert!(answer.applied, "{rest}");
+        assert!(answer.refreshed.is_none(), "{rest}");
+        let shown = serde_json::to_value(&answer).unwrap();
+        let why = answer.refresh_error.unwrap();
+        assert!(why.starts_with("unavailable:"), "{rest}: {why}");
+        assert_eq!(shown["refreshed"], serde_json::Value::Null, "{rest}");
+        w.server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn a_write_the_api_refuses_is_an_error_and_reads_nothing_back() {
+    let w = world(hook_token(), |_| {}).await;
+    for (status, code) in [(500, "unavailable:"), (403, "forbidden:")] {
+        for rest in READ_BACK_WRITES {
+            Mock::given(method("POST"))
+                .and(path(format!("/api/v2/device/nHub{rest}")))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(json!({"message": "not this one"})),
+                )
+                .expect(1)
+                .mount(&w.server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v2/device/nHub"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(device_json()))
+                .expect(0)
+                .mount(&w.server)
+                .await;
+            let error = write(&w.api, rest).await.unwrap_err();
+            assert!(error.starts_with(code), "{status} {rest}: {error}");
+            assert!(error.contains("not this one"), "{status} {rest}: {error}");
+            w.server.verify().await;
+            w.server.reset().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_write_answered_2xx_has_applied_whatever_its_body() {
+    let w = world(hook_token(), |_| {}).await;
+    for rest in READ_BACK_WRITES {
+        Mock::given(method("POST"))
+            .and(path(format!("/api/v2/device/nHub{rest}")))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("not json", "application/json"))
+            .expect(1)
+            .mount(&w.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2/device/nHub"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(device_json()))
+            .expect(1)
+            .mount(&w.server)
+            .await;
+        let answer = write(&w.api, rest).await.unwrap();
+        assert!(answer.applied, "{rest}");
+        assert_eq!(answer.refreshed.unwrap().hostname, "hub", "{rest}");
+        assert_eq!(answer.refresh_error, None, "{rest}");
+        w.server.verify().await;
+        w.server.reset().await;
+    }
+}
+
+/// An API on a raw socket: a POST answers 200 with headers and then a body that
+/// never finishes; a GET answers the device whole.
+fn api_whose_post_body_stalls() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            if head.starts_with(b"POST ") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"par",
+                );
+                held.push(stream);
+            } else {
+                let body = device_json().to_string();
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
+    });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn a_write_whose_2xx_body_stalls_has_still_applied() {
+    let base_url = api_whose_post_body_stalls();
+    let w = world(hook_token(), |api| {
+        api.base_url = base_url;
+        api.timeout_ms = 300;
+    })
+    .await;
+    for rest in READ_BACK_WRITES {
+        let answer = write(&w.api, rest).await.unwrap();
+        assert!(answer.applied, "{rest}");
+        assert_eq!(answer.refreshed.unwrap().hostname, "hub", "{rest}");
+        assert_eq!(answer.refresh_error, None, "{rest}");
+    }
 }

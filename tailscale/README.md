@@ -81,6 +81,8 @@ The token is kept in memory until a minute before it expires and renewed once wh
 
 Give the OAuth client only the scopes for what it should do: `devices:core` and `devices:routes`, and their `:read` forms. To set tags, the client must own them in the policy's `tagOwners`.
 
+`authorize`, `expire`, `rename`, `tags::set`, `key-expiry::set` and `ip::set` read the device back after the change and answer `{ device, applied, refreshed, refresh_error }`. A failed change is an error. Once the change has succeeded it stands: when the read back fails, the call still succeeds with `refreshed: null` and `refresh_error` saying why (`<code>: …`), so retry only `devices::get`, never the change.
+
 **Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`).
 
 ## Run from source with compose
@@ -107,4 +109,4 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 - Serve routes are reachable only by devices your tailnet policy admits and carry `Tailscale-User-Login` / `Tailscale-User-Name` headers. Funnel routes are public and carry no identity headers; both locks (`allow_funnel` and `confirm_public`) are required and the page confirms before publishing.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute path; the Console target for `share` must be a loopback URL pointing at the Console root.
 - Responses never include node keys, private keys, capability maps, or login secrets; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
-- Admin API reads (`devices::list`, `get`, `routes::list`) are allowed for agents by default; every admin API change needs approval. Changing a device's tags or routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.
+- Every admin API function needs approval, reads (`devices::list`, `get`, `routes::list`) included: with an admin credential they read owner logins, hostnames and subnet routes across the credential's whole inventory, not just the peers this node sees. An operator who wants agents to read that inventory grants those three in `iii-permissions.yaml` explicitly. Changing a device's tags or routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.

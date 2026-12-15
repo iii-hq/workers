@@ -59,6 +59,9 @@ pub struct Request {
     pub body: Body,
     pub accept: Option<&'static str>,
     pub if_match: Option<String>,
+    /// A 2xx answer's body is neither read nor parsed: the status alone says the
+    /// request applied. A non-2xx answer's body is still read for the error.
+    pub discard_body: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +84,7 @@ impl Request {
             body: Body::None,
             accept: None,
             if_match: None,
+            discard_body: false,
         }
     }
 
@@ -99,6 +103,13 @@ impl Request {
 
     pub fn query(mut self, key: &str, value: impl Into<String>) -> Self {
         self.query.push((key.to_string(), value.into()));
+        self
+    }
+
+    /// For a write whose answer nothing reads: a 2xx status means applied, whatever
+    /// its body, so a body that stalls, breaks off or is malformed cannot fail it.
+    pub fn discard_body(mut self) -> Self {
+        self.discard_body = true;
         self
     }
 }
@@ -199,6 +210,15 @@ impl Api {
             .get(reqwest::header::ETAG)
             .and_then(|value| value.to_str().ok())
             .map(ToOwned::to_owned);
+        if request.discard_body && (200..300).contains(&status) {
+            // Dropping the answer stops reading its body.
+            drop(response);
+            return Ok(Response {
+                status,
+                etag,
+                body: Value::Null,
+            });
+        }
         let is_json = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)

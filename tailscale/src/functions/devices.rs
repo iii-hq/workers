@@ -23,19 +23,42 @@ pub const ROUTES_SET_ID: &str = "tailscale::devices::routes::set";
 pub const KEY_EXPIRY_SET_ID: &str = "tailscale::devices::key-expiry::set";
 pub const IP_SET_ID: &str = "tailscale::devices::ip::set";
 
+/// Ends the description of every write that reads the device back afterwards.
+macro_rules! read_back {
+    () => {
+        " Answers the device as read back after the change. When that read fails the change has still applied: `refreshed` is null and `refresh_error` says why, so retry only devices::get, never the change."
+    };
+}
+
 const LIST_DESC: &str = "List every device in the tailnet from the admin API: name, addresses, owner, OS, tags, whether it is connected to the control plane, last seen, key expiry, and the routes and exit node it offers and has enabled.";
 const GET_DESC: &str = "One device of the tailnet by id, as devices::list describes it.";
 const ROUTES_LIST_DESC: &str = "The subnet routes and exit-node routes (0.0.0.0/0, ::/0) a device advertises, and which of them are enabled.";
-const AUTHORIZE_DESC: &str = "Authorize a device waiting for approval, or with authorized=false take its authorization away (it drops off the tailnet).";
+const AUTHORIZE_DESC: &str = concat!(
+    "Authorize a device waiting for approval, or with authorized=false take its authorization away (it drops off the tailnet).",
+    read_back!()
+);
 const DELETE_DESC: &str = "Remove a device from the tailnet. It must sign in again to come back; anything reaching it, or through it, stops.";
-const EXPIRE_DESC: &str =
-    "Expire a device's node key now: it is disconnected until it signs in again.";
-const RENAME_DESC: &str =
-    "Set a device's machine name (its MagicDNS name). Links using the old name stop resolving.";
-const TAGS_SET_DESC: &str = "Replace a device's tags. Tags change what the access policy lets it reach and what reaches it, and a tagged device no longer belongs to its user: check what the access policy grants the new tags first.";
+const EXPIRE_DESC: &str = concat!(
+    "Expire a device's node key now: it is disconnected until it signs in again.",
+    read_back!()
+);
+const RENAME_DESC: &str = concat!(
+    "Set a device's machine name (its MagicDNS name). Links using the old name stop resolving.",
+    read_back!()
+);
+const TAGS_SET_DESC: &str = concat!(
+    "Replace a device's tags. Tags change what the access policy lets it reach and what reaches it, and a tagged device no longer belongs to its user: check what the access policy grants the new tags first.",
+    read_back!()
+);
 const ROUTES_SET_DESC: &str = "Set which of a device's advertised routes are enabled; routes left out are disabled. Leaving out 0.0.0.0/0 and ::/0 stops it serving as an exit node, and devices using it lose their internet until they switch.";
-const KEY_EXPIRY_SET_DESC: &str = "Turn a device's key expiry off (disabled=true) or back on.";
-const IP_SET_DESC: &str = "Set a device's Tailscale IPv4 address. Anything addressing it by the old IP stops reaching it.";
+const KEY_EXPIRY_SET_DESC: &str = concat!(
+    "Turn a device's key expiry off (disabled=true) or back on.",
+    read_back!()
+);
+const IP_SET_DESC: &str = concat!(
+    "Set a device's Tailscale IPv4 address. Anything addressing it by the old IP stops reaching it.",
+    read_back!()
+);
 
 /// A device as the control plane knows it. Public node and machine keys are left out.
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
@@ -241,6 +264,20 @@ pub struct RoutesOutput {
     pub exit_node_enabled: bool,
 }
 
+/// What a write that reads the device back answers once the change has applied.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ChangeOutput {
+    /// Device id that was changed.
+    pub device: String,
+    /// Always true when the call succeeds: the change has taken effect.
+    pub applied: bool,
+    /// The device as read back after the change; `null` when that read failed.
+    pub refreshed: Option<Device>,
+    /// Why the read back failed (`<code>: <reason>`); `null` when it worked. The change has
+    /// applied all the same: retry only devices::get, never the change.
+    pub refresh_error: Option<String>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DeleteOutput {
     /// Device id that was removed.
@@ -254,14 +291,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ListInput, ListOutput>(LIST_ID, LIST_DESC),
         spec::<DeviceInput, Device>(GET_ID, GET_DESC),
         spec::<DeviceInput, RoutesOutput>(ROUTES_LIST_ID, ROUTES_LIST_DESC),
-        spec::<AuthorizeInput, Device>(AUTHORIZE_ID, AUTHORIZE_DESC),
+        spec::<AuthorizeInput, ChangeOutput>(AUTHORIZE_ID, AUTHORIZE_DESC),
         spec::<DeviceInput, DeleteOutput>(DELETE_ID, DELETE_DESC),
-        spec::<DeviceInput, Device>(EXPIRE_ID, EXPIRE_DESC),
-        spec::<RenameInput, Device>(RENAME_ID, RENAME_DESC),
-        spec::<TagsInput, Device>(TAGS_SET_ID, TAGS_SET_DESC),
+        spec::<DeviceInput, ChangeOutput>(EXPIRE_ID, EXPIRE_DESC),
+        spec::<RenameInput, ChangeOutput>(RENAME_ID, RENAME_DESC),
+        spec::<TagsInput, ChangeOutput>(TAGS_SET_ID, TAGS_SET_DESC),
         spec::<RoutesInput, RoutesOutput>(ROUTES_SET_ID, ROUTES_SET_DESC),
-        spec::<KeyExpiryInput, Device>(KEY_EXPIRY_SET_ID, KEY_EXPIRY_SET_DESC),
-        spec::<IpInput, Device>(IP_SET_ID, IP_SET_DESC),
+        spec::<KeyExpiryInput, ChangeOutput>(KEY_EXPIRY_SET_ID, KEY_EXPIRY_SET_DESC),
+        spec::<IpInput, ChangeOutput>(IP_SET_ID, IP_SET_DESC),
     ]
 }
 
@@ -353,20 +390,36 @@ fn routes_output(device: &str, body: &Value) -> RoutesOutput {
     }
 }
 
-/// POST `body` to the device's `rest`, then read the device back.
-async fn change(api: &Api, device: &str, rest: &str, body: Value) -> Result<Device, String> {
-    api.send(Request::post(device_path(device, rest)?, body))
+/// POST `body` to the device's `rest`, then read the device back. A failed POST is an
+/// error, and a 2xx POST has applied whatever its body; once it has succeeded the change stands, so a failed read back is reported in
+/// the answer, never as a failure a caller would retry the change for.
+async fn change(api: &Api, device: &str, rest: &str, body: Value) -> Result<ChangeOutput, String> {
+    // The POST's answer is never read: a 2xx status alone means the change applied.
+    api.send(Request::post(device_path(device, rest)?, body).discard_body())
         .await?;
-    get(
+    let read = get(
         api,
         DeviceInput {
             device: device.to_string(),
         },
     )
-    .await
+    .await;
+    let (refreshed, refresh_error) = match read {
+        Ok(refreshed) => (Some(refreshed), None),
+        Err(error) => {
+            tracing::warn!(%error, "device change applied; reading it back failed");
+            (None, Some(error))
+        }
+    };
+    Ok(ChangeOutput {
+        device: device.to_string(),
+        applied: true,
+        refreshed,
+        refresh_error,
+    })
 }
 
-pub async fn authorize(api: &Api, input: AuthorizeInput) -> Result<Device, String> {
+pub async fn authorize(api: &Api, input: AuthorizeInput) -> Result<ChangeOutput, String> {
     change(
         api,
         &input.device,
@@ -388,15 +441,15 @@ pub async fn delete(api: &Api, input: DeviceInput) -> Result<DeleteOutput, Strin
     })
 }
 
-pub async fn expire(api: &Api, input: DeviceInput) -> Result<Device, String> {
+pub async fn expire(api: &Api, input: DeviceInput) -> Result<ChangeOutput, String> {
     change(api, &input.device, "/expire", json!({})).await
 }
 
-pub async fn rename(api: &Api, input: RenameInput) -> Result<Device, String> {
+pub async fn rename(api: &Api, input: RenameInput) -> Result<ChangeOutput, String> {
     change(api, &input.device, "/name", json!({ "name": input.name })).await
 }
 
-pub async fn tags_set(api: &Api, input: TagsInput) -> Result<Device, String> {
+pub async fn tags_set(api: &Api, input: TagsInput) -> Result<ChangeOutput, String> {
     if let Some(bad) = input
         .tags
         .iter()
@@ -419,7 +472,7 @@ pub async fn routes_set(api: &Api, input: RoutesInput) -> Result<RoutesOutput, S
     Ok(routes_output(&input.device, &response.body))
 }
 
-pub async fn key_expiry_set(api: &Api, input: KeyExpiryInput) -> Result<Device, String> {
+pub async fn key_expiry_set(api: &Api, input: KeyExpiryInput) -> Result<ChangeOutput, String> {
     change(
         api,
         &input.device,
@@ -429,7 +482,7 @@ pub async fn key_expiry_set(api: &Api, input: KeyExpiryInput) -> Result<Device, 
     .await
 }
 
-pub async fn ip_set(api: &Api, input: IpInput) -> Result<Device, String> {
+pub async fn ip_set(api: &Api, input: IpInput) -> Result<ChangeOutput, String> {
     if input.ipv4.parse::<std::net::Ipv4Addr>().is_err() {
         return Err(format!(
             "invalid_request: `{}` is not an IPv4 address",
