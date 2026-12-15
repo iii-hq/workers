@@ -145,6 +145,9 @@ pub struct Mapper {
     written: HashSet<String>,
     /// The agent's notices so far, only to keep their entry ids unique.
     notices: u32,
+    /// The agent's compactions by id: the error it gave, and whether the
+    /// notice of its end is written.
+    compactions: HashMap<String, (Option<String>, bool)>,
 }
 
 impl Mapper {
@@ -161,6 +164,7 @@ impl Mapper {
             images: HashMap::new(),
             written: HashSet::new(),
             notices: 0,
+            compactions: HashMap::new(),
         }
     }
 
@@ -291,6 +295,7 @@ impl Mapper {
             Some("tool_call" | "tool_call_update") => self.tool_call(update, prepared),
             Some("plan") => self.plan(update),
             Some("notice") => self.agent_notice(update),
+            Some("compaction_update") => self.compaction(update),
             _ => vec![],
         }
     }
@@ -302,9 +307,38 @@ impl Mapper {
         out
     }
 
-    /// No text, thought, call or card was written this turn.
+    /// No text, thought, call, card or compaction was written this turn.
     pub fn wrote_nothing(&self) -> bool {
-        self.n == 0
+        self.n == 0 && !self.compactions.values().any(|(_, written)| *written)
+    }
+
+    /// A `compaction_update`. A notice cannot change once written, so a
+    /// compaction gets one when it ends, completed or failed, and no more.
+    fn compaction(&mut self, update: &Value) -> Vec<Write> {
+        let Some(id) = update["compactionId"].as_str() else {
+            return vec![];
+        };
+        let (error, written) = self.compactions.entry(id.to_string()).or_default();
+        if let Some(text) = update["error"].as_str().filter(|e| !e.trim().is_empty()) {
+            *error = Some(text.trim().trim_end_matches('.').to_string());
+        }
+        let (message, tone) = match (update["status"].as_str(), error) {
+            _ if *written => return vec![],
+            (Some("completed"), _) => ("The agent compacted the conversation.".to_string(), "info"),
+            (Some("failed"), Some(error)) => (
+                format!("The agent could not compact the conversation: {error}."),
+                "warn",
+            ),
+            (Some("failed"), None) => (
+                "The agent could not compact the conversation.".to_string(),
+                "warn",
+            ),
+            _ => return vec![],
+        };
+        *written = true;
+        let message = single_line(&message, MAX_AGENT_NOTICE_CHARS);
+        let data = json!({"reason": "compaction", "message": message, "tone": tone});
+        self.notice(&format!("compaction_{}", sanitize(id)), data)
     }
 
     /// A `notice` the agent sent: its title and description as one line.
@@ -1987,5 +2021,69 @@ mod tests {
                 .is_empty()
         );
         assert!(m.wrote_nothing());
+    }
+
+    fn compaction(id: &str, status: &str, error: Option<&str>) -> Value {
+        let mut update =
+            json!({"sessionUpdate": "compaction_update", "compactionId": id, "status": status});
+        if let Some(error) = error {
+            update["error"] = json!(error);
+        }
+        update
+    }
+
+    fn compaction_notice(id: &str, message: &str, tone: &str) -> Vec<Write> {
+        vec![Write::Notice {
+            entry_id: format!("e_t1_compaction_{id}"),
+            data: json!({"reason": "compaction", "message": message, "tone": tone}),
+        }]
+    }
+
+    #[test]
+    fn a_compaction_is_one_notice_when_it_ends() {
+        let mut m = Mapper::new("t1");
+        assert!(m.update(&compaction("a", "in_progress", None)).is_empty());
+        let summary = json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "a",
+            "content": {"type": "text", "text": "Summary"}});
+        assert!(m.update(&summary).is_empty());
+        assert!(m.wrote_nothing());
+        assert_eq!(
+            m.update(&compaction("a", "completed", None)),
+            compaction_notice("a", "The agent compacted the conversation.", "info")
+        );
+        assert!(!m.wrote_nothing(), "the turn is not empty");
+        // The same end again, or another status after it, writes nothing.
+        assert!(m.update(&compaction("a", "completed", None)).is_empty());
+        assert!(
+            m.update(&compaction("a", "failed", Some("late")))
+                .is_empty()
+        );
+
+        // The error may come before the end, or with it; the line is one line and capped.
+        m.update(&compaction("b", "in_progress", Some("too\nlarge.")));
+        assert_eq!(
+            m.update(&compaction("b", "failed", None)),
+            compaction_notice(
+                "b",
+                "The agent could not compact the conversation: too large.",
+                "warn"
+            )
+        );
+        assert_eq!(
+            m.update(&compaction("c", "failed", None)),
+            compaction_notice("c", "The agent could not compact the conversation.", "warn")
+        );
+        let long = m.update(&compaction("d", "failed", Some(&"x".repeat(1000))));
+        let [Write::Notice { data, .. }] = long.as_slice() else {
+            panic!("{long:?}")
+        };
+        assert_eq!(data["message"].as_str().unwrap().chars().count(), 300);
+
+        // Any other end, or no id, writes nothing.
+        for status in ["cancelled", "paused", ""] {
+            assert!(m.update(&compaction("e", status, Some("x"))).is_empty());
+        }
+        let no_id = json!({"sessionUpdate": "compaction_update", "status": "completed"});
+        assert!(m.update(&no_id).is_empty());
     }
 }

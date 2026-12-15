@@ -30,6 +30,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   when the agent lists a command named `compact`. The message goes to the
   agent as it is, and the earlier messages a new agent session is owed wait
   for the next message, as for any slash command.
+- **Compaction notices.** When the agent compacts the conversation, the
+  transcript gets one notice line as the compaction ends, saying it was
+  done or why it failed. Version 1 agents are told the worker takes notices
+  and compaction updates.
 
 ### Removed
 

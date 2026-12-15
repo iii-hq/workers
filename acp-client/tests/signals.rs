@@ -1,0 +1,135 @@
+#![cfg(feature = "test-fixtures")]
+//! What the agent says about the conversation beside its reply: a
+//! compaction, and why a turn ended early. Each is one notice line.
+
+mod support;
+
+use std::time::Duration;
+
+use acp_client::runtime::RunTimings;
+use serde_json::{Value, json};
+use support::{Started, boot, eventually, fast_run, wants_v2};
+
+fn msg(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn compaction(id: &str, status: &str, error: Option<&str>) -> Value {
+    let mut update =
+        json!({"sessionUpdate": "compaction_update", "compactionId": id, "status": status});
+    if let Some(error) = error {
+        update["error"] = json!(error);
+    }
+    update
+}
+
+fn entry(s: &Started, id: &str) -> Option<Value> {
+    s.host.transcript("s1").into_iter().find(|e| e["id"] == id)
+}
+
+fn ids(s: &Started) -> Vec<String> {
+    let entries = s.host.transcript("s1").into_iter();
+    entries
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The `session::append` calls for `entry_id`: a notice is written once.
+fn appends(s: &Started, entry_id: &str) -> usize {
+    let calls = s.host.calls().into_iter();
+    calls
+        .filter(|(id, p)| id == "session::append" && p["entry_id"] == entry_id)
+        .count()
+}
+
+async fn run_turn(s: &Started, turn: &str) -> Value {
+    s.turn("s1", turn, json!({})).await.unwrap();
+    s.completed("s1", turn).await
+}
+
+const COMPACTED: &str = "The agent compacted the conversation.";
+
+#[tokio::test]
+async fn a_compaction_in_a_turn_is_one_notice_when_it_ends_and_not_an_empty_turn() {
+    let summary = json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1",
+        "content": {"type": "text", "text": "Summary"}});
+    let updates = [
+        compaction("c1", "in_progress", None),
+        summary,
+        compaction("c1", "completed", None),
+        compaction("c1", "completed", None),
+    ];
+    let s = boot(
+        json!({"prompts": [{"updates": updates}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    assert_eq!(ids(&s), ["e_t1_compaction_c1"]);
+    assert_eq!(
+        entry(&s, "e_t1_compaction_c1").unwrap()["custom"],
+        json!({"custom_type": "notice", "data": {"reason": "compaction", "message": COMPACTED, "tone": "info"}})
+    );
+    assert_eq!(appends(&s, "e_t1_compaction_c1"), 1);
+}
+
+#[tokio::test]
+async fn a_compaction_that_fails_between_turns_says_the_error_it_gave_earlier() {
+    let later = [
+        compaction("c2", "in_progress", Some("context too large")),
+        compaction("c2", "failed", None),
+    ];
+    let script =
+        json!({"prompts": [{"updates": [msg("ok")], "later_delay_ms": 50, "later": later}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    eventually("the notice between turns", || async {
+        entry(&s, "e_t1_after_compaction_c2").is_some()
+    })
+    .await;
+    assert_eq!(
+        entry(&s, "e_t1_after_compaction_c2").unwrap()["custom"]["data"],
+        json!({"reason": "compaction", "tone": "warn",
+               "message": "The agent could not compact the conversation: context too large."})
+    );
+}
+
+#[tokio::test]
+async fn a_v2_compaction_is_a_notice_too() {
+    let updates = [compaction("c1", "failed", None), msg("ok")];
+    let script = json!({"protocol": 2, "prompts": [{"updates": updates}]});
+    let s = boot(script, wants_v2(), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    assert_eq!(
+        entry(&s, "e_t1_compaction_c1").expect("the notice")["custom"]["data"],
+        json!({"reason": "compaction", "tone": "warn",
+               "message": "The agent could not compact the conversation."})
+    );
+}
+
+#[tokio::test]
+async fn a_compaction_the_agent_replays_on_resume_is_not_written_again() {
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let script =
+        json!({"prompts": [{"updates": [compaction("c1", "completed", None), msg("ok")]}]});
+    let s = boot(script, json!({}), run).await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": [msg("ok")]}],
+        "before": {"session/resume": [compaction("c1", "completed", None)]}}));
+    assert_eq!(run_turn(&s, "t2").await["status"], "completed");
+    assert!(s.methods().iter().any(|m| m == "session/resume"));
+    let compactions: Vec<String> = ids(&s)
+        .into_iter()
+        .filter(|id| id.contains("compaction"))
+        .collect();
+    assert_eq!(compactions, ["e_t1_compaction_c1"]);
+}
