@@ -326,12 +326,13 @@ export function Deployments({
     ...deploys.map((r) => (r.local ? barTotal(bars.parts(r.local)) : r.cloud ? barTotal(bars.cloudParts(r.cloud)) : 0)),
   )
   const servingNumber = live?.number ?? null
-  const rollbackTo = target ? (
-    <Button variant="secondary" disabled={locked} onClick={() => onRollback?.(target)}>
-      <RotateCw size={16} aria-hidden />
-      {`Roll back to #${target.number}`}
-    </Button>
-  ) : null
+  const rollbackTo = (size?: 'sm') =>
+    target ? (
+      <Button variant="secondary" size={size} disabled={locked} onClick={() => onRollback?.(target)}>
+        <RotateCw size={16} aria-hidden />
+        {`Roll back to #${target.number}`}
+      </Button>
+    ) : null
   const inCloud = url ? (
     <Button asChild variant="secondary">
       <a href={url} target="_blank" rel="noreferrer">
@@ -368,7 +369,7 @@ export function Deployments({
                 variant="secondary"
                 label="Ask your agent to fix it"
               />
-              {rollbackTo}
+              {rollbackTo()}
             </span>
           }
         />
@@ -405,7 +406,12 @@ export function Deployments({
               { value: 'ready', label: 'Ready', count: count('ready') },
               { value: 'failed', label: 'Failed', count: count('failed') },
               { value: 'canceled', label: 'Canceled & replaced', count: count('canceled') },
-              { value: 'needs', label: 'Needs your action', count: count('needs'), tone: 'warn' },
+              {
+                value: 'needs',
+                label: 'Needs your action',
+                count: count('needs'),
+                tone: count('needs') ? 'warn' : undefined,
+              },
             ]}
           />
           <span className="iii-cloud-dfilters-sel">
@@ -428,7 +434,16 @@ export function Deployments({
       ) : null}
       <Panel className="iii-cloud-panel iii-cloud-deptable" role="region" aria-label="Deployments">
         {reading ? (
-          <Skeleton className="iii-cloud-skeleton-row" />
+          // The list's own shape: a row per deployment, number, commit and time.
+          <div className="iii-cloud-depskel" aria-busy>
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="iii-cloud-depskel-row">
+                <Skeleton className="iii-cloud-depskel-n" />
+                <Skeleton className="iii-cloud-depskel-w" />
+                <Skeleton className="iii-cloud-depskel-t" />
+              </div>
+            ))}
+          </div>
         ) : all.length === 0 && failed ? (
           // An unread list is not an empty one: never "No deployments yet" over "didn't answer".
           <EmptyState
@@ -639,9 +654,9 @@ export function Deployments({
                               onRetry={setRetrying}
                               after={
                                 <>
-                                  {rollbackTo}
+                                  {rollbackTo()}
                                   {url ? (
-                                    <Button asChild variant="secondary">
+                                    <Button asChild variant="secondary" size="sm">
                                       <a href={d.console_url} target="_blank" rel="noreferrer">
                                         Open in iii cloud
                                         <NewTabHint />

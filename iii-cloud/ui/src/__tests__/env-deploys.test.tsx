@@ -257,11 +257,11 @@ describe("a failed deployment's record (Env3)", () => {
     await settle()
     const t = text()
     const title = 'Your app starts its own web server; iii cloud only sends traffic to its http package'
-    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe(title)
-    expect(el.querySelector('.iii-cloud-rec-title')?.textContent).toContain('Failed')
+    expect(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent).toBe(title)
+    expect(el.querySelector('.cl-pagehead')?.textContent).toContain('Failed')
     // The three cells are one line under the title.
     expect(el.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
-    expect(t).toMatch(/#2 · 86c49e1 · started .* · a push to GitHub by a teammate · deployed without a check/)
+    expect(t).toMatch(/86c49e1 · started .* · a push to GitHub by a teammate · deployed without a check/)
     expect(t).toContain('dev still serves #6. Nothing changed for your users.')
     expect(t).toContain('Where it stopped')
     const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')]
@@ -368,7 +368,7 @@ describe("a failed deployment's record (Env3)", () => {
       deployment_id: 'dep-2',
     })
     expect(h.compose.mock.calls[0][0].text).toContain('failed at Workers')
-    expect(path()).toBe('Home / registry · dev / Deployment #2')
+    expect(path()).toBe('Home / registry · dev / #2')
     expect(lastCall(h.calls).id).not.toBe('iii-cloud::deploy')
   })
 

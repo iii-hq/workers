@@ -651,8 +651,10 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           <ErrorPanel error={first.error} action={retry} />
         </div>
       ) : loading ? (
-        <div className="iii-cloud-logs-note">
-          <Skeleton className="iii-cloud-skeleton-row" />
+        <div className="iii-cloud-logs-skel" aria-busy>
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+            <Skeleton key={i} className="iii-cloud-logs-skel-line" />
+          ))}
         </div>
       ) : rows.length ? (
         <ul className="iii-cloud-lrows" data-wrap={wrap || undefined} onKeyDown={move}>
