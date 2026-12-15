@@ -20,7 +20,7 @@ import {
   TableViewport,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronUp, ExternalLink, Lock, TriangleAlert, Unlink } from 'lucide-react'
+import { ChevronDown, ChevronUp, ExternalLink, Lock, TriangleAlert, Unlink } from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import type {
   Criterion,

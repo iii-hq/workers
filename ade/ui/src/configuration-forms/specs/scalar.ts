@@ -177,9 +177,9 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           judgeProvider(
             'judge_provider',
-            'Judge provider',
+            'Decision model',
             'computer::run',
-            "The judge computer::run asks to pick each step. Judge default follows the caller's session, then the judge hub's own provider.",
+            "The decision model computer::run asks to pick each step. The default follows the caller's session, then the decision model hub's own choice.",
           ),
         ],
       },

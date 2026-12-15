@@ -1,12 +1,10 @@
 import {
   AlertCircle,
   ChevronRight,
-  FolderGit2,
-  FolderOpen,
   FolderPlus,
   History,
   Loader2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -16,6 +14,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import {
@@ -24,7 +23,7 @@ import {
   PanelDialogTitle,
 } from '@/components/ui/FormDialog'
 import { KeyHint } from '@/components/ui/KeyHint'
-import { QuietButton } from '@/components/ui/QuietButton'
+import { Pressable } from '@/components/ui/Pressable'
 import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   listSavedFolders,
@@ -357,8 +356,6 @@ export function OpenFolderPicker({
 
   /** The folder "Add folder" adds right now. */
   const target = activeRow?.path ?? (pathMode && !segment ? dir : null)
-  const targetIsProject =
-    activeRow?.git ?? (target === dir ? folderListing?.project : false)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: follow the highlight as it moves
   useEffect(() => {
@@ -559,17 +556,14 @@ export function OpenFolderPicker({
 
         {/* The path field: the surface's one control. */}
         <div className="shrink-0 px-5 pt-4">
-          <div className="relative flex h-11 items-center gap-2.5 rounded-xl border border-border bg-background px-3.5 transition duration-(--motion-duration-control) focus-within:border-foreground/30 focus-within:ring-3 focus-within:ring-foreground/10">
+          <div className="relative flex h-11 items-center gap-2.5 rounded-md border border-input bg-transparent px-3.5 shadow-xs dark:bg-input/30 transition duration-(--motion-duration-control) focus-within:border-foreground/30 focus-within:ring-3 focus-within:ring-foreground/10">
             {busyPath ? (
               <Loader2
                 className="size-4 shrink-0 animate-spin text-muted-foreground"
                 aria-hidden
               />
             ) : (
-              <FolderOpen
-                className="size-4 shrink-0 text-muted-foreground"
-                aria-hidden
-              />
+              <FolderGlyph />
             )}
             <div className="relative min-w-0 flex-1">
               {/* Ghost text: the typed path, invisible, then the completion. */}
@@ -633,13 +627,15 @@ export function OpenFolderPicker({
               Recent
             </span>
             {recentChips.map((project) => (
-              <button
+              <Button
                 key={project.path}
                 type="button"
+                variant="secondary"
+                size="sm"
                 title={tildify(project.path, home)}
                 disabled={busyPath !== null}
                 onClick={() => void add(project.path)}
-                className="inline-flex h-7 max-w-44 shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 text-sm text-foreground transition-colors duration-(--motion-duration-control) hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                className="max-w-44"
               >
                 <History
                   className="size-4 shrink-0 text-muted-foreground"
@@ -648,7 +644,7 @@ export function OpenFolderPicker({
                 <span className="truncate">
                   {project.name || basename(project.path)}
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
         ) : null}
@@ -671,19 +667,18 @@ export function OpenFolderPicker({
                           aria-hidden
                         />
                       ) : null}
-                      <button
-                        type="button"
+                      <Pressable
                         onClick={() => go(crumb.path)}
                         aria-current={last ? 'location' : undefined}
                         className={cn(
-                          'inline-flex h-6 items-center rounded-md px-1.5 text-sm transition-colors duration-(--motion-duration-control) hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          'inline-flex h-6 items-center rounded-md px-1.5 text-sm transition-colors duration-(--motion-duration-control) hover:bg-surface-hover',
                           last
                             ? 'font-medium text-foreground'
                             : 'text-muted-foreground hover:text-foreground',
                         )}
                       >
                         {crumb.label}
-                      </button>
+                      </Pressable>
                     </li>
                   )
                 })}
@@ -704,19 +699,23 @@ export function OpenFolderPicker({
                   : null}
           </span>
           {onSaved && home ? (
-            <QuietButton
+            <Button
               type="button"
+              variant="quiet"
+              size="sm"
               className="-mr-2 shrink-0"
               disabled={busyPath !== null}
               onClick={() => go(home)}
             >
-              <FolderOpen className="size-4" aria-hidden />
+              <FolderGlyph />
               Browse
-            </QuietButton>
+            </Button>
           ) : null}
           {pathMode && dir ? (
-            <QuietButton
+            <Button
               type="button"
+              variant="quiet"
+              size="sm"
               className="-mr-2 shrink-0"
               disabled={busyPath !== null || creating}
               onClick={() => startNewFolder()}
@@ -725,7 +724,7 @@ export function OpenFolderPicker({
               <FolderPlus className="size-4" aria-hidden />
               New folder
               {pointerFine ? <KeyHint binding={NEW_FOLDER_BINDING} /> : null}
-            </QuietButton>
+            </Button>
           ) : null}
         </div>
 
@@ -734,11 +733,11 @@ export function OpenFolderPicker({
           id="add-project-list"
           role="listbox"
           aria-label="Folders"
-          className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-border bg-background/40 p-1"
+          className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border border-border p-1"
         >
           {newFolder !== null && dir ? (
             <form
-              className="flex h-9 items-center gap-2.5 rounded-lg bg-muted px-2.5"
+              className="flex h-9 items-center gap-2.5 rounded-md bg-muted px-2.5"
               onSubmit={(event) => {
                 event.preventDefault()
                 void createFolder(newFolder)
@@ -832,7 +831,6 @@ export function OpenFolderPicker({
                       active={i === activeIndex}
                       busy={busyPath === row.path}
                       disabled={busyPath !== null}
-                      onHover={() => setActive(i)}
                       onOpen={() =>
                         row.saved ? void add(row.path) : go(row.path)
                       }
@@ -850,11 +848,7 @@ export function OpenFolderPicker({
           <span className="flex min-w-0 flex-1 items-center gap-2 text-sm text-muted-foreground">
             {target ? (
               <>
-                {targetIsProject ? (
-                  <FolderGit2 className="size-4 shrink-0" aria-hidden />
-                ) : (
-                  <FolderOpen className="size-4 shrink-0" aria-hidden />
-                )}
+                <FolderGlyph />
                 <span className="truncate font-mono text-body text-foreground">
                   {tildify(target, home)}
                 </span>
@@ -900,7 +894,6 @@ function FolderRow({
   active,
   busy,
   disabled,
-  onHover,
   onOpen,
   onAdd,
 }: {
@@ -910,11 +903,9 @@ function FolderRow({
   active: boolean
   busy: boolean
   disabled: boolean
-  onHover: () => void
   onOpen: () => void
   onAdd: () => void
 }) {
-  const Icon = busy ? Loader2 : row.git ? FolderGit2 : FolderOpen
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the path field owns the keys (aria-activedescendant); the row only takes the pointer
     <div
@@ -924,21 +915,23 @@ function FolderRow({
       aria-selected={active}
       data-active={active}
       title={row.path}
-      onPointerMove={onHover}
       onClick={onOpen}
       className={cn(
-        'group/row flex min-h-12 w-full cursor-pointer scroll-my-1 items-center gap-3 rounded-lg pr-1.5 pl-2.5 transition-colors duration-(--motion-duration-control) pointer-fine:min-h-9',
-        active && 'bg-muted',
+        // Hover is only a wash: it never moves the selection, so passing
+        // over a subfolder on the way to "Add folder" can't change what
+        // it adds. The arrows and the search move the selection.
+        'group/row flex min-h-12 w-full cursor-pointer scroll-my-1 items-center gap-3 rounded-md pr-1.5 pl-2.5 transition-colors duration-(--motion-duration-control) hover:bg-surface-hover pointer-fine:min-h-9',
+        active && 'bg-surface-hover',
       )}
     >
-      <Icon
-        className={cn(
-          'size-4 shrink-0',
-          busy && 'animate-spin',
-          row.git && !busy ? 'text-foreground' : 'text-muted-foreground',
-        )}
-        aria-hidden
-      />
+      {busy ? (
+        <Loader2
+          className="size-4 shrink-0 animate-spin text-muted-foreground"
+          aria-hidden
+        />
+      ) : (
+        <FolderGlyph />
+      )}
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
         <span className="max-w-[65%] shrink-0 truncate text-sm text-foreground">
           <Highlighted text={row.name} ranges={row.ranges} />
@@ -954,7 +947,9 @@ function FolderRow({
       <span
         className={cn(
           'flex shrink-0 transition-opacity duration-(--motion-duration-control)',
-          active ? 'opacity-100' : 'opacity-0 pointer-coarse:opacity-100',
+          active
+            ? 'opacity-100'
+            : 'opacity-0 group-hover/row:opacity-100 pointer-coarse:opacity-100',
         )}
       >
         <Button

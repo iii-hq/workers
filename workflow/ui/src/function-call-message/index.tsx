@@ -28,7 +28,7 @@ function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>workflow::</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>{functionId.slice('workflow::'.length)}</span>
+      <span style={{ color: 'var(--color-ink)' }}>{functionId.slice('workflow::'.length)}</span>
     </>
   )
 }

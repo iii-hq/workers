@@ -1,5 +1,5 @@
+import { Check, CircleAlert, Clock3, Radio, Sparkles } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { Check, CircleAlert, Clock3, Radio, Sparkles } from 'lucide-react'
 import { Badge } from './Badge'
 
 const meta = {

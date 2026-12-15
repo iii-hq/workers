@@ -17,7 +17,7 @@ import {
   TerminalStream,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Bot, ChevronDown, ChevronRight, Copy, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'

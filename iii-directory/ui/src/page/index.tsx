@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { Library as LibraryIcon } from 'lucide-react'
+import { Library as LibraryIcon } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { kitsApi, useKitsChange } from '../kits/api'
 import { type KitsRoute, KitsView } from '../kits/KitsView'

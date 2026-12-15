@@ -21,6 +21,7 @@
 
 import { putAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
+import { isOffset, type PlacedFileBlock } from './placement'
 import {
   type AttachmentFailure,
   type CallFn,
@@ -70,8 +71,11 @@ export interface GetAttachmentResponse {
 }
 
 export interface UploadedAttachments {
-  /** One `file` block per stored attachment, in input order. */
-  blocks: FileBlock[]
+  /**
+   * One `file` block per stored attachment, in input order, carrying the
+   * chip's place in the words when it has one (see `placement.ts`).
+   */
+  blocks: PlacedFileBlock[]
   /** Chip id → server id, so the local message's chips can be patched. */
   uploaded: Array<{ id: string; attachmentId: string }>
   /** Everything that could not be stored, for the notices above the composer. */
@@ -161,15 +165,22 @@ export async function uploadAttachments(
   const storable = attachments.filter((a) => a.file || a.attachmentId)
   if (storable.length === 0) return EMPTY_UPLOAD
 
-  const blocks: FileBlock[] = []
+  const blocks: PlacedFileBlock[] = []
+  const place = (block: FileBlock, attachment: Attachment): PlacedFileBlock =>
+    isOffset(attachment.offset)
+      ? { ...block, offset: attachment.offset }
+      : block
   const uploaded: Array<{ id: string; attachmentId: string }> = []
   const failures: AttachmentFailure[] = []
 
   for (const attachment of storable) {
     if (attachment.attachmentId) {
       blocks.push(
-        fileBlockFromAttachment(
-          attachment as Attachment & { attachmentId: string },
+        place(
+          fileBlockFromAttachment(
+            attachment as Attachment & { attachmentId: string },
+          ),
+          attachment,
         ),
       )
       uploaded.push({
@@ -198,7 +209,7 @@ export async function uploadAttachments(
       if (!response?.block?.attachment_id) {
         throw new Error('the store returned no attachment reference')
       }
-      blocks.push(response.block)
+      blocks.push(place(response.block, attachment))
       uploaded.push({
         id: attachment.id,
         attachmentId: response.block.attachment_id,

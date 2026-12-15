@@ -14,7 +14,7 @@
   flex: 1 1 160px;
   min-width: 0;
   overflow: hidden;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -44,7 +44,7 @@
   margin: 0;
   padding: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
 }
 
@@ -112,13 +112,13 @@
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-question__recommended {
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="kanban"] .kb-question__actions,

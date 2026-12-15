@@ -50,9 +50,7 @@ vi.mock('@iii-dev/console-ui', () => ({
       </pre>
     ),
   Tooltip: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children?: React.ReactNode }) => (
-    <>{children}</>
-  ),
+  TooltipTrigger: ({ render, children }: { render?: React.ReactElement; children?: React.ReactNode }) => render ?? <>{children}</>,
   TooltipContent: () => null,
 }))
 

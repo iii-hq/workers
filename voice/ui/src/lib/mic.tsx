@@ -9,7 +9,7 @@
 
 import { IconButton } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
-import { Mic } from 'lucide-react'
+import { Mic } from '@iii-workers/icons'
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DictationController } from './dictation'

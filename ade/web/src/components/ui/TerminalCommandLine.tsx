@@ -1,4 +1,4 @@
-import { Copy } from 'lucide-react'
+import { Copy } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Eyebrow } from '@/components/ui/Eyebrow'
@@ -93,7 +93,9 @@ export function TerminalCommandLine({
             </>
           ) : (
             <Eyebrow
-              className={copyState === 'copied' ? 'text-accent' : 'text-warn'}
+              className={
+                copyState === 'copied' ? 'text-accent-ink' : 'text-warn'
+              }
             >
               {copyState === 'copied' ? 'copied' : 'failed'}
             </Eyebrow>

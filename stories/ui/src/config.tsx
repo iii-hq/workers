@@ -10,7 +10,7 @@ import {
   SettingsSection,
   Switch,
 } from '@iii-dev/console-ui'
-import { Plus, Trash2 } from 'lucide-react'
+import { Plus, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 
 type Draft = Record<string, unknown>

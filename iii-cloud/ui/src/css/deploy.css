@@ -23,7 +23,7 @@
 /* The head is the cloud's PageHead: the title in 28 px with its pill, the mono-ish meta line, Cancel at the end. */
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-hero .cl-pagehead-title .iii-cloud-mono {
   font-size: inherit;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-meta {
   font-size: 13px;
@@ -35,7 +35,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-faint {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   letter-spacing: 0;
   color: var(--color-ink-faint);
 }
@@ -45,7 +45,7 @@
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-lval {
   font: 500 13px var(--font-mono);
@@ -124,7 +124,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-headline {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-saytext .iii-cloud-nx-faint {
   margin: 0;
@@ -226,7 +226,7 @@
   flex-direction: column;
   gap: 2px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-gcount {
   display: inline-flex;

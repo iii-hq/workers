@@ -221,6 +221,31 @@ describe('entrySegments', () => {
       })
     })
 
+    /* The send lays a reference among the text blocks where its chip sat,
+       so the words read before it are its place in the message. */
+    it('reads where each chip sat from where its file block is', () => {
+      const [msg] = entrySegments({
+        entry_id: 'msg-5b-user-0',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'compare ' },
+            fileBlock,
+            { type: 'text', text: ' with this' },
+            { ...fileBlock, attachment_id: 'a_2', name: 'other.pdf' },
+          ],
+          timestamp: 1,
+        },
+      })
+      expect(msg).toMatchObject({
+        content: 'compare  with this',
+        attachments: [
+          { id: 'a_1', offset: 8 },
+          { id: 'a_2', offset: 18 },
+        ],
+      })
+    })
+
     it('folds a file block into its attached-file expansion as one chip', () => {
       const [msg] = entrySegments({
         entry_id: 'msg-6-user-0',

@@ -223,7 +223,7 @@
 [data-iii-ui="kanban"] .kb-parentbar__title {
   min-width: 0;
   overflow: hidden;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -303,7 +303,7 @@
 [data-iii-ui="kanban"] .kb-banner__title {
   margin: 0;
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-banner__detail {
@@ -334,7 +334,7 @@
   margin: 0;
   color: var(--color-ink);
   font-size: 22px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 30px;
   letter-spacing: -0.016em;
   overflow-wrap: anywhere;
@@ -377,7 +377,7 @@
   background: var(--color-panel-raised);
   font-family: var(--font-sans);
   font-size: 22px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 30px;
   letter-spacing: -0.016em;
 }
@@ -523,7 +523,7 @@
   margin: 0;
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="kanban"] .kb-section__count,
@@ -739,7 +739,7 @@
 
 [data-iii-ui="kanban"] .kb-event__text strong {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-event__labels {
@@ -784,7 +784,7 @@
 [data-iii-ui="kanban"] .kb-comment__author {
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-comment .kb-prose {
@@ -817,7 +817,7 @@
 
 [data-iii-ui="kanban"] .kb-composer__reply strong {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-composer__input {
@@ -962,7 +962,7 @@
   min-width: 0;
   color: var(--color-ink);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
 

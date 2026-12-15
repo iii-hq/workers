@@ -1,20 +1,28 @@
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import { useRef } from 'react'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
+import { Pressable } from '@/components/ui/Pressable'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
-import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
+
+// viewport: phone chrome — the one sm utility here tightens the 48px touch
+// square to 32px where a pointer aims (see composer-chrome.ts).
 
 interface AttachmentButtonProps {
   onAttach: (attachments: Attachment[]) => void
   disabled?: boolean
-  className?: string
 }
 
+/** The composer toolbar's attach action: a boxed square (hairline edge, the
+ *  plus at full ink, matching the send button's box), phone-sized for touch
+ *  and tightened at `sm`. */
 export function AttachmentButton({
   onAttach,
   disabled,
-  className,
 }: AttachmentButtonProps) {
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -28,20 +36,21 @@ export function AttachmentButton({
 
   return (
     <>
-      <Hint label="Attach files" side="top">
-        <button
-          type="button"
-          disabled={disabled}
-          aria-label="attach files"
-          onClick={() => inputRef.current?.click()}
-          className={cn(
-            'inline-flex items-center justify-center p-1 text-ink-faint hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
-            className,
-          )}
-        >
-          <Plus className="size-5 shrink-0" aria-hidden />
-        </button>
-      </Hint>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Pressable
+              disabled={disabled}
+              aria-label="attach files"
+              onClick={() => inputRef.current?.click()}
+              className="inline-flex size-12 shrink-0 items-center justify-center rounded-lg border border-input p-1 text-ink shadow-xs hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-rule-focus focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 dark:bg-input/30 sm:size-8"
+            >
+              <Plus className="size-4 shrink-0" aria-hidden />
+            </Pressable>
+          }
+        />
+        <TooltipContent side="top">Attach files</TooltipContent>
+      </Tooltip>
       <input
         ref={inputRef}
         type="file"

@@ -1,6 +1,6 @@
 import { ShadcnButton } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { Download } from 'lucide-react'
+import { Download } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { StatusBadge } from '../ui/status'
 import { percent } from './progress'

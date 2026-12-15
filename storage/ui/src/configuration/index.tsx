@@ -27,7 +27,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Database, Plus, Trash2 } from 'lucide-react'
+import { ChevronLeft, Database, Plus, Trash2 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { BucketIcon } from '../lib/bucket-icons'
 import { ColorPicker, IconPicker } from './BucketAppearance'

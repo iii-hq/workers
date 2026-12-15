@@ -239,6 +239,6 @@ describe('the form', () => {
     expect(html).toContain('GCS')
     expect(html).toContain('Local')
     expect(html).toContain('color:#2563EB')
-    expect(html).toContain('lucide-cloud')
+    expect(html).toContain('data-iii-icon="cloud"')
   })
 })

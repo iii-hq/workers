@@ -7,7 +7,7 @@
 import type { ContextSectionProps, ContextSectionSummary, Host } from '@iii-dev/console-ui'
 import { StatusDot } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Bot, Check, ChevronRight, LoaderCircle, Pause, Play, SkipForward, X } from 'lucide-react'
+import { Bot, Check, ChevronRight, LoaderCircle, Pause, Play, SkipForward, X } from '@iii-workers/icons'
 import { type CSSProperties, Fragment, useEffect, useState } from 'react'
 import {
   groupsByPhase,

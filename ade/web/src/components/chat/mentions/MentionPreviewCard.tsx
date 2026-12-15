@@ -1,9 +1,11 @@
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowUpRight } from '@iii-workers/icons'
+import { Button } from '@/components/shadcn/button'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import {
   factLabelClassName,
   factValueClassName,
 } from '@/components/ui/FactCard'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import type { MentionProvider, MentionView } from '@/lib/mentions/types'
 import { useMentionView } from '@/lib/mentions/views'
@@ -24,7 +26,7 @@ interface MentionPreviewCardProps {
 }
 
 const cardShell =
-  'mention-card min-w-0 rounded-xl bg-popover px-3 py-2.5 font-inter text-sm shadow-raised ring-1 ring-popover-edge'
+  'mention-card min-w-0 rounded-lg bg-popover px-3 py-2.5 font-inter text-sm shadow-raised ring-1 ring-popover-edge'
 
 /**
  * The preview of one mention, shown when its pill is hovered: the worker's
@@ -124,24 +126,24 @@ export function GenericMentionCard({
           </span>
         ) : null}
         {onOpen ? (
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            size="xs"
             onClick={onOpen}
-            className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-xs px-1 text-xs text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="ml-auto"
           >
             open
             <ArrowUpRight aria-hidden className="size-4" />
-          </button>
+          </Button>
         ) : null}
       </div>
       {onOpen ? (
-        <button
-          type="button"
+        <Pressable
           onClick={onOpen}
-          className="mt-1 block max-w-full truncate text-left text-sm font-medium text-ink hover:underline focus-visible:outline-none focus-visible:underline"
+          className="mt-1 block max-w-full truncate text-left text-sm font-medium text-ink hover:underline focus-visible:underline"
         >
           {view.label}
-        </button>
+        </Pressable>
       ) : (
         <div className="mt-1 truncate text-sm font-medium text-ink">
           {view.label}

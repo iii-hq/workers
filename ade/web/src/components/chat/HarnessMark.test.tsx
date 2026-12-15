@@ -21,7 +21,11 @@ test.each([
   'acp-grok',
   'acp-opencode',
 ])('%s shows a brand mark, not an initial', (id) => {
-  expect(markup({ id, name: 'X' })).toContain('data-provider-icon="mark"')
+  const html = markup({ id, name: 'X' })
+  // The harness's own logo (lib/harness-marks): a colour one is an <img>,
+  // a mono one the provider mark; never the initial-letter tile.
+  expect(html).toMatch(/data-harness-mark="|data-provider-icon="mark"/)
+  expect(html).not.toContain('data-provider-icon="initial"')
 })
 
 test('an unknown harness keeps the initial-letter tile', () => {

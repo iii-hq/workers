@@ -2,7 +2,7 @@
 // field (once there are more than a few findings), one group per kind with a mono-caps head (what locks Deploy first,
 // or an all-clear line saying nothing does), five of a group then "Show more", and a row that opens its peek in place.
 import { Eyebrow, Kbd, SearchField } from '@iii-dev/console-ui'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import * as cl from './cloud'
 import { type Mark, MarkIcon } from './marks'

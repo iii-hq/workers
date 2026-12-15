@@ -62,7 +62,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > b {
   white-space: nowrap;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-dot {
   width: 8px;
@@ -130,7 +130,7 @@
   height: 28px;
   padding: 0 10px;
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* The steps sit in the body's gutter, not in the list's own; the going-on one is 600, the next ones faint. */
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps {
@@ -148,10 +148,10 @@
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li > .iii-cloud-steps-text > span:first-child {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li[data-state='now'] > .iii-cloud-steps-text > span:first-child {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li[data-state='next'] > .iii-cloud-steps-text > span:first-child {
   color: var(--color-ink-faint);
@@ -224,7 +224,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > p {
   margin: 0;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   line-height: 1.5;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-asklead {
@@ -263,7 +263,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-choice > small {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   opacity: 0.75;
 }
 /* A long question is clamped; "Show all" opens it. */
@@ -427,7 +427,7 @@
   background: none;
   font-size: 13px;
   line-height: 20.8px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-foot button > svg {
   width: 12px;
@@ -454,7 +454,7 @@
   color: var(--color-ink-faint);
   font: inherit;
   font-size: 14px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   white-space: nowrap;
   cursor: pointer;
 }

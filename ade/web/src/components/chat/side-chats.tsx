@@ -6,7 +6,7 @@ import {
   MessagesSquare,
   Sparkles,
   Trash2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ComponentProps,
   type ReactNode,
@@ -15,6 +15,7 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,7 +26,6 @@ import {
 import { Sheet, SheetPortal } from '@/components/shadcn/sheet'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import type { SideChatLock } from '@/lib/chat-aside'
 import { PortalScope } from '@/lib/ui-scope'
@@ -136,15 +136,15 @@ export function SideChatMenu({
   onSummarize,
   onKeep,
   onDelete,
-  size,
+  size = 'icon-sm',
 }: {
   label?: string
   busy?: boolean
   onSummarize: () => void
   onKeep: () => void
   onDelete: () => void
-  /** The trigger's target: `page` in a phone page's header. */
-  size?: ComponentProps<typeof QuietIconButton>['size']
+  /** The trigger's square: `icon-touch` in a phone page's header. */
+  size?: Extract<ComponentProps<typeof Button>['size'], `icon${string}`>
 }) {
   const [confirm, setConfirm] = useState(false)
   return (
@@ -153,7 +153,7 @@ export function SideChatMenu({
         <DropdownMenuTrigger
           aria-label={label}
           data-side-chat-menu=""
-          render={<QuietIconButton size={size} />}
+          render={<Button variant="quiet" size={size} />}
         >
           <EllipsisVertical aria-hidden className="size-4" />
         </DropdownMenuTrigger>
@@ -226,15 +226,16 @@ export function SideChatHeader({
       className="flex min-w-0 flex-1 items-center gap-1 self-stretch font-inter"
       data-side-chat-header=""
     >
-      <button
+      <Button
         type="button"
+        variant="quiet"
+        size="sm"
         onClick={onBack}
         aria-label="Back to context"
-        className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-body text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <ArrowLeft aria-hidden className="size-4" />
         Context
-      </button>
+      </Button>
       <MessagesSquare aria-hidden className="size-4 shrink-0 text-ink-faint" />
       <h2
         className="min-w-0 flex-1 truncate text-body font-medium text-ink"
@@ -365,20 +366,21 @@ export function SideChatToast({
       <div
         role="status"
         data-side-chat-toast=""
-        className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl bg-popover py-2 pr-2 pl-3.5 font-inter text-sm text-ink shadow-floating ring-1 ring-popover-edge"
+        className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5 font-inter text-sm text-ink shadow-floating ring-1 ring-popover-edge"
       >
         <span className="min-w-0 truncate">{toast.text}</span>
         {toast.action ? (
-          <button
+          <Button
             type="button"
-            className="h-11 shrink-0 rounded-lg px-3 text-sm font-medium text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-fine:h-8"
+            variant="ghost"
+            size="lg"
             onClick={() => {
               toast.action?.run()
               onDismiss()
             }}
           >
             {toast.action.label}
-          </button>
+          </Button>
         ) : null}
       </div>
     </PortalScope>,

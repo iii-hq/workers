@@ -5,7 +5,7 @@ import {
   type LucideIcon,
   Plus,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -16,6 +16,13 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { Button } from '@/components/shadcn/button'
+import { Kbd } from '@/components/shadcn/kbd'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -24,8 +31,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
-import { Hint } from '@/components/ui/Hint'
 import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
+import { shortcutChord } from '@/lib/keybindings/chord'
 import { cn } from '@/lib/utils'
 import {
   CHAT_SCREEN,
@@ -124,7 +132,7 @@ function tabIcon(
  * bar's bottom edge.
  */
 const INACTIVE_WASH =
-  'after:pointer-events-none after:absolute after:inset-x-0.5 after:inset-y-1 after:-z-10 after:rounded-lg after:transition-colors after:duration-[var(--motion-duration-control)]'
+  'after:pointer-events-none after:absolute after:inset-x-0.5 after:inset-y-1 after:-z-10 after:rounded-lg after:transition-colors after:duration-(--motion-duration-control)'
 
 /**
  * A label that fades out at the tab's edge when the tab is too narrow for
@@ -138,19 +146,22 @@ const TAB_LABEL =
   '-mr-2 min-w-0 flex-1 overflow-hidden whitespace-nowrap pr-3 [mask-image:linear-gradient(to_right,black,black_calc(100%-0.75rem),transparent)]'
 
 /**
- * The active tab: the canvas colour, flared at its feet, so it reads as the
- * sheet the workspace is drawn on. The header draws a divider along its
+ * The active tab: the chrome's own fill (the sidebar tone), flared at its feet, so it runs straight down into the
+ * chat list beneath it as one sheet. The header draws a divider along its
  * foot (an inset shadow, so this tab paints over it); the tab breaks that
- * line and, in light — where bar and canvas are both neutral-100 — carries
- * it up its sides and round its flares as a hairline (`--tab-edge`). Dark
- * sets the edge to the canvas, so there the stroke disappears.
+ * line and carries it up its sides and round its flares as a 1px hairline
+ * (`--tab-edge`). The flares stroke a full pixel (radius 11 to 12) so the
+ * curve matches the sides' weight instead of thinning to half.
  */
 const TAB_ACTIVE = [
-  'z-10 shrink-0 bg-bg text-foreground',
-  '[--tab-edge:var(--border)]',
+  'z-10 shrink-0 text-foreground',
+  '[--tab-fill:var(--sidebar)] bg-(--tab-fill)',
+  // Opaque (the header's own edge): the dark theme's translucent border
+  // doubled where a flare met the header's foot line, a brighter seam.
+  '[--tab-edge:var(--chrome-edge,var(--border))]',
   'shadow-[inset_1px_1px_0_var(--tab-edge),inset_-1px_0_0_var(--tab-edge)]',
-  'before:pointer-events-none before:absolute before:bottom-0 before:-left-[11px] before:size-[12px] before:bg-[radial-gradient(circle_at_0_0,transparent_10.5px,var(--tab-edge)_11px,var(--tab-edge)_11.5px,var(--color-bg)_12px)]',
-  'after:pointer-events-none after:absolute after:bottom-0 after:-right-[11px] after:size-[12px] after:bg-[radial-gradient(circle_at_100%_0,transparent_10.5px,var(--tab-edge)_11px,var(--tab-edge)_11.5px,var(--color-bg)_12px)]',
+  'before:pointer-events-none before:absolute before:bottom-0 before:-left-2.75 before:h-3 before:w-3 before:bg-[radial-gradient(circle_at_0_0,transparent_10.5px,var(--tab-edge)_11px,var(--tab-edge)_11.75px,var(--tab-fill)_12.25px)]',
+  'after:pointer-events-none after:absolute after:bottom-0 after:-right-2.75 after:h-3 after:w-3 after:bg-[radial-gradient(circle_at_100%_0,transparent_10.5px,var(--tab-edge)_11px,var(--tab-edge)_11.75px,var(--tab-fill)_12.25px)]',
 ].join(' ')
 
 /** Where the next focused/activated tab lands for a tablist key. */
@@ -496,7 +507,7 @@ export function TabStrip({
               <span
                 aria-hidden
                 className={cn(
-                  'h-4 w-px shrink-0 self-center bg-secondary transition-opacity duration-[var(--motion-duration-control)]',
+                  'h-4 w-px shrink-0 self-center bg-secondary transition-opacity duration-(--motion-duration-control)',
                   !divider && 'opacity-0',
                 )}
               />
@@ -626,7 +637,7 @@ export function TabStrip({
                 }}
                 style={transform ? { transform } : undefined}
                 className={cn(
-                  'group/tab relative isolate flex h-12 min-w-14 max-w-56 shrink basis-auto cursor-pointer select-none items-center gap-2 whitespace-nowrap rounded-t-xl pl-4 font-inter text-sm font-medium transition-colors duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset sm:h-9 sm:gap-2 sm:pl-3',
+                  'group/tab relative isolate flex h-12 min-w-14 max-w-56 shrink basis-auto cursor-pointer select-none items-center gap-2 whitespace-nowrap rounded-t-xl pl-4 font-inter text-sm font-medium transition-colors duration-(--motion-duration-control) ease-[var(--motion-ease-standard)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset sm:h-9 sm:gap-2 sm:pl-3',
                   tabs.length > 1 ? 'pr-2 sm:pr-1.5' : 'pr-4 sm:pr-3',
                   // The active tab keeps its natural width and the others
                   // absorb the squeeze, so its label is always whole.
@@ -661,36 +672,48 @@ export function TabStrip({
                   <span className={TAB_LABEL}>{label}</span>
                 )}
                 {tabs.length > 1 && renamingId !== tab.id ? (
-                  <Hint
-                    label="Close workspace"
-                    shortcut={
-                      tab.id === activeTabId ? 'workspace.close' : undefined
-                    }
+                  // An inactive tab's close waits for the tab's hover or
+                  // focus where a pointer aims; under a finger it shows.
+                  <span
+                    className={cn(
+                      'flex',
+                      !active &&
+                        'pointer-fine:opacity-0 pointer-fine:group-hover/tab:opacity-100 pointer-fine:group-focus-within/tab:opacity-100',
+                    )}
                   >
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={`Close ${label}`}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        closeTab(tab.id)
-                      }}
-                      className={cn(
-                        'icon-host relative flex size-10 items-center justify-center rounded-lg text-ink-ghost transition-colors duration-[var(--motion-duration-control)] hover:bg-secondary/60 hover:text-foreground sm:size-6',
-                        !active &&
-                          'opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/tab:opacity-100 pointer-fine:group-focus-within/tab:opacity-100',
-                      )}
-                    >
-                      <span
-                        className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                        aria-hidden="true"
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="quiet"
+                            size="icon-xs"
+                            tabIndex={-1}
+                            aria-label={`Close ${label}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              closeTab(tab.id)
+                            }}
+                            className="icon-host relative"
+                          >
+                            <span
+                              className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+                              aria-hidden="true"
+                            />
+                            <X
+                              className="icon-motion icon-motion--x size-4 shrink-0"
+                              aria-hidden
+                            />
+                          </Button>
+                        }
                       />
-                      <X
-                        className="icon-motion icon-motion--x size-4 shrink-0"
-                        aria-hidden
-                      />
-                    </button>
-                  </Hint>
+                      <TooltipContent side="bottom">
+                        Close workspace
+                        {tab.id === activeTabId ? (
+                          <Kbd>{shortcutChord('workspace.close')}</Kbd>
+                        ) : null}
+                      </TooltipContent>
+                    </Tooltip>
+                  </span>
                 ) : null}
               </div>
             </Fragment>
@@ -698,40 +721,46 @@ export function TabStrip({
         })}
       </div>
 
-      <Hint
-        label={
-          createDisabled
-            ? (createDisabledTitle ?? 'Tab limit reached')
-            : 'New workspace'
-        }
-        shortcut={createDisabled ? undefined : 'workspace.create'}
-      >
-        <button
-          type="button"
-          aria-label="New workspace"
-          aria-disabled={createDisabled || undefined}
-          disabled={createDisabled}
-          // A disabled control takes no pointer events, so the tooltip cannot
-          // say why; the native title still can.
-          title={
-            createDisabled
-              ? (createDisabledTitle ?? 'Tab limit reached')
-              : undefined
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant="quiet"
+              size="icon"
+              aria-label="New workspace"
+              aria-disabled={createDisabled || undefined}
+              disabled={createDisabled}
+              // A disabled control takes no pointer events, so the tooltip cannot
+              // say why; the native title still can.
+              title={
+                createDisabled
+                  ? (createDisabledTitle ?? 'Tab limit reached')
+                  : undefined
+              }
+              onClick={onCreate}
+              /* learn-iii-new-tab: tour anchor (workers/learn-iii). Do not remove. */
+              className="learn-iii-new-tab icon-host relative self-center"
+            >
+              <span
+                className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+                aria-hidden="true"
+              />
+              <Plus
+                className="icon-motion icon-motion--plus size-4 shrink-0"
+                aria-hidden
+              />
+            </Button>
           }
-          onClick={onCreate}
-          /* learn-iii-new-tab: tour anchor (workers/learn-iii). Do not remove. */
-          className="learn-iii-new-tab icon-host relative flex size-12 shrink-0 items-center justify-center self-center rounded-lg text-muted-foreground transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:size-8"
-        >
-          <span
-            className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-            aria-hidden="true"
-          />
-          <Plus
-            className="icon-motion icon-motion--plus size-4 shrink-0"
-            aria-hidden
-          />
-        </button>
-      </Hint>
+        />
+        <TooltipContent side="bottom">
+          {createDisabled
+            ? (createDisabledTitle ?? 'Tab limit reached')
+            : 'New workspace'}
+          {createDisabled ? null : (
+            <Kbd>{shortcutChord('workspace.create')}</Kbd>
+          )}
+        </TooltipContent>
+      </Tooltip>
 
       {overflow.overflowing ? (
         <OverflowMenu
@@ -792,7 +821,7 @@ function OverflowMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="max-h-[60vh] overflow-y-auto"
+        className="max-h-[60dvh] overflow-y-auto"
       >
         <DropdownMenuGroup>
           <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
@@ -855,7 +884,7 @@ function RenameInput({ initial, onCommit, onCancel }: RenameInputProps) {
       onBlur={() => settle(true)}
       aria-label="Rename workspace"
       name="tab-name"
-      className="w-[160px] bg-transparent font-inter text-sm text-foreground outline-none"
+      className="w-40 bg-transparent font-inter text-sm text-foreground outline-none"
     />
   )
 }
@@ -900,7 +929,7 @@ function TabContextMenu({
   }, [onDismiss])
 
   const itemCls =
-    'flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left font-inter text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground'
+    'flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-inter text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground'
 
   return createPortal(
     <div
@@ -912,25 +941,15 @@ function TabContextMenu({
         left: Math.min(x, window.innerWidth - 160),
         zIndex: 60,
       }}
-      className="min-w-[150px] rounded-xl bg-popover p-1 font-inter shadow-floating ring-1 ring-popover-edge"
+      className="min-w-37.5 rounded-lg bg-popover p-1 font-inter shadow-floating ring-1 ring-popover-edge"
     >
-      <button
-        type="button"
-        role="menuitem"
-        className={itemCls}
-        onClick={onRename}
-      >
+      <Pressable role="menuitem" className={itemCls} onClick={onRename}>
         Rename
-      </button>
+      </Pressable>
       {canClose ? (
-        <button
-          type="button"
-          role="menuitem"
-          className={itemCls}
-          onClick={onClose}
-        >
+        <Pressable role="menuitem" className={itemCls} onClick={onClose}>
           Close workspace
-        </button>
+        </Pressable>
       ) : null}
     </div>,
     document.body,

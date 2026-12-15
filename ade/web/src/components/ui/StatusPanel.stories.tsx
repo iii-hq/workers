@@ -1,5 +1,10 @@
+import {
+  CircleAlert,
+  CircleCheck,
+  Info,
+  TriangleAlert,
+} from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { CircleAlert, CircleCheck, Info, TriangleAlert } from 'lucide-react'
 import { StatusPanel } from './StatusPanel'
 
 const meta = {

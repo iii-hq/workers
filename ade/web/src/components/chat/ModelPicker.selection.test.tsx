@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ModelPicker, ModelPickerPanel } from './ModelPicker'
 import { PinnedModelMenu } from './PinnedModelMenu'
 

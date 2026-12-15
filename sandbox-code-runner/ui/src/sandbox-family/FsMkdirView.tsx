@@ -1,6 +1,6 @@
 /** `sandbox::fs::mkdir` — created vs already-exists. */
 
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import { fsMkdirRequestSchema, fsMkdirResponseSchema, safeParseResponse } from './parsers'
 import { Chip, SandboxIdChip } from './shared'
 

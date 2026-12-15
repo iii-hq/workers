@@ -28,7 +28,7 @@ import {
 } from '@iii-dev/console-ui'
 import { formatBytes, formatDuration } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { Gauge, Monitor, Rocket, ScanText, ShieldCheck, Timer } from 'lucide-react'
+import { Gauge, Monitor, Rocket, ScanText, ShieldCheck, Timer } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { clearAllBrowserData, errorMessage } from '../lib/browser'
 import {

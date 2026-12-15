@@ -66,7 +66,7 @@
   color: var(--color-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep[data-live] .iii-cloud-dnum {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 /* The number leads the title only on a phone, where its own column is gone. */
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-num {
@@ -101,7 +101,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-title {
   overflow: hidden;
   font-size: 14px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -171,7 +171,7 @@
   background: var(--color-surface-hover);
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-who .iii-cloud-mono {
   font-size: 11px;
@@ -184,7 +184,7 @@
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-acts .iii-cloud-linkbtn {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-diagbtn {
   color: var(--cl-alert-ink);
@@ -278,7 +278,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dnotice .iii-cloud-ink {
   font-size: 14px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dnotice > div:nth-child(2) > div:nth-child(2) {
   font-size: 13px;
@@ -343,7 +343,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb .iii-cloud-rb-head h2 {
   font-size: 16px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb .iii-cloud-rb-foot {
   margin-top: 20px;
@@ -582,7 +582,7 @@
 }
 /* The agent's propose card, with the same head and footer band. */
 [data-iii-ui='iii-cloud'] .iii-cloud-pc .iii-cloud-pc-title {
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pc .iii-cloud-pc-foot {
   background: var(--color-surface);

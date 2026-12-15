@@ -81,7 +81,7 @@
   margin-left: 4px;
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .cl-panel-end {
   display: inline-flex;
@@ -89,7 +89,7 @@
   gap: 8px;
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* A link out in the head (CloudLink): ink 13, a 12 px arrow that sits 16 px from the head's edge (the button's own padding
    is pulled out of the head's). */
@@ -142,12 +142,12 @@
   height: 20px;
   min-width: 22px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface-hover);
   color: var(--color-ink-faint);
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .cl-count[data-tone='warn'] {
@@ -171,7 +171,7 @@
   height: 20px;
   padding: 0 6px;
   border: 1px solid color-mix(in oklab, var(--color-ink-faint) 40%, transparent);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .cl-stamp > * {
@@ -206,7 +206,7 @@
   height: 24px;
   padding: 0 9px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -314,7 +314,7 @@
   margin-top: 8px;
   font-family: var(--font-mono);
   font-size: 20px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 32px;
 }
 [data-iii-ui='iii-cloud'] .cl-kpi-value > .cl-dot {
@@ -326,7 +326,7 @@
   margin-top: 10px;
   font-family: var(--font-sans);
   font-size: 14px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   line-height: 22.4px;
 }
 [data-iii-ui='iii-cloud'] .cl-kpi-unit,
@@ -340,7 +340,7 @@
 [data-iii-ui='iii-cloud'] .cl-kpi-unit {
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 @container iii-cloud (max-width: 640px) {
   [data-iii-ui='iii-cloud'] .cl-kpis {
@@ -390,7 +390,7 @@
 }
 [data-iii-ui='iii-cloud'] .cl-row-title {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 22.4px;
 }
 [data-iii-ui='iii-cloud'] .cl-row-sub {
@@ -454,13 +454,13 @@
   border: 0;
   border-radius: 0;
   font-size: 14px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab[aria-pressed='true'] {
   background: none;
   color: var(--color-ink);
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab[aria-pressed='true']::after {
   content: '';
@@ -480,12 +480,12 @@
 [data-iii-ui='iii-cloud'] .cl-seg > button {
   height: 28px;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 12.5px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .cl-seg > button[aria-pressed='true'] {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .cl-seg-mono > button {
   font-family: var(--font-mono);
@@ -737,7 +737,7 @@
 [data-iii-ui='iii-cloud'] .cl-pagehead-title > h2 {
   margin: 0;
   font-size: 28px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.04em;
   line-height: 32px;
 }

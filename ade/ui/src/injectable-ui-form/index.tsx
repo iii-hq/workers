@@ -17,7 +17,7 @@ import {
   Switch,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   activeTraceViewId,

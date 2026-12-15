@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Input, ShadcnTextarea } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight } from '@iii-workers/icons'
 import { type ClipboardEvent, type ReactNode, useId, useState } from 'react'
 import { useActions } from './hub'
 import { envName, envPageUrl, plainMessage } from './model'

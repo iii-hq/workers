@@ -1,6 +1,6 @@
 /** `sandbox::fs::rm` — removed vs not-removed, recursive flagged loud. */
 
-import { Minus } from 'lucide-react'
+import { Minus } from '@iii-workers/icons'
 import { fsRmRequestSchema, fsRmResponseSchema, safeParseResponse } from './parsers'
 import { Chip, SandboxIdChip } from './shared'
 

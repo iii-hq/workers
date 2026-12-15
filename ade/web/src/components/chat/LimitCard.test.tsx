@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import {
   type ClaudeAccounts,
   type GlobalResult,
@@ -108,7 +108,7 @@ function render(
   const draw = (next: Partial<LimitCardProps>) =>
     act(() =>
       root?.render(
-        <TooltipProvider delayDuration={0}>
+        <TooltipProvider delay={0}>
           <LimitCard
             data={data}
             time={TIME}
@@ -322,7 +322,7 @@ describe('the limit card', () => {
     expect(rows[0].textContent).toContain('5 hours 38% · This week 64%')
     expect(rows[1].textContent).toContain('Not signed in')
     expect(rows[1].hasAttribute('data-disabled')).toBe(true)
-    expect(document.body.textContent).toContain('Claude Code accounts…')
+    expect(document.body.textContent).toContain('Claude Code accounts')
   })
 
   it('shows on a reading at 100 % while idle; continuing pins without a re-run', async () => {

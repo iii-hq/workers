@@ -1,4 +1,4 @@
-import { ChevronDown, Clock, X } from 'lucide-react'
+import { ChevronDown, Clock, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -7,7 +7,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
 import {
   type ClaudeAccounts,
   type GlobalResult,
@@ -213,36 +212,34 @@ export function LimitCard({
       data-limit-card={model.kind}
       data-limit-reset={model.reset || undefined}
       aria-labelledby={`limit-card-${model.key}`}
-      className="mb-2 flex flex-col gap-3 rounded-xl border border-border bg-popover px-4 py-3.5 shadow-sm"
+      className="mb-2 flex flex-col gap-3 rounded-lg border border-border bg-popover px-4 py-3.5"
     >
-      <div className="flex items-start gap-3">
-        <span
-          aria-hidden
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-alert-muted text-alert"
-        >
-          <Clock className="size-4" />
-        </span>
+      <div className="flex items-start gap-2.5">
+        {/* The colour is on the glyph alone, like the turn-failure card. */}
+        <Clock aria-hidden className="mt-0.5 size-4 shrink-0 text-alert" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3
             id={`limit-card-${model.key}`}
-            className="text-sm font-semibold text-ink"
+            className="text-sm font-medium text-ink"
           >
             {title}
           </h3>
           {line ? <p className="text-body text-ink-faint">{line}</p> : null}
         </div>
-        <QuietIconButton
+        <Button
+          variant="quiet"
+          size="icon-sm"
           aria-label={HIDE_LIMIT}
           title={HIDE_LIMIT}
           data-limit-dismiss=""
           onClick={onDismiss}
         >
           <X aria-hidden className="size-4" />
-        </QuietIconButton>
+        </Button>
       </div>
 
       {locked ? null : (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 pl-6.5">
           {primary}
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -274,7 +271,7 @@ export function LimitCard({
                 <DropdownMenuSeparator className="my-1.5" />
               ) : null}
               <ChatMenuItem onClick={onOpenAccounts}>
-                {`${SCREEN_TITLE}…`}
+                {SCREEN_TITLE}
               </ChatMenuItem>
             </ChatMenuContent>
           </DropdownMenu>
@@ -292,16 +289,20 @@ export function LimitCard({
       )}
 
       {waitingText && !locked ? (
-        <p role="status" data-limit-waiting="" className="text-xs text-ink">
+        <p
+          role="status"
+          data-limit-waiting=""
+          className="pl-6.5 text-xs text-ink"
+        >
           {waitingText}
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="text-xs text-alert">
+        <p role="alert" className="pl-6.5 text-xs text-alert">
           {error}
         </p>
       ) : null}
-      {hint ? <p className="text-xs text-ink-faint">{hint}</p> : null}
+      {hint ? <p className="pl-6.5 text-xs text-ink-faint">{hint}</p> : null}
     </section>
   )
 }

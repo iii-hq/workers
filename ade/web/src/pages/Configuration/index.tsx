@@ -34,7 +34,7 @@ import {
   SquareTerminal,
   Webhook,
   Workflow,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -510,7 +510,7 @@ function ConfigurationLoading({ onBack }: { onBack?: () => void }) {
         description="Loading the registered configuration."
         onBack={onBack}
       />
-      <div className="flex w-full max-w-[760px] flex-col gap-4 px-5 pt-6 @3xl:px-14">
+      <div className="flex w-full max-w-190 flex-col gap-4 px-5 pt-6 @3xl:px-14">
         <Skeleton className="h-5 w-40" />
         <Skeleton className="h-9 w-full" />
         <Skeleton className="h-9 w-full" />

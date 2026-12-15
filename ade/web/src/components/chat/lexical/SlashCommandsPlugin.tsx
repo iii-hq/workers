@@ -18,7 +18,11 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { listSkills } from '@/lib/backend/directory-prompts'
-import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import {
+  DEFAULT_HARNESS_ID,
+  getHarnessCatalog,
+  harnessEntry,
+} from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   COMPACT_COMMAND,
@@ -31,7 +35,7 @@ import {
   slashCommandLabel,
 } from '@/lib/slash-commands'
 import { FlipMenu } from './FlipMenu'
-import { MentionRow } from './MentionRow'
+import { SlashRow } from './MentionRow'
 import { $createSlashCommandNode } from './SlashCommandNode'
 
 class SlashCommandOption extends MenuOption {
@@ -138,6 +142,14 @@ export function SlashCommandsPlugin({
     [query, dynamic, compact],
   )
 
+  /* What the menu lists, as its 14px title: the skills on iii, another
+ harness's own commands there, built-ins only until the list lands. */
+  const title = own
+    ? `${harnessEntry(getHarnessCatalog(), own).name} commands`
+    : dynamic?.length
+      ? 'Skills'
+      : 'Commands'
+
   /* The trigger fires on any `/slug`, so the typeahead counts as open on
  text that matches nothing ("hello /foo"). Only a menu that actually
  shows options may claim Enter — otherwise the message could never be
@@ -201,15 +213,16 @@ export function SlashCommandsPlugin({
           <FlipMenu
             anchorEl={anchorElementRef.current}
             frameEl={frameRef?.current ?? null}
-            header="commands"
+            title={title}
+            titleMeta={options.length}
+            rowSize="md"
             options={options}
             selectedIndex={props.selectedIndex}
             selectOptionAndCleanUp={props.selectOptionAndCleanUp}
             setHighlightedIndex={props.setHighlightedIndex}
             getOptionKey={(opt) => opt.entry.command}
             renderOption={(opt) => (
-              <MentionRow
-                icon={<span className="font-semibold leading-none">/</span>}
+              <SlashRow
                 name={slashCommandLabel(opt.entry.command)}
                 detail={opt.entry.description}
               />

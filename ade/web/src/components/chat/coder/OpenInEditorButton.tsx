@@ -1,5 +1,11 @@
-import { SquareArrowOutUpRight } from 'lucide-react'
+import { SquareArrowOutUpRight } from '@iii-workers/icons'
 import { useState } from 'react'
+import { Button } from '@/components/shadcn/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -7,7 +13,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
-import { Hint } from '@/components/ui/Hint'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { EDITORS, type EditorId, editorById } from '@/lib/editor-links'
 
@@ -44,17 +49,22 @@ export function OpenInEditorButton({
 
   return (
     <DropdownMenu>
-      <Hint label="Open in editor">
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className="inline-flex items-center shrink-0 cursor-pointer text-ink-ghost hover:text-ink transition-colors"
-            aria-label="open in editor"
-          >
-            <SquareArrowOutUpRight size={16} aria-hidden />
-          </button>
-        </DropdownMenuTrigger>
-      </Hint>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="quiet"
+                size="icon-xs"
+                aria-label="open in editor"
+              >
+                <SquareArrowOutUpRight className="size-4" aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+          }
+        />
+        <TooltipContent side="bottom">Open in editor</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="start">
         {EDITORS.map((e) => (
           <DropdownMenuItem key={e.id} onSelect={() => openWith(e.id)}>

@@ -60,7 +60,7 @@ describe('session skill picker', () => {
     const selectedRow = html.slice(html.indexOf('Review changes'))
     expect(html).toContain('aria-pressed="true"')
     expect(selectedRow.indexOf('Review changes')).toBeLessThan(
-      selectedRow.indexOf('lucide-check'),
+      selectedRow.indexOf('data-iii-icon="check"'),
     )
     expect(html).toContain(
       'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto',

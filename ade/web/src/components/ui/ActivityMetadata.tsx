@@ -1,4 +1,4 @@
-import { Clock3 } from 'lucide-react'
+import { Clock3 } from '@iii-workers/icons'
 import type * as React from 'react'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
@@ -67,7 +67,7 @@ const META_TONE = {
   ok: 'text-ok',
   warn: 'text-warn',
   alert: 'text-alert',
-  accent: 'text-accent',
+  accent: 'text-accent-ink',
 } as const
 
 export interface MetaRowProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -85,7 +85,7 @@ export function MetaRow({
   return (
     <div
       className={cn(
-        'flex flex-wrap items-center gap-1.5 border-b border-border bg-paper-2 px-3 py-1.5',
+        'flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5',
         className,
       )}
       {...props}
@@ -114,12 +114,13 @@ export interface ActionLineProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 const ACTION_TONE = {
-  accent: 'text-accent',
+  accent: 'text-accent-ink',
   warn: 'text-warn',
   ink: 'text-ink',
 } as const
 
-/** One action a card reports (`→ url`, `ƒ function`): icon in the tone, body in ink. */
+/** One action a card reports (`→ url`, `ƒ function`): icon in the tone, body in ink,
+ *  on the card's own surface (a hairline between lines, no band of its own). */
 export function ActionLine({
   icon,
   tone = 'accent',
@@ -130,7 +131,7 @@ export function ActionLine({
   return (
     <div
       className={cn(
-        'flex items-start gap-2 border-b border-border bg-bg px-3 py-2',
+        'flex items-start gap-2 border-b border-border px-3 py-2',
         className,
       )}
       {...props}

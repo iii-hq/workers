@@ -11,7 +11,7 @@ export interface ChipProps extends React.HTMLAttributes<HTMLSpanElement> {
 
 const TONE: Record<ChipTone, string> = {
   neutral: 'bg-muted text-muted-foreground',
-  accent: 'bg-accent-muted text-accent',
+  accent: 'bg-accent-muted text-accent-ink',
   success: 'bg-ok-muted text-ok',
   warning: 'bg-warn-muted text-warn',
   danger: 'bg-alert-muted text-alert',
@@ -29,7 +29,7 @@ export const Chip = React.forwardRef<HTMLSpanElement, ChipProps>(
       data-tone={tone === 'neutral' ? undefined : tone}
       data-selected={selected || undefined}
       className={cn(
-        'h-6 max-w-full gap-1.5 rounded-md border-transparent px-2 py-0.5 font-sans text-xs font-medium',
+        'h-6 max-w-full gap-1.5 rounded-sm border-transparent px-2 py-0.5 font-sans text-xs font-medium',
         TONE[tone],
         selected && 'border-border bg-surface-selected text-foreground',
         className,

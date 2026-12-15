@@ -12,7 +12,7 @@ import {
   StatusPanel,
   Switch,
 } from '@iii-dev/console-ui'
-import { LoaderCircle, Trash2 } from 'lucide-react'
+import { LoaderCircle, Trash2 } from '@iii-workers/icons'
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { HUB_WORKER, type JudgeSetup, judgeOptions, useJudgeProviders, useJudgeSetup } from './judge-providers'
 import { ConfigurationHostContext, modelFieldState, useModelCatalog } from './model-catalog'
@@ -498,13 +498,13 @@ function setupCopy(setup: JudgeSetup) {
     headline: starting
       ? `${names} ${setup.start.length > 1 ? 'are' : 'is'} not running`
       : hub
-        ? 'No judge installed'
-        : 'No judge provider installed',
+        ? 'No decision model installed'
+        : 'No decision model to ask',
     detail: starting
-      ? 'computer::run asks the judge to pick each step, so runs answer judge_unavailable until it is back.'
+      ? 'computer::run asks the decision model to pick each step, so runs answer judge_unavailable until it is back.'
       : hub
-        ? 'computer::run asks a judge to pick each step. Installing adds the judge hub with TypeSafe, which needs a TYPESAFE_API_KEY.'
-        : 'The judge hub is running but has no judge-<provider> worker to ask. TypeSafe needs a TYPESAFE_API_KEY.',
+        ? 'computer::run asks a decision model to pick each step. Installing adds the decision model hub with TypeSafe, which needs a TYPESAFE_API_KEY.'
+        : 'The decision model hub is running but has no judge-<provider> worker to ask. TypeSafe needs a TYPESAFE_API_KEY.',
     action: starting ? `Start ${names}` : `Install ${names}`,
     busy: starting ? `Starting ${names}…` : `Installing ${names}…`,
     failed: starting ? `Could not start ${names}` : `Could not install ${names}`,
@@ -543,7 +543,7 @@ function JudgeProviderControl({
     notice = (
       <StatusPanel
         variant="warn"
-        headline="Could not list judge providers"
+        headline="Could not list decision models"
         detail={judges.error}
         action={
           <Button type="button" variant="ghost" size="sm" onClick={judges.reload}>
@@ -601,12 +601,12 @@ function JudgeProviderControl({
     notice = (
       <StatusPanel
         variant="warn"
-        headline="No judge provider is ready"
+        headline="No decision model is ready"
         detail={`${judges.providers
           .map((provider) => `judge-${provider.key}: ${provider.problem}`)
           .join(
             '. ',
-          )}. Set the key in that worker's settings, or add a local provider such as judge-decider, which needs no key.`}
+          )}. Set the key in that worker's settings, or add a local decision model such as judge-decider, which needs no key.`}
       />
     )
   }
@@ -631,9 +631,9 @@ function JudgeProviderControl({
           options={options}
           onChange={(next) => context.onChange(setAtPath(context.root, path, next))}
           allowEmpty
-          emptyLabel="Judge default"
+          emptyLabel="Default decision model"
           onClear={() => context.onChange(deleteAtPath(context.root, path))}
-          placeholder={loading ? 'Looking for judges…' : 'Judge default'}
+          placeholder={loading ? 'Looking for decision models' : 'Default decision model'}
           disabled={loading || options.length === 0}
           aria-busy={loading}
           aria-label={field.label}

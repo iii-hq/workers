@@ -1,6 +1,6 @@
 import { Button, type Host, Kbd, Skeleton } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Bot, Clock, Copy, Download, Workflow, WrapText } from 'lucide-react'
+import { Bot, Clock, Copy, Download, Workflow, WrapText } from '@iii-workers/icons'
 import { Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { type Cloud, useCloud } from './api'
 import { clock } from './asked'

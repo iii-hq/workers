@@ -1,6 +1,6 @@
 import { ActionLine, Badge, Chip, MetaRow } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Radio } from 'lucide-react'
+import { Radio } from '@iii-workers/icons'
 import { UrlLine } from '../url-line'
 import { cn } from '../../lib/cn'
 import { FilterChip } from '../../lib/shared'

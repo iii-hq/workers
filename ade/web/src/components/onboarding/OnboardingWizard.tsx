@@ -1,4 +1,4 @@
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import {
   domAnimation,
   LazyMotion,
@@ -13,6 +13,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { Button as SharedButton } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogClose,
@@ -20,6 +21,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/Dialog'
+import { IconButton } from '@/components/ui/IconButton'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { requestComposerFocus } from '@/lib/composer-insert'
@@ -66,7 +68,6 @@ import {
 } from '@/lib/onboarding/telemetry'
 import { openTour, prepareTour } from '@/lib/onboarding/tour'
 import { setupCompleted } from '@/lib/telemetry'
-import { cn } from '@/lib/utils'
 import { BrowserStep } from './BrowserStep'
 import { ExploreStep, type TourState } from './ExploreStep'
 import { startExamplePrompt } from './example-prompt'
@@ -748,7 +749,7 @@ export function OnboardingWizardHost() {
             <DialogDescription className="sr-only">
               Connect a model provider and see what the harness can do.
             </DialogDescription>
-            <aside className="hidden w-[200px] shrink-0 flex-col border-r border-border bg-muted px-5 pt-5 pb-5 @lg:flex">
+            <aside className="hidden w-50 shrink-0 flex-col border-r border-border bg-muted px-5 pt-5 pb-5 @lg:flex">
               <div
                 aria-hidden
                 className="flex h-6 items-center gap-2 text-body font-medium leading-none text-ink"
@@ -915,21 +916,21 @@ function FailedKitsNotice({
             The {install.kit} kit could not be installed
             {install.message ? `: ${install.message}` : '.'}
           </span>
-          <button
-            type="button"
-            className="shrink-0 rounded-field px-2 py-0.5 font-medium text-ink underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          <SharedButton
+            variant="ghost"
+            size="xs"
             onClick={() => onRetry(install.kit)}
           >
             Try again
-          </button>
-          <button
-            type="button"
-            aria-label={`Dismiss the ${install.kit} kit notice`}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          </SharedButton>
+          <IconButton
+            label={`Dismiss the ${install.kit} kit notice`}
+            tooltip="Dismiss"
+            size="xs"
             onClick={() => onDismiss(install.kit)}
           >
             <X className="size-4" aria-hidden />
-          </button>
+          </IconButton>
         </div>
       ))}
     </div>
@@ -940,10 +941,9 @@ function CloseButton({ className }: { className?: string }) {
   return (
     <DialogClose
       aria-label="Close"
-      className={cn(
-        'flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-white',
-        className,
-      )}
+      render={
+        <SharedButton variant="quiet" size="icon" className={className} />
+      }
     >
       <X className="size-4" aria-hidden />
     </DialogClose>

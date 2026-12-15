@@ -4,7 +4,7 @@ import {
   ChevronDown,
   MessageCircleQuestionMark,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { Tray, TrayButton } from '@/components/ui/TrayButton'
@@ -184,7 +184,7 @@ export function QuestionNotice({
 }
 
 /** The tray's icon controls match its rows: 44px in a narrow pane. */
-const TOUCH_TARGET = 'size-11 @2xl:size-[30px]'
+const TOUCH_TARGET = 'size-control-touch @2xl:size-control-md'
 
 /** One question's X: dismiss it without telling the agent. */
 function DismissButton({ id, onClick }: { id: string; onClick: () => void }) {

@@ -6,16 +6,13 @@
   },
   "src/components/CommandPalette.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 11
+      "count": 5
     },
     "shadcn/no-inline-styles": {
       "count": 1
     },
-    "shadcn/no-raw-colors": {
-      "count": 3
-    },
     "shadcn/no-restyle": {
-      "count": 113
+      "count": 106
     }
   },
   "src/components/EmailPrompt.tsx": {
@@ -23,7 +20,7 @@
       "count": 2
     },
     "shadcn/no-restyle": {
-      "count": 35
+      "count": 28
     }
   },
   "src/components/ShortcutsDialog.tsx": {
@@ -36,7 +33,7 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 7
+      "count": 5
     }
   },
   "src/components/chat/AgentProfilePicker.tsx": {
@@ -45,30 +42,19 @@
     }
   },
   "src/components/chat/AttachmentChip.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 2
-    },
     "shadcn/no-restyle": {
       "count": 3
     }
   },
   "src/components/chat/ChatAside.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 1
     },
     "shadcn/no-inline-styles": {
       "count": 3
     },
     "shadcn/no-restyle": {
-      "count": 39
-    }
-  },
-  "src/components/chat/ChatContextPanel.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 2
+      "count": 36
     }
   },
   "src/components/chat/ChatPanel.tsx": {
@@ -88,7 +74,7 @@
   },
   "src/components/chat/Composer.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 2
     }
   },
   "src/components/chat/ContextSectionsMenu.tsx": {
@@ -122,7 +108,7 @@
   },
   "src/components/chat/DeviceSignIn.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 2
     }
   },
   "src/components/chat/DirectoryPicker.tsx": {
@@ -134,16 +120,13 @@
     }
   },
   "src/components/chat/EmptyState.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 3
-    },
     "shadcn/no-restyle": {
       "count": 1
     }
   },
   "src/components/chat/FolderBrowser.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 12
+      "count": 8
     },
     "shadcn/no-restyle": {
       "count": 49
@@ -151,37 +134,32 @@
   },
   "src/components/chat/ImportConversationsDialog.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 7
+      "count": 4
     },
     "shadcn/no-inline-styles": {
       "count": 3
     },
     "shadcn/no-restyle": {
-      "count": 26
+      "count": 24
     }
   },
   "src/components/chat/MemoryChip.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 2
     },
     "shadcn/no-restyle": {
       "count": 19
     }
   },
-  "src/components/chat/MemoryList.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    }
-  },
   "src/components/chat/Message.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 1
     },
     "shadcn/no-inline-styles": {
       "count": 2
     },
     "shadcn/no-restyle": {
-      "count": 16
+      "count": 12
     },
     "shadcn/no-unknown-classes": {
       "count": 1
@@ -198,12 +176,12 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 2
+      "count": 1
     }
   },
   "src/components/chat/ModelLibraryDialog.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 2
+      "count": 1
     },
     "shadcn/no-restyle": {
       "count": 7
@@ -215,9 +193,6 @@
     }
   },
   "src/components/chat/ModelNoteMarker.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 5
-    },
     "shadcn/no-restyle": {
       "count": 10
     }
@@ -231,11 +206,6 @@
     },
     "shadcn/require-static-classes": {
       "count": 1
-    }
-  },
-  "src/components/chat/ModelWaitingIndicator.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
     }
   },
   "src/components/chat/NewChatDialog.tsx": {
@@ -253,27 +223,14 @@
       "count": 1
     }
   },
-  "src/components/chat/ProviderConfigurationPanel.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    }
-  },
   "src/components/chat/ProviderIcon.tsx": {
     "shadcn/no-inline-styles": {
       "count": 1
     }
   },
   "src/components/chat/ProviderSettingsForm.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 6
-    },
     "shadcn/no-restyle": {
       "count": 27
-    }
-  },
-  "src/components/chat/ProviderSignIn.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 3
     }
   },
   "src/components/chat/RingGauge.tsx": {
@@ -286,13 +243,10 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 31
+      "count": 28
     }
   },
   "src/components/chat/SystemNotice.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 5
-    },
     "shadcn/no-restyle": {
       "count": 13
     }
@@ -302,7 +256,7 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 30
+      "count": 27
     }
   },
   "src/components/chat/TimelineActivityTrail.tsx": {
@@ -316,17 +270,11 @@
     }
   },
   "src/components/chat/coder/InfoView.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
       "count": 5
     }
   },
   "src/components/chat/coder/ListFolderView.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
-    },
     "shadcn/no-restyle": {
       "count": 8
     }
@@ -338,17 +286,12 @@
   },
   "src/components/chat/coder/ReadFileView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 4
+      "count": 1
     }
   },
   "src/components/chat/coder/SearchView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
-    }
-  },
-  "src/components/chat/coder/TreeView.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
+      "count": 2
     }
   },
   "src/components/chat/coder/UpdateFileView.tsx": {
@@ -366,45 +309,32 @@
   },
   "src/components/chat/engine/FunctionInfoView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 5
-    },
-    "shadcn/no-raw-colors": {
-      "count": 1
+      "count": 2
     }
   },
   "src/components/chat/engine/FunctionsListView.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 4
-    }
-  },
-  "src/components/chat/engine/ObserveView.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    }
-  },
-  "src/components/chat/engine/ObserverInfoView.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
     }
   },
   "src/components/chat/engine/ObserversListView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 6
+      "count": 1
     }
   },
   "src/components/chat/engine/WorkerInfoView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 5
+      "count": 2
     }
   },
   "src/components/chat/engine/WorkersListView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 4
+      "count": 1
     }
   },
   "src/components/chat/fp/PipeView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 5
+      "count": 2
     },
     "shadcn/no-restyle": {
       "count": 3
@@ -412,12 +342,12 @@
   },
   "src/components/chat/fp/UtilView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 4
+      "count": 1
     }
   },
   "src/components/chat/harness/SpawnView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 4
+      "count": 2
     },
     "shadcn/no-restyle": {
       "count": 2
@@ -425,7 +355,7 @@
   },
   "src/components/chat/harness/SubmitResultView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 1
     }
   },
   "src/components/chat/lexical/FlipMenu.tsx": {
@@ -443,14 +373,9 @@
       "count": 3
     }
   },
-  "src/components/chat/router/ModelsListView.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
-    }
-  },
   "src/components/chat/sandbox/ErrorCard.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 1
     },
     "shadcn/no-restyle": {
       "count": 8
@@ -463,28 +388,20 @@
   },
   "src/components/chat/sandbox/terminal/AnsiOutput.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 4
+      "count": 2
     }
   },
   "src/components/chat/sandbox/terminal/Terminal.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 1
     },
     "shadcn/no-restyle": {
       "count": 4
     }
   },
-  "src/components/chat/state/StateView.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
-    }
-  },
   "src/components/chat/web/FetchView.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 10
-    },
-    "shadcn/no-raw-colors": {
-      "count": 1
+      "count": 3
     },
     "shadcn/no-restyle": {
       "count": 8
@@ -492,7 +409,7 @@
   },
   "src/components/function-call/FunctionCallCard.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 7
+      "count": 5
     },
     "shadcn/no-restyle": {
       "count": 3
@@ -513,10 +430,7 @@
   },
   "src/components/onboarding/ExploreStep.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 10
-    },
-    "shadcn/no-raw-colors": {
-      "count": 1
+      "count": 8
     },
     "shadcn/no-restyle": {
       "count": 1
@@ -531,19 +445,13 @@
     }
   },
   "src/components/onboarding/OnboardingWizard.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 21
+      "count": 10
     }
   },
   "src/components/onboarding/Stepper.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 10
-    },
-    "shadcn/no-raw-colors": {
-      "count": 1
     }
   },
   "src/components/onboarding/WelcomeStep.tsx": {
@@ -553,10 +461,7 @@
   },
   "src/components/onboarding/controls.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 4
-    },
-    "shadcn/no-restyle": {
-      "count": 2
+      "count": 3
     },
     "shadcn/no-unknown-classes": {
       "count": 1
@@ -564,10 +469,7 @@
   },
   "src/components/onboarding/parts.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 11
-    },
-    "shadcn/no-raw-colors": {
-      "count": 14
+      "count": 10
     }
   },
   "src/components/permissions/FilesystemAccessDialog.tsx": {
@@ -581,9 +483,6 @@
     }
   },
   "src/components/permissions/FunctionAllowlistTree.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
-    },
     "shadcn/no-inline-styles": {
       "count": 1
     }
@@ -593,63 +492,22 @@
       "count": 1
     }
   },
-  "src/components/secrets/SecretKeyField.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    }
-  },
-  "src/components/shadcn/alert-dialog.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 1
-    }
-  },
-  "src/components/shadcn/button.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 1
-    }
-  },
-  "src/components/shadcn/dialog.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 2
-    }
-  },
-  "src/components/shadcn/sheet.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 1
-    }
-  },
   "src/components/sidebar/ConversationFilterMenu.tsx": {
     "shadcn/no-restyle": {
       "count": 11
     }
   },
-  "src/components/sidebar/ConversationRow.tsx": {
-    "shadcn/require-static-classes": {
-      "count": 1
-    }
-  },
   "src/components/sidebar/ConversationSidebar.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 6
+      "count": 3
     },
     "shadcn/no-inline-styles": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 2
     }
   },
   "src/components/ui/Annotations.tsx": {
     "shadcn/no-inline-styles": {
-      "count": 10
-    },
-    "shadcn/no-raw-colors": {
-      "count": 3
-    }
-  },
-  "src/components/ui/BottomSheet.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 1
+      "count": 9
     }
   },
   "src/components/ui/FactCard.tsx": {
@@ -663,9 +521,6 @@
   "src/components/ui/ImageViewer.tsx": {
     "shadcn/no-inline-styles": {
       "count": 2
-    },
-    "shadcn/no-raw-colors": {
-      "count": 3
     }
   },
   "src/components/ui/LiveRegion.tsx": {
@@ -690,34 +545,20 @@
   },
   "src/components/workspace/EmptyPane.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 3
-    },
-    "shadcn/no-restyle": {
       "count": 1
     }
   },
   "src/components/workspace/TabStrip.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 6
+      "count": 1
     },
     "shadcn/no-inline-styles": {
       "count": 7
-    },
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "src/components/workspace/WorkspaceHeader.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 7
-    },
-    "shadcn/no-restyle": {
-      "count": 11
-    }
-  },
-  "src/components/workspace/pane-controls.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 3
+      "count": 1
     }
   },
   "src/demo/EmptyState.tsx": {
@@ -743,15 +584,12 @@
   },
   "src/lib/markdown.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 10
-    },
-    "shadcn/no-restyle": {
-      "count": 4
+      "count": 6
     }
   },
   "src/lib/syntax.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 6
+      "count": 3
     },
     "shadcn/no-inline-styles": {
       "count": 1
@@ -768,9 +606,6 @@
     }
   },
   "src/pages/Configuration/components/SettingsNavigation.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 6
-    },
     "shadcn/no-restyle": {
       "count": 8
     }
@@ -781,35 +616,26 @@
     }
   },
   "src/pages/Configuration/tabs/ConsoleSettingsTab.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
       "count": 16
     }
   },
   "src/pages/Workers/add-worker.tsx": {
     "shadcn/no-restyle": {
-      "count": 31
+      "count": 12
     }
   },
   "src/pages/Workers/components/WorkerConfigurationPanel.tsx": {
     "shadcn/no-restyle": {
-      "count": 2
+      "count": 1
     }
   },
   "src/pages/Workers/components/WorkerConfigurationReference.tsx": {
     "shadcn/no-restyle": {
-      "count": 4
+      "count": 3
     }
   },
   "src/pages/Workers/components/WorkerSidebar.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
-    "shadcn/no-raw-colors": {
-      "count": 2
-    },
     "shadcn/no-restyle": {
       "count": 10
     }
@@ -820,19 +646,13 @@
     }
   },
   "src/pages/Workers/components/kit.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 26
+      "count": 6
     }
   },
   "src/pages/Workers/container.tsx": {
-    "shadcn/no-raw-colors": {
-      "count": 2
-    },
     "shadcn/no-restyle": {
-      "count": 32
+      "count": 25
     },
     "shadcn/require-static-classes": {
       "count": 2
@@ -840,30 +660,27 @@
   },
   "src/pages/Workers/environment-row.tsx": {
     "shadcn/no-restyle": {
-      "count": 9
+      "count": 8
     }
   },
   "src/pages/Workers/index.tsx": {
     "shadcn/no-restyle": {
-      "count": 25
+      "count": 21
     }
   },
   "src/pages/Workers/project.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 41
+      "count": 36
     }
   },
   "src/pages/Workers/settings.tsx": {
     "shadcn/no-restyle": {
-      "count": 24
+      "count": 19
     }
   },
   "src/pages/Workers/source.tsx": {
     "shadcn/no-restyle": {
-      "count": 29
+      "count": 23
     }
   },
   "src/stories/playground/EventLog.tsx": {

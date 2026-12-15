@@ -12,7 +12,14 @@ import {
   PageShell,
   StatusPanel,
 } from '@iii-dev/console-ui';
-import { ExternalLink, Folder, FolderOpen, RefreshCw, Square, SquareCode } from 'lucide-react';
+import {
+  ExternalLink,
+  Folder,
+  FolderOpen,
+  RefreshCw,
+  Square,
+  SquareCode,
+} from '@iii-workers/icons';
 
 type Props = PageRenderProps & { host: Host };
 

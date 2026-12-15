@@ -14,7 +14,7 @@ import {
   Switch,
 } from '@iii-dev/console-ui'
 import type { ConfigFormProps, Host } from '@iii-dev/console-ui'
-import { Folder, Trash2 } from 'lucide-react'
+import { Folder, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { client } from '../api'
 import { catalogKey, splitKey, withStoredModel } from './catalog.js'

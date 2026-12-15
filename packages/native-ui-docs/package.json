@@ -17,9 +17,9 @@
     "@fontsource/inter": "^5.2.8",
     "@iii-dev/native-ui": "workspace:*",
     "@iii-dev/native-ui-web": "workspace:*",
+    "@iii-workers/icons": "workspace:*",
     "geist": "^1.7.2",
     "highlight.js": "^11.11.1",
-    "lucide-react": "catalog:",
     "next": "16.4.5",
     "react": "catalog:",
     "react-dom": "catalog:"

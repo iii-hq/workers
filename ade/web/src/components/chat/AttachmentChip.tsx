@@ -6,14 +6,19 @@ import {
   Loader2,
   TriangleAlert,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import {
   ImageThumbnailButton,
   ImageViewer,
   useImageViewer,
 } from '@/components/ui/ImageViewer'
+import { Pressable } from '@/components/ui/Pressable'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import {
   type CachedAttachment,
@@ -124,7 +129,7 @@ export function AttachmentChip({
       <div
         data-attachment-chip="composer"
         className={cn(
-          'inline-flex h-8 max-w-[28rem] items-center overflow-hidden rounded-lg bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
+          'inline-flex h-8 max-w-[28rem] items-center overflow-hidden rounded-md bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
           className,
         )}
       >
@@ -155,14 +160,13 @@ export function AttachmentChip({
           {chipName(attachment)}
         </span>
         {onRemove ? (
-          <button
-            type="button"
+          <Pressable
             onClick={() => onRemove(attachment.id)}
-            className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
             aria-label={`remove ${attachment.name}`}
           >
             <X size={16} aria-hidden />
-          </button>
+          </Pressable>
         ) : null}
       </div>
     )
@@ -171,7 +175,7 @@ export function AttachmentChip({
     <div
       ref={lazy ? stored.ref : undefined}
       className={cn(
-        'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-xs text-ink max-w-[260px]',
+        'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-xs text-ink max-w-65',
         className,
       )}
       {...(lazy ? { 'data-lazy-image': stored.state.phase } : {})}
@@ -187,7 +191,7 @@ export function AttachmentChip({
               <img
                 src={thumbnail}
                 alt=""
-                className="size-6 object-cover outline -outline-offset-1 outline-black/10 dark:outline-white/10"
+                className="size-6 object-cover outline -outline-offset-1 outline-foreground/10"
               />
             ) : failed ? (
               <TriangleAlert size={16} aria-hidden className="text-warn" />
@@ -224,14 +228,13 @@ export function AttachmentChip({
         />
       ) : null}
       {onRemove ? (
-        <button
-          type="button"
+        <Pressable
           onClick={() => onRemove(attachment.id)}
-          className="text-ink-faint hover:text-accent transition-colors shrink-0"
+          className="text-ink-faint hover:text-accent-ink transition-colors shrink-0"
           aria-label={`remove ${attachment.name}`}
         >
           <X size={16} aria-hidden />
-        </button>
+        </Pressable>
       ) : null}
     </div>
   )
@@ -316,21 +319,25 @@ function DownloadButton({
     )
   }
   return (
-    <Hint label={`Download ${name}`} side="top">
-      <button
-        type="button"
-        onClick={() => void download()}
-        disabled={state.phase === 'busy'}
-        className="text-ink-faint hover:text-accent transition-colors shrink-0 disabled:cursor-progress"
-        aria-label={`download ${name}`}
-      >
-        {state.phase === 'busy' ? (
-          <Loader2 size={16} aria-hidden className="animate-spin" />
-        ) : (
-          <Download size={16} aria-hidden />
-        )}
-      </button>
-    </Hint>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Pressable
+            onClick={() => void download()}
+            disabled={state.phase === 'busy'}
+            className="text-ink-faint hover:text-accent-ink transition-colors shrink-0"
+            aria-label={`download ${name}`}
+          >
+            {state.phase === 'busy' ? (
+              <Loader2 size={16} aria-hidden className="animate-spin" />
+            ) : (
+              <Download size={16} aria-hidden />
+            )}
+          </Pressable>
+        }
+      />
+      <TooltipContent side="top">{`Download ${name}`}</TooltipContent>
+    </Tooltip>
   )
 }
 

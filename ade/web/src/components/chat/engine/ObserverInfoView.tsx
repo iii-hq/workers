@@ -1,4 +1,4 @@
-import { Radio } from 'lucide-react'
+import { Radio } from '@iii-workers/icons'
 import {
   ActionLine,
   Chip,
@@ -36,7 +36,7 @@ export function ObserverInfoView({
 
   if (running || !observer) {
     return (
-      <div className="border-t border-border bg-bg">
+      <div className="border-t border-border">
         <MetaRow>
           <StatusPill label="loading…" variant="default" />
           {req ? (
@@ -46,7 +46,7 @@ export function ObserverInfoView({
             </Chip>
           ) : null}
         </MetaRow>
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
           · inspecting observer…
         </div>
       </div>
@@ -56,7 +56,7 @@ export function ObserverInfoView({
   const policy = observerPolicy(observer)
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <MetaRow>
         <StatusPill
           label={observer.state}
@@ -70,7 +70,7 @@ export function ObserverInfoView({
         ) : null}
       </MetaRow>
       <ActionLine icon={<Radio />} tone="accent">
-        <span className="font-mono text-body text-accent break-all">
+        <span className="font-mono text-body text-accent-ink break-all">
           {observer.function_id}
         </span>
       </ActionLine>
@@ -79,7 +79,7 @@ export function ObserverInfoView({
       </ul>
       {Object.keys(policy).length > 0 ? (
         <div className="border-t border-border">
-          <div className="border-b border-border bg-paper-2 px-3 py-1.5 iii-ui-eyebrow">
+          <div className="border-b border-border px-3 py-1.5 iii-ui-eyebrow">
             delivery and policy
           </div>
           <JsonHighlight code={JSON.stringify(policy, null, 2)} wrap />

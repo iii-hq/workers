@@ -19,7 +19,7 @@
   font-size: 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-needs-reading {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* Notices on this page are panels like the others. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start .iii-cloud-notice {
@@ -75,7 +75,7 @@
   border-radius: var(--radius-md);
   background: var(--color-panel);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] button.cl-row:hover .iii-cloud-prow-act {
@@ -86,7 +86,7 @@
   min-height: 44px;
   color: var(--color-ink-faint);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 
@@ -172,7 +172,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-id .iii-cloud-tile {
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-id {
@@ -189,7 +189,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-home-name {
   color: var(--color-ink);
   font-size: 15px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.02em;
   line-height: 18px;
 }
@@ -258,7 +258,7 @@
   width: 64px;
   height: 4px;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface-hover);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-track > span {

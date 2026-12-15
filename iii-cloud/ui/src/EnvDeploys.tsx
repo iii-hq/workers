@@ -9,7 +9,7 @@ import {
   Eyebrow,
   Skeleton,
 } from '@iii-dev/console-ui'
-import { Bot, Ellipsis, ExternalLink, RotateCw } from 'lucide-react'
+import { Bot, Ellipsis, ExternalLink, RotateCw } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useState } from 'react'
 import { useCloud } from './api'
 import * as cl from './cloud'

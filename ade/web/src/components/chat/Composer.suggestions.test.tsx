@@ -40,8 +40,8 @@ describe('composer starter prompts', () => {
   it('fills only its own editor and waits for the user to send', async () => {
     const first = await mount()
     const second = await mount()
-    const starter = Array.from(first.container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Explain this project',
+    const starter = first.container.querySelector<HTMLButtonElement>(
+      'button[data-starter][aria-label="Explain this project"]',
     )
     expect(starter).toBeDefined()
     const editor = first.container.querySelector('[contenteditable="true"]')

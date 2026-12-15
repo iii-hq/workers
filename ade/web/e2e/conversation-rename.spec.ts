@@ -47,7 +47,7 @@ test.describe('desktop Conversation details focus', () => {
     await page
       .getByRole('button', { name: `more actions for ${title}`, exact: true })
       .click()
-    await page.getByRole('menuitem', { name: 'Conversation details…' }).click()
+    await page.getByRole('menuitem', { name: 'Conversation details' }).click()
     await expect(input).toBeFocused()
     for (let step = 0; step < 4; step++) {
       await page.keyboard.press('Tab')

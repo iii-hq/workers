@@ -11,7 +11,7 @@ import {
   RotateCcw,
   Settings2,
   SlidersHorizontal,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   useEffect,
@@ -21,6 +21,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Popover,
   PopoverContent,
@@ -28,6 +29,7 @@ import {
   PopoverTrigger,
 } from '@/components/shadcn/popover'
 import { AgentProfileIcon } from '@/components/ui/AgentProfileIcon'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   type AgentEntry,
   type KitUpdateEntry,
@@ -73,6 +75,12 @@ export interface AgentProfilePickerProps {
   kitUpdates?: KitUpdateEntry[]
   /** An established conversation keeps its frozen profile; details remain accessible. */
   selectionLocked?: boolean
+  /**
+   * While the selection is locked, picking another profile calls this (to
+   * offer a new chat with it) instead of changing this chat's. Absent, the
+   * locked rows cannot be picked.
+   */
+  onPickInNewChat?: (profile: AgentProfileSnapshot) => void
   details?: ReactNode
 }
 
@@ -346,14 +354,13 @@ function KitAgentRow({
       ? `Review the ${listed.name} kit install`
       : `${action === 'Try again' ? 'Try installing' : 'Install'} the ${listed.name} agent`
   return (
-    <button
-      type="button"
+    <Pressable
       aria-label={label}
       title={state === 'failed' ? install?.message : label}
       // A chat whose agent is fixed may still install the kit: only the
       // select-when-installed step above waits for an unlocked picker.
       disabled={installing}
-      className="group/kit flex w-full items-center gap-3 rounded-lg border border-transparent px-2.5 py-2.5 text-left transition-colors duration-100 hover:bg-surface-hover/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default disabled:hover:bg-transparent"
+      className="group/kit flex w-full items-center gap-3 rounded-md border border-transparent px-2.5 py-2.5 text-left transition-colors duration-100 hover:bg-surface-hover disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent"
       onClick={state === 'review' ? review : onInstall}
     >
       <AgentProfileIcon id={listed.id} />
@@ -372,7 +379,7 @@ function KitAgentRow({
             <span role="status">Installing…</span>
           </>
         ) : (
-          <span className="flex size-6 items-center justify-center rounded-md text-ink transition-colors duration-100 group-hover/kit:bg-surface-hover">
+          <span className="flex size-6 items-center justify-center rounded-md text-ink transition-colors duration-100 group-hover/kit:bg-surface-active">
             {action === 'Review' ? (
               <Eye aria-hidden className="size-4" />
             ) : action === 'Try again' ? (
@@ -383,7 +390,7 @@ function KitAgentRow({
           </span>
         )}
       </span>
-    </button>
+    </Pressable>
   )
 }
 
@@ -396,6 +403,7 @@ export function AgentProfilePicker({
   preselectDefaultAgent = false,
   kitUpdates,
   selectionLocked = false,
+  onPickInNewChat,
   details,
 }: AgentProfilePickerProps) {
   const [open, setOpen] = useState(false)
@@ -478,8 +486,8 @@ export function AgentProfilePicker({
         ? 'Custom instructions'
         : systemPrompt.choice.named)
   // Out of the menu, a profile called "Default" doesn't say what it is the
-  // default of; the trigger names the noun.
-  const label = /^default$/i.test(name.trim()) ? 'Default agent' : name
+  // default of; the trigger names the noun alone (the menu says Default).
+  const label = /^default$/i.test(name.trim()) ? 'Agent' : name
 
   return (
     <Popover
@@ -504,7 +512,7 @@ export function AgentProfilePicker({
       <PopoverTrigger
         aria-label={`Agent profile: ${label}`}
         title={label}
-        className="composer-agent-trigger inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 font-inter text-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring"
+        className="composer-agent-trigger inline-flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 font-inter text-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring"
       >
         <AgentProfileIcon
           id={agentProfile?.id ?? activeId}
@@ -535,7 +543,11 @@ export function AgentProfilePicker({
           {selectionLocked ? (
             <span className="flex min-w-0 items-center gap-1.5 text-xs text-ink-faint">
               <Lock aria-hidden className="size-4 shrink-0" />
-              <span className="truncate">Fixed for this chat</span>
+              <span className="truncate">
+                {onPickInNewChat
+                  ? 'Another agent starts a new chat'
+                  : 'Fixed for this chat'}
+              </span>
             </span>
           ) : null}
         </div>
@@ -562,13 +574,9 @@ export function AgentProfilePicker({
               className="flex items-center justify-between gap-2 px-2.5 py-2 text-sm text-ink-faint"
             >
               Unable to load agents.
-              <button
-                type="button"
-                onClick={retry}
-                className="rounded-md px-2 py-1 text-ink hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-              >
+              <Button variant="ghost" size="sm" onClick={retry}>
                 Retry
-              </button>
+              </Button>
             </div>
           ) : null}
           <fieldset
@@ -586,21 +594,25 @@ export function AgentProfilePicker({
                   ...kitRowsAt(index),
                   // The Update action sits beside the row: a button cannot hold one.
                   <div key={entry.id} className="relative">
-                    <button
-                      type="button"
+                    <Pressable
                       aria-label={`Use ${entry.name.trim() || entry.id} agent profile`}
                       aria-pressed={active}
                       aria-describedby={update ? markerId : undefined}
-                      disabled={selectionLocked}
+                      disabled={selectionLocked && (!onPickInNewChat || active)}
                       className={cn(
-                        'flex w-full items-center gap-3 rounded-lg border px-2.5 py-2.5 text-left transition-colors duration-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default',
+                        'flex w-full items-center gap-3 rounded-lg border px-2.5 py-2.5 text-left transition-colors duration-100 disabled:cursor-default disabled:opacity-100',
                         update && (active ? 'pr-12' : 'pr-10'),
                         active
-                          ? 'border-border bg-surface-hover'
-                          : 'border-transparent hover:bg-surface-hover/60 disabled:hover:bg-transparent',
+                          ? 'border-border bg-surface-selected hover:bg-surface-active'
+                          : 'border-transparent hover:bg-surface-hover disabled:hover:bg-transparent',
                       )}
                       onClick={() => {
-                        select(entry)
+                        // A started chat keeps its profile: another one is
+                        // offered as a new chat instead.
+                        if (selectionLocked) {
+                          if (!active)
+                            onPickInNewChat?.(agentProfileFromEntry(entry))
+                        } else select(entry)
                         setOpen(false)
                       }}
                     >
@@ -641,14 +653,15 @@ export function AgentProfilePicker({
                           )}
                         />
                       </span>
-                    </button>
+                    </Pressable>
                     {update ? (
-                      <button
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
                         aria-label={`Update the ${update.kit} kit to ${update.available}`}
                         title={`${update.kit} ${update.current} → ${update.available} · opens in Agents & Skills`}
                         // The install icon's column; the chosen row's check moves left of it.
-                        className="absolute top-1.5 right-2.5 flex size-6 items-center justify-center rounded-md transition-colors duration-100 hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                        className="absolute top-1.5 right-2.5"
                         onClick={() => {
                           setOpen(false)
                           requestPanelOpen({
@@ -661,10 +674,10 @@ export function AgentProfilePicker({
                           aria-hidden
                           className={cn(
                             'size-4',
-                            update.major ? 'text-warn' : 'text-accent',
+                            update.major ? 'text-warn' : 'text-accent-ink',
                           )}
                         />
-                      </button>
+                      </Button>
                     ) : null}
                   </div>,
                 ]
@@ -673,7 +686,7 @@ export function AgentProfilePicker({
           </fieldset>
           {details ? (
             <details className="group/details mt-0.5 shrink-0">
-              <summary className="flex h-9 cursor-pointer list-none items-center gap-3 rounded-md px-2.5 text-sm text-ink transition-colors duration-100 hover:bg-surface-hover/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+              <summary className="flex h-9 cursor-pointer list-none items-center gap-3 rounded-md px-2.5 text-sm text-ink transition-colors duration-100 hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
                 <SlidersHorizontal
                   aria-hidden
                   className="size-4 shrink-0 text-ink-faint"
@@ -694,9 +707,10 @@ export function AgentProfilePicker({
           ) : null}
         </div>
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-popover-edge px-2 py-2">
-          <button
-            type="button"
-            className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2.5 text-xs text-ink-faint transition-colors duration-100 hover:bg-surface-hover/60 hover:text-ink focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          <Button
+            variant="quiet"
+            size="sm"
+            className="min-w-0 shrink"
             onClick={() => {
               setOpen(false)
               requestPanelOpen({
@@ -707,11 +721,12 @@ export function AgentProfilePicker({
           >
             <Settings2 aria-hidden className="size-4 shrink-0" />
             <span className="truncate">Manage agents</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
             title="Choose instructions, a model, and skills."
-            className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-ink transition-colors duration-100 hover:bg-surface-hover/60 hover:text-ink focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="min-w-0 shrink"
             onClick={() => {
               setOpen(false)
               requestPanelOpen({
@@ -722,7 +737,7 @@ export function AgentProfilePicker({
           >
             <Plus aria-hidden className="size-4 shrink-0" />
             <span className="truncate">New agent</span>
-          </button>
+          </Button>
         </div>
       </PopoverContent>
     </Popover>

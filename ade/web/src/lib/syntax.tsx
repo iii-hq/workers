@@ -67,7 +67,7 @@ function PlainCode({
     <pre
       ref={preRef}
       className={cn(
-        'bg-bg overflow-x-auto px-3 py-2 font-code text-[12.5px] leading-[1.55]',
+        'bg-bg overflow-x-auto px-3 py-2 font-code text-xs leading-[1.55]',
         wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre',
         `prism-code language-${language}`,
         className,
@@ -332,7 +332,7 @@ interface JsonHighlightProps {
 
 /**
  * Renders a JSON payload as a `<pre><code>` block with Prism-driven token
- * coloring. The chrome (`bg-bg`, `font-code`, `text-[12.5px]/[1.55]`) mirrors
+ * coloring. The chrome (`bg-bg`, `font-code`, `text-xs/[1.55]`) mirrors
  * the existing fenced code block in the assistant Markdown so a highlighted
  * pane sits side-by-side with a plain `<pre>` without a visual seam.
  */
@@ -351,7 +351,7 @@ interface CodeHighlightProps {
 
 /**
  * Generic Prism-driven highlight sibling to `JsonHighlight`. Same
- * `bg-bg / font-code / text-[12.5px]` chrome, same `syntaxTheme` token
+ * `bg-bg / font-code / text-xs` chrome, same `syntaxTheme` token
  * palette (so multi-language blocks visually compose with JSON blocks
  * in the same surface). Unknown languages render as plain text without
  * crashing; the language id passes straight to Prism.
@@ -385,7 +385,7 @@ export function CodeHighlight({
         <pre
           ref={preRef}
           className={cn(
-            'bg-bg overflow-x-auto px-3 py-2 font-code text-[12.5px] leading-[1.55]',
+            'bg-bg overflow-x-auto px-3 py-2 font-code text-xs leading-[1.55]',
             wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre',
             hlClass,
             className,
@@ -443,7 +443,7 @@ export function JsonHighlight({ code, className, wrap }: JsonHighlightProps) {
         <pre
           ref={preRef}
           className={cn(
-            'bg-bg overflow-x-auto px-3 py-2 font-code text-[12.5px] leading-[1.55]',
+            'bg-bg overflow-x-auto px-3 py-2 font-code text-xs leading-[1.55]',
             wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre',
             hlClass,
             className,

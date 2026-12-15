@@ -1,6 +1,6 @@
 import { type Host, ShadcnButton, StatusPanel } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { Check, Download, Mic, Square } from 'lucide-react'
+import { Check, Download, Mic, Square } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { type CaptureHandle, startCapture } from '../lib/capture'
 import { detectSetupLanguage, modelsDownload } from '../lib/client'

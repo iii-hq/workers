@@ -1,5 +1,5 @@
 import { ActionLine, type Host } from '@iii-dev/console-ui'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight } from '@iii-workers/icons'
 import { cn } from '../lib/cn'
 import { OpenInBrowser } from './open-in-browser'
 

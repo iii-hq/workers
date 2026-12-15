@@ -36,9 +36,9 @@ import {
   Columns2,
   Copy,
   Ellipsis,
+  ListTree,
   type LucideIcon,
   Milestone,
-  ListTree,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -47,8 +47,20 @@ import {
   Trash2,
   TriangleAlert,
   X,
-} from 'lucide-react'
-import { type ComponentProps, Fragment, memo, type MouseEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+} from '@iii-workers/icons'
+import {
+  type ComponentProps,
+  Fragment,
+  type MouseEvent,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { statusStep } from './board-state'
 import { allLabels } from './filters'
 import { type LinkedTicket, linkTicketKeys, TICKET_HREF } from './links'
@@ -59,14 +71,14 @@ import {
   BOARD_PAGE_ID,
   type BoardData,
   type Brief,
-  CONFIG_EVENT,
   type Change,
+  CONFIG_EVENT,
   type Column,
-  noteOwnWrite,
   NeedsYouMark,
+  noteOwnWrite,
+  Pills,
   PLAN_CHANGED_EVENT,
   PROJECTS_PAGE_ID,
-  Pills,
   RELEASES_PAGE_ID,
   statusLabel,
   subscribeChanges,
@@ -87,7 +99,7 @@ import {
 import { type Act, DoneWarning, ParentStrip, SubtasksSection, TicketRef } from './subtasks'
 import { LabelAdder } from './ticket/label-adder'
 import { QuestionCard } from './ticket/question-card'
-import { AssigneeAvatar, assigneeName } from './ui/avatar'
+import { assigneeName } from './ui/avatar'
 import { Empty, Notice } from './ui/feedback'
 import { StatusIcon } from './ui/glyphs'
 import { IconAction } from './ui/icon-action'
@@ -276,7 +288,13 @@ function CopyId({ text }: { text: string }) {
   return (
     <>
       <IconAction label="Copy ticket id" onClick={() => copy()} size="icon-xs">
-        {state === 'copied' ? <Check size={16} /> : state === 'failed' ? <TriangleAlert size={16} /> : <Copy size={16} />}
+        {state === 'copied' ? (
+          <Check size={16} />
+        ) : state === 'failed' ? (
+          <TriangleAlert size={16} />
+        ) : (
+          <Copy size={16} />
+        )}
       </IconAction>
       <span className="kb-sr-only" role="status">
         {state === 'failed' ? 'Copy failed' : state === 'copied' ? 'Copied' : ''}
@@ -639,11 +657,7 @@ export function TicketScreen({
       const incoming = event?.ticket
       if (!incoming) return
       const wanted = ticketId.toLowerCase()
-      if (
-        incoming.id === ticketRef.current?.id ||
-        incoming.id === ticketId ||
-        incoming.key.toLowerCase() === wanted
-      ) {
+      if (incoming.id === ticketRef.current?.id || incoming.id === ticketId || incoming.key.toLowerCase() === wanted) {
         show(incoming)
         // Its status counts in the parent's progress.
         if (incoming.parent_id) refreshParent()
@@ -688,7 +702,17 @@ export function TicketScreen({
     const descriptionDirty = editingDescription && draft !== (ticket?.description ?? '')
     const titleDirty = editingTitle && titleDraft.trim() !== (ticket?.title ?? '')
     setDirty(descriptionDirty || titleDirty || commentDraft || questionDrafts.size > 0)
-  }, [editingDescription, draft, ticket?.description, editingTitle, titleDraft, ticket?.title, commentDraft, questionDrafts, setDirty])
+  }, [
+    editingDescription,
+    draft,
+    ticket?.description,
+    editingTitle,
+    titleDraft,
+    ticket?.title,
+    commentDraft,
+    questionDrafts,
+    setDirty,
+  ])
 
   const composerId = useId()
   const linksTitleId = useId()
@@ -881,7 +905,12 @@ export function TicketScreen({
   )
 
   const linkedTickets = useMemo<LinkedTicket[]>(
-    () => links.map(({ ticket: linked }) => ({ key: linked.key, title: linked.title, status: statusLabel(columns, linked.status) })),
+    () =>
+      links.map(({ ticket: linked }) => ({
+        key: linked.key,
+        title: linked.title,
+        status: statusLabel(columns, linked.status),
+      })),
     [links, columns],
   )
 
@@ -907,7 +936,7 @@ export function TicketScreen({
     const comments = new Map(ticket.comments.map((comment) => [comment.id, comment]))
     return [...ticket.activity]
       .sort((a, b) => a.seq - b.seq)
-      .map((entry) => ({ entry, comment: entry.comment_id ? comments.get(entry.comment_id) ?? null : null }))
+      .map((entry) => ({ entry, comment: entry.comment_id ? (comments.get(entry.comment_id) ?? null) : null }))
       .filter(({ comment }) => !(comment?.answer && comment.parent_id && comments.get(comment.parent_id)?.question))
   }, [ticket])
 
@@ -992,7 +1021,13 @@ export function TicketScreen({
     return (
       <div className="kb-propnote">
         <span>Its parent is in {offer.name}</span>
-        <ShadcnButton disabled={busy} onClick={() => void patch({ [kind]: offer.id })} size="xs" type="button" variant="outline">
+        <ShadcnButton
+          disabled={busy}
+          onClick={() => void patch({ [kind]: offer.id })}
+          size="xs"
+          type="button"
+          variant="outline"
+        >
           Add to {offer.name}
         </ShadcnButton>
       </div>
@@ -1029,7 +1064,9 @@ export function TicketScreen({
               <ShadcnDropdownMenuContent align="end" className="kb-menu">
                 <ShadcnDropdownMenuGroup>
                   {host.chat?.compose ? (
-                    <ShadcnDropdownMenuItem onClick={() => host.chat?.compose?.({ text: `@kanban(id="${ticket.key}") ` })}>
+                    <ShadcnDropdownMenuItem
+                      onClick={() => host.chat?.compose?.({ text: `@kanban(id="${ticket.key}") ` })}
+                    >
                       <AtSign size={16} />
                       Reference in chat
                     </ShadcnDropdownMenuItem>
@@ -1044,7 +1081,10 @@ export function TicketScreen({
                   </ShadcnDropdownMenuItem>
                 </ShadcnDropdownMenuGroup>
                 <ShadcnDropdownMenuSeparator />
-                <ShadcnDropdownMenuItem onClick={() => setConfirming(true)} variant={deleted ? 'default' : 'destructive'}>
+                <ShadcnDropdownMenuItem
+                  onClick={() => setConfirming(true)}
+                  variant={deleted ? 'default' : 'destructive'}
+                >
                   {deleted ? <RotateCcw size={16} /> : <Trash2 size={16} />}
                   {deleted ? 'Restore ticket…' : 'Delete ticket'}
                 </ShadcnDropdownMenuItem>
@@ -1052,7 +1092,12 @@ export function TicketScreen({
             </ShadcnDropdownMenu>
           </>
         }
-        description={<span className="kb-ticket-heading"><span className="kb-header-key">{ticket.key}</span><NeedsYouMark count={ticket.open_questions} /></span>}
+        description={
+          <span className="kb-ticket-heading">
+            <span className="kb-header-key">{ticket.key}</span>
+            <NeedsYouMark count={ticket.open_questions} />
+          </span>
+        }
         icon={<TicketIcon size={16} />}
         onClose={closeFrame}
         title="Ticket"
@@ -1061,39 +1106,44 @@ export function TicketScreen({
       </Header>
       <Main>
         <div className="kb-ticket" data-autofocus="" tabIndex={-1}>
-{inDialog ? null : (
-          <nav aria-label="Breadcrumb" className="kb-crumbs">
-            {openBoard ? (
-              <button aria-label="Back to the board" className="kb-crumbs__link kb-crumbs__back" onClick={openBoard} type="button">
-                <ArrowLeft size={16} />
-                Kanban
-              </button>
-            ) : (
-              <span className="kb-crumbs__item">Kanban</span>
-            )}
-            {parentBrief ? (
-              <>
-                <ChevronRight aria-hidden="true" size={16} />
+          {inDialog ? null : (
+            <nav aria-label="Breadcrumb" className="kb-crumbs">
+              {openBoard ? (
                 <button
-                  className="kb-crumbs__link"
-                  disabled={!canOpenTicket}
-                  onClick={() => openTicket(parentBrief.key)}
+                  aria-label="Back to the board"
+                  className="kb-crumbs__link kb-crumbs__back"
+                  onClick={openBoard}
                   type="button"
                 >
-                  {parentBrief.key}
+                  <ArrowLeft size={16} />
+                  Kanban
                 </button>
-              </>
-            ) : null}
-            <ChevronRight aria-hidden="true" size={16} />
-            <span aria-current="page" className="kb-crumbs__item">
-              {ticket.key}
-            </span>
-            {deleted ? (
-              <ShadcnBadge className="kb-crumbs__badge" variant="destructive">
-                Deleted
-              </ShadcnBadge>
-            ) : null}
-          </nav>
+              ) : (
+                <span className="kb-crumbs__item">Kanban</span>
+              )}
+              {parentBrief ? (
+                <>
+                  <ChevronRight aria-hidden="true" size={16} />
+                  <button
+                    className="kb-crumbs__link"
+                    disabled={!canOpenTicket}
+                    onClick={() => openTicket(parentBrief.key)}
+                    type="button"
+                  >
+                    {parentBrief.key}
+                  </button>
+                </>
+              ) : null}
+              <ChevronRight aria-hidden="true" size={16} />
+              <span aria-current="page" className="kb-crumbs__item">
+                {ticket.key}
+              </span>
+              {deleted ? (
+                <ShadcnBadge className="kb-crumbs__badge" variant="destructive">
+                  Deleted
+                </ShadcnBadge>
+              ) : null}
+            </nav>
           )}
 
           <div className="kb-ticket__layout">
@@ -1116,7 +1166,9 @@ export function TicketScreen({
                   <TriangleAlert size={16} />
                   <div className="kb-banner__text">
                     <p className="kb-banner__title">This ticket was deleted</p>
-                    <p className="kb-banner__detail">It is hidden from the board but the row is still in the board file.</p>
+                    <p className="kb-banner__detail">
+                      It is hidden from the board but the row is still in the board file.
+                    </p>
                   </div>
                 </div>
               ) : null}
@@ -1327,93 +1379,100 @@ export function TicketScreen({
                   </ShadcnTabs>
                 </header>
                 {timeline.length === 0 ? <p className="kb-muted">Nothing has happened yet.</p> : null}
-                {timeline.length > 0 && visibleTimeline.length === 0 ? <p className="kb-muted">No {activityFilter} yet.</p> : null}
-                  <ol className="kb-timeline" hidden={timeline.length === 0}>
-                    {groupSubtaskAdds(timeline).map((row) => {
-                      if (row.kind === 'adds') {
-                        const first = row.items[0]?.entry
-                        const last = row.items[row.items.length - 1]?.entry
-                        if (!first || !last) return null
-                        return (
-                          <li className="kb-event" hidden={activityFilter === 'comments'} key={first.id}>
-                            <span aria-hidden="true" className="kb-event__icon">
-                              <ListTree size={16} />
-                            </span>
-                            <span className="kb-event__text">
-                              <strong>{agentName(first.actor)}</strong> added {row.keys.length} subtasks{' '}
-                              <span title={row.keys.join(', ')}>
-                                {keyRef(row.keys[0] ?? '')} … {keyRef(row.keys[row.keys.length - 1] ?? '')}
-                              </span>
-                            </span>
-                            <time className="kb-event__time" dateTime={last.at} title={absoluteTime(last.at)}>
-                              {ago(last.at)}
-                            </time>
-                          </li>
-                        )
-                      }
-                      const { entry, comment } = row.item
-                      if (comment?.question) {
-                        return (
-                          <li hidden={activityFilter === 'changes'} key={entry.id}>
-                            <QuestionCard
-                              agents={agents}
-                              comment={comment}
-                              disabled={deleted}
-                              host={host}
-                              onDraft={onQuestionDraft}
-                              onRefresh={refreshSelf}
-                              question={comment.question}
-                              reply={ticket.comments.find((reply) => reply.parent_id === comment.id && reply.answer)}
-                              ticketId={ticket.id}
-                            />
-                          </li>
-                        )
-                      }
-                      if (comment) {
-                        return (
-                          <li className="kb-comment" data-reply={comment.parent_id ? 'true' : undefined} hidden={activityFilter === 'changes'} key={entry.id}>
-                            <div className="kb-comment__head">
-                              <AssigneeAvatar agents={agents} id={comment.author} />
-                              <span className="kb-comment__author">{agentName(comment.author)}</span>
-                              <time
-                                className="kb-comment__time"
-                                dateTime={comment.created_at}
-                                title={absoluteTime(comment.created_at)}
-                              >
-                                {ago(comment.created_at)}
-                              </time>
-                              <span className="kb-section__spacer" />
-                              <ShadcnButton
-                                className="kb-comment__reply"
-                                disabled={deleted}
-                                onClick={() => setReplyTo({ id: comment.id, author: agentName(comment.author) })}
-                                size="xs"
-                                type="button"
-                                variant="ghost"
-                              >
-                                Reply
-                              </ShadcnButton>
-                            </div>
-                            <Prose onOpen={onProseClick} text={comment.body} tickets={linkedTickets} />
-                          </li>
-                        )
-                      }
-                      const EventIcon = activityIcon(entry)
+                {timeline.length > 0 && visibleTimeline.length === 0 ? (
+                  <p className="kb-muted">No {activityFilter} yet.</p>
+                ) : null}
+                <ol className="kb-timeline" hidden={timeline.length === 0}>
+                  {groupSubtaskAdds(timeline).map((row) => {
+                    if (row.kind === 'adds') {
+                      const first = row.items[0]?.entry
+                      const last = row.items[row.items.length - 1]?.entry
+                      if (!first || !last) return null
                       return (
-                        <li className="kb-event" hidden={activityFilter === 'comments'} key={entry.id}>
+                        <li className="kb-event" hidden={activityFilter === 'comments'} key={first.id}>
                           <span aria-hidden="true" className="kb-event__icon">
-                            <EventIcon size={16} />
+                            <ListTree size={16} />
                           </span>
                           <span className="kb-event__text">
-                            <strong>{agentName(entry.actor)}</strong> {activitySentence(entry, columns, agentName, keyRef)}
+                            <strong>{agentName(first.actor)}</strong> added {row.keys.length} subtasks{' '}
+                            <span title={row.keys.join(', ')}>
+                              {keyRef(row.keys[0] ?? '')} … {keyRef(row.keys[row.keys.length - 1] ?? '')}
+                            </span>
                           </span>
-                          <time className="kb-event__time" dateTime={entry.at} title={absoluteTime(entry.at)}>
-                            {ago(entry.at)}
+                          <time className="kb-event__time" dateTime={last.at} title={absoluteTime(last.at)}>
+                            {ago(last.at)}
                           </time>
                         </li>
                       )
-                    })}
-                  </ol>
+                    }
+                    const { entry, comment } = row.item
+                    if (comment?.question) {
+                      return (
+                        <li hidden={activityFilter === 'changes'} key={entry.id}>
+                          <QuestionCard
+                            agents={agents}
+                            comment={comment}
+                            disabled={deleted}
+                            host={host}
+                            onDraft={onQuestionDraft}
+                            onRefresh={refreshSelf}
+                            question={comment.question}
+                            reply={ticket.comments.find((reply) => reply.parent_id === comment.id && reply.answer)}
+                            ticketId={ticket.id}
+                          />
+                        </li>
+                      )
+                    }
+                    if (comment) {
+                      return (
+                        <li
+                          className="kb-comment"
+                          data-reply={comment.parent_id ? 'true' : undefined}
+                          hidden={activityFilter === 'changes'}
+                          key={entry.id}
+                        >
+                          <div className="kb-comment__head">
+                            <span className="kb-comment__author">{agentName(comment.author)}</span>
+                            <time
+                              className="kb-comment__time"
+                              dateTime={comment.created_at}
+                              title={absoluteTime(comment.created_at)}
+                            >
+                              {ago(comment.created_at)}
+                            </time>
+                            <span className="kb-section__spacer" />
+                            <ShadcnButton
+                              className="kb-comment__reply"
+                              disabled={deleted}
+                              onClick={() => setReplyTo({ id: comment.id, author: agentName(comment.author) })}
+                              size="xs"
+                              type="button"
+                              variant="ghost"
+                            >
+                              Reply
+                            </ShadcnButton>
+                          </div>
+                          <Prose onOpen={onProseClick} text={comment.body} tickets={linkedTickets} />
+                        </li>
+                      )
+                    }
+                    const EventIcon = activityIcon(entry)
+                    return (
+                      <li className="kb-event" hidden={activityFilter === 'comments'} key={entry.id}>
+                        <span aria-hidden="true" className="kb-event__icon">
+                          <EventIcon size={16} />
+                        </span>
+                        <span className="kb-event__text">
+                          <strong>{agentName(entry.actor)}</strong>{' '}
+                          {activitySentence(entry, columns, agentName, keyRef)}
+                        </span>
+                        <time className="kb-event__time" dateTime={entry.at} title={absoluteTime(entry.at)}>
+                          {ago(entry.at)}
+                        </time>
+                      </li>
+                    )
+                  })}
+                </ol>
                 {deleted ? null : (
                   <Composer
                     busy={busy}
@@ -1483,7 +1542,13 @@ export function TicketScreen({
                       )}
                     </span>
                   ))}
-                  <LabelAdder disabled={deleted} id={addLabelId} onAdd={addLabel} own={ticket.labels} suggestions={boardLabels} />
+                  <LabelAdder
+                    disabled={deleted}
+                    id={addLabelId}
+                    onAdd={addLabel}
+                    own={ticket.labels}
+                    suggestions={boardLabels}
+                  />
                 </div>
               </SideSection>
 
@@ -1500,7 +1565,9 @@ export function TicketScreen({
                     <IconAction
                       className={OPEN}
                       label={projectName ? `Open project ${projectName}` : 'Open project'}
-                      onClick={() => host.panels?.open({ pageId: PROJECTS_PAGE_ID, context: { id: ticket.project_id } })}
+                      onClick={() =>
+                        host.panels?.open({ pageId: PROJECTS_PAGE_ID, context: { id: ticket.project_id } })
+                      }
                       size="icon-xs"
                     >
                       <ArrowUpRight size={16} />
@@ -1520,7 +1587,9 @@ export function TicketScreen({
                     <IconAction
                       className={OPEN}
                       label={releaseName ? `Open release ${releaseName}` : 'Open release'}
-                      onClick={() => host.panels?.open({ pageId: RELEASES_PAGE_ID, context: { id: ticket.release_id } })}
+                      onClick={() =>
+                        host.panels?.open({ pageId: RELEASES_PAGE_ID, context: { id: ticket.release_id } })
+                      }
                       size="icon-xs"
                     >
                       <ArrowUpRight size={16} />
@@ -1539,7 +1608,13 @@ export function TicketScreen({
                     value={ticket.parent?.key ?? null}
                   />
                   {ticket.parent && !deleted ? (
-                    <IconAction className={OPEN} disabled={busy} label="Detach from parent" onClick={() => void detachFromParent()} size="icon-xs">
+                    <IconAction
+                      className={OPEN}
+                      disabled={busy}
+                      label="Detach from parent"
+                      onClick={() => void detachFromParent()}
+                      size="icon-xs"
+                    >
                       <X size={16} />
                     </IconAction>
                   ) : null}
@@ -1713,7 +1788,12 @@ export function TicketPage({
           <Empty
             action={
               host.panels?.open ? (
-                <ShadcnButton onClick={() => host.panels?.open({ pageId: BOARD_PAGE_ID })} size="sm" type="button" variant="outline">
+                <ShadcnButton
+                  onClick={() => host.panels?.open({ pageId: BOARD_PAGE_ID })}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
                   Open the board
                 </ShadcnButton>
               ) : undefined
@@ -1744,4 +1824,3 @@ export function TicketPage({
     />
   )
 }
-

@@ -3,7 +3,7 @@
 // registers it when the person presses Start.
 import { Button, CardHighlight, Input, SegmentedControl, Select, StatusPanel, uiClasses } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { CircleAlert, LoaderCircle, Lock, TriangleAlert } from 'lucide-react'
+import { CircleAlert, LoaderCircle, Lock, TriangleAlert } from '@iii-workers/icons'
 import { useEffect, useId, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import { formatStamp } from '../../../model'

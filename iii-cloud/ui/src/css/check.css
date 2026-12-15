@@ -38,7 +38,7 @@
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-row[data-mark='work'] .iii-cloud-cs-label {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-label {
   display: inline-flex;
@@ -46,14 +46,14 @@
   align-items: baseline;
   gap: 6px;
   min-width: 0;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-row .iii-cloud-cs-label {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-state {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
   white-space: nowrap;
   text-align: right;
@@ -154,7 +154,7 @@
   cursor: default;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-opt b {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-opt span {
   font-size: 12px;
@@ -218,7 +218,7 @@
   background: var(--color-alert-muted);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-stage[data-tone='alert'] .iii-cloud-cs-slabel {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-stage[data-tone='edge'] {
   color: var(--color-ink-faint);
@@ -259,7 +259,7 @@
   min-width: 0;
   font-family: var(--font-mono);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
 }
 
@@ -309,7 +309,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-choices [role='radio'][data-selected] {
   background: var(--color-surface-selected);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-changefoot {
   display: flex;
@@ -432,7 +432,7 @@
   justify-content: space-between;
   gap: 4px 12px;
   margin: 0;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-vnames {
   display: flex;
@@ -453,7 +453,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-cs-vline {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-cs-vals .iii-cloud-cs-sub {
   font-size: 13px;
@@ -503,7 +503,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-agenttitle {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-agentacts {
   display: flex;
@@ -558,11 +558,11 @@
   gap: 2px;
   min-width: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-lsub {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   line-height: 1.4;
   color: var(--color-ink-faint);
 }
@@ -628,7 +628,7 @@
   line-height: 1.5;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-outdated {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 
@@ -654,7 +654,7 @@
   gap: 8px;
   margin: 0;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* The confirmation: what this deploy does, one row each. */
@@ -667,7 +667,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-does-head {
   padding: 8px 12px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-does ul {
   margin: 0;
@@ -830,7 +830,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-name {
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 22.4px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step:hover {
@@ -883,7 +883,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-side .iii-cloud-panel-head h2 {
   margin: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* What it checked: a label at the left, its value at the right, a hairline between. */
@@ -1048,7 +1048,7 @@
   color: var(--color-ink);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-align: left;
   cursor: pointer;
 }
@@ -1139,7 +1139,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-clear > b {
   color: var(--color-ok);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-none {
   padding: 12px 16px;
@@ -1172,7 +1172,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dhead h3 {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 24px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dhead p {
@@ -1217,7 +1217,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fix h4 {
   margin: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fixask {
   display: flex;
@@ -1277,7 +1277,7 @@
   align-items: center;
   gap: 4px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-decoration: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-link-icon > svg {

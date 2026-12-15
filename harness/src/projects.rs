@@ -29,8 +29,23 @@ use crate::types::message::AgentMessage;
 const STORE_VERSION: u32 = 2;
 /// Project ids are `prj_` + a ULID.
 pub const ID_PREFIX: &str = "prj_";
-/// The project colours (the clients' six hues).
-pub const COLORS: [&str; 6] = ["blue", "purple", "teal", "green", "amber", "rose"];
+/// The project colours (the clients' twelve swatches). The first six are
+/// the original hues, kept by id so stored projects stay valid; the clients
+/// paint them as Sky, Lavender, Aqua, Mint, Honey and Rose.
+pub const COLORS: [&str; 12] = [
+    "blue",
+    "purple",
+    "teal",
+    "green",
+    "amber",
+    "rose",
+    "peach",
+    "periwinkle",
+    "coral",
+    "matcha",
+    "orchid",
+    "titanium",
+];
 pub const MAX_NAME_CHARS: usize = 40;
 pub const MAX_FOLDERS: usize = 20;
 /// `metadata.project_id` value for a conversation kept out of every project
@@ -46,7 +61,8 @@ pub struct Project {
     pub id: String,
     /// 1-40 characters, trimmed, unique on the engine without regard to case.
     pub name: String,
-    /// One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`.
+    /// One of `COLORS`: `blue`, `purple`, `teal`, `green`, `amber`, `rose`,
+    /// `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.
     pub color: String,
     /// 1-20 absolute, normalised folders on the engine's computer.
     pub folders: Vec<String>,

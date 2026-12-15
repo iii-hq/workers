@@ -71,20 +71,25 @@ export function parseCompactCommand(
   return instructions ? { instructions } : {}
 }
 
+/**
+ * Every entry matching `query`, the whole list when it is empty (the menu
+ * scrolls; a person browsing their skills sees all of them). Name matches
+ * rank before description-only matches, each group in list order.
+ */
 export function fuzzyFilterSlash(
   query: string,
   entries: SlashCommand[] = SLASH_COMMANDS,
-  limit = 8,
+  limit = Number.POSITIVE_INFINITY,
 ): SlashCommand[] {
   const q = query.trim().toLowerCase()
   if (!q) return entries.slice(0, limit)
-  return entries
-    .filter(
-      (c) =>
-        c.command.toLowerCase().includes(q) ||
-        c.description.toLowerCase().includes(q),
-    )
-    .slice(0, limit)
+  const byName: SlashCommand[] = []
+  const byDescription: SlashCommand[] = []
+  for (const c of entries) {
+    if (c.command.toLowerCase().includes(q)) byName.push(c)
+    else if (c.description.toLowerCase().includes(q)) byDescription.push(c)
+  }
+  return [...byName, ...byDescription].slice(0, limit)
 }
 
 /** Built-ins first; dynamic entries shadowed by a built-in name are dropped. */

@@ -46,12 +46,12 @@ import {
   useRef,
 } from 'react'
 import { onComposerFocusRequest, onComposerInsert } from '@/lib/composer-insert'
-import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import { isNewLineEvent, isSendEvent, useSendKey } from '@/lib/send-key'
+import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import {
   type ComposerEditorSize,
   classifyComposerResize,
@@ -435,7 +435,7 @@ function ComposerPastePlugin() {
 }
 
 /** Replace the whole editor with `text` (empty string clears it), caret at end. */
-function loadEditorText(editor: LexicalEditor, text: string) {
+export function loadEditorText(editor: LexicalEditor, text: string) {
   editor.update(() => {
     $fillComposerMarkdown(text)
     $getRoot().getLastChild()?.selectEnd()

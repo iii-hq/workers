@@ -47,7 +47,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-head-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 /* "project / env": the ancestor faint and a link, the current one ink. */
@@ -118,7 +118,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-panel-end .iii-cloud-linkbtn,
 [data-iii-ui='iii-cloud'] .iii-cloud-linkbtn.iii-cloud-small {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* A card's title that opens it. */
 [data-iii-ui='iii-cloud'] .iii-cloud-titlelink {
@@ -177,7 +177,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-next-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   line-height: 22.4px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-text > .iii-cloud-desc {
@@ -217,7 +217,7 @@
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-next > .iii-cloud-next-head > .iii-cloud-next-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     color: var(--color-ink-faint);
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-next-row {
@@ -319,7 +319,7 @@
   border-radius: var(--radius-full);
   background: var(--color-surface);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-bar {
   display: grid;
@@ -329,7 +329,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-so {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-left {
@@ -361,7 +361,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-warncard-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-warncard-detail {
   margin: 0;
@@ -457,7 +457,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-num {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-sha {
   font-size: 12px;
@@ -491,7 +491,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-this {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-lists {
   display: grid;
@@ -515,7 +515,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-label {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-item {
@@ -541,7 +541,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-rb .iii-cloud-rb-head h2 {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.4;
 }
 
@@ -625,7 +625,7 @@
   padding: 8px 14px;
   background: var(--color-surface);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-commit {
@@ -693,7 +693,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-ovtitle {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 /* Every state on the overview (canvas Ov1): 22 tall, 8 in, on the card colour with a hairline, 12/500. */
 [data-iii-ui='iii-cloud'] .iii-cloud-body:is([data-page='env'], [data-page='deployments']) .iii-cloud-state {
@@ -704,7 +704,7 @@
   background: var(--color-panel-raised);
   color: var(--color-ink);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* The deployment that serves: the address and the facts, then its machines, logs and the rollback. */

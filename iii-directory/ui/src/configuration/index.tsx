@@ -260,7 +260,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
 
       <SettingsSection
         title="Function search"
-        description="Choose how function contracts are ranked. Mode changes and judge options apply without restarting iii-directory."
+        description="Choose how function contracts are ranked. Mode changes and decision model options apply without restarting iii-directory."
       >
         <SettingsList>
           <SearchModeField
@@ -271,9 +271,9 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           />
           <NumberField
             field="function_search_judge_timeout_ms"
-            label="Judge timeout (ms)"
+            label="Decision model timeout (ms)"
             placeholder="3000"
-            hint="1–30000 ms for all judge requests in one search, excluding Hybrid fallback and registry requests. A search that misses it, or a judge that is not running or fails, falls back to Hybrid (Lexical without the model); a valid empty result stays empty. Local judges take longer: with laya or SemIf as the judge's provider, about 6000 ms keeps the slowest searches judged. The provider is chosen in the judge worker settings; its model and credentials live in the provider's worker (judge-typesafe, judge-semif, judge-laya)."
+            hint="1–30000 ms for all decision model requests in one search, excluding Hybrid fallback and registry requests. A search that misses it, or a decision model that is not running or fails, falls back to Hybrid (Lexical without the model); a valid empty result stays empty. Local judges take longer: with laya or SemIf as the judge's provider, about 6000 ms keeps the slowest searches judged. The provider is chosen in the judge worker settings; its model and credentials live in the provider's worker (judge-typesafe, judge-semif, judge-laya)."
             min={1}
             max={30000}
             step={1}
@@ -283,7 +283,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           />
           <NumberField
             field="function_search_judge_min_relevance"
-            label="Judge minimum relevance"
+            label="Decision model minimum relevance"
             placeholder="0.5"
             hint="Finite value from 0 to 1, inclusive. Higher values admit fewer functions. The default 0.5 is a starting point for calibration."
             max={1}
@@ -295,7 +295,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           />
           <NumberField
             field="function_search_judge_side_lane_min_relevance"
-            label="Judge minimum relevance for skills and observers"
+            label="Decision model minimum relevance for skills and observers"
             placeholder="0.3"
             hint="Finite value from 0 to 1, inclusive, for the installed-skills and observers sections. Those documents score lower than functions for the same capability, so the default 0.3 sits under the function floor."
             max={1}
@@ -326,7 +326,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="function_search_model_path"
             label="Semantic model directory"
             placeholder="not set — e.g. ~/.cache/iii/all-MiniLM-L6-v2-<revision>"
-            hint="Directory holding the pinned MiniLM bundle for Hybrid and the judge's fallback (default under ~/.cache/iii). If unavailable, fallback uses Lexical. Changing this path requires a worker restart."
+            hint="Directory holding the pinned MiniLM bundle for Hybrid and the decision model's fallback (default under ~/.cache/iii). If unavailable, fallback uses Lexical. Changing this path requires a worker restart."
             value={asString(value.function_search_model_path)}
             onChange={setString}
             errors={props.errors}
@@ -334,7 +334,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           <CheckField
             field="function_search_model_download"
             label="Download the model on first run"
-            hint="When Hybrid or Judge is on and the bundle is missing at startup, fetch the pinned files from Hugging Face once, each verified by length and SHA-256. Turn off for air-gapped stacks."
+            hint="When Hybrid or Decision model is on and the bundle is missing at startup, fetch the pinned files from Hugging Face once, each verified by length and SHA-256. Turn off for air-gapped stacks."
             checked={booleanWithDefault(value.function_search_model_download, true)}
             onChange={setBool}
             errors={props.errors}
@@ -551,7 +551,7 @@ function SearchModeField({
   errors?: ConfigFormProps['errors']
 }) {
   const field = 'function_search_mode'
-  const hint = 'Judge (default) ranks with the judge worker whenever it is running and otherwise behaves as Hybrid. Hybrid fuses BM25 with the local semantic model. Lexical uses BM25.'
+  const hint = 'Decision model (default) ranks with the decision model whenever it is running and otherwise behaves as Hybrid. Hybrid fuses BM25 with the local semantic model. Lexical uses BM25.'
   const presentation = fieldPresentation(field, hint, errors)
   const needsModel = semanticModeNeedsModel(value, modelPath)
   const noticeId = needsModel ? `${presentation.id}-model-notice` : undefined
@@ -610,12 +610,12 @@ function JudgeQuestionField({
 }) {
   const field = 'function_search_judge_question'
   const hint =
-    'How the judge is asked about each capability. Choice asks one question over the 16-function Hybrid shortlist and lets the functions compete (16× fewer questions than yes/no). A judge that advertises a context window under 4096 tokens (laya) is handled automatically under Choice: it plays a tournament over the whole catalog, with compact options (function id and the first eight words of its description), because the shortlist\'s near-duplicates confuse it. SemIf and hosted judges (JEV) keep the shortlist. Tournament skips the shortlist for any judge: compact rounds over the whole catalog (groups of 128 with three survivors each; 16 with one winner each for small-window judges; never more than the judge’s advertised option limit), then a final Choice over the survivors with their full descriptions; it needs no local semantic model.'
+    'How the decision model is asked about each capability. Choice asks one question over the 16-function Hybrid shortlist and lets the functions compete (16× fewer questions than yes/no). A decision model that advertises a context window under 4096 tokens (Laya) is handled automatically under Choice: it plays a tournament over the whole catalog, with compact options (function id and the first eight words of its description), because the shortlist\'s near-duplicates confuse it. SemIf and hosted decision models (Jev) keep the shortlist. Tournament skips the shortlist for any decision model: compact rounds over the whole catalog (groups of 128 with three survivors each; 16 with one winner each for small-window decision models; never more than the model’s advertised option limit), then a final Choice over the survivors with their full descriptions; it needs no local semantic model.'
   const presentation = fieldPresentation(field, hint, errors)
   return (
     <SettingsRow
       data-field={field}
-      label={<FieldLabel field={field} htmlFor={presentation.id} label="Judge question" />}
+      label={<FieldLabel field={field} htmlFor={presentation.id} label="Decision model question" />}
       description={presentation.description}
       meta={presentation.meta}
       control={
@@ -626,11 +626,11 @@ function JudgeQuestionField({
           className="dir-ui-config-control dir-ui-config-select"
           value={value}
           options={[...JUDGE_QUESTION_OPTIONS]}
-          aria-label="Judge question"
+          aria-label="Decision model question"
           aria-invalid={presentation.invalid || undefined}
           aria-describedby={presentation.describedBy}
-          sheetTitle="Judge question"
-          sheetDescription="Choose how directory::search_functions asks the judge."
+          sheetTitle="Decision model question"
+          sheetDescription="Choose how directory::search_functions asks the decision model."
           onChange={onChange}
         />
       }

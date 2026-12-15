@@ -1,8 +1,8 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Lock, X } from 'lucide-react'
+import { Lock, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ChatView } from '@/components/chat/ChatView'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -254,16 +254,23 @@ export function DecisionSideChatPanel({
           </span>
         </div>
         <div className="decision-side-chat-actions">
+          {/* Keep gives way (its label truncates) before the ✕ ever does. */}
           <Button
-            variant="ghost"
-            size="sm"
+            variant="quiet"
             disabled={!canKeep || kept || keeping}
             aria-pressed={kept}
             onClick={onKeep}
+            className="min-w-0 shrink"
           >
-            {kept ? 'Kept' : keeping ? 'Keeping…' : 'Keep this side chat'}
+            <span className="truncate">
+              {kept ? 'Kept' : keeping ? 'Keeping…' : 'Keep this side chat'}
+            </span>
           </Button>
-          <IconButton label="Close the side chat" onClick={onClose}>
+          <IconButton
+            label="Close the side chat"
+            onClick={onClose}
+            className="shrink-0"
+          >
             <X className="size-4" />
           </IconButton>
         </div>
@@ -308,8 +315,7 @@ export function DecisionSideChatPanel({
             />
           ) : null}
           <Button
-            variant="pill"
-            size="sm"
+            variant="secondary"
             title="Uses selected text, or the latest reply."
             disabled={!onUseAnswer || (!held && !proposal)}
             onClick={() => {

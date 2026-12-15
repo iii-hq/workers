@@ -16,6 +16,7 @@ import {
   PanelDialogHeader,
   PanelDialogTitle,
 } from '@/components/ui/FormDialog'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   Table,
   TableBody,
@@ -635,12 +636,11 @@ export function AutocompactDialog({
                 <ul className="flex flex-col gap-2">
                   {overrides.rows.map((row) => (
                     <li key={row.key}>
-                      <button
-                        type="button"
+                      <Pressable
                         data-autocompact-override={row.key}
                         disabled={!rowOpens(row)}
                         onClick={() => openRow(row)}
-                        className="flex w-full flex-col gap-1 rounded-lg border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                        className="flex w-full flex-col gap-1 rounded-md border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
                       >
                         <span className="flex items-center gap-2 text-sm font-medium text-ink">
                           {row.project ? (
@@ -654,7 +654,7 @@ export function AutocompactDialog({
                           </span>
                         </span>
                         <span>{row.effective}</span>
-                      </button>
+                      </Pressable>
                     </li>
                   ))}
                 </ul>
@@ -740,15 +740,14 @@ export function AutocompactDialog({
                 <ul className="flex flex-col">
                   {log.rows.map((entry) => (
                     <li key={`${entry.session_id}:${entry.at_ms}`}>
-                      <button
-                        type="button"
+                      <Pressable
                         data-autocompact-log={entry.session_id}
                         disabled={!ctx}
                         onClick={() => {
                           ctx?.openConversation(entry.session_id)
                           onOpenChange(false)
                         }}
-                        className="flex min-h-9 w-full items-center gap-3 rounded-md px-2 text-left text-sm enabled:hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+                        className="flex min-h-control-lg w-full items-center gap-3 rounded-md px-2 text-left text-sm enabled:hover:bg-surface-hover disabled:opacity-100 pointer-coarse:min-h-control-touch"
                       >
                         <span className="min-w-0 flex-1 truncate text-ink">
                           {entry.title}
@@ -762,7 +761,7 @@ export function AutocompactDialog({
                         <span className="w-10 shrink-0 text-right font-mono text-meta text-ink-faint tabular-nums">
                           {entry.at_ms ? formatRelative(entry.at_ms) : ''}
                         </span>
-                      </button>
+                      </Pressable>
                     </li>
                   ))}
                 </ul>
