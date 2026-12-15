@@ -22,7 +22,7 @@ async fn function_error_code_and_message_propagate_on_500() {
         iii_http::config::RestApiConfig {
             port: 0,
             host: "127.0.0.1".to_string(),
-            expose_error_detail: true,
+            expose_error_detail: Some(true),
             ..Default::default()
         },
     )

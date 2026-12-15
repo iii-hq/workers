@@ -296,7 +296,7 @@ impl DeliverHook for RouteHooks {
                 .collect();
             (
                 config.default_timeout,
-                config.expose_error_detail && !public_webhooks_only,
+                config.exposes_error_detail() && !public_webhooks_only,
                 global,
             )
         };

@@ -246,7 +246,7 @@ fn buffered(
                     "http::on-request call failed"
                 );
             }
-            HttpResponse::from_function_return(middleware::call_failure(
+            HttpResponse::from_function_return(middleware::observer_call_failure(
                 &err,
                 &error_id,
                 expose_detail,
@@ -432,7 +432,7 @@ async fn respond(
     let path = request.path.clone();
     // Never on the restricted listener: it faces the internet.
     let expose_detail =
-        state.config.read().await.expose_error_detail && !state.public_webhooks_only;
+        state.config.read().await.exposes_error_detail() && !state.public_webhooks_only;
     let payload = match serde_json::to_value(&request) {
         Ok(v) => v,
         Err(e) => {

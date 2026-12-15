@@ -63,30 +63,35 @@ pub(crate) fn is_overflow(err: &Error) -> bool {
 
 /// The response (as a function returns one) for a failed `IIIClient::call`.
 ///
-/// `OVERFLOW` (the route's observer is at its `max_in_flight`) is a `503` with
-/// `Retry-After: 1`, whatever `expose_detail` says: it names no internal text.
-/// Any other failure is a `500` whose body, with `expose_detail`, propagates
-/// the invoked function's own error code/message (mirrors the engine's
-/// `Error::Remote` -> `{code, message}` propagation, see
-/// `engine/src/workers/rest_api/views.rs:248-251,518`), falling back to
-/// `"INTERNAL_ERROR"` + the error's `Display`; without it, a generic
-/// `INTERNAL_ERROR` / `Internal Server Error`. Either way the body carries
-/// `error_id`, the one the caller logged with the full error.
-pub(crate) fn call_failure(err: &Error, error_id: &str, expose_detail: bool) -> Value {
-    let inv = err.invocation_error();
-    if is_overflow(err) {
-        let mut response = response_value(
-            503,
-            error_body(
-                OVERFLOW,
-                "The service is at capacity. Retry shortly.",
-                Some(error_id),
-            ),
-        );
-        response["headers"] = json!({ "retry-after": "1" });
-        return response;
+/// The response (as a function returns one) for the call of a route's target
+/// through its observer: `OVERFLOW` (the observer is at its `max_in_flight`)
+/// is a `503` with `Retry-After: 1`, whatever `expose_detail` says (it names
+/// no internal text); anything else is [`call_failure`].
+pub(crate) fn observer_call_failure(err: &Error, error_id: &str, expose_detail: bool) -> Value {
+    if !is_overflow(err) {
+        return call_failure(err, error_id, expose_detail);
     }
-    let body = match (expose_detail, inv) {
+    let mut response = response_value(
+        503,
+        error_body(
+            OVERFLOW,
+            "The service is at capacity. Retry shortly.",
+            Some(error_id),
+        ),
+    );
+    response["headers"] = json!({ "retry-after": "1" });
+    response
+}
+
+/// The `500` response (as a function returns one) for a failed call. With
+/// `expose_detail`, the body propagates the invoked function's own error
+/// code/message (mirrors the engine's `Error::Remote` -> `{code, message}`
+/// propagation, see `engine/src/workers/rest_api/views.rs:248-251,518`),
+/// falling back to `"INTERNAL_ERROR"` + the error's `Display`; without it, a
+/// generic `INTERNAL_ERROR` / `Internal Server Error`. Either way the body
+/// carries `error_id`, the one the caller logged with the full error.
+pub(crate) fn call_failure(err: &Error, error_id: &str, expose_detail: bool) -> Value {
+    let body = match (expose_detail, err.invocation_error()) {
         (true, Some(inv)) => error_body(&inv.code, &inv.message, Some(error_id)),
         (true, None) => error_body("INTERNAL_ERROR", &err.to_string(), Some(error_id)),
         (false, _) => error_body("INTERNAL_ERROR", "Internal Server Error", Some(error_id)),
@@ -333,8 +338,10 @@ mod tests {
     #[test]
     fn call_failure_turns_an_overflow_into_a_503_with_retry_after() {
         let err = remote("OVERFLOW", "observer `6e2e` already has 64 calls in flight");
+        // Only the route's own observer call: a middleware's `OVERFLOW` is a 500.
+        assert_eq!(call_failure(&err, "abc123", false)["status_code"], 500);
         for expose in [true, false] {
-            let r = call_failure(&err, "abc123", expose);
+            let r = observer_call_failure(&err, "abc123", expose);
             assert_eq!(r["status_code"], 503);
             assert_eq!(r["headers"]["retry-after"], "1");
             assert_eq!(r["body"]["error"]["code"], "OVERFLOW");

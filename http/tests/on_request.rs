@@ -215,8 +215,8 @@ async fn a_targets_response_keeps_its_status_headers_and_content_type() {
 }
 
 #[tokio::test]
-async fn with_expose_error_detail_a_targets_error_is_a_500_with_its_code_and_message() {
-    let (engine, boot) = a_failing_route(true, "CUSTOM_BOOM", "backend exploded").await;
+async fn by_default_a_targets_error_is_a_500_with_its_code_and_message() {
+    let (engine, boot) = a_failing_route(None, "CUSTOM_BOOM", "backend exploded").await;
 
     let resp = client()
         .get(format!("http://{}/new/boom", boot.local_addr))
@@ -235,7 +235,7 @@ async fn with_expose_error_detail_a_targets_error_is_a_500_with_its_code_and_mes
 /// Boots on `expose_error_detail`, with a target `test::boom` that fails with
 /// `code`/`message` at `/new/boom`.
 async fn a_failing_route(
-    expose_error_detail: bool,
+    expose_error_detail: Option<bool>,
     code: &str,
     message: &str,
 ) -> (FakeEngine, BootHandle) {
@@ -277,8 +277,12 @@ async fn a_failing_route(
 
 #[tokio::test]
 async fn a_500_without_detail_is_generic_and_keeps_the_error_id() {
-    let (engine, boot) =
-        a_failing_route(false, "invocation_failed", "pool.querry is not a function").await;
+    let (engine, boot) = a_failing_route(
+        Some(false),
+        "invocation_failed",
+        "pool.querry is not a function",
+    )
+    .await;
     let resp = client()
         .get(format!("http://{}/new/boom", boot.local_addr))
         .send()
@@ -302,7 +306,7 @@ async fn a_500_without_detail_is_generic_and_keeps_the_error_id() {
 #[tokio::test]
 async fn an_overflowing_route_is_a_503_with_retry_after() {
     let (engine, boot) = a_failing_route(
-        false,
+        Some(false),
         "OVERFLOW",
         "observer `6e2e` already has 64 calls in flight",
     )
