@@ -55,11 +55,11 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     agent: string
     name: string
   } | null>(null)
-  const [signingOut, setSigningOut] = useState<string | null>(null)
-  const [signOutError, setSignOutError] = useState<{
-    agent: string
-    message: string
-  } | null>(null)
+  // Per agent: two sign-outs can run at once.
+  const [signingOut, setSigningOut] = useState<Record<string, boolean>>({})
+  const [signOutErrors, setSignOutErrors] = useState<
+    Record<string, string | undefined>
+  >({})
   const readSeq = useRef(0)
   const { confirm, dialog } = useConfirm()
 
@@ -89,14 +89,14 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
       cancelLabel: W.CANCEL,
     })
     if (!yes) return
-    setSigningOut(agent)
-    setSignOutError(null)
+    setSigningOut((s) => ({ ...s, [agent]: true }))
+    setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
     try {
       await signOutAcpAgent(agent)
     } catch (error) {
-      setSignOutError({ agent, message: errText(error) })
+      setSignOutErrors((e) => ({ ...e, [agent]: errText(error) }))
     } finally {
-      setSigningOut(null)
+      setSigningOut((s) => ({ ...s, [agent]: false }))
       reload()
     }
   }
@@ -121,10 +121,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
         />
         {catalog.harnesses.map((entry) => {
           const agent = agentOf(entry.id)
-          const failure =
-            agent && signOutError?.agent === agent.agent
-              ? signOutError.message
-              : null
+          const failure = agent ? signOutErrors[agent.agent] : undefined
           // Signed out with a button: the text about a command is hidden.
           const text =
             entry.detail && entry.state !== 'ready' && !agent?.canSignIn
@@ -156,7 +153,12 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                 )
               }
               control={
-                <span className={cn('text-sm', stateClass(entry))}>
+                <span
+                  className={cn(
+                    'text-sm',
+                    agent?.canSignIn ? 'text-warn' : stateClass(entry),
+                  )}
+                >
                   {agent?.canSignIn
                     ? 'Signed out'
                     : harnessStateLabel(entry, '')}
@@ -179,10 +181,10 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                     type="button"
                     variant="outline"
                     aria-label={`Sign out of ${entry.name}`}
-                    disabled={signingOut === agent.agent}
+                    disabled={signingOut[agent.agent]}
                     onClick={() => void signOut(agent.agent, entry.name)}
                   >
-                    {signingOut === agent.agent ? W.SIGNING_OUT : W.SIGN_OUT}
+                    {signingOut[agent.agent] ? W.SIGNING_OUT : W.SIGN_OUT}
                   </Button>
                 ) : entry.id === DEFAULT_HARNESS_ID &&
                   entry.capabilities.model ? (
@@ -209,7 +211,11 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
           onOpenChange={(open) => {
             if (!open) setSigningIn(null)
           }}
-          onSignedIn={reload}
+          onSignedIn={() => {
+            const agent = signingIn?.agent
+            if (agent) setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
+            reload()
+          }}
         />
       ) : null}
     </SettingsSection>
