@@ -96,6 +96,11 @@ if [[ -n $audit ]]; then printf '%s\n' 'R7 image has unconfigured packages' >&2;
 printf 'R7 image stage: package database clean\n'
 stage=publisher-config
 if [[ $scenario == live-folder ]]; then echo user_allow_other > "$r/etc/fuse.conf"; fi
+# A booted host gets /etc/mtab from systemd-tmpfiles (debian.conf). Package
+# configuration above had no /proc, so tmpfiles did not run. A non-root
+# `fusermount3 -u` reads /etc/mtab to find the caller's mount.
+[[ ! -e $r/etc/mtab && ! -L $r/etc/mtab ]]
+ln -s ../proc/self/mounts "$r/etc/mtab"
 stage=identity-setup
 n=27000
 for u in r7deps r7build r7accept; do
