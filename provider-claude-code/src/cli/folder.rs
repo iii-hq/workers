@@ -11,7 +11,10 @@
 //!   the global one;
 //! - the worker's own folder otherwise (the global account, a pin to the
 //!   account that is global now, or no account): `harness.config_dir`, else
-//!   `~/.claude` as tmux's panes run on it, with the variable unset.
+//!   `~/.claude` as tmux's panes run on it, with the variable unset. A
+//!   `harness.config_dir` of its own holds whatever sign-in it holds: the
+//!   worker cannot say which account, so a usage limit there names none
+//!   (`accounts.rs`).
 //!
 //! Every `claude` the worker runs for the conversation (`--bg`, `agents`,
 //! `attach`, `stop`, `rm`, the folder-trust run) gets its folder, and so does
@@ -42,6 +45,12 @@
 //! whether to copy it to the account signed in there (`owner.rs`): the
 //! worker answers for the person, who chose that account, and follows the
 //! copy. A session held by that question started nothing, so it is not busy.
+//!
+//! Nor is a session that only shows its account's usage limit: Claude Code
+//! lists it as an `idle`, `blocked` job waiting on nothing, which is not
+//! busy ([`bg::AgentRow::busy`]). So the move to the account the person
+//! picked to go on happens at the next turn, rather than every message
+//! going to the exhausted account again.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -302,7 +311,7 @@ pub fn outside_all(cwd: &str, roots: &[String]) -> bool {
 
 /// Whether `dir` is the slot, `~/.claude`: never named in
 /// `CLAUDE_CONFIG_DIR` (Claude Code would keep `.claude.json` inside it).
-fn is_slot(dir: &Path) -> bool {
+pub(crate) fn is_slot(dir: &Path) -> bool {
     home_dir().is_some_and(|home| {
         let slot = home.join(".claude");
         let clean = |p: &Path| p.components().collect::<PathBuf>();
@@ -1425,5 +1434,143 @@ mod tests {
             mcp_names(&["evil\u{202E}gpj.exe\u{1b}[2J".to_string()]),
             "evilgpj.exe[2J"
         );
+    }
+
+    /// A `claude` whose daemon lists what `ROOT/listing` holds, whose
+    /// `stop` ends the session, whose `--bg` starts `ef56ab78` (the same
+    /// Claude session `u1`), and whose terminal shows the prompt.
+    const DAEMON: &str = r#"#!/bin/sh
+echo "${CLAUDE_CONFIG_DIR:--} $*" >> 'ROOT/calls'
+case "$1" in
+agents) cat 'ROOT/listing' ;;
+stop) echo '[]' > 'ROOT/listing' ;;
+--bg) echo '[{"id":"ef56ab78","pid":8,"kind":"background","sessionId":"u1","status":"idle"}]' > 'ROOT/listing'; echo 'backgrounded · ef56ab78' ;;
+attach) printf '\342\235\257 \n'; sleep 5 ;;
+esac
+"#;
+
+    /// Conversation `c1` in `root/app`, its turn on the global account, its
+    /// Claude Code still running as `ab12cd34` in `team`'s folder (the
+    /// project switched to the global account, and no turn moved it yet),
+    /// whose daemon ([`DAEMON`]) lists `listing` for now; then the proxy saw
+    /// team refuse a request of it for its usage limit.
+    fn limited(root: &Path, listing: &str) -> (Arc<Worker>, PathBuf) {
+        let w = fake_worker(root, "[]");
+        let daemon = DAEMON.replace("ROOT", &root.display().to_string());
+        std::fs::write(root.join("claude"), daemon).unwrap();
+        std::fs::write(root.join("listing"), listing).unwrap();
+        let team = root.join("accounts/team");
+        let cwd = root.join("app").display().to_string();
+        std::fs::create_dir_all(&cwd).unwrap();
+        write(
+            &team.join("projects").join(slug_for(&cwd)).join("u1.jsonl"),
+            "{\"a\":1}\n",
+        );
+        let mut s = crate::cli::sess::Sess::new("c1", &cwd);
+        s.bg = Some("ab12cd34".into());
+        s.claude_session_id = Some("u1".into());
+        s.started = true;
+        s.account = Some(SessAccount {
+            id: "personal".into(),
+            source: "global".into(),
+        });
+        s.config_dir = Some(team.clone());
+        s.launch = serde_json::from_value(serde_json::json!({
+            "version": crate::cli::sess::LAUNCH_VERSION, "hooks": false, "stream": false,
+            "model": "claude-opus-5-5", "config_dir": team,
+        }))
+        .unwrap();
+        w.world().sessions.insert("c1".into(), s);
+        // The weekly limit, from the folder the session runs in.
+        let mut answer = hyper::header::HeaderMap::new();
+        answer.insert(
+            crate::limits::UNIFIED_STATUS,
+            hyper::header::HeaderValue::from_static("rejected"),
+        );
+        let request = crate::cli::proxy::Headers::from([(
+            "x-claude-code-session-id".to_string(),
+            "u1".to_string(),
+        )]);
+        let signer = crate::cli::accounts::AccountSigner::new(w.clone(), w.accounts.clone());
+        crate::cli::proxy::Signer::answered(&signer, &request, 429, &answer);
+        assert!(matches!(
+            w.with("c1", |s| s.failure.clone()).flatten(),
+            Some(Failure::Limit { folder: Some(ref dir), .. }) if *dir == team
+        ));
+        (w, team)
+    }
+
+    // Prevents: a conversation whose account hit its usage limit kept on
+    // that account for ever (seen on Claude Code 2.1.348): the person
+    // switched it to another account, but Claude Code lists the session
+    // that shows the limit as a `blocked` job, which held the move, so every
+    // message went to the exhausted account again.
+    #[tokio::test]
+    async fn after_a_usage_limit_the_next_turn_moves_the_session_to_its_account() {
+        // Exactly as Claude Code listed the limited session.
+        let limited_row = r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle","state":"blocked"}]"#;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, team) = limited(root, limited_row);
+        crate::cli::worker::tests_support::record_calls(&w);
+        let started = w
+            .ensure_claude("c1", &crate::cli::sess::Want::default())
+            .await;
+        w.stop();
+        let ran = calls(root);
+        assert!(matches!(started, Ok(true)), "{started:?} {ran:?}");
+        // Stopped in the team folder, never typed into there; gone on in
+        // the slot, the turn's folder: the conversation copied there, the
+        // same Claude session started there with every flag, attached.
+        let team_env = team.display().to_string();
+        assert!(
+            ran.contains(&format!("{team_env} stop ab12cd34")),
+            "{ran:?}"
+        );
+        assert!(
+            !ran.contains(&format!("{team_env} attach ab12cd34")),
+            "{ran:?}"
+        );
+        assert!(
+            ran.iter()
+                .any(|c| c.starts_with("- --bg --resume u1 ")
+                    && c.contains("--model claude-opus-5-5")),
+            "{ran:?}"
+        );
+        assert!(ran.iter().any(|c| c == "- attach ef56ab78"), "{ran:?}");
+        let (folder, bg, launched_in) = w
+            .with("c1", |s| {
+                (
+                    s.config_dir.clone(),
+                    s.bg.clone(),
+                    s.launch.as_ref().map(|l| l.config_dir.clone()),
+                )
+            })
+            .unwrap();
+        assert_eq!(folder, None);
+        assert_eq!(bg.as_deref(), Some("ef56ab78"));
+        assert_eq!(launched_in, Some(None));
+        assert!(w.jsonl_path("c1").unwrap().starts_with(root.join("slot")));
+
+        // The same, with Claude Code waiting on something (a dialog open):
+        // busy, so the message goes to the running session as it is.
+        let waiting = limited_row.replace(r#""state""#, r#""waitingFor":"dialog open","state""#);
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, team) = limited(root, &waiting);
+        crate::cli::worker::tests_support::record_calls(&w);
+        let started = w
+            .ensure_claude("c1", &crate::cli::sess::Want::default())
+            .await;
+        w.stop();
+        let ran = calls(root);
+        let team_env = team.display().to_string();
+        assert!(matches!(started, Ok(false)), "{started:?} {ran:?}");
+        assert!(
+            ran.contains(&format!("{team_env} attach ab12cd34")),
+            "{ran:?}"
+        );
+        assert!(!ran.iter().any(|c| c.contains(" stop ")), "{ran:?}");
+        assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), Some(team));
     }
 }

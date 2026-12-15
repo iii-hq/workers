@@ -103,6 +103,24 @@
 
 ### Fixed
 
+- **A usage limit names the account the request went out as.** After the
+  person moved a conversation to another account (its project's pin, or the
+  global account), Claude Code kept running in the old account's folder
+  until a turn could restart it; when that account then hit its limit, the
+  turn failed naming the turn's account ("The Claude Code account personal
+  reached its usage limit") although the request went out as the folder's
+  (team), so the Chat's limit card offered to leave the one account that was
+  fine. The failure now names the pinned account the proxy signed the
+  request for, else the account the folder Claude Code ran in holds (the
+  global one for the slot, else the account whose own folder it is), read
+  from a `tmux::accounts::list` asked when the turn ends, never a kept one,
+  so a switch just before names the new global account; and no account when
+  that can't be told, or for a `harness.config_dir` of its own, which may
+  hold any sign-in. The move away from the exhausted account at the next
+  turn is covered by the busy rule below: Claude Code lists a session that
+  only shows its limit as an `idle`, `blocked` job waiting on nothing, which
+  is not busy (a regression test drives that move end to end).
+
 - **Removing a conversation rule that set a mode drops the mode too.**
   Removing "Always allow … all edits in this conversation" restarted Claude
   Code, but it came back in `acceptEdits`, approving edits and file
