@@ -56,6 +56,9 @@ export function modifierBits(e: {
  * `url(...)` cursor image is not loaded into the console). */
 const VIEWER_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
+/** The viewer's own shortcut key as a CDP modifier bit: ⌘ on a Mac, else Ctrl. */
+export const VIEWER_COMMAND_BIT = VIEWER_MAC ? 4 : 2
+
 /** A Mac viewer driving a browser on Linux or Windows: ⌘ is the shortcut
  * key at one end and Ctrl at the other, so swap the two (⌘C copies, and a
  * ⌘-click opens a new tab). Bits as `modifierBits`: ctrl 2, meta 4. */
@@ -155,6 +158,8 @@ export class LiveStream {
   /** That picture's frame size and density (kept after it ends: its last
    * frames may still be on screen). */
   private padFrame: { width: number; height: number; density: number } | null = null
+  /** The viewport a frame of its exact size was last shown for. */
+  private exactFor: { width: number; height: number } | null = null
 
   /** Frame pixels per page CSS pixel of a frame this size: the padded
    * picture's own density for its frames, the stream's for the rest. A
@@ -171,7 +176,17 @@ export class LiveStream {
     if (width > 0 && height > 0) {
       const exact =
         Math.abs(frameWidth / d - width) <= 2 && Math.abs(frameHeight / d - height) <= 2
-      if (!exact && frameWidth < width * d && sameShape(frameWidth, frameHeight, width, height)) {
+      if (exact) this.exactFor = this.viewport
+      // A smaller frame of the same shape is a scaled-down frame of this
+      // viewport only once this viewport has shown: right after a resize it
+      // is the old picture, still at the stream's density.
+      const settled = this.exactFor === this.viewport
+      if (
+        !exact &&
+        settled &&
+        frameWidth < width * d &&
+        sameShape(frameWidth, frameHeight, width, height)
+      ) {
         return frameWidth / width
       }
     }

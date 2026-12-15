@@ -156,11 +156,25 @@ async function regrowCapture(tabId, size) {
       fresh = await acquireCapture(tabId, size, old.fps, old.ceiling)
       break
     } catch (error) {
-      if (wait === 400) throw error
+      if (wait !== 400) continue
+      // No capture came back: end the streams so each viewer reconnects
+      // or falls back to the screencast instead of holding a dead picture.
+      for (const stream of mine) {
+        if (streams.has(stream.id)) closeStream(stream.id, 'capture-lost')
+      }
+      throw error
     }
   }
-  fresh.refs = old.refs
-  for (const stream of mine) {
+  // A viewer can stop while the new capture is acquired: only the streams
+  // still open hold it, and with none left it goes straight away.
+  const live = mine.filter((stream) => streams.has(stream.id))
+  fresh.refs = live.length
+  if (live.length === 0) {
+    captures.delete(tabId)
+    fresh.track.stop()
+    return
+  }
+  for (const stream of live) {
     const track = fresh.track.clone()
     track.contentHint = 'motion'
     stream.track = track

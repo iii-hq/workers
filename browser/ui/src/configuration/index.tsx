@@ -1164,7 +1164,10 @@ export function BrowserConfigEditor({
                   error={fieldError(errors, 'live_view')}
                   onChange={(next) => setString('live_view', next)}
                 />
-                {stringValue(value.live_view) === 'webrtc' ? (
+                {/* Shown while it has an error too, or a rejected value
+                    would hide behind the Screencast choice. */}
+                {stringValue(value.live_view) === 'webrtc' ||
+                fieldError(errors, 'live_view_max_kbps') ? (
                   <NumberField
                     field="live_view_max_kbps"
                     label="Video bitrate cap (kbps)"

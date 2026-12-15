@@ -80,4 +80,17 @@ describe('live stream input', () => {
     // A frame of the size before a resize keeps the stream's density.
     expect(live.densityOf(2412, 1552)).toBe(2)
   })
+
+  it('reads the old picture after a resize at its own density, not as a downscale', () => {
+    const live = new LiveStream({} as ConstructorParameters<typeof LiveStream>[0])
+    live.viewport = { width: 800, height: 600 }
+    live.density = 1
+    expect(live.densityOf(800, 600)).toBe(1)
+    // The page grows to 1600x1200; the 800x600 picture is still on screen.
+    live.viewport = { width: 1600, height: 1200 }
+    expect(live.densityOf(800, 600)).toBe(1)
+    // Once the new size has shown, a smaller frame is a downscale.
+    expect(live.densityOf(1600, 1200)).toBe(1)
+    expect(live.densityOf(800, 600)).toBe(0.5)
+  })
 })

@@ -3385,7 +3385,15 @@ impl Sessions {
         }
         let mut slot = shared.live_host.lock().await;
         if let Some(host) = slot.as_ref() {
-            return Ok(host.clone());
+            // The host page can close while Chromium stays up: a host that
+            // no longer answers is replaced instead of handed out again.
+            if host.call("list", serde_json::Value::Null).await.is_ok() {
+                return Ok(host.clone());
+            }
+            tracing::warn!("webrtc live view host stopped answering; opening a new one");
+            if let Some(dead) = slot.take() {
+                dead.close().await;
+            }
         }
         let mut params = cdp_target::CreateTargetParams::new(crate::live::host_url());
         params.new_window = Some(true);
@@ -3417,6 +3425,11 @@ impl Sessions {
                         .filter(|(_, viewer)| viewer.stream_id == stream_id)
                         .map(|(id, _)| id.clone())
                         .collect();
+                    // Only the tab whose stream ended: touching every tab
+                    // would push back an unwatched tab's idle deadline.
+                    if ended.is_empty() {
+                        continue;
+                    }
                     for viewer_id in ended {
                         streams.remove(&viewer_id);
                         tracing::info!(session_id = %session.id, %viewer_id, %reason, "live-view stream ended");

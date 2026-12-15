@@ -197,12 +197,13 @@ export function Viewport({
   const streamingRef = useRef(streaming)
   streamingRef.current = streaming
   useStreamInput(surfaceRef, videoRef, stream, streaming)
-  // The stream paints into this pane's <video>.
+  // The stream paints into this pane's <video>. Annotating swaps the video
+  // for a frozen frame and mounts a new one after, so it attaches again.
   useEffect(() => {
-    if (!stream) return
+    if (!stream || annotating) return
     stream.attach(videoRef.current)
     return () => stream.attach(null)
-  }, [stream])
+  }, [stream, annotating])
 
   // Anchored: the <video> box is the shown frame's own CSS size (its
   // pixels over the stream's density), pinned to the top left. Set on the

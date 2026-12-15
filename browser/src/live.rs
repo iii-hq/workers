@@ -110,7 +110,12 @@ pub fn install(data_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     for (name, body) in files {
         let path = dir.join(name);
-        let partial = dir.join(format!(".{name}.partial"));
+        // Each writer stages its own file, so two workers installing at once
+        // never rename the other's half-written copy away.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let partial = dir.join(format!(".{name}.{}.{nonce}.partial", std::process::id()));
         std::fs::write(&partial, body)
             .and_then(|()| std::fs::rename(&partial, &path))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -161,6 +166,22 @@ impl LiveHost {
     /// Take over an opened host page: install the event binding and pump
     /// its events into `on_event`.
     pub async fn attach(
+        page: Page,
+        on_event: impl Fn(HostEvent) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        // Dropping a `Page` leaves its target open: a host that fails to
+        // set up is closed here, or every retry would leave another behind.
+        let cleanup = page.clone();
+        match Self::setup(page, on_event).await {
+            Ok(host) => Ok(host),
+            Err(error) => {
+                let _ = cleanup.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn setup(
         page: Page,
         on_event: impl Fn(HostEvent) + Send + Sync + 'static,
     ) -> Result<Self, String> {

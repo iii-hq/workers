@@ -1,5 +1,5 @@
 import { type RefObject, useEffect } from 'react'
-import { type LiveStream, modifierBits } from '../lib/live-stream'
+import { type LiveStream, modifierBits, VIEWER_COMMAND_BIT } from '../lib/live-stream'
 
 /**
  * Raw input for the WebRTC live view: every mouse, wheel and key event on
@@ -194,9 +194,11 @@ export function useStreamInput(
     const onCut = (e: ClipboardEvent) => {
       if (!stream.selection) return
       onCopy(e)
-      const backspace = { key: 'Backspace', code: 'Backspace', keyCode: 8, location: 0, repeat: false }
-      stream.key(true, backspace, 0)
-      stream.key(false, backspace, 0)
+      // The page cuts its own current selection: a cached selection can be
+      // stale, and a Backspace would then delete text nobody selected.
+      const cut = { key: 'x', code: 'KeyX', keyCode: 88, location: 0, repeat: false }
+      stream.key(true, cut, VIEWER_COMMAND_BIT)
+      stream.key(false, cut, VIEWER_COMMAND_BIT)
     }
 
     surface.addEventListener('mousedown', onDown)
