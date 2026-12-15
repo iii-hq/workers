@@ -90,9 +90,12 @@ describe('the sidebar', () => {
     await settle()
     await click(tab('Activity'))
     expect(path()).toBe('Home / registry · dev / Activity')
-    expect(el.querySelector('[aria-label=Activity] .iii-cloud-acttext')?.textContent).toBe(
-      `This machine · Checked ${NEW_SHA.slice(0, 7)}: passed, ready to deploy.`,
+    const row = el.querySelector('[aria-label=Activity] li')
+    expect(row?.querySelector('.cl-ov-title')?.textContent).toBe(
+      `Checked ${NEW_SHA.slice(0, 7)}: passed, ready to deploy.`,
     )
+    expect(row?.querySelector('.cl-stamp')?.textContent).toBe('Check')
+    expect(row?.querySelector('.cl-ov-when')?.textContent).toContain('This machine')
   })
 
   it('an environment that is not selected is selected with project::use {environment_id}', async () => {
@@ -183,17 +186,17 @@ describe('the environment page on a phone (Phone-Env)', () => {
     ui.narrow = true
     await board('manage-home')
     await settle()
-    expect(el.querySelector('.iii-cloud-ovhead h2')?.textContent).toBe('registry')
+    expect(el.querySelector('.cl-ov-home > .cl-pagehead h2')?.textContent).toBe('registry')
+    expect(el.querySelector('.cl-pagehead-title .cl-pill')?.textContent).toBe('Live')
     expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
+    // The strip of KPIs and the Next panel are the head's neighbours (the stylesheet puts Next first on a phone).
+    expect(el.querySelector('.cl-ov-home > .cl-kpis')).not.toBeNull()
+    expect(el.querySelector('.cl-ov-home > .cl-ov-next section[aria-label=Next]')).not.toBeNull()
     const card = el.querySelector('[aria-label="dev deployment"]')
-    expect(card?.querySelector('.iii-cloud-deptile')?.textContent).toContain('Live')
     expect(card?.textContent).toMatch(/Deployment#\d+ · \w{7}/)
-    expect(el.querySelector('[aria-label="Workers"]')).not.toBeNull()
-    // Activity follows (the deployments are their own place); the secrets are under it.
-    expect(el.querySelector('[aria-label="Activity"] .iii-cloud-depfoot')?.textContent).toContain('Secrets & variables')
-    // Workers is one row on a phone (Ov3): its groups open under it.
-    expect(el.querySelector('[aria-label="Workers"] .iii-cloud-workrow-head')?.textContent).toContain('up')
-    expect(el.querySelector('[aria-label="Workers"] .iii-cloud-wgroups')).toBeNull()
+    // Workers is a table that stacks its rows on a phone (a row per group); Activity follows.
+    expect(el.querySelector('[aria-label="Workers"] table[data-stack] tbody tr')).not.toBeNull()
+    expect(el.querySelector('[aria-label="Activity"]')?.textContent).toContain('The newest entries')
     // Nothing draws how the environment deploys beside Next (Ov1-Ov4).
     expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')).toBeNull()
   })
@@ -283,9 +286,9 @@ describe('the environment page', () => {
     expect(el.querySelector('.cl-tabs')?.textContent).toContain(`as of ${clock(home.refreshed_at!)}`)
     expect(el.querySelector('[role=toolbar]')).toBeNull()
     // The state and the address are the overview's head (canvas Ov1): the project, its repository, Visit.
-    const head = el.querySelector('.iii-cloud-ovhead')
+    const head = el.querySelector('.cl-ov-home > .cl-pagehead')
     expect(head?.querySelector('h2')?.textContent).toBe('registry')
-    expect(head?.querySelector('[data-chip]')?.textContent).toBe('Live')
+    expect(head?.querySelector('.cl-pill')?.textContent).toBe('Live')
     expect(byText('a', 'Visit')?.getAttribute('href')).toBe('https://registry-dev.iii.cloud')
     await click(btn('Refresh'))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::status').at(-1)?.payload).toEqual({ refresh: true })
@@ -305,8 +308,8 @@ describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
   it("the team menu signs out; Settings is the environment's in the console; Activity leads with this machine's check", async () => {
     const h = await board('manage-home')
     await settle()
-    expect(el.querySelector('[aria-label=Activity] .iii-cloud-acttext')?.textContent).toBe(
-      `This machine · Checked ${NEW_SHA.slice(0, 7)}: passed, ready to deploy.`,
+    expect(el.querySelector('[aria-label=Activity] .cl-ov-title')?.textContent).toBe(
+      `Checked ${NEW_SHA.slice(0, 7)}: passed, ready to deploy.`,
     )
     // Open in iii cloud is the header's: this environment's page in the console.
     expect(byText('a', 'Open in iii cloud')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev')
@@ -331,7 +334,7 @@ describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
   it('one going on: a strip over the deployment that serves; View deployments opens the place (canvas Ov2)', async () => {
     await board('manage-overview-deploying')
     await settle()
-    const strip = el.querySelector('.iii-cloud-depgoing')?.textContent ?? ''
+    const strip = el.querySelector('.cl-ov-going')?.textContent ?? ''
     expect(strip).toContain('#6 In progress')
     expect(strip).toMatch(/so far · started by you at \d{1,2}:\d{2}/)
     expect(strip).toContain('dev keeps serving #')
@@ -343,7 +346,7 @@ describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
     await board('next-elsewhere')
     await settle()
     expect(el.querySelector('section[aria-label=Next] .iii-cloud-sbar')).not.toBeNull()
-    expect(el.querySelector('.iii-cloud-depgoing')).toBeNull()
+    expect(el.querySelector('.cl-ov-going')).toBeNull()
   })
 })
 
@@ -356,16 +359,16 @@ describe('the site under its tile', () => {
     expect(h.calls.filter((c) => c.id === 'iii-cloud::site::preview').map((c) => c.payload)).toEqual([
       { environment_id: DEV.id },
     ])
-    expect(el.querySelector('.iii-cloud-depshot iframe')?.getAttribute('src')).toBe(site.url)
+    expect(el.querySelector('.cl-ov-shot iframe')?.getAttribute('src')).toBe(site.url)
     await mount(home, ctx({ at: 'env', env: DEV.id }, 2), preview({ framable: false, image: `${site.url}/card.png` }))
     await settle()
-    expect(el.querySelector('.iii-cloud-depshot iframe')).toBeNull()
-    expect(el.querySelector('.iii-cloud-depshot img')?.getAttribute('src')).toBe(`${site.url}/card.png`)
+    expect(el.querySelector('.cl-ov-shot iframe')).toBeNull()
+    expect(el.querySelector('.cl-ov-shot img')?.getAttribute('src')).toBe(`${site.url}/card.png`)
     // A sign-in page is not drawn, framable or not.
     await mount(home, ctx({ at: 'env', env: DEV.id }, 3), preview({ status: 401 }))
     await settle()
-    expect(el.querySelector('.iii-cloud-depshot')).toBeNull()
-    expect(el.querySelector('.iii-cloud-deptile')?.textContent).toContain('Live')
+    expect(el.querySelector('.cl-ov-shot')).toBeNull()
+    expect(el.querySelector('.cl-pagehead-title .cl-pill')?.textContent).toBe('Live')
   })
 })
 

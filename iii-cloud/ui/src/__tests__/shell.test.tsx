@@ -109,7 +109,7 @@ describe('Manage', () => {
     )
     expect(current()).toContain('production')
     expect(path()).toBe('Home / registry · production')
-    expect(el.querySelector('.iii-cloud-ovhead [data-chip]')?.textContent).toBe('Live')
+    expect(el.querySelector('.cl-pagehead-title .cl-pill')?.textContent).toBe('Live')
     expect(el.querySelector('.cl-tabs')?.textContent).toMatch(/as of \d{1,2}:\d{2}/)
     // The scope tabs are the project's places; an environment is not one (the header's switcher is).
     expect(tabs()).not.toContain('production')

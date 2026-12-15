@@ -763,6 +763,8 @@ export type Machines = {
   }[]
   /** What the team's plan allows: how many groups, replicas per group, and the sizes. */
   limits?: { groups: number; replicas_per_group: number; sizes: string[] }
+  /** The engine, as `EnvMachines` says it. */
+  engine?: { status: 'ready' | 'restarting' | 'down' | 'stopped'; version: string; restarted_at: string | null }
 }
 
 /** One issue of a cloud plan (`GET /plan`); `block` stops a deploy. */

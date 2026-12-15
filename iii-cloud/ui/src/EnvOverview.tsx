@@ -1,28 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, PanelHeader } from '@iii-dev/console-ui'
-import {
-  ArrowUp,
-  Ban,
-  Bot,
-  Check,
-  CircleCheck,
-  CirclePause,
-  CircleX,
-  GitCommitHorizontal,
-  GitMerge,
-  GitPullRequest,
-  Info,
-  type LucideIcon,
-  Play,
-  Plus,
-  RotateCcw,
-  TriangleAlert,
-} from 'lucide-react'
+import { Button, Eyebrow, PanelHeader } from '@iii-dev/console-ui'
+import { RotateCcw, TriangleAlert } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 import { AutoButton } from './AutoButton'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { retryPayload } from './CheckStage'
+import * as cl from './cloud'
 import { sameCommit } from './commits'
 import type { Again } from './EnvSide'
 import { FixButton } from './FailureCard'
@@ -538,21 +522,21 @@ export function useBars(status: Status, envId: string) {
   }
 }
 
-/** Each state's round icon, and the mark on it: a failed deployment's red, a held one's amber. */
-const NEXT_ICON: Record<NextState, [LucideIcon, ('alert' | 'warn')?]> = {
-  held: [CirclePause, 'warn'],
-  running: [GitCommitHorizontal],
-  you: [Info],
-  agent: [Bot],
-  passed: [CircleCheck],
-  failed: [CircleX, 'alert'],
-  blocked: [Ban],
-  'pull-request': [GitPullRequest],
-  deploy: [GitCommitHorizontal],
-  promote: [GitMerge],
-  elsewhere: [ArrowUp],
-  empty: [Plus],
-  current: [Check],
+/** The dot each state wears on the Next panel: what it waits for is amber, a failure red, a deploy going blue. */
+const NEXT_TONE: Record<NextState, cl.CloudTone> = {
+  held: 'warn',
+  running: 'info',
+  you: 'warn',
+  agent: 'info',
+  passed: 'ok',
+  failed: 'alert',
+  blocked: 'alert',
+  'pull-request': 'info',
+  deploy: 'info',
+  promote: 'info',
+  elsewhere: 'info',
+  empty: 'idle',
+  current: 'ok',
 }
 
 /** The next-action card: the title, one sentence, and one action or none. */
@@ -607,8 +591,7 @@ export function NextCard({
   // deployment has "Fix with your agent" instead (FailedActions); the "Also" card only shows what else blocks.
   const auto = label === 'Next' && next.state !== 'failed' ? <AutoButton host={host} status={status} /> : null
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
-  const [Icon, mark] = next.first ? ([Play] as const) : NEXT_ICON[next.state]
-  // Canvas Ov4: the header, then one row (a round icon, the title and its line, the buttons at the right).
+  // Canvas b03: the header band, then one row (a state dot, the title and its line, the buttons at the right).
   return (
     <section
       className="iii-cloud-next"
@@ -619,7 +602,7 @@ export function NextCard({
       data-first={next.first ? '' : undefined}
     >
       <PanelHeader className="iii-cloud-panel-head iii-cloud-next-head">
-        <span className="iii-cloud-next-label">{label}</span>
+        <Eyebrow className="iii-cloud-next-label">{label}</Eyebrow>
         {again && !again.checking && (again.error || again.at) ? (
           <span className="iii-cloud-desc" role="status">
             {again.error
@@ -639,9 +622,7 @@ export function NextCard({
             {next.elsewhere.initial}
           </span>
         ) : (
-          <span className="iii-cloud-next-icon" data-mark={mark} aria-hidden>
-            <Icon />
-          </span>
+          <cl.Dot tone={next.first ? 'info' : NEXT_TONE[next.state]} />
         )}
         <div className="iii-cloud-next-text">
           <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
