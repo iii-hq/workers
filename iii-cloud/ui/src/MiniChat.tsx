@@ -4,12 +4,11 @@
 // question with the choices as buttons; when it is done, what it made and the next action. What it says of the agent
 // comes from agentView (the same words as the bars); the lines and the questions come from `iii-cloud::agent::feed`.
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Checkbox, Eyebrow, IconButton, Markdown, ShadcnTextarea } from '@iii-dev/console-ui'
+import { Button, Checkbox, Eyebrow, IconButton, Kbd, Markdown, ShadcnTextarea } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import {
   ArrowUp,
   Bot,
-  ChevronUp,
   ExternalLink,
   FileText,
   GitPullRequest,
@@ -288,7 +287,7 @@ function Pill({
     >
       {lead}
       <span>{words}</span>
-      <ChevronUp aria-hidden className="iii-cloud-mini-chev" />
+      <Kbd aria-hidden>A</Kbd>
       {unread ? <span className="iii-cloud-mini-unread" role="status" aria-label="New message" /> : null}
     </button>
   )

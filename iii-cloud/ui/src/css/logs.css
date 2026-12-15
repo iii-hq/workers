@@ -302,7 +302,7 @@
   flex-direction: column-reverse;
   min-height: 3px;
   overflow: hidden;
-  border-radius: var(--radius-none);
+  border-radius: var(--radius-bar) var(--radius-bar) 0 0;
   background: var(--color-ink-ghost);
 }
 /* Only the error share of a bar is red, at its foot. */

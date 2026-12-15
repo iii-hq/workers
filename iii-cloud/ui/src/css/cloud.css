@@ -13,6 +13,9 @@
   /* Two corners the canvas draws smaller than any console radius: a key cap (4) and a chart bar's top (2). */
   --radius-key: 4px;
   --radius-bar: 2px;
+  /* The canvas sets text untracked (its titles and caps carry their own em values); the console's -0.35 px would
+     inherit into every word and make each line 3 % narrower. */
+  letter-spacing: 0;
 }
 
 /* Inside the page every panel is var(--radius-md): the console's own parts (StatusPanel, cards) draw their corners
@@ -87,6 +90,16 @@
   color: var(--color-ink-faint);
   font-size: 12px;
   font-weight: 400;
+}
+/* A link out in the head (CloudLink): ink 13, a 12 px arrow that sits 16 px from the head's edge (the button's own padding
+   is pulled out of the head's). */
+[data-iii-ui='iii-cloud'] .cl-panel-end > a[data-slot='button'] {
+  margin-right: -12px;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .cl-panel-end > a[data-slot='button'] svg {
+  width: 12px;
+  height: 12px;
 }
 [data-iii-ui='iii-cloud'] .cl-panel-body {
   display: flex;
@@ -306,10 +319,10 @@
 }
 [data-iii-ui='iii-cloud'] .cl-kpi-value > .cl-dot {
   align-self: center;
-  margin-right: 4px;
 }
 /* A state in the value (a dot and a word): Inter 14/550 on a 22.4 line, 10 under the label. */
 [data-iii-ui='iii-cloud'] .cl-kpi-value:has(> .cl-dot) {
+  gap: 8px;
   margin-top: 10px;
   font-family: var(--font-sans);
   font-size: 14px;
@@ -373,7 +386,6 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 2px;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .cl-row-title {
@@ -385,7 +397,9 @@
   overflow: hidden;
   color: var(--color-ink-faint);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 20.38px;
+  height: 20.38px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -530,6 +544,11 @@
   margin: 0;
   overflow-wrap: anywhere;
   font-size: 13px;
+}
+/* A code-like value (a path, a branch, a version) in the canvas's mono 12.5, button or not. */
+[data-iii-ui='iii-cloud'] .cl-fact .iii-cloud-mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
 }
 
 /* The peek of a row. */

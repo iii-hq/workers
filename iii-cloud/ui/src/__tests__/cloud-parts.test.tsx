@@ -269,4 +269,28 @@ describe('the frame', () => {
     expect(run).toHaveBeenCalledOnce()
     expect(el.querySelector('.cl-find-list')).toBeNull()
   })
+
+  it('`A` presses the mini chat pill, but not from a field or with a modifier', async () => {
+    const open = vi.fn()
+    await show(
+      // biome-ignore lint/a11y/noStaticElementInteractions: the test's page root
+      <div onKeyDown={cl.onSlash}>
+        <input aria-label="field" />
+        <button type="button">elsewhere</button>
+        <button type="button" className="iii-cloud-mini-pill" onClick={open}>
+          Ask your agent…
+        </button>
+      </div>,
+    )
+    const press = async (from: Element, init: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true, ...init })
+      await act(async () => void from.dispatchEvent(e))
+      return e
+    }
+    expect((await press(el.querySelector('input') as Element)).defaultPrevented).toBe(false)
+    expect((await press(el.querySelector('button') as Element, { ctrlKey: true })).defaultPrevented).toBe(false)
+    expect(open).not.toHaveBeenCalled()
+    expect((await press(el.querySelector('button') as Element)).defaultPrevented).toBe(true)
+    expect(open).toHaveBeenCalledOnce()
+  })
 })

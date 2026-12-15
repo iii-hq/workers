@@ -432,9 +432,6 @@
   align-items: center;
   gap: 12px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-set-needs .cl-panel-after {
-  margin-left: 6px;
-}
 /* The names: the table, the optional fold and iii cloud's own line share one panel. */
 [data-iii-ui='iii-cloud'] .iii-cloud-set-name {
   display: inline-flex;

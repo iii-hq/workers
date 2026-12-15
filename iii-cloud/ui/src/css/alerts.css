@@ -1,9 +1,9 @@
 /* Alerts (canvas Alert1, Phone-Alert): what iii cloud says over any console screen. The layer lets clicks through, so
-   the stack opts back in. Every rule starts with [data-iii-ui='iii-cloud']. Desktop: 380 wide, top right under the
-   header. A phone (data-phone): one white band across the top, 44px targets. */
+   the stack opts back in. Every rule starts with [data-iii-ui='iii-cloud']. Desktop: 380 wide, top right, 5 px under the
+   header, over the tab strip. A phone (data-phone): one white band across the top, 44px targets. */
 [data-iii-ui='iii-cloud'].iii-cloud-alerts {
   position: fixed;
-  top: 100px;
+  top: 61px;
   right: 16px;
   z-index: 60;
   display: flex;
@@ -54,6 +54,9 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alerts-more:hover {
   color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-esc [data-slot='kbd'] {
+  padding-inline: 5.5px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alerts-esc {
   display: inline-flex;
