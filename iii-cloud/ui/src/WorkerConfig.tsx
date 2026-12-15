@@ -110,8 +110,18 @@ export type Row = {
 export function rowOf(worker: string, field: ConfigField, edit: string | undefined): Row {
   const secret = isSecret(field)
   const parsed = edit === undefined || secret ? undefined : parse(field.key, kindOf(field), edit)
-  const problem = parsed && 'message' in parsed ? parsed : undefined
-  const typed = parsed && 'value' in parsed ? parsed : undefined
+  // A credential typed as a literal is a problem, never a change: it is not shown in the bar or sent in a draft.
+  const credential = !!parsed && 'value' in parsed && literal(field.key, parsed.value)
+  const problem =
+    parsed && 'message' in parsed
+      ? parsed
+      : credential
+        ? {
+            message: `${field.key} holds a credential.`,
+            fix: 'Write it as ${VAR}; the value goes in Secrets & variables.',
+          }
+        : undefined
+  const typed = parsed && 'value' in parsed && !credential ? parsed : undefined
   const reset = typed?.value === null
   const next = typed ? typed.value : field.draft
   const set = field.source === 'ui'
@@ -129,7 +139,8 @@ export function rowOf(worker: string, field: ConfigField, edit: string | undefin
   }
 }
 
-const staged = (f: ConfigField) => f.editable && !isSecret(f) && !same(f.draft, f.value)
+/** A field whose draft differs from what is applied; a credential's literal in the draft counts, so Discard clears it. */
+const staged = (f: ConfigField) => f.editable && !same(f.draft, f.value)
 
 export type WorkerConfigState = ReturnType<typeof useWorkerConfig>
 
@@ -183,9 +194,11 @@ export function useWorkerConfig(host: Host, status: Status, envId: string, onWro
       setAsking(false)
       done(`Applied as v${made.number}. It applies on the next deployment.`)
     } catch (err) {
-      if ((err as { status?: number }).status === 409) {
+      const answered = (err as { status?: number }).status
+      // An answered refusal ends this ask: the next click is a new one (the same key with another body is a 422).
+      if (typeof answered === 'number' && answered >= 400 && answered < 500) attempt.current = ''
+      if (answered === 409) {
         // Someone applied after this was read: nothing was applied; read it again before choosing.
-        attempt.current = ''
         setAsking(false)
         setMoved(true)
       } else throw err
@@ -202,6 +215,8 @@ export function useWorkerConfig(host: Host, status: Status, envId: string, onWro
       done(await job(), clear)
     } catch (err) {
       setError(err as Error)
+      // Discard is two writes: a failure between them leaves the shared draft half-reset, so read it again.
+      config.refetch()
     } finally {
       setBusy(false)
     }
@@ -217,13 +232,17 @@ export function useWorkerConfig(host: Host, status: Status, envId: string, onWro
       const by = (v: ConfigView, value: (f: ConfigField) => unknown) => {
         const out: Record<string, Record<string, unknown>> = {}
         for (const w of v.workers)
-          for (const f of w.fields.filter(staged)) out[w.name] = { ...out[w.name], [f.key]: value(f) }
+          for (const f of w.fields.filter(staged)) {
+            const next = value(f)
+            if (next !== undefined) out[w.name] = { ...out[w.name], [f.key]: next }
+          }
         return out
       }
       const nulls = view ? by(view, () => null) : {}
       if (Object.keys(nulls).length) {
         const after = await saveConfigDraft(host, status, envId, nulls)
-        const left = by(after, (f) => f.value)
+        // An applied credential literal is never sent back: its draft stays reset.
+        const left = by(after, (f) => (isSecret(f) ? undefined : f.value))
         if (Object.keys(left).length) await saveConfigDraft(host, status, envId, left)
       }
       return 'Discarded the changes not applied.'
@@ -322,7 +341,7 @@ function FieldRow({ wc, row, narrow }: { wc: WorkerConfigState; row: Row; narrow
         <label htmlFor={id} className="iii-cloud-mono">
           {field.key}
         </label>
-        {!readOnly && field.source === 'ui' ? (
+        {field.editable && (field.source === 'ui' || secret) ? (
           <Button
             variant="ghost"
             aria-label={`Reset ${field.key}`}
