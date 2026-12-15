@@ -112,7 +112,12 @@ async function render(first?: AcpSignInState) {
     )
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () => show(target))
-  return { onOpenChange, onSignedIn, close: () => act(async () => show(null)) }
+  return {
+    onOpenChange,
+    onSignedIn,
+    close: () => act(async () => show(null)),
+    reopen: () => act(async () => show(target)),
+  }
 }
 
 const dialog = () =>
@@ -124,6 +129,12 @@ const button = (label: string) =>
   ) as HTMLButtonElement | undefined
 const statusLines = () =>
   [...dialog().querySelectorAll('[role="status"]')].map((e) => e.textContent)
+
+/** What a screen reader hears when it changes. */
+const announced = () =>
+  [...dialog().querySelectorAll('[aria-live], [role="status"]')].map(
+    (e) => e.textContent,
+  )
 
 /** Answer the newest status call. */
 async function answer(next: AcpSignInState) {
@@ -173,6 +184,38 @@ describe('signing in to an ACP agent', () => {
     expect(dialog().contains(document.activeElement)).toBe(true)
   })
 
+  it('keeps Continue focusable while it waits, so focus stays in the dialog', async () => {
+    calls.chooseAcpSignIn.mockReturnValue(new Promise(() => undefined))
+    await render(
+      state({
+        state: 'choose',
+        version: 2,
+        methods: [{ id: 'login', name: 'Log in', description: '' }],
+      }),
+    )
+    await act(async () => button('Continue')?.click())
+    // A disabled button drops its focus to the page in a real browser.
+    expect(button('Continue')?.disabled).toBe(false)
+    expect(button('Continue')?.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('says why the choice failed, and lets the person choose again', async () => {
+    calls.chooseAcpSignIn.mockRejectedValue(new Error('The method is gone.'))
+    await render(
+      state({
+        state: 'choose',
+        version: 2,
+        methods: [{ id: 'login', name: 'Log in', description: '' }],
+      }),
+    )
+    await act(async () => button('Continue')?.click())
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+      'The method is gone.',
+    )
+    expect(text()).toContain('How do you want to sign in?')
+    expect(button('Continue')?.getAttribute('aria-disabled')).not.toBe('true')
+  })
+
   it('never shows a choice of one method', async () => {
     calls.chooseAcpSignIn.mockResolvedValue(
       state({ state: 'waiting', version: 3 }),
@@ -211,6 +254,22 @@ describe('signing in to an ACP agent', () => {
     expect(open).not.toHaveBeenCalled()
   })
 
+  it('says Copy again once the agent sends a new code and link', async () => {
+    await render(withLink)
+    await act(async () => button('Copy')?.click())
+    await act(async () => button('Copy link')?.click())
+    await answer({
+      ...withLink,
+      version: 3,
+      url: new URL('https://example.com/other'),
+      code: 'WXYZ-1234',
+    })
+    expect(button('Copied')).toBeUndefined()
+    expect(button('Copy')).toBeDefined()
+    expect(button('Link copied')).toBeUndefined()
+    expect(button('Copy link')).toBeDefined()
+  })
+
   it('says where a browser page opens while no link came', async () => {
     await render(state({ state: 'waiting', version: 2 }))
     expect(statusLines()).toContain(
@@ -230,6 +289,7 @@ describe('signing in to an ACP agent', () => {
     expect(statusLines()).toContain('Checking that Codex works…')
     await answer(state({ state: 'done', version: 5 }))
     expect(text()).toContain('Codex is signed in')
+    expect(announced()).toContain('Codex is signed in')
     expect(onSignedIn).toHaveBeenCalledTimes(1)
     expect(statuses).toHaveLength(1)
     act(() => button('Done')?.click())
@@ -260,6 +320,7 @@ describe('signing in to an ACP agent', () => {
     await render(withLink)
     await answer(state({ state: 'cancelled', version: 3 }))
     expect(text()).toContain('This sign-in was cancelled')
+    expect(announced()).toContain('This sign-in was cancelled')
     expect(button('Try again')).toBeDefined()
   })
 
@@ -338,6 +399,37 @@ describe('signing in to an ACP agent', () => {
     await act(async () => button('Cancel')?.click())
     expect(calls.cancelAcpSignIn).toHaveBeenCalledWith('s1')
     expect(second.onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('shows what start answers when the same dialog opens again', async () => {
+    const { close, reopen } = await render(withLink)
+    await act(async () => button('Copy')?.click())
+    await close()
+    calls.startAcpSignIn.mockResolvedValue(
+      state({ state: 'waiting', version: 5 }),
+    )
+    await reopen()
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
+    expect(statusLines()).toContain(
+      'Waiting for Codex… If a browser page is needed, it opens on the computer that runs iii.',
+    )
+    expect(text()).not.toContain('ABCD-EFGH')
+    await act(async () => statuses[0]?.resolve({ ...withLink, version: 3 }))
+    expect(text()).not.toContain('ABCD-EFGH')
+    expect(statuses.at(-1)?.version).toBe(5)
+  })
+
+  it('says why it could not start, with Try again', async () => {
+    calls.startAcpSignIn.mockRejectedValue(new Error('Codex is not installed.'))
+    await render()
+    expect(text()).toContain('Codex could not sign in')
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+      'Codex is not installed.',
+    )
+    expect(statuses).toHaveLength(0)
+    calls.startAcpSignIn.mockResolvedValue(withLink)
+    await act(async () => button('Try again')?.click())
+    expect(text()).toContain('ABCD-EFGH')
   })
 
   it('cancels before it starts another way', async () => {

@@ -102,6 +102,20 @@ describe('the sign-in functions', () => {
     },
   )
 
+  it('read a link on a browser without URL.canParse', async () => {
+    // Safari before 17 lacks it; the ADE supports Safari from 16.4.
+    const canParse = URL.canParse
+    Reflect.deleteProperty(URL, 'canParse')
+    try {
+      call.mockResolvedValue(wire)
+      expect((await acpSignInStatus('s1', 1)).url?.href).toBe(
+        'https://example.com/device',
+      )
+    } finally {
+      URL.canParse = canParse
+    }
+  })
+
   it.each([
     { ...wire, id: undefined },
     { ...wire, id: '' },

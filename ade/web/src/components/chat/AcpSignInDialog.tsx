@@ -53,7 +53,8 @@ export function AcpSignInDialog({
   const [view, setView] = useState<View>({ kind: 'starting' })
   const [chosen, setChosen] = useState<string | null>(null)
   const [chooseError, setChooseError] = useState<string | null>(null)
-  const [copied, setCopied] = useState<'code' | 'link' | null>(null)
+  /** The text last copied, so a new code or link reads Copy again. */
+  const [copied, setCopied] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const runRef = useRef(0)
   const currentRef = useRef<AcpSignInState | null>(null)
@@ -199,9 +200,9 @@ export function AcpSignInDialog({
     if (run === runRef.current) void begin(agent)
   }
 
-  const copy = (text: string, what: 'code' | 'link') => {
+  const copy = (text: string) => {
     void copyTextToClipboard(text).then((ok) => {
-      if (ok) setCopied(what)
+      if (ok) setCopied(text)
     })
   }
 
@@ -225,7 +226,8 @@ export function AcpSignInDialog({
         className="w-[min(30rem,calc(100vw-2rem))] [--dialog-max-width:30rem]"
       >
         <div className="flex max-h-[min(40rem,calc(100dvh-2rem))] flex-col gap-4 overflow-y-auto p-5">
-          <div className="flex flex-col gap-1 pr-8">
+          {/* The title alone says how it ended: a screen reader hears it change. */}
+          <div aria-live="polite" className="flex flex-col gap-1 pr-8">
             <FormDialogTitle>
               {phase === 'done'
                 ? W.signedIn(name)
@@ -298,7 +300,9 @@ export function AcpSignInDialog({
           {s && phase === 'waiting' ? (
             <div className="flex flex-col gap-3">
               {s.message ? (
-                <p className="text-sm text-ink">{s.message}</p>
+                <p className="text-sm break-words whitespace-pre-line text-ink">
+                  {s.message}
+                </p>
               ) : null}
               {s.code ? (
                 <div className="flex items-center justify-between gap-3 rounded-md border border-edge bg-panel-raised py-1.5 pr-1.5 pl-4">
@@ -308,9 +312,9 @@ export function AcpSignInDialog({
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => copy(s.code ?? '', 'code')}
+                    onClick={() => copy(s.code ?? '')}
                   >
-                    {copied === 'code' ? W.COPIED : W.COPY}
+                    {copied === s.code ? W.COPIED : W.COPY}
                   </Button>
                 </div>
               ) : null}
@@ -332,9 +336,9 @@ export function AcpSignInDialog({
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => copy(s.url?.href ?? '', 'link')}
+                    onClick={() => copy(s.url?.href ?? '')}
                   >
-                    {copied === 'link' ? W.LINK_COPIED : W.COPY_LINK}
+                    {copied === s.url.href ? W.LINK_COPIED : W.COPY_LINK}
                   </Button>
                 </div>
               ) : null}
@@ -363,6 +367,7 @@ export function AcpSignInDialog({
                   variant="secondary"
                   className="mr-auto"
                   disabled={busy}
+                  focusableWhenDisabled
                   onClick={() => void anotherWay(s)}
                 >
                   {W.OTHER_WAY}
@@ -375,6 +380,7 @@ export function AcpSignInDialog({
                 <Button
                   size="lg"
                   disabled={busy}
+                  focusableWhenDisabled
                   onClick={() => void choose(s, method)}
                 >
                   {W.CONTINUE}

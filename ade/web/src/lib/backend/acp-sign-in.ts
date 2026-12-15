@@ -74,9 +74,14 @@ function str(value: unknown): string | null {
 
 function webLink(value: unknown): URL | null {
   const text = str(value)
-  if (!text || !URL.canParse(text)) return null
-  const url = new URL(text)
-  return url.protocol === 'http:' || url.protocol === 'https:' ? url : null
+  if (!text) return null
+  // Not URL.canParse: Safari has it only from 17.
+  try {
+    const url = new URL(text)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null
+  } catch {
+    return null
+  }
 }
 
 function parseState(raw: unknown): AcpSignInState {
