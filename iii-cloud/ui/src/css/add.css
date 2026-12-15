@@ -625,6 +625,7 @@
   gap: 2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-optcard-name {
+  font-family: var(--font-mono);
   font-size: 14px;
   font-weight: 550;
 }

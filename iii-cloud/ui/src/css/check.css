@@ -1340,8 +1340,9 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-detailpane :is(.iii-cloud-cs-fixbody, .iii-cloud-cs-fixask, .cl-peek-actions) > :is(button, a) {
   height: 28px;
+  gap: 6px;
   padding: 0 10px;
-  font-size: 12.8px;
+  font-size: 12.5px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-detailpane :is(.iii-cloud-cs-fixbody, .iii-cloud-cs-fixask, .cl-peek-actions) > :is(button, a) svg {
   width: 14px;

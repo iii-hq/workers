@@ -132,16 +132,23 @@ export function ScopeTabs<T extends string>({
 export type FindItem = { key: string; label: string; sub?: string; group: string; run: () => void }
 
 /**
- * `/` inside a page: the page root's `onKeyDown` (never a window or document listener) focuses the page's own search
+ * `A` opens the mini chat's pill (its key hint). `/` inside a page: the page root's `onKeyDown` (never a window or document listener) focuses the page's own search
  * (`data-slash="own"`) else Find (`data-slash="find"`). It leaves the key alone in a field, in a dialog or a sheet
  * (the page behind a scrim does not take focus), and in any other pane, which this root never hears.
  */
 export function onSlash(e: KeyboardEvent<HTMLElement>) {
-  if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
+  if ((e.key !== '/' && e.key !== 'a') || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
   const t = e.target as HTMLElement
   if (/^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable) return
   const modal = '[role=dialog],[role=alertdialog],[aria-modal=true]'
   if (t.closest(modal) || e.currentTarget.querySelector(modal) || document.querySelector(modal)) return
+  if (e.key === 'a') {
+    const pill = e.currentTarget.querySelector<HTMLElement>('.iii-cloud-mini-pill')
+    if (!pill) return
+    e.preventDefault()
+    pill.click()
+    return
+  }
   const owner = e.currentTarget.querySelector('[data-slash=own]') ?? e.currentTarget.querySelector('[data-slash=find]')
   const input = owner?.matches('input') ? owner : owner?.querySelector('input')
   if (!(input instanceof HTMLElement)) return

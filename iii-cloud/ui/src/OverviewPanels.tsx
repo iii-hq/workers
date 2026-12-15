@@ -515,7 +515,9 @@ export function FolderPanel({ host, status, envId }: { host: Host; status: Statu
           {/* The branch the copy follows, named as every place names it (never the copy's own). */}
           {project.workspace?.mode === 'worktree' ? (
             <>
-              <cl.Fact label="Branch">{sourceLabel(status, env)}</cl.Fact>
+              <cl.Fact label="Branch">
+                <span className="iii-cloud-mono">{sourceLabel(status, env)}</span>
+              </cl.Fact>
               <cl.Fact label="Your agent">
                 {'works in a copy '}
                 <span className="iii-cloud-mono" title={project.workspace.path}>

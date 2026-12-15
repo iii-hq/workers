@@ -45,6 +45,8 @@ const answers = (feed: AgentFeed | (() => AgentFeed), more: Record<string, unkno
 })
 const region = () => el.querySelector('section[aria-label^="Your agent"].iii-cloud-mini')
 const pill = () => el.querySelector('.iii-cloud-mini-pill')
+/** The pill's words, without its key hint. */
+const pillWords = () => pill()?.textContent?.replace(/A$/, '')
 const box = () => el.querySelector('.iii-cloud-mini textarea') as HTMLTextAreaElement
 const feedCalls = (h: Awaited<ReturnType<typeof mount>>) => h.calls.filter((c) => c.id === 'iii-cloud::agent::feed')
 
@@ -64,7 +66,7 @@ describe('the mini chat on a place that is not the Check', () => {
   it('is there with no agent: the pill "Ask your agent…", and no read of any chat', async () => {
     const h = await mount(idle, place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
     expect(region()).toBeNull()
     expect(feedCalls(h)).toHaveLength(0)
   })
@@ -250,27 +252,27 @@ describe('the agent is done', () => {
   it('is the pill "Done · PR #12", then the card of the pull request and the next action; it stays until closed', async () => {
     await mount(done(), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Done · PR #12')
+    expect(pillWords()).toBe('Done · PR #12')
     await click(pill())
     expect(el.querySelector('.iii-cloud-mini-card')?.textContent).toContain('Pull request #12')
     expect(btn('Merge and deploy on the Check')?.getAttribute('data-variant')).toBe('primary')
     expect(box().placeholder).toBe('Ask for more…')
     await click(el.querySelector('.iii-cloud-mini-head button[aria-label=Close]'))
     expect(region()).toBeNull()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
   })
 
   it('stays across a reload, and goes when its pull request merges', async () => {
     await mount(done(), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Done · PR #12')
+    expect(pillWords()).toBe('Done · PR #12')
     await mount(done({ ...open, state: 'MERGED' }), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
     ui.panes['iii-cloud:mini:closed'] = { 'ho-1': true }
     await mount(done(), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
   })
 })
 
@@ -320,7 +322,7 @@ describe('the pull request that closes Done is the one this hand-off made', () =
   it('a merged pull request from another branch does not close it', async () => {
     await mount(withAgent('done', { pr: { ...open, state: 'MERGED', head: 'someone/else' } }), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Done')
+    expect(pillWords()).toBe('Done')
   })
 
   it("one merged from the same branch before the agent began (its head is the hand-off's starting commit) does not either", async () => {
@@ -330,14 +332,14 @@ describe('the pull request that closes Done is the one this hand-off made', () =
       answers(feedOf()),
     )
     await settle()
-    expect(pill()?.textContent).toBe('Done')
+    expect(pillWords()).toBe('Done')
     await mount(
       withAgent('done', { pr: { ...open, state: 'MERGED' }, handoff_brief: brief('0'.repeat(40)) }),
       place,
       answers(feedOf()),
     )
     await settle()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
   })
 })
 
@@ -553,7 +555,7 @@ describe('open or minimized is kept per hand-off (UX-04)', () => {
     await settle()
     delete ui.panes[keyOf]
     expect(region()).toBeNull()
-    expect(pill()?.textContent).toContain('Working')
+    expect(pillWords()).toContain('Working')
   })
 
   it('on a phone it starts as the pill, and a question badges it', async () => {
@@ -562,7 +564,7 @@ describe('open or minimized is kept per hand-off (UX-04)', () => {
     await settle()
     ui.narrow = false
     expect(region()).toBeNull()
-    expect(pill()?.textContent).toContain('Asks you')
+    expect(pillWords()).toContain('Asks you')
     expect(el.querySelector('.iii-cloud-mini-unread')).toBeTruthy()
   })
 })
@@ -741,7 +743,7 @@ describe('one window per hand-off', () => {
     await settle()
     delete ui.panes['iii-cloud:mini:open']
     expect(region()).toBeNull()
-    expect(pill()?.textContent).toContain('Working')
+    expect(pillWords()).toContain('Working')
   })
 })
 
