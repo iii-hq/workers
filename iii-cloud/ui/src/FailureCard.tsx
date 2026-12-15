@@ -1,8 +1,9 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
-import { Braces, FileCode, RotateCw, Terminal } from 'lucide-react'
+import { Braces, Check, FileCode, RotateCw, Terminal, X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { AgentBar } from './AgentRow'
+import * as cl from './cloud'
 import { AutoButton } from './AutoButton'
 import { inlineFailureBar } from './agentView'
 import { useCloud } from './api'
@@ -14,6 +15,7 @@ import { NextButton, OnItButton, useNext } from './miniState'
 import {
   ANSI,
   activeSameKind,
+  type Diagnosed,
   diagnosed,
   failedStage,
   failureWords,
@@ -87,6 +89,63 @@ function Evidence({ icon, label, children }: { icon: ReactNode; label: ReactNode
         {children}
       </span>
     </li>
+  )
+}
+
+/** The evidence behind iii cloud's diagnosis: the log line, the file, and the variables it names. */
+export function EvidenceChain({
+  diag,
+  missing,
+  count,
+  env,
+  secrets,
+}: {
+  diag: Diagnosed
+  missing: string | null
+  count: number | undefined
+  env: string
+  secrets: () => void
+}) {
+  const log = diag.evidence.find((e) => e.locator.kind === 'log')
+  const file = diag.evidence.find((e) => e.locator.kind === 'file')
+  return (
+    <ol className="iii-cloud-diag-chain" aria-label="Evidence">
+      {log ? (
+        <Evidence icon={<Terminal aria-hidden />} label={`In the log, ${seconds(log)}`}>
+          <span className="iii-cloud-diag-line">{log.excerpt}</span>
+        </Evidence>
+      ) : null}
+      {file && file.locator.kind === 'file' ? (
+        <Evidence
+          icon={<FileCode aria-hidden />}
+          label={
+            <>
+              {`In ${sha7(file.locator.commit)}, `}
+              <Mono>{file.locator.path}</Mono>
+            </>
+          }
+        >
+          <span className="iii-cloud-diag-code">
+            {(file.excerpt ?? '').split('\n').map((l, i) => (
+              <span key={i} className="iii-cloud-diag-codeline">
+                <span>{file.locator.kind === 'file' ? file.locator.lines.start + i : ''}</span>
+                <span>{l}</span>
+              </span>
+            ))}
+          </span>
+        </Evidence>
+      ) : null}
+      {missing && count != null ? (
+        <Evidence icon={<Braces aria-hidden />} label={`In ${env}'s variables`}>
+          <span className="iii-cloud-diag-names">
+            {`${count} names, none of them ${missing}`}
+            <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={secrets}>
+              See them
+            </button>
+          </span>
+        </Evidence>
+      ) : null}
+    </ol>
   )
 }
 
@@ -184,6 +243,9 @@ export function FailedActions({
   go,
   onRetry,
   hideAgent = false,
+  agentLabel,
+  logsLabel,
+  after,
 }: {
   host: Host
   status: Status
@@ -192,6 +254,12 @@ export function FailedActions({
   onRetry: (d: Deploy) => void
   /** The agent's bar is on this page: its button would repeat it. */
   hideAgent?: boolean
+  /** The agent button's words, where the page says it another way ("Ask your agent to fix it"). */
+  agentLabel?: string
+  /** The logs button's words ("Logs around it"). */
+  logsLabel?: string
+  /** More buttons after the retry (a row's Roll back, Open in iii cloud). */
+  after?: ReactNode
 }) {
   const locked = useLocked(host, status)
   const { missing, isSet } = useFailureCause(host, status, deploy)
@@ -213,6 +281,7 @@ export function FailedActions({
         </Button>
         {retry('secondary')}
         {hideAgent ? null : <AutoButton host={host} status={status} />}
+        {after}
       </>
     )
   }
@@ -224,6 +293,7 @@ export function FailedActions({
       go={go}
       note={false}
       variant={isSet ? 'secondary' : 'primary'}
+      label={agentLabel}
     />
   )
   if (isSet) {
@@ -231,6 +301,7 @@ export function FailedActions({
       <>
         {retry('primary')}
         {agent}
+        {after}
       </>
     )
   }
@@ -243,9 +314,10 @@ export function FailedActions({
         </Button>
       ) : null}
       <Button variant="secondary" onClick={() => go?.({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}>
-        {`Read #${deploy.number}'s logs`}
+        {logsLabel ?? `Read #${deploy.number}'s logs`}
       </Button>
       {retry('ghost')}
+      {after}
     </>
   )
 }
@@ -410,8 +482,6 @@ export function FailureCard({
       : []),
   ]
   const ended = deploy.finished_at ? ` · ended ${clock(deploy.finished_at)}` : ''
-  const log = diag?.evidence.find((e) => e.locator.kind === 'log')
-  const file = diag?.evidence.find((e) => e.locator.kind === 'file')
   const count = names.data?.variables.length
   return (
     <div className="iii-cloud-failure iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
@@ -473,43 +543,7 @@ export function FailureCard({
                 iii cloud's guess from the log and your code. Nothing was tried to confirm it.
               </p>
               <p className="iii-cloud-text">{diag.cause}</p>
-              <ol className="iii-cloud-diag-chain" aria-label="Evidence">
-                {log ? (
-                  <Evidence icon={<Terminal aria-hidden />} label={`In the log, ${seconds(log)}`}>
-                    <span className="iii-cloud-diag-line">{log.excerpt}</span>
-                  </Evidence>
-                ) : null}
-                {file && file.locator.kind === 'file' ? (
-                  <Evidence
-                    icon={<FileCode aria-hidden />}
-                    label={
-                      <>
-                        {`In ${sha7(file.locator.commit)}, `}
-                        <Mono>{file.locator.path}</Mono>
-                      </>
-                    }
-                  >
-                    <span className="iii-cloud-diag-code">
-                      {(file.excerpt ?? '').split('\n').map((l, i) => (
-                        <span key={i} className="iii-cloud-diag-codeline">
-                          <span>{file.locator.kind === 'file' ? file.locator.lines.start + i : ''}</span>
-                          <span>{l}</span>
-                        </span>
-                      ))}
-                    </span>
-                  </Evidence>
-                ) : null}
-                {missing && count != null ? (
-                  <Evidence icon={<Braces aria-hidden />} label={`In ${env}'s variables`}>
-                    <span className="iii-cloud-diag-names">
-                      {`${count} names, none of them ${missing}`}
-                      <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={secrets}>
-                        See them
-                      </button>
-                    </span>
-                  </Evidence>
-                ) : null}
-              </ol>
+              <EvidenceChain diag={diag} missing={missing} count={count} env={env} secrets={secrets} />
             </div>
             <div className="iii-cloud-diag-todo">
               <span className="iii-cloud-lbl iii-cloud-faint">What to do</span>
@@ -542,5 +576,106 @@ export function FailureCard({
         />
       ) : null}
     </div>
+  )
+}
+
+/**
+ * A failed row opened in place (the cloud's peek): why it failed, the stages, the lines from the error, then its ways
+ * on. The same content as the record's page, on the list; the record keeps its own route for links and chat cards.
+ */
+export function FailurePeek({
+  host,
+  status,
+  deploy,
+  servingNumber,
+  go,
+  onRetry,
+  after,
+}: {
+  host: Host
+  status: Status
+  deploy: Deploy
+  /** The number of the deployment that still serves; null: nothing does; undefined: not read yet. */
+  servingNumber?: number | null
+  go: (r: Route) => void
+  onRetry: (d: Deploy) => void
+  /** Buttons after the ways on: the row's Roll back, Open in iii cloud. */
+  after?: ReactNode
+}) {
+  const f = deploy.failure
+  const env = status.project?.environments.find((e) => e.id === deploy.environment_id)?.name ?? 'the environment'
+  const lines = failureTail(deploy)
+  const now = useNow(15_000)
+  const { diag, names, missing } = useFailureCause(host, status, deploy)
+  const rawHint = f ? f.hint : deploy.error?.hint
+  const hint = missing ? rawHint : agentHint(rawHint, lines)
+  const rows = stageRows(deploy).filter((r) => r.tone !== 'edge')
+  const fixing = fixedDeploy(status, deploy.environment_id)?.id === deploy.id
+  const bar = fixing ? inlineFailureBar(host, status, now) : null
+  const secrets = () => go({ at: 'secrets', env: deploy.environment_id })
+  return (
+    <>
+      {bar ? <AgentBar {...bar} /> : null}
+      <cl.PeekColumns>
+        <cl.PeekColumn label="Why it failed">
+          <p className="iii-cloud-text">
+            {missing ? `It needs ${missing}, and ${env} doesn't have it.` : failureTitle(deploy)}
+          </p>
+          {f?.silent ? <p className="iii-cloud-desc">The command exited without printing an error.</p> : null}
+          {hint ? <p className="iii-cloud-desc">{hint}</p> : null}
+          {f?.release_command ? (
+            <p className="iii-cloud-desc">
+              Release command: <Mono>{f.release_command}</Mono>
+            </p>
+          ) : null}
+          {diag ? (
+            <>
+              <p className="iii-cloud-desc">{diag.cause}</p>
+              <EvidenceChain diag={diag} missing={missing} count={names.data?.variables.length} env={env} secrets={secrets} />
+              <p className="iii-cloud-desc">
+                {missing ? `Set ${missing} in ${env}, then deploy #${deploy.number} again.` : diag.nextStep}
+              </p>
+            </>
+          ) : null}
+          {servingNumber === undefined || servingNumber === deploy.number ? null : (
+            <p className="iii-cloud-desc">
+              {servingNumber
+                ? `${env} still serves #${servingNumber}. Nothing changed for your users.`
+                : `Nothing was live on ${env} then, so nobody saw an error.`}
+            </p>
+          )}
+        </cl.PeekColumn>
+        <cl.PeekColumn label="Stages">
+          <ul className="iii-cloud-peek-stages">
+            {rows.map((r) => (
+              <li key={r.key} data-tone={r.tone}>
+                {r.tone === 'alert' ? <X size={16} aria-hidden /> : <Check size={16} aria-hidden />}
+                <span>{r.short}</span>
+                <span className="iii-cloud-mono iii-cloud-faint">
+                  {r.tone === 'alert' ? (r.detail ?? 'failed') : r.ms != null ? lapse(r.ms) : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </cl.PeekColumn>
+        <cl.PeekColumn label="The lines from the error">
+          {lines.length ? <LogLines lines={fromFirstError(lines)} /> : <p className="iii-cloud-desc">No lines were kept.</p>}
+          <TextLink href={deploy.console_url}>Full log in iii cloud</TextLink>
+        </cl.PeekColumn>
+      </cl.PeekColumns>
+      <cl.PeekActions>
+        <FailedActions
+          host={host}
+          status={status}
+          deploy={deploy}
+          go={go}
+          onRetry={onRetry}
+          hideAgent={!!bar}
+          agentLabel="Ask your agent to fix it"
+          logsLabel="Logs around it"
+          after={after}
+        />
+      </cl.PeekActions>
+    </>
   )
 }
