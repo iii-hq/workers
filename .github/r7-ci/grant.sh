@@ -246,7 +246,9 @@ r7_effects_same() {
 # cgroup, and keeps only CAP_MAC_ADMIN. PrivateUsers= is not set:
 # a policy load needs CAP_MAC_ADMIN in the initial user namespace. The
 # AppArmor interface stays writable inside ProtectKernelTunables= by the
-# documented nesting of ReadWritePaths=.
+# documented nesting of ReadWritePaths=. "No socket" is an empty
+# RestrictAddressFamilies= allow-list: systemd-run sends `none` as a family
+# name, which PID 1 refuses. test_r7_systemd_properties.py checks every -p.
 r7_root_step() {
   r7_unit root-step systemd-run --quiet --wait --collect --service-type=exec --unit=r7-root-step \
     -p NoNewPrivileges=yes -p CapabilityBoundingSet=CAP_MAC_ADMIN -p UMask=0022 \
@@ -254,7 +256,7 @@ r7_root_step() {
     -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes \
     -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectHome=yes \
     -p ProtectProc=invisible -p PrivateDevices=yes -p PrivateTmp=yes -p PrivateIPC=yes \
-    -p PrivateNetwork=yes -p RestrictAddressFamilies=none \
+    -p PrivateNetwork=yes -p RestrictAddressFamilies= \
     -p 'InaccessiblePaths=-/run/systemd/private -/run/systemd/notify -/run/dbus -/run/user -/run/udev/control -/run/docker.sock -/run/containerd -/dev/shm -/dev/mqueue' \
     -p 'SystemCallFilter=~@aio @debug @mount @module @reboot @swap @raw-io @cpu-emulation @obsolete' \
     -p 'SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal' \

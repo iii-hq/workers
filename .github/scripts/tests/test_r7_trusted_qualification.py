@@ -281,7 +281,7 @@ class ControllerTests(unittest.TestCase):
             'ProtectKernelTunables=yes', 'ProtectKernelModules=yes', 'ProtectKernelLogs=yes',
             'ProtectControlGroups=yes', 'ProtectClock=yes', 'ProtectHostname=yes', 'ProtectHome=yes',
             'ProtectProc=invisible', 'PrivateDevices=yes', 'PrivateTmp=yes', 'PrivateIPC=yes',
-            'PrivateNetwork=yes', 'RestrictAddressFamilies=none',
+            'PrivateNetwork=yes', 'RestrictAddressFamilies=',
             'InaccessiblePaths=-/run/systemd/private -/run/systemd/notify -/run/dbus -/run/user '
             '-/run/udev/control -/run/docker.sock -/run/containerd -/dev/shm -/dev/mqueue',
             'SystemCallFilter=~@aio @debug @mount @module @reboot @swap @raw-io @cpu-emulation @obsolete',
