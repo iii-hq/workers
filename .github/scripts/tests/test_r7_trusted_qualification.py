@@ -226,14 +226,23 @@ class WorkflowTests(unittest.TestCase):
             body = gate['run'].strip().splitlines()
             self.assertEqual(body[0], 'set -euo pipefail')
             for line in body[1:]:
-                self.assertRegex(line, r'^\[\[ [\w $="!&~^{}()\[\]./*-]+ \]\]$')
+                self.assertRegex(line, r'^\[\[ [\w $="!&~^{}()\[\]./*?-]+ \]\]$')
                 self.assertNotIn('$(', line.replace('$(uname -s)', '').replace('$(uname -m)', ''))
-            for change in [{}, {'EVENT': 'workflow_dispatch'}, {'HEAD_REPOSITORY': 'fork/workers'},
-                           {'BASE_REF': 'main'}, {'HEAD_REF': 'other'}, {'HOST_KIND': 'self-hosted'},
-                           {'HEAD_SHA': env['BASE_SHA']}, {'BASE_SHA': 'main'}, {'EXPECTED_ARCH': 'aarch64'}]:
+            # The head is any same-repository `feat/fx-` branch with plain ref characters.
+            accepted = [{}, {'HEAD_REF': 'feat/fx-jail-rust-fuse'}, {'HEAD_REF': 'feat/fx-a'},
+                        {'HEAD_REF': 'feat/fx-A.b_c/d-1'}]
+            refused = [{'EVENT': 'workflow_dispatch'}, {'HEAD_REPOSITORY': 'fork/workers'},
+                       {'BASE_REF': 'main'}, {'HEAD_REF': 'other'}, {'HOST_KIND': 'self-hosted'},
+                       {'HEAD_SHA': env['BASE_SHA']}, {'BASE_SHA': 'main'}, {'EXPECTED_ARCH': 'aarch64'},
+                       {'HEAD_REF': 'feat/fx-'}, {'HEAD_REF': 'feat/fx'}, {'HEAD_REF': 'feat/fxa'},
+                       {'HEAD_REF': 'xfeat/fx-a'}, {'HEAD_REF': 'feat/effects'}, {'HEAD_REF': 'main'},
+                       {'HEAD_REF': 'feat/fx-a b'}, {'HEAD_REF': 'feat/fx-a\nfeat/fx-b'},
+                       {'HEAD_REF': 'feat/fx-$(id)'}, {'HEAD_REF': 'feat/fx-a;b'}, {'HEAD_REF': 'feat/fx-a*'},
+                       {'HEAD_REF': 'feat/fx-\u00e9'}, {'HEAD_REF': 'feat/fx-a\\b'}]
+            for change, ok in [(c, True) for c in accepted] + [(c, False) for c in refused]:
                 with self.subTest(role=role, change=change):
                     result = subprocess.run(['/bin/bash', '-c', fixture + gate['run']], env={**env, **change}, timeout=5)
-                    self.assertEqual(result.returncode == 0, not change)
+                    self.assertEqual(result.returncode == 0, ok)
 
 
 class ControllerTests(unittest.TestCase):

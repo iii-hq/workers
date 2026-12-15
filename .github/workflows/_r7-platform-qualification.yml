@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           [[ $EVENT == pull_request && $REPOSITORY == iii-hq/workers ]]
           [[ $BASE_REPOSITORY == "$REPOSITORY" && $HEAD_REPOSITORY == "$REPOSITORY" ]]
-          [[ $BASE_REF == feat/effects && $HEAD_REF == feat/fx-seal-lifecycle ]]
+          [[ $BASE_REF == feat/effects && $HEAD_REF == feat/fx-?* && $HEAD_REF != *[!A-Za-z0-9._/-]* ]]
           [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
           [[ $BASE_SHA != "$HEAD_SHA" && $HOST_KIND == github-hosted ]]
           [[ $(uname -s) == Linux && $(uname -m) == "$EXPECTED_ARCH" ]]
@@ -119,7 +119,7 @@ jobs:
           set -euo pipefail
           [[ $EVENT == pull_request && $REPOSITORY == iii-hq/workers ]]
           [[ $BASE_REPOSITORY == "$REPOSITORY" && $HEAD_REPOSITORY == "$REPOSITORY" ]]
-          [[ $BASE_REF == feat/effects && $HEAD_REF == feat/fx-seal-lifecycle ]]
+          [[ $BASE_REF == feat/effects && $HEAD_REF == feat/fx-?* && $HEAD_REF != *[!A-Za-z0-9._/-]* ]]
           [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
           [[ $BASE_SHA != "$HEAD_SHA" && $HOST_KIND == github-hosted ]]
           [[ $(uname -s) == Linux && $(uname -m) == "$EXPECTED_ARCH" ]]
