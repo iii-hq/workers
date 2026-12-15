@@ -66,6 +66,23 @@
 
 ### Fixed
 
+- **A usage limit names the account that reached it, and a switch away from
+  it applies.** After the person moved a conversation to another account (its
+  project's pin, or the global account), Claude Code kept running in the old
+  account's folder until a turn found it idle; when that account then hit its
+  limit, the turn failed naming the turn's account ("The Claude Code account
+  personal reached its usage limit") although the request went out as the
+  folder's (team), so the Chat's limit card offered to leave the one account
+  that was fine. The failure now names the pinned account the proxy signed
+  for, else the account the folder Claude Code ran in holds (the global one
+  for the slot, else the account whose own folder it is in
+  `tmux::accounts::list`), and no account when that can't be told. And
+  Claude Code lists a session that shows its limit as `blocked`, which read as
+  busy, so the move to the account the person picked waited for ever while
+  every message hit the exhausted account again: a session whose folder had a
+  request refused for the limit (none through since), listed `idle`, with no
+  card of the worker's open, no longer holds that restart.
+
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next
   message, but only the person answers a sub-agent's cards, on the card. In a
