@@ -74,9 +74,10 @@ export function setSessionListHasMoreForTests(next: boolean): void {
  * The sidebar's page. Archived conversations (a root's `metadata.archived_at`,
  * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
  * which a session-manager that predates `session::archive` ignores (it has no
- * archived conversations to hide). A row the page leaves out may be archived
- * or just past its end, so after a reconnect `useConversations` reads the
- * cached roots it omitted (at most 50) rather than dropping them.
+ * archived conversations to hide). A row the page leaves out may be archived,
+ * deleted or just past its end, and an archived root is never on it, so after
+ * a reconnect `useConversations` reads what it left out, 50 a time and a
+ * different 50 each time, rather than dropping or keeping it unread.
  */
 export async function listSessions(): Promise<SessionMeta[]> {
   const client = await getIiiClient()

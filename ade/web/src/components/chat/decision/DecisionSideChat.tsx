@@ -75,12 +75,12 @@ export function DecisionSideChat({
   }, [contextUsage, sourceId])
   const watch = ctx?.watchConversation
   useEffect(() => watch?.(sessionId), [sessionId, watch])
-  const conversation = ctx?.conversations.find((row) => row.id === sessionId)
+  const records = ctx?.conversationRecords ?? ctx?.conversations
+  const conversation = records?.find((row) => row.id === sessionId)
   // A side chat is created by session::fork or session::create, so it starts
   // without a model and would open on "Choose model". It takes the asker's
   // model, else the model a new chat would start on.
-  const sourceModel =
-    ctx?.conversations.find((row) => row.id === sourceId)?.model ?? null
+  const sourceModel = records?.find((row) => row.id === sourceId)?.model ?? null
   const options = ctx?.modelOptions
   const setModel = ctx?.setModel
   const needsModel = Boolean(conversation && !conversation.model)

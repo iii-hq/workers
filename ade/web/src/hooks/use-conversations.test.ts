@@ -15,11 +15,13 @@ import type {
 import type { Conversation } from '@/types/chat'
 import {
   appendMessageToConversation,
+  applyArchiveEvent,
+  applyArchiveRead,
   applyCatalogModelFallback,
   applyConversationMetadataEvent,
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
-  archiveEventOrder,
+  archiveReadBegins,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -45,22 +47,22 @@ import {
   metadataForWrite,
   metasInTree,
   missingGenerationForDirectoryRefresh,
-  omittedRootsToRevalidate,
+  nextRevalidationBatch,
   parentSessionIdOf,
   pendingCompletionBellAfterStatus,
   preSendMetaUpdate,
   readArchivedAncestry,
   reconcileListedArchives,
   rehydrateTranscript,
-  rememberArchivedRoot,
   rememberParentLink,
   resolveActiveConversationId,
+  revalidationCandidates,
   shouldAcceptReconnectDirectoryRow,
   shouldQueueCompletionBell,
   shouldReplayQueuedCompletion,
   startingModel,
   unsentDraft,
-  withoutConversationTree,
+  visibleConversations,
   withServerUpdatedAt,
 } from './use-conversations'
 
@@ -2729,7 +2731,9 @@ describe('archived conversations (chat-archive §1, §7)', () => {
     expect(isArchivedMetadata(undefined)).toBe(false)
   })
 
-  it('takes a conversation out with its sub-agents and side chats only', () => {
+  it('hides a conversation from the sidebar with its sub-agents and side chats only, and keeps the records', () => {
+    const k = emptyArchiveKnowledge()
+    k.roots.add('root')
     const list = [
       conversation({ id: 'root' }),
       conversation({ id: 'sub', parentId: 'root' }),
@@ -2739,21 +2743,41 @@ describe('archived conversations (chat-archive §1, §7)', () => {
       conversation({ id: 'other-sub', parentId: 'other' }),
       conversation({ id: 'loop-a', parentId: 'loop-b' }),
       conversation({ id: 'loop-b', parentId: 'loop-a' }),
-      conversation({ id: 'draft', draft: true }),
+      conversation({ id: 'draft', draft: true, parentId: 'root' }),
     ]
-    expect(withoutConversationTree(list, 'root').map((c) => c.id)).toEqual([
+    expect(visibleConversations(list, k).map((c) => c.id)).toEqual([
       'other',
       'other-sub',
       'loop-a',
       'loop-b',
       'draft',
     ])
-    // A child whose root is not listed still goes.
-    expect(
-      withoutConversationTree(list.slice(1), 'root').map((c) => c.id),
-    ).toEqual(['other', 'other-sub', 'loop-a', 'loop-b', 'draft'])
-    // Nothing of the tree listed: the same array.
-    expect(withoutConversationTree(list, 'gone')).toBe(list)
+    // PR review (CodeRabbit 4924155926): a grandchild whose parent this
+    // client does not hold goes too, by root_session_id or by the links
+    // seen.
+    const grandchildren = [
+      conversation({
+        id: 'by-root-id',
+        sessionMetadata: {
+          parent_session_id: 'uncached-parent',
+          root_session_id: 'root',
+        },
+      }),
+      conversation({
+        id: 'by-links',
+        sessionMetadata: { side_chat_of: 'uncached-sub' },
+      }),
+      conversation({
+        id: 'elsewhere',
+        sessionMetadata: { parent_session_id: 'uncached-other' },
+      }),
+    ]
+    rememberParentLink(k, 'uncached-sub', { parent_session_id: 'root' })
+    expect(visibleConversations(grandchildren, k).map((c) => c.id)).toEqual([
+      'elsewhere',
+    ])
+    // Nothing archived: the same array.
+    expect(visibleConversations(list, emptyArchiveKnowledge())).toBe(list)
   })
 })
 
@@ -2803,78 +2827,135 @@ describe('what a client knows of archived conversations (chat-archive review E-H
     expect(inArchivedTree(k, 'lone', {})).toBe(false)
   })
 
-  it('calls stale only an older event that would flip the archive state, and re-reads a tie', () => {
-    const k = knowledge(['root'])
-    k.markedAt.set('root', 100)
-    expect(archiveEventOrder(k, 'root', false, 50)).toBe('stale')
-    expect(archiveEventOrder(k, 'root', false, 150)).toBe('apply')
-    expect(archiveEventOrder(k, 'root', true, 50)).toBe('apply')
-    // Review (CodeRabbit 4923816922): an unarchive at the archive's own
-    // millisecond cannot be ordered against it.
-    expect(archiveEventOrder(k, 'root', false, 100)).toBe('reread')
-    // No flip: a repeat of the same state is applied, tie or not.
-    expect(archiveEventOrder(k, 'root', true, 100)).toBe('apply')
-    k.roots.delete('root')
-    expect(archiveEventOrder(k, 'root', true, 50)).toBe('stale')
-    expect(archiveEventOrder(k, 'root', true, 100)).toBe('reread')
-    expect(archiveEventOrder(k, 'never-marked', true, 50)).toBe('apply')
+  it("orders a root's events: older is stale, same time same state is no news, same time other state is a tie", () => {
+    const k = emptyArchiveKnowledge()
+    expect(applyArchiveEvent(k, 'root', true, 100)).toBe('changed')
+    expect(k.roots.has('root')).toBe(true)
+    const news = k.newsAt.get('root')
+    // An Undo's unarchive, delivered before its archive: older, ignored.
+    expect(applyArchiveEvent(k, 'root', false, 50)).toBe('stale')
+    // A redelivery: no news, so it holds no read back.
+    expect(applyArchiveEvent(k, 'root', true, 100)).toBe('same')
+    expect(k.newsAt.get('root')).toBe(news)
+    // The other state in the same millisecond cannot be ordered.
+    expect(applyArchiveEvent(k, 'root', false, 100)).toBe('tie')
+    expect(k.roots.has('root')).toBe(true)
+    expect(k.newsAt.get('root')).toBeGreaterThan(news ?? 0)
+    // A third event at that time, back to the first state: a tie again.
+    expect(applyArchiveEvent(k, 'root', true, 100)).toBe('tie')
+    // Newer: news even when the state stays.
+    const before = k.newsAt.get('root') ?? 0
+    expect(applyArchiveEvent(k, 'root', true, 150)).toBe('same')
+    expect(k.newsAt.get('root')).toBeGreaterThan(before)
+    expect(applyArchiveEvent(k, 'root', false, 200)).toBe('changed')
+    expect(k.roots.has('root')).toBe(false)
   })
 
-  it('forgets a remembered archive a list contradicts, unless marked after the list began', () => {
+  it('lets a read apply only when no news came during it, and the newest read win', () => {
+    const k = emptyArchiveKnowledge()
+    applyArchiveEvent(k, 'root', true, 100)
+    // Begun before the event's news: ignored.
+    expect(applyArchiveRead(k, 'root', false, 0)).toBe(false)
+    expect(k.roots.has('root')).toBe(true)
+    const older = archiveReadBegins(k)
+    const newer = archiveReadBegins(k)
+    expect(applyArchiveRead(k, 'root', false, newer)).toBe(true)
+    expect(k.roots.has('root')).toBe(false)
+    // The read begun first answers last: the newer one already applied.
+    expect(applyArchiveRead(k, 'root', true, older)).toBe(false)
+    expect(k.roots.has('root')).toBe(false)
+  })
+
+  // PR review (CodeRabbit 4924192089, on 4923816922): a tie's read that
+  // answers after another event of the same millisecond is not applied.
+  it('drops a tie read that another same-time event overtook', () => {
+    const k = emptyArchiveKnowledge()
+    applyArchiveEvent(k, 'root', false, 100)
+    expect(applyArchiveEvent(k, 'root', true, 100)).toBe('tie')
+    const firstRead = archiveReadBegins(k)
+    expect(applyArchiveEvent(k, 'root', false, 100)).toBe('tie')
+    const secondRead = archiveReadBegins(k)
+    // The first read saw the archive (served before the second unarchive).
+    expect(applyArchiveRead(k, 'root', true, firstRead)).toBe(false)
+    expect(k.roots.has('root')).toBe(false)
+    expect(applyArchiveRead(k, 'root', false, secondRead)).toBe(false)
+    expect(k.roots.has('root')).toBe(false)
+  })
+
+  it('brings back a remembered archive a list contradicts, unless news came during the list', () => {
     // Review (CodeRabbit 4923816882): an unarchive missed while offline.
     const k = emptyArchiveKnowledge()
-    rememberArchivedRoot(k, 'missed-unarchive')
-    const listBegan = k.marks
-    rememberArchivedRoot(k, 'archived-during-the-list')
-    rememberArchivedRoot(k, 'not-listed')
+    applyArchiveEvent(k, 'missed-unarchive', true, 100)
+    applyArchiveEvent(k, 'archived-during-the-list', true, 100)
+    applyArchiveEvent(k, 'redelivered', true, 100)
+    applyArchiveEvent(k, 'not-listed', true, 100)
+    const began = archiveReadBegins(k)
+    applyArchiveEvent(k, 'archived-during-the-list', true, 300)
+    // PR review (CodeRabbit 4924155918): a redelivered archive is no news.
+    expect(applyArchiveEvent(k, 'redelivered', true, 100)).toBe('same')
     const listed = [
       sessionMeta({ session_id: 'missed-unarchive' }),
       sessionMeta({ session_id: 'archived-during-the-list' }),
+      sessionMeta({ session_id: 'redelivered' }),
       sessionMeta({
         session_id: 'sub',
         metadata: { parent_session_id: 'missed-unarchive' },
       }),
     ]
-    expect(reconcileListedArchives(k, listed, listBegan)).toEqual([
+    expect(reconcileListedArchives(k, listed, began)).toEqual([
       'missed-unarchive',
+      'redelivered',
     ])
     expect([...k.roots].sort()).toEqual([
       'archived-during-the-list',
       'not-listed',
     ])
-    // The page then shows the root and its sub-agent, still not the one
-    // archived while the list was in flight.
-    expect(mergeSessionListSnapshot([], listed, k).map((c) => c.id)).toEqual([
-      'missed-unarchive',
-      'sub',
-    ])
+    expect(
+      visibleConversations(mergeSessionListSnapshot([], listed), k).map(
+        (c) => c.id,
+      ),
+    ).toEqual(['missed-unarchive', 'redelivered', 'sub'])
   })
 
-  it('reads again the cached roots a reconnect page left out, at most 50, newest first', () => {
-    // Review (CodeRabbit 4923816893): a page omits a row for an archive or
-    // for paging alike, so each omitted root is read, never dropped unread.
+  it('reads again what a reconnect page left out, every candidate over successive passes', () => {
+    // PR review (CodeRabbit 4923816893, 4924155908): a page omits a row for
+    // an archive, a delete or paging alike, and never returns an archived
+    // root; each is read, a bounded batch per pass.
+    const k = emptyArchiveKnowledge()
+    k.roots.add('archived-root')
+    k.roots.add('listed-root')
     const rows = [
-      conversation({ id: 'listed', updatedAt: 9 }),
-      conversation({ id: 'old-omitted', updatedAt: 1 }),
-      conversation({ id: 'new-omitted', updatedAt: 8 }),
-      conversation({ id: 'exact', updatedAt: 7 }),
-      conversation({ id: 'sub', parentId: 'new-omitted', updatedAt: 6 }),
-      conversation({
-        id: 'side',
-        sessionMetadata: { side_chat_of: 'new-omitted' },
-        updatedAt: 6,
-      }),
-      conversation({ id: 'draft', draft: true, updatedAt: 6 }),
+      conversation({ id: 'listed' }),
+      conversation({ id: 'omitted' }),
+      conversation({ id: 'exact' }),
+      conversation({ id: 'omitted-sub', parentId: 'omitted' }),
+      conversation({ id: 'hidden-sub', parentId: 'archived-root' }),
+      conversation({ id: 'draft', draft: true }),
     ]
     expect(
-      omittedRootsToRevalidate(rows, new Set(['listed']), new Set(['exact'])),
-    ).toEqual(['new-omitted', 'old-omitted'])
-    const many = Array.from({ length: 80 }, (_, i) =>
-      conversation({ id: `r${i}`, updatedAt: i }),
+      revalidationCandidates(
+        rows,
+        k,
+        new Set(['listed', 'listed-root']),
+        new Set(['exact']),
+      ),
+    ).toEqual(['archived-root', 'omitted', 'omitted-sub'])
+
+    const many = Array.from(
+      { length: 120 },
+      (_, i) => `r${String(i).padStart(3, '0')}`,
     )
-    const read = omittedRootsToRevalidate(many, new Set(), new Set())
-    expect(read).toHaveLength(50)
-    expect(read[0]).toBe('r79')
+    const read = new Set<string>()
+    let after: string | null = null
+    for (let pass = 0; pass < 3; pass++) {
+      const batch = nextRevalidationBatch(many, after)
+      expect(batch.ids.length).toBe(50)
+      for (const id of batch.ids) read.add(id)
+      after = batch.after
+    }
+    expect(read.size).toBe(120)
+    expect(nextRevalidationBatch([], null)).toEqual({ ids: [], after: null })
+    expect(nextRevalidationBatch(['a', 'b'], 'a').ids).toEqual(['b', 'a'])
   })
 
   it('picks a tree out of a list: the root, its sub-agents and side chats', () => {
@@ -2912,7 +2993,7 @@ describe('what a client knows of archived conversations (chat-archive review E-H
       metadata: { parent_session_id: 'mid' },
     })
     const k = emptyArchiveKnowledge()
-    await readArchivedAncestry(k, leaf, new Set(), read)
+    await readArchivedAncestry(k, leaf, new Set(), read, archiveReadBegins(k))
     expect(k.roots.has('top')).toBe(true)
     expect(inArchivedTree(k, 'leaf', leaf.metadata)).toBe(true)
 
@@ -2926,12 +3007,13 @@ describe('what a client knows of archived conversations (chat-archive review E-H
         reads += 1
         return read(sid)
       },
+      archiveReadBegins(listedParent),
     )
     expect(reads).toBe(0)
     expect(inArchivedTree(listedParent, 'leaf', leaf.metadata)).toBe(false)
   })
 
-  it('keeps a list snapshot from re-adding an archived tree', () => {
+  it('merges a list snapshot of an archived tree into records the sidebar hides', () => {
     const k = knowledge(['root'])
     const merged = mergeSessionListSnapshot(
       [],
@@ -2943,8 +3025,8 @@ describe('what a client knows of archived conversations (chat-archive review E-H
         }),
         sessionMeta({ session_id: 'other' }),
       ],
-      k,
     )
-    expect(merged.map((c) => c.id)).toEqual(['other'])
+    expect(merged.map((c) => c.id)).toEqual(['root', 'sub', 'other'])
+    expect(visibleConversations(merged, k).map((c) => c.id)).toEqual(['other'])
   })
 })

@@ -345,6 +345,9 @@ describe('working directory moved by the harness', () => {
 describe('archived conversations leave the sidebar (chat-archive §7)', () => {
   const listed = (sessionId: string) =>
     api.conversations.some((c) => c.id === sessionId && !c.draft)
+  /** What a pinned panel reads: the record, listed or not. */
+  const held = (sessionId: string) =>
+    api.conversationRecords.some((c) => c.id === sessionId && !c.draft)
   const sub: SessionMeta = {
     ...meta,
     session_id: 'saved-chat-sub',
@@ -410,24 +413,52 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     expect(listed(id)).toBe(false)
     expect(listed(sub.session_id)).toBe(false)
     expect(listed(side.session_id)).toBe(false)
+    // PR review (CodeRabbit 4924155936): the records stay for a panel.
+    expect(held(id)).toBe(true)
+    expect(held(sub.session_id)).toBe(true)
     expect(vi.mocked(getSession).mock.calls.length).toBe(before)
     expect(setSessionMeta).not.toHaveBeenCalled()
   })
 
-  // Review F: the tree comes back with its root, not the root alone.
+  it('keeps an archived conversation readable for a panel that asks for it, off the sidebar', async () => {
+    const old: SessionMeta = {
+      ...meta,
+      session_id: 'old-root',
+      title: 'Archived long ago',
+      metadata: { archived_at: 1_790_000_000_000 },
+    }
+    sessionsById([meta, old])
+    let release = () => {}
+    await act(async () => {
+      release = api.watchConversation(old.session_id)
+    })
+    await vi.waitFor(() => expect(held(old.session_id)).toBe(true))
+    expect(listed(old.session_id)).toBe(false)
+    expect(api.missingConversationIds.has(old.session_id)).toBe(false)
+    release()
+  })
+
+  // Review F, PR review (CodeRabbit 4924155948): the tree comes back with
+  // its root, the sessions it showed by id, whatever the list's page holds.
   it('brings an unarchived conversation back with its tree', async () => {
     await remountWith([meta, sub, side])
     await act(async () => archiveEvent(1_795_000_000_000))
     expect(listed(sub.session_id)).toBe(false)
     sessionsById([meta, sub, side])
-    vi.mocked(listSessions).mockResolvedValue([meta, sub, side])
+    // The side chat fell past the first page meanwhile.
+    vi.mocked(listSessions).mockResolvedValue([meta, sub])
     await act(async () => unarchiveEvent(1_795_000_000_500))
     await vi.waitFor(() => {
       expect(listed(id)).toBe(true)
       expect(listed(sub.session_id)).toBe(true)
       expect(listed(side.session_id)).toBe(true)
     })
-    expect(reads(id)).toBeGreaterThan(0)
+    // And a list that fails brings no less back.
+    await act(async () => archiveEvent(1_795_000_001_000))
+    vi.mocked(listSessions).mockRejectedValue(new Error('offline'))
+    await act(async () => unarchiveEvent(1_795_000_001_500))
+    expect(listed(id)).toBe(true)
+    expect(listed(side.session_id)).toBe(true)
   })
 
   // Review G: unordered delivery, the row listed or not.
@@ -610,15 +641,106 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     sessionsById([archivedMeta, sub, older])
     await act(async () => api.retryConversations())
     await vi.waitFor(() => {
-      expect(reads(id)).toBe(1)
-      expect(reads(older.session_id)).toBe(1)
+      expect(reads(id)).toBeGreaterThan(0)
+      expect(reads(older.session_id)).toBeGreaterThan(0)
     })
     await act(async () => {})
     expect(listed(id)).toBe(false)
     expect(listed(sub.session_id)).toBe(false)
     expect(listed(older.session_id)).toBe(true)
-    // Sub-agents are not read on their own: their root decides.
-    expect(reads(sub.session_id)).toBe(0)
+    expect(held(id)).toBe(true)
+  })
+
+  // PR review (CodeRabbit 4924071837, on 4923816893): past 50 omitted rows,
+  // each reconnect reads the next batch.
+  it('reads every omitted row over successive reconnects, 50 at a time', async () => {
+    const roots: SessionMeta[] = Array.from({ length: 120 }, (_, i) => ({
+      ...meta,
+      session_id: `chat-${String(i).padStart(3, '0')}`,
+      metadata: {},
+    }))
+    await remountWith(roots)
+    vi.mocked(listSessions).mockResolvedValue([])
+    sessionsById(roots)
+    const readIds = () =>
+      new Set(vi.mocked(getSession).mock.calls.map(([sessionId]) => sessionId))
+    vi.mocked(getSession).mockClear()
+    for (let pass = 1; pass <= 3; pass++) {
+      await act(async () => api.retryConversations())
+      await vi.waitFor(() =>
+        expect(readIds().size).toBe(Math.min(120, pass * 50)),
+      )
+    }
+    expect(roots.every((root) => listed(root.session_id))).toBe(true)
+  })
+
+  // PR review (CodeRabbit 4924155908): an unarchive missed while offline,
+  // of a root this client does not hold and the page does not return.
+  it('reads a remembered archived root the page leaves out, and shows it only when the read says active', async () => {
+    const old = 'old-root'
+    sessionsById([meta])
+    await act(async () =>
+      metaEvent(old, { archived_at: 1_795_000_000_000 }, 1_795_000_000_000),
+    )
+    expect(held(old)).toBe(false)
+    vi.mocked(listSessions).mockResolvedValue([meta])
+    vi.mocked(getSession).mockImplementation(async (sessionId) =>
+      sessionId === old ? Promise.reject(new Error('timeout')) : meta,
+    )
+    await act(async () => api.retryConversations())
+    await vi.waitFor(() => expect(reads(old)).toBeGreaterThan(0))
+    await act(async () => {})
+    expect(listed(old)).toBe(false)
+    sessionsById([meta, { ...meta, session_id: old, metadata: {} }])
+    await act(async () => api.retryConversations())
+    await vi.waitFor(() => expect(listed(old)).toBe(true))
+  })
+
+  // PR review (CodeRabbit 4924155918): a redelivered archive is no news.
+  it('lets a reconnect list bring a conversation back despite a redelivered archive, not a new one', async () => {
+    await remountWith([meta, sub])
+    await act(async () => archiveEvent(1_795_000_000_000))
+    let answer: (metas: SessionMeta[]) => void = () => {}
+    vi.mocked(listSessions).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+    )
+    sessionsById([meta, sub])
+    await act(async () => api.retryConversations())
+    await act(async () => archiveEvent(1_795_000_000_000))
+    await act(async () => answer([meta, sub]))
+    await vi.waitFor(() => {
+      expect(listed(id)).toBe(true)
+      expect(listed(sub.session_id)).toBe(true)
+    })
+    // A new archive while the list is in flight wins over the list.
+    sessionsById([archivedMeta, sub])
+    await act(async () => api.retryConversations())
+    await act(async () => archiveEvent(1_795_000_009_000))
+    await act(async () => answer([meta, sub]))
+    await act(async () => {})
+    expect(listed(id)).toBe(false)
+  })
+
+  // PR review (CodeRabbit 4924155926): a grandchild whose parent this client
+  // does not hold leaves with its conversation.
+  it('hides a grandchild whose parent is not held, by root_session_id', async () => {
+    const grandchild: SessionMeta = {
+      ...meta,
+      session_id: 'saved-chat-grandchild',
+      metadata: {
+        parent_session_id: 'saved-chat-uncached-sub',
+        root_session_id: id,
+        spawned_by: 'agent',
+      },
+    }
+    await remountWith([meta, grandchild])
+    expect(listed(grandchild.session_id)).toBe(true)
+    await act(async () => archiveEvent(1_795_000_000_000))
+    expect(listed(grandchild.session_id)).toBe(false)
+    expect(held(grandchild.session_id)).toBe(true)
   })
 
   // PR review (CodeRabbit 4923816922): an archive and an unarchive in one
@@ -655,5 +777,30 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     await vi.waitFor(() => expect(reads(id)).toBe(before + 1))
     await act(async () => {})
     expect(listed(id)).toBe(false)
+  })
+
+  // PR review (CodeRabbit 4924192089, on 4923816922): a tie's read that
+  // another event of the same millisecond overtakes is dropped.
+  it('drops a tie read overtaken by another event of the same millisecond', async () => {
+    await remountWith([meta, sub])
+    const at = 1_795_000_000_000
+    const answers: Array<(meta: SessionMeta) => void> = []
+    vi.mocked(getSession).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answers.push(resolve)
+        }),
+    )
+    await act(async () => unarchiveEvent(at))
+    // Unarchive, archive, unarchive, all in one millisecond.
+    await act(async () => archiveEvent(at))
+    await act(async () => unarchiveEvent(at))
+    expect(answers).toHaveLength(2)
+    // The first read was served between the archive and the last unarchive.
+    await act(async () => answers[0](archivedMeta))
+    expect(listed(id)).toBe(true)
+    await act(async () => answers[1](meta))
+    expect(listed(id)).toBe(true)
+    expect(listed(sub.session_id)).toBe(true)
   })
 })
