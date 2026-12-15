@@ -8,7 +8,7 @@ import {
   Panel,
   PanelHeader,
 } from '@iii-dev/console-ui'
-import { Plus, X } from 'lucide-react'
+import { Plus, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { MemoryRule } from './memory-data'
 import { baseAfterSave } from './rule-merge'

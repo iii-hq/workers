@@ -1,7 +1,12 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { CircleAlert, ExternalLink, KeyRound, LoaderCircle } from 'lucide-react'
+import {
+  CircleAlert,
+  ExternalLink,
+  KeyRound,
+  LoaderCircle,
+} from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { Chip } from '@/components/ui/Chip'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { addWorkersWithProgress, readableError } from '@/lib/onboarding/api'
@@ -241,12 +246,11 @@ export function SecretKeyField({
 
   const actions = (
     <span className="flex shrink-0 items-center gap-2">
-      <Button variant="secondary" size="sm" onClick={choose} disabled={locked}>
+      <Button variant="secondary" onClick={choose} disabled={locked}>
         Replace
       </Button>
       <Button
         variant="destructive"
-        size="sm"
         onClick={() => void remove()}
         disabled={locked}
       >
@@ -261,14 +265,13 @@ export function SecretKeyField({
   } else if (!secretsUp) {
     body = (
       <div className="flex flex-col gap-2">
-        <p className="text-[15px] leading-relaxed text-ink-faint">
+        <p className="text-sm leading-relaxed text-ink-faint">
           The <span className="font-mono">secrets</span> worker, which keeps API
           keys for llm-router, is not running.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            variant="pill"
-            size="sm"
+            variant="secondary"
             onClick={() => void install()}
             disabled={locked}
           >
@@ -322,21 +325,20 @@ export function SecretKeyField({
           />
           {editing && (value?.trim() || referenced) ? (
             <Button
+              size="lg"
               variant="secondary"
-              size="sm"
               onClick={() => setEditing(false)}
               disabled={locked}
-              className="h-9 shrink-0"
+              className="shrink-0"
             >
               Cancel
             </Button>
           ) : null}
           <Button
-            variant="primary"
-            size="sm"
+            size="lg"
             onClick={() => void store(pending)}
             disabled={locked || !keyInputReady(pending)}
-            className="h-9 shrink-0"
+            className="shrink-0"
           >
             {busy === 'store' ? 'Saving…' : 'Save key'}
           </Button>
@@ -380,7 +382,6 @@ export function SecretKeyField({
           {editing && (value?.trim() || referenced) ? (
             <Button
               variant="secondary"
-              size="sm"
               onClick={() => setEditing(false)}
               disabled={locked}
             >
@@ -388,8 +389,6 @@ export function SecretKeyField({
             </Button>
           ) : null}
           <Button
-            variant="primary"
-            size="sm"
             onClick={() => void store(pending)}
             disabled={locked || !keyInputReady(pending)}
           >
@@ -466,8 +465,7 @@ export function SecretKeyField({
           )}
         </span>
         <Button
-          variant="pill"
-          size="sm"
+          variant="secondary"
           onClick={() =>
             literal && value
               ? void store({ mode: 'paste', value: value.trim() })

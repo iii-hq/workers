@@ -14,7 +14,7 @@ import {
   ShadcnSelectTrigger as SelectTrigger,
   ShadcnSelectValue as SelectValue,
 } from '@iii-dev/console-ui'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
+import { ArrowLeft, ArrowRight } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 
 interface PaginationProps {

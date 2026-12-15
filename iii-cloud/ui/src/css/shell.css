@@ -27,7 +27,7 @@
   border-radius: var(--radius-field);
   background: var(--color-surface);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-selletter[data-current],
 [data-iii-ui='iii-cloud'] [aria-checked='true'] .iii-cloud-selletter {
@@ -54,7 +54,7 @@
   font-size: 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-selitem-name {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 /* The row in use wears the selected fill. */
 [data-iii-ui='iii-cloud'] .iii-cloud-selitem[aria-checked='true'] {
@@ -78,7 +78,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-selwho > :nth-child(2) {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-selavatar {
@@ -92,7 +92,7 @@
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-full);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] [aria-checked='true'] .iii-cloud-selavatar {
   border-color: var(--color-ink);
@@ -152,7 +152,7 @@
   padding-block: 0;
   background: var(--color-surface);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-panel-head h2 {
   margin: 0;
@@ -165,7 +165,7 @@
   gap: 8px;
   min-width: 0;
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
   text-align: right;
 }
@@ -210,12 +210,12 @@
   border-bottom: 1px solid var(--color-edge);
   background: none;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-head .iii-cloud-desc,
 [data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-end {
   font-size: 13px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* A list row (ListRow): the Home's side lists, Add a project's lists, the folder browser. A `.iii-cloud-listrows`
    parent divides its rows by a hairline. */
@@ -286,13 +286,13 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-listrow-name {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 17px;
   overflow-wrap: anywhere;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-listrow[data-size='sm'] .iii-cloud-listrow-name {
   font-size: 13px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-listrow-sub {
   display: -webkit-box;
@@ -337,7 +337,7 @@
   height: 40px;
   color: var(--color-ink);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-tile::before {
   content: attr(data-mark);
@@ -374,7 +374,7 @@
   font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-steps > li[data-state='now'] > .iii-cloud-steps-text > span:first-child {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] {
   gap: 0;
@@ -393,7 +393,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] .iii-cloud-steps-text > span:first-child {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 17px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] .iii-cloud-steps-text > .iii-cloud-desc {
@@ -414,7 +414,7 @@
   color: var(--color-ink);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-backlink svg {
@@ -434,7 +434,7 @@
   border-radius: var(--radius-full);
   color: var(--color-ink);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-state[data-tint='ok'] {
   background: var(--color-ok-muted);
@@ -484,7 +484,7 @@
   padding: 0 10px;
   border-radius: var(--radius-field);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-underline-offset: 3px;
 }
 @container iii-cloud (max-width: 640px) {
@@ -507,7 +507,7 @@
   border-radius: var(--radius-full);
   background: var(--color-edge);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 /* The primary action of a page header: sits at the end of the title's line, full width on a phone. */
@@ -530,12 +530,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 /* Home3: the title at 16/600. */
 [data-iii-ui='iii-cloud'] .iii-cloud-ned .iii-cloud-ned-title {
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.4;
 }
 
@@ -561,7 +561,7 @@
   color: var(--color-ink);
   font: inherit;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
 /* The environment's state dot: 7 across. */
@@ -584,7 +584,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-topname {
   overflow: hidden;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -597,10 +597,10 @@
   width: 24px;
   height: 24px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface-hover);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-topletter[data-round] {
   color: var(--color-ink);
@@ -611,10 +611,10 @@
   height: 22px;
   padding: 0 7px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   line-height: 20px;
   box-sizing: border-box;
 }
@@ -622,7 +622,7 @@
   margin: 0 2px;
   color: var(--color-edge);
   font-size: 18px;
-  font-weight: 300;
+  font-weight: var(--font-weight-normal);
 }
 
 /* A place's title in the shell: the top bar says where, the page says what. */
@@ -670,7 +670,7 @@
   box-shadow: var(--shadow-floating);
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   max-width: calc(100% - 24px);
   white-space: normal;
   transform: translateX(-50%);
@@ -696,7 +696,7 @@
   border-radius: var(--radius-field);
   color: var(--color-ink-faint);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-track > button svg {
   width: 15px;
@@ -761,7 +761,7 @@
 }
 [data-iii-ui='iii-cloud'] .cl-mark-word {
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.02em;
 }
 /* The 1x20 rule after the mark (canvas .vsep: 6 + 8 + 1 + 8 + the header's 6 = 35 to the team switcher). */
@@ -816,7 +816,7 @@
   color: var(--color-ink);
   font: inherit;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .cl-avatar {
@@ -848,7 +848,7 @@
   color: var(--color-panel);
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .cl-head[data-narrow] :is(.cl-iconbtn, .cl-avatar, .cl-mark) {
   min-width: 44px;
@@ -883,7 +883,7 @@
 [data-iii-ui='iii-cloud'] .cl-bell-act {
   flex-shrink: 0;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .cl-head [data-slot='button'].cl-open {
   border-width: 0;
@@ -959,7 +959,7 @@
 }
 [data-iii-ui='iii-cloud'] .cl-find-name {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .cl-find-sub,
 [data-iii-ui='iii-cloud'] .cl-find-none {
@@ -1012,11 +1012,11 @@
   border: 0;
   border-radius: 0;
   font-size: 14px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .cl-tabs [role='tab'][aria-selected='true'] {
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 /* The console's mark under the tab on: at the row's hairline, not below it. */
 [data-iii-ui='iii-cloud'] .cl-tabs [role='tab']::after {

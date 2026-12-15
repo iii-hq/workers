@@ -68,7 +68,7 @@
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--color-ink-faint);
   cursor: pointer;
@@ -109,13 +109,13 @@
   display: block;
   height: 6px;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface-hover);
 }
 [data-iii-ui='iii-cloud'] .cl-mch-fill {
   display: block;
   height: 100%;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .cl-mch-meter[data-near] .cl-mch-fill {

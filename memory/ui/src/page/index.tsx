@@ -33,14 +33,14 @@ import {
   PageShell,
   PageSidebar,
   SegmentedControl,
-  StatusDot,
+  LiveBadge,
   StatusPanel,
   uiClasses,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { ArrowLeft, Brain, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Brain, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BankRail } from './BankRail'
 import { MemoriesPanel } from './MemoriesPanel'
@@ -231,17 +231,14 @@ export function MemoryPage({
         description="Banks of rules and memories, injected per turn"
         actions={
           <>
-            <span
-              className="mem-ui-live"
+            <LiveBadge
+              live={live}
               title={
                 live
                   ? 'updates arrive through observers of the memory change functions'
                   : 'live observers unavailable; refreshing on tab focus'
               }
-            >
-              <StatusDot tone={live ? 'accent' : 'ink'} pulse={live} />
-              {live ? 'live' : 'polling'}
-            </span>
+            />
             <Button
               variant="ghost"
               size="sm"

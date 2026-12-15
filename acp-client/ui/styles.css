@@ -45,7 +45,7 @@
   overflow: hidden;
   min-width: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -102,7 +102,7 @@
   color: var(--color-ok);
 }
 [data-iii-ui="acp-client"] .acp-ui-plan li[data-status="active"] svg {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="acp-client"] .acp-ui-plan li[data-status="pending"] span,
 [data-iii-ui="acp-client"] .acp-ui-plan li[data-status="unknown"] span {

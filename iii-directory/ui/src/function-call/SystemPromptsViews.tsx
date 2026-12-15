@@ -1,5 +1,5 @@
 import { ActionLine, Badge, Card, EmptyState, MarkdownPreview, MetaRow } from '@iii-dev/console-ui'
-import { SquareFunction } from 'lucide-react'
+import { SquareFunction } from '@iii-workers/icons'
 import { ago } from '../lib/format'
 import { Identity, kv, Loading, Row, Rows } from '../lib/widgets'
 import {

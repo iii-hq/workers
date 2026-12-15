@@ -29,15 +29,15 @@ export const PROVIDER_CHOICES: ReadonlyArray<{ value: ProviderChoice; label: str
   {
     value: 'local',
     label: 'Local filesystem',
-    description: 'Files on the engine host, under the local data directory.',
+    description: 'Files on the engine host.',
   },
   { value: 's3', label: 'Amazon S3', description: 'An AWS bucket in one region.' },
   {
     value: 's3-compatible',
     label: 'S3-compatible',
-    description: 'MinIO, Backblaze B2, Wasabi, DigitalOcean Spaces, Ceph, SeaweedFS…',
+    description: 'MinIO, Backblaze B2, Wasabi, Spaces and more.',
   },
-  { value: 'r2', label: 'Cloudflare R2', description: 'An R2 bucket of a Cloudflare account.' },
+  { value: 'r2', label: 'Cloudflare R2', description: 'An R2 bucket in your Cloudflare account.' },
   {
     value: 'gcs',
     label: 'Google Cloud Storage',
@@ -106,7 +106,7 @@ export const S3_PRESETS: readonly S3Preset[] = [
     endpoint: 'https://s3.{region}.backblazeb2.com',
     region: 'us-west-004',
     pathStyle: false,
-    regionHint: 'The region in the bucket’s S3 endpoint, e.g. us-west-004 or eu-central-003.',
+    regionHint: 'From the bucket’s endpoint, like us-west-004.',
   },
   {
     id: 'wasabi',
@@ -114,7 +114,7 @@ export const S3_PRESETS: readonly S3Preset[] = [
     endpoint: 'https://s3.{region}.wasabisys.com',
     region: 'us-east-1',
     pathStyle: false,
-    regionHint: 'The bucket’s Wasabi region, e.g. us-east-1, eu-central-1 or ap-northeast-1.',
+    regionHint: 'Like us-east-1 or eu-central-1.',
   },
   {
     id: 'spaces',
@@ -122,9 +122,9 @@ export const S3_PRESETS: readonly S3Preset[] = [
     endpoint: 'https://{region}.digitaloceanspaces.com',
     region: 'nyc3',
     pathStyle: false,
-    regionHint: 'The Space’s datacenter, e.g. nyc3, ams3, sfo3 or sgp1.',
+    regionHint: 'The datacenter, like nyc3 or ams3.',
   },
-  { id: 'other', label: 'Other (Ceph, SeaweedFS, LocalStack…)', endpoint: '', region: 'us-east-1', pathStyle: true },
+  { id: 'other', label: 'Other (Ceph, SeaweedFS, LocalStack)', endpoint: '', region: 'us-east-1', pathStyle: true },
 ]
 
 export function presetById(id: PresetId): S3Preset {
@@ -666,14 +666,14 @@ export function testOutcomeText(outcome: TestOutcome): string {
 /** The extra line under a result, when the worker said something actionable. */
 export function testOutcomeHint(outcome: TestOutcome, underlying: string, draftTemplates = false): string | null {
   if (!outcome.ok && outcome.bucket_missing) {
-    return `There is no bucket “${underlying}” at this endpoint yet — create it with the provider (its console or CLI), then test again.`
+    return `No bucket “${underlying}” here yet. Create it with your provider, then test again.`
   }
   if (!outcome.ok && draftTemplates) {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the configuration's own template syntax, shown as text
-    return 'This draft’s ${VAR} templates are expanded only in the saved configuration: save it, then test again.'
+    return '${VAR} templates only expand once saved. Save, then test again.'
   }
   if (outcome.ok && outcome.direct_downloads === false) {
-    return 'Files can be read through the worker only: this bucket cannot sign download URLs.'
+    return 'This bucket can’t sign download links. Files are read through the worker.'
   }
   return null
 }

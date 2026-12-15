@@ -112,7 +112,7 @@ fn schema() -> Value {
                 "minimum": 0,
                 "maximum": 65535,
                 "default": 3113,
-                "description": "TCP port for the ADE UI, injected assets, and /ws proxy. Changes rebind the listener live."
+                "description": "Port the ADE serves on. No restart needed."
             },
             "http_port_up_to": {
                 "type": "integer",
@@ -125,21 +125,21 @@ fn schema() -> Value {
                 "type": "string",
                 "minLength": 1,
                 "default": "127.0.0.1",
-                "description": "Interface the ADE listens on: 127.0.0.1 (the default) for this machine only; set 0.0.0.0 explicitly for remote access. This exposes the unauthenticated engine WebSocket proxy to reachable network clients. For remote access, use an authenticated TLS reverse proxy and restrict direct access to the ADE listener to that proxy. Applies at the next start."
+                "description": "127.0.0.1 keeps the ADE on this machine. 0.0.0.0 exposes it unauthenticated, so put an authenticated TLS proxy in front. Applies at next start."
             },
             "data_dir": {
                 "type": "string",
                 "minLength": 1,
                 "default": default_data_dir(),
-                "description": "Directory for ephemeral per-instance state: the workspace tabs and panes layout (workspace.json). Relative paths resolve against the Compose project directory. Changes apply live; a new location starts from the default layout."
+                "description": "Where the ADE keeps your tab and pane layout. A new folder starts with the default layout."
             },
             "traces": {
                 "type": "object",
-                "description": "Traces V2 UI preferences.",
+                "description": "Traces preferences.",
                 "properties": {
                     "views": {
                         "type": "array",
-                        "description": "Named saved views: grouping + filters + display settings.",
+                        "description": "Saved trace views.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -152,27 +152,27 @@ fn schema() -> Value {
                     },
                     "activeViewId": {
                         "type": ["string", "null"],
-                        "description": "Id of the selected view; null = the unfiltered all-traces list. When absent the UI selects the seeded sessions view."
+                        "description": "View shown when Traces opens. Null shows all traces."
                     },
                     "followTurns": {
                         "type": "boolean",
-                        "description": "Auto-open the trace of the active chat's live turn. When absent the UI defaults to on."
+                        "description": "Opens the trace of the active chat's live turn."
                     }
                 },
                 "additionalProperties": true
             },
             "onboarding": {
                 "type": "object",
-                "description": "The first-run setup wizard.",
+                "description": "First-run setup.",
                 "properties": {
                     "auto_open": {
                         "type": "boolean",
                         "default": true,
-                        "description": "Open the setup wizard by itself on a machine where it was never finished nor dismissed and no model is connected yet. Set false for a deployed ADE: a fresh data_dir reads as a first run. The command palette still opens it. III_CONSOLE_ONBOARDING_AUTO_OPEN=false in the worker's environment does the same for one environment."
+                        "description": "Opens setup until a model is connected. Set false for a deployed ADE."
                     },
                     "worker_sources": {
                         "type": "object",
-                        "description": "Development: where the wizard adds a worker from, by registry name — a local directory, or a whole compose container object.",
+                        "description": "For development: where setup installs each worker from, by registry name.",
                         "additionalProperties": true
                     }
                 },
@@ -180,25 +180,25 @@ fn schema() -> Value {
             },
             "tabs": {
                 "type": "object",
-                "description": "Workspace tab strip preferences.",
+                "description": "Tab preferences.",
                 "properties": {
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 64,
                         "default": 10,
-                        "description": "How many workspace tabs may be open at once. The new-tab controls disable at the limit; tabs already open above a lowered limit stay open. Changes apply live."
+                        "description": "Most tabs you can have open. Lowering it closes no tabs."
                     }
                 },
                 "additionalProperties": true
             },
             "injectableUi": {
                 "type": "object",
-                "description": "Injectable worker UI controls (the assets workers ship as ade::ui::asset observers of kind script, style or module).",
+                "description": "Worker pages and forms in the ADE.",
                 "properties": {
                     "disabledWorkers": {
                         "type": "array",
-                        "description": "Workers whose injected ADE UI is turned off. Their assets are held (not served or loaded in tabs) until removed from this list; changes apply live. The ADE itself cannot be disabled.",
+                        "description": "Workers whose ADE pages and forms are off. The ADE itself can't be turned off.",
                         "items": { "type": "string" }
                     }
                 },
@@ -281,9 +281,7 @@ pub async fn register_console_config(
     let mut payload = json!({
         "id": config_id(),
         "name": "ADE",
-        "description": "ADE server and UI settings — live HTTP port binding, the data \\
-                        directory for the workspace layout, Traces V2 saved views, and \\
-                        per-worker injectable-UI toggles.",
+        "description": "Server, layout and trace settings for the ADE.",
         "schema": schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -743,7 +741,7 @@ mod tests {
         let description = s["properties"]["injectableUi"]["description"]
             .as_str()
             .unwrap();
-        assert!(description.contains("ade::ui::asset"), "{description}");
+        assert!(description.contains("Worker pages"), "{description}");
     }
 
     #[test]

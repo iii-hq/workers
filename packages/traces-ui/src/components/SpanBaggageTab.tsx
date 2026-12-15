@@ -1,4 +1,4 @@
-import { Check, Copy, Package } from 'lucide-react'
+import { Check, Copy, Package } from '@iii-workers/icons'
 import { useMemo } from 'react'
 import type { VisualizationSpan } from '../lib/traceTransform'
 import { useCopyToClipboard } from '../lib/traceUtils'

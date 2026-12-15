@@ -4,7 +4,7 @@
 // read, and the page says so when they are a sample. A pattern opens its lines.
 
 import { Button, Eyebrow, type Host, Skeleton } from '@iii-dev/console-ui'
-import { Clock, Workflow, X } from 'lucide-react'
+import { Clock, Workflow, X } from '@iii-workers/icons'
 import { type ReactNode, useMemo, useState } from 'react'
 import { useCloud } from './api'
 import * as cl from './cloud'

@@ -46,12 +46,12 @@ import {
   useRef,
 } from 'react'
 import { onComposerFocusRequest, onComposerInsert } from '@/lib/composer-insert'
-import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import { isNewLineEvent, isSendEvent, useSendKey } from '@/lib/send-key'
+import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import {
   type ComposerEditorSize,
   classifyComposerResize,
@@ -435,7 +435,7 @@ function ComposerPastePlugin() {
 }
 
 /** Replace the whole editor with `text` (empty string clears it), caret at end. */
-function loadEditorText(editor: LexicalEditor, text: string) {
+export function loadEditorText(editor: LexicalEditor, text: string) {
   editor.update(() => {
     $fillComposerMarkdown(text)
     $getRoot().getLastChild()?.selectEnd()
@@ -753,19 +753,9 @@ function useAnimatedComposerHeight() {
     })
     frameObserver.observe(frame)
 
-    // On a narrow screen the blurred editor collapses to one line (see
-    // `.composer-shell:not(:focus-within)` in index.css). Park it on the
-    // first line so the strip shows the start of the draft rather than a
-    // half-cut line wherever the caret happened to be.
-    const parkOnFirstLine = () => {
-      if (window.matchMedia('(max-width: 639px)').matches) editor.scrollTop = 0
-    }
-    editor.addEventListener('blur', parkOnFirstLine)
-
     return () => {
       mutationObserver.disconnect()
       frameObserver.disconnect()
-      editor.removeEventListener('blur', parkOnFirstLine)
       if (resizeFrame !== null) window.cancelAnimationFrame(resizeFrame)
       if (instantResetFrame !== null) {
         window.cancelAnimationFrame(instantResetFrame)

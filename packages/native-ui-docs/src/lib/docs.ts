@@ -70,7 +70,7 @@ const GUIDES: DocPage[] = [
     slug: 'icons',
     mdSlug: 'icons',
     title: 'Icons',
-    description: `The ${catalog.icons.names.length} Lucide icons every catalogue 3 host bundles.`,
+    description: `The ${catalog.icons.names.length} icons (Iconly Bold) every catalogue 3 host bundles.`,
     kind: 'icons',
   },
   {

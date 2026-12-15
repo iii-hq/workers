@@ -1,4 +1,10 @@
-import { ArrowDown, Copy, ListEnd, LoaderCircle, Square } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowDownToLine,
+  Copy,
+  LoaderCircle,
+  Square,
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   useCallback,
@@ -71,7 +77,7 @@ function plural(n: number, word: string): string {
 export function itemStatusLine(item: BackgroundItem, now: number): string {
   const clock = formatClock(now - item.startedAtMs)
   if (item.state === 'stopping')
-    return `${itemName(item)} · Stopping… · ${clock}`
+    return `${itemName(item)} · Stopping · ${clock}`
   if (item.state === 'running') {
     return item.kind === 'monitor'
       ? `${itemName(item)} · live · ${plural(item.eventCount ?? 0, 'event')} · ${clock}`
@@ -214,7 +220,7 @@ function ViewBody({
           className="fill-current"
         />
       )}
-      {stopping ? 'Stopping…' : 'Stop'}
+      {stopping ? 'Stopping' : 'Stop'}
     </Button>
   ) : null
   const [finding, setFinding] = useState<FindState>('idle')
@@ -333,7 +339,10 @@ function ViewFooter({
           className="flex h-7 items-center gap-1.5 px-2 text-xs text-ink"
           data-background-following=""
         >
-          <ListEnd aria-hidden="true" className="size-4 text-ink-faint" />
+          <ArrowDownToLine
+            aria-hidden="true"
+            className="size-4 text-ink-faint"
+          />
           Following
         </span>
       ) : (
@@ -375,7 +384,7 @@ function ViewFooter({
           onClick={finding === 'finding' ? undefined : onShowInTranscript}
         >
           {finding === 'finding'
-            ? 'Finding its call…'
+            ? 'Finding its call'
             : finding === 'failed'
               ? 'Try again'
               : 'Show in transcript'}

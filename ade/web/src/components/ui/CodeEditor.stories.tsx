@@ -1,5 +1,5 @@
+import { MessageSquareQuote } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { MessageSquareQuote } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { fn } from 'storybook/test'
 import { CodeEditor, type CodeEditorHandle } from './CodeEditor'

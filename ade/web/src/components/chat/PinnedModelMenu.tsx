@@ -5,7 +5,7 @@ import {
   LayoutGrid,
   Plus,
   Search,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type DragControls,
   Reorder,
@@ -21,6 +21,8 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
+import { Pressable } from '@/components/ui/Pressable'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { movePinnedModel, type PinnedModel } from '@/lib/pinned-models'
@@ -140,8 +142,10 @@ function PinnedGrip({
     onStep(step)
   }
   return (
-    <button
+    <Button
       type="button"
+      variant="quiet"
+      size="icon"
       aria-label={`Move ${label}`}
       title="Drag, or use the arrow keys"
       onPointerDown={(event: PointerEvent<HTMLButtonElement>) => {
@@ -149,10 +153,10 @@ function PinnedGrip({
         controls.start(event)
       }}
       onKeyDown={onKeyDown}
-      className="flex size-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:cursor-grabbing"
+      className="cursor-grab touch-none active:cursor-grabbing"
     >
       <GripVertical aria-hidden className="size-4" />
-    </button>
+    </Button>
   )
 }
 
@@ -422,13 +426,16 @@ export function PinnedModelMenu({
     )
   }
 
-  // The hovered row takes a lighter wash than the chosen one, so the two
-  // never read as two selections.
+  // The hovered row takes the hover wash, the chosen one the selected fill
+  // (one step darker under the pointer), so the two never read as two
+  // selections.
   const rowClass = (key: string, id: ModelId) =>
     id === value
-      ? 'bg-surface-selected'
+      ? key === activeKey
+        ? 'bg-surface-active'
+        : 'bg-surface-selected'
       : key === activeKey
-        ? 'bg-surface-hover/50'
+        ? 'bg-surface-hover'
         : undefined
 
   /** The select button of a row: mark, name, the effort (favorites) and the check. */
@@ -450,8 +457,7 @@ export function PinnedModelMenu({
           ? 'Default'
           : formatEffortLabel(effort)
     return (
-      <button
-        type="button"
+      <Pressable
         id={`model-option-${key}`}
         data-model-option={id}
         data-model-row={key}
@@ -459,7 +465,7 @@ export function PinnedModelMenu({
         aria-pressed={current}
         onClick={() => pick(id, rowEffort)}
         onMouseEnter={() => setActiveIndex(navKeys.indexOf(key))}
-        className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left focus-visible:outline-none disabled:opacity-40"
+        className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:opacity-40"
       >
         <ModelMark
           modelId={id}
@@ -476,7 +482,7 @@ export function PinnedModelMenu({
         <span className="ml-auto flex size-6 shrink-0 items-center justify-center">
           {current ? <Check className="size-4 text-ink" aria-hidden /> : null}
         </span>
-      </button>
+      </Pressable>
     )
   }
 
@@ -509,13 +515,15 @@ export function PinnedModelMenu({
             </h3>
             {(state.configured || state.catalogIsUsable) &&
             onConfigureProvider ? (
-              <button
+              <Button
                 type="button"
+                variant="quiet"
+                size="xs"
                 onClick={() => onConfigureProvider(group.label)}
-                className="shrink-0 rounded-sm text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                className="-mr-2"
               >
                 Configure
-              </button>
+              </Button>
             ) : null}
           </div>
           {group.label === 'xai' && provider?.discovery ? (
@@ -528,8 +536,7 @@ export function PinnedModelMenu({
           {!state.catalogIsUsable &&
           !state.configured &&
           onConfigureProvider ? (
-            <button
-              type="button"
+            <Pressable
               disabled={disabled}
               onClick={() => onConfigureProvider(group.label)}
               className="flex h-10 w-full min-w-0 items-center gap-3 rounded-md px-2 text-left text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
@@ -541,13 +548,13 @@ export function PinnedModelMenu({
                 className="size-4 shrink-0 text-ink-faint"
                 aria-hidden
               />
-            </button>
+            </Pressable>
           ) : state.catalogIsUsable ? (
             group.options.map((option) => (
               <div
                 key={option.id}
                 className={cn(
-                  'flex h-10 shrink-0 items-center rounded-lg px-2 transition-colors duration-100',
+                  'flex h-10 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
                   rowClass(`${prefix}${option.id}`, option.id),
                 )}
               >
@@ -578,18 +585,19 @@ export function PinnedModelMenu({
     return (
       <div
         className={cn(
-          'flex h-10 shrink-0 items-center rounded-lg transition-colors duration-100',
+          'flex h-10 shrink-0 items-center rounded-md transition-colors duration-100',
           inset ? 'pr-2' : 'px-2',
           current
-            ? 'bg-surface-selected'
+            ? activeKey === AUTOMATIC_ROW
+              ? 'bg-surface-active'
+              : 'bg-surface-selected'
             : activeKey === AUTOMATIC_ROW
-              ? 'bg-surface-hover/50'
+              ? 'bg-surface-hover'
               : undefined,
         )}
       >
         {inset ? <span className="size-8 shrink-0" aria-hidden /> : null}
-        <button
-          type="button"
+        <Pressable
           id={`model-option-${AUTOMATIC_ROW}`}
           data-model-option={AUTOMATIC_ROW}
           data-model-row={AUTOMATIC_ROW}
@@ -597,13 +605,13 @@ export function PinnedModelMenu({
           aria-pressed={current}
           onClick={() => pickRow(automaticRows[0])}
           onMouseEnter={() => setActiveIndex(0)}
-          className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left focus-visible:outline-none disabled:opacity-40"
+          className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:opacity-40"
         >
           <span className="truncate">{automaticRow.label}</span>
           <span className="ml-auto flex size-6 shrink-0 items-center justify-center">
             {current ? <Check className="size-4 text-ink" aria-hidden /> : null}
           </span>
-        </button>
+        </Pressable>
       </div>
     )
   }
@@ -699,7 +707,7 @@ export function PinnedModelMenu({
                     <div
                       key={row.id}
                       className={cn(
-                        'flex h-10 shrink-0 items-center rounded-lg pr-2 transition-colors duration-100',
+                        'flex h-10 shrink-0 items-center rounded-md pr-2 transition-colors duration-100',
                         rowClass(`fav:${row.id}`, row.id),
                       )}
                     >
@@ -730,7 +738,7 @@ export function PinnedModelMenu({
                         <div
                           key={row.id}
                           className={cn(
-                            'h-10 shrink-0 rounded-lg pr-2 transition-colors duration-100',
+                            'h-10 shrink-0 rounded-md pr-2 transition-colors duration-100',
                             rowClass(`fav:${row.id}`, row.id),
                           )}
                         >
@@ -795,9 +803,8 @@ export function PinnedModelMenu({
                 data-all-models={allModelsOpen ? 'open' : 'closed'}
                 className="contents"
               >
-                <button
+                <Pressable
                   ref={allModelsRef}
-                  type="button"
                   aria-expanded={allModelsOpen}
                   aria-controls="model-picker-all-models"
                   onClick={toggleAllModels}
@@ -819,7 +826,7 @@ export function PinnedModelMenu({
                   <span className="shrink-0 tabular-nums">
                     {options.length}
                   </span>
-                </button>
+                </Pressable>
                 {allModelsOpen ? (
                   <section
                     id="model-picker-all-models"
@@ -867,30 +874,30 @@ export function PinnedModelMenu({
 
       <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-t border-edge px-1.5">
         {onEdit ? (
-          <button
+          <Button
             type="button"
+            variant="quiet"
             title="Pin up to five favorites and arrange them"
             disabled={disabled}
             onClick={onEdit}
-            className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
           >
             <LayoutGrid className="size-4" aria-hidden />
             Manage models
-          </button>
+          </Button>
         ) : (
           <span />
         )}
         {onAddProvider ? (
-          <button
+          <Button
             type="button"
             aria-label="Add a provider"
+            variant="quiet"
             disabled={disabled}
             onClick={onAddProvider}
-            className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
           >
             <Plus className="size-4" aria-hidden />
             Add provider
-          </button>
+          </Button>
         ) : null}
       </div>
     </div>

@@ -24,6 +24,8 @@ vi.mock('@iii-dev/console-ui', () => {
     StatusPanel: ({ headline }: { headline: string }) => <p>{headline}</p>,
     uiClasses: {},
     Tooltip: Pass,
+    TooltipContent: Pass,
+    TooltipTrigger: Pass,
   }
 })
 vi.mock('../CommitBox', () => ({ CommitBox: () => <textarea aria-label="Commit message" /> }))

@@ -26,7 +26,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
-import { Bell, CircleAlert, Info, Milestone, RotateCcw, Tag } from 'lucide-react'
+import { Bell, CircleAlert, Info, Milestone, RotateCcw, Tag } from '@iii-workers/icons'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -37,6 +37,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Crumbs, FolderGlyph, LeadPicker, PickerButton, PROJECT_TONES } from './plan/parts'
 import {
   allClosed,
   asciiLower,
@@ -72,7 +73,6 @@ import {
   subscribeChanges,
   type TicketSummary,
 } from './shared'
-import { Crumbs, FolderGlyph, LeadPicker, PickerButton, PROJECT_TONES } from './plan/parts'
 import { Field } from './ui/feedback'
 import { ColumnStatusIcon } from './ui/glyphs'
 import { type PickerOption, SearchPicker } from './ui/search-picker'
@@ -241,7 +241,12 @@ export function ColumnTiles({
       {columns.map((column) => (
         <div className="kb-plan-tile" data-zero={(counts[column.id] ?? 0) === 0 ? 'true' : undefined} key={column.id}>
           <span className="kb-plan-tile__label">
-            <ColumnStatusIcon canceledStatus={canceledStatus} columns={columns} doneStatus={doneStatus} status={column.id} />
+            <ColumnStatusIcon
+              canceledStatus={canceledStatus}
+              columns={columns}
+              doneStatus={doneStatus}
+              status={column.id}
+            />
             {column.label}
           </span>
           <span className="kb-plan-tile__n">{counts[column.id] ?? 0}</span>
@@ -638,7 +643,12 @@ export function NewProjectDialog({
           </ShadcnDialogDescription>
         </ShadcnDialogHeader>
         <div className="kb-plan-form" onKeyDown={submitOnEnter(() => void submit())}>
-          <Field error={nameError} hint="Unique on this board. Case is ignored." htmlFor={`${colorLabel}-name`} label="Name">
+          <Field
+            error={nameError}
+            hint="Unique on this board. Case is ignored."
+            htmlFor={`${colorLabel}-name`}
+            label="Name"
+          >
             <ShadcnInput
               aria-invalid={nameError ? true : undefined}
               autoFocus
@@ -680,7 +690,7 @@ export function NewProjectDialog({
                     role="radio"
                     type="button"
                   >
-                    <span aria-hidden="true" className="kb-plan-swatch__dot" />
+                    <FolderGlyph color={tone} />
                   </button>
                 ))}
               </div>
@@ -813,8 +823,8 @@ export function ShipDialog({
                   <li>
                     <span className="kb-plan-dot" data-tone="ghost" />
                     <span>
-                      <span className="kb-plan-num-inline">{unfinished}</span> {unfinished === 1 ? 'is' : 'are'} not done
-                      and must go somewhere
+                      <span className="kb-plan-num-inline">{unfinished}</span> {unfinished === 1 ? 'is' : 'are'} not
+                      done and must go somewhere
                     </span>
                   </li>
                 ) : null}
@@ -1243,7 +1253,13 @@ export function ConvertDialog({
                 searchPlaceholder="Find a label…"
                 trigger={
                   <PickerButton
-                    icon={label ? <span aria-hidden="true" className="kb-label__dot" data-tone={toneOf(label)} /> : <Tag size={16} />}
+                    icon={
+                      label ? (
+                        <span aria-hidden="true" className="kb-label__dot" data-tone={toneOf(label)} />
+                      ) : (
+                        <Tag size={16} />
+                      )
+                    }
                     placeholder={!label}
                   >
                     {label ?? (labels.length === 0 ? 'No ticket has a label yet' : 'Pick a label')}
@@ -1327,7 +1343,13 @@ export function ConvertDialog({
                     searchPlaceholder={`Find a ${noun}…`}
                     trigger={
                       <PickerButton
-                        icon={into === 'release' ? <Milestone size={16} /> : <FolderGlyph color={(existing as ProjectView | undefined)?.color ?? null} />}
+                        icon={
+                          into === 'release' ? (
+                            <Milestone size={16} />
+                          ) : (
+                            <FolderGlyph color={(existing as ProjectView | undefined)?.color ?? null} />
+                          )
+                        }
                         placeholder={!existing}
                       >
                         {existing?.name ?? (entities.length === 0 ? `No ${noun} yet` : `Pick a ${noun}`)}
@@ -1440,7 +1462,9 @@ export function ConvertDialog({
                               aria-label={`Create a ${noun} for ${entry}`}
                               checked={on}
                               disabled={isChosen(entry)}
-                              onCheckedChange={(checked) => setPicked((current) => ({ ...current, [key(entry)]: checked }))}
+                              onCheckedChange={(checked) =>
+                                setPicked((current) => ({ ...current, [key(entry)]: checked }))
+                              }
                             />
                           </ShadcnTableCell>
                           <ShadcnTableCell className="kb-plan-mono">{entry}</ShadcnTableCell>

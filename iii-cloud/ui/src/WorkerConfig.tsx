@@ -6,7 +6,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, Input, Select, ShadcnTextarea } from '@iii-dev/console-ui'
-import { Lock } from 'lucide-react'
+import { Lock } from '@iii-workers/icons'
 import { useRef, useState } from 'react'
 import * as cl from './cloud'
 import { applyConfig, saveConfigDraft, useConfig } from './cloudData'

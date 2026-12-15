@@ -46,7 +46,7 @@
   gap: 5px;
   height: 22px;
   padding: 0 2px 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface-hover);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -63,7 +63,7 @@
   height: 18px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--color-ink-faint);
   cursor: pointer;
@@ -116,7 +116,7 @@
   color: var(--color-ink);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .lg-follow {
@@ -503,7 +503,7 @@
   border-top: 1px solid var(--color-edge);
   background: var(--color-surface);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-logs-gap {
   display: flex;
@@ -550,7 +550,7 @@
 [data-iii-ui='iii-cloud'] .lg-empty h3 {
   margin: 0;
   font-size: 15px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .lg-empty p {
   margin: 0 0 8px;

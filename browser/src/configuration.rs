@@ -44,7 +44,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "browser",
-        "description": "Session limits, buffers, timeouts, viewport, live-view frame density, and executable for the browser worker.",
+        "description": "How the browser starts, looks and behaves.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

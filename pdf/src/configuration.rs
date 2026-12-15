@@ -50,10 +50,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "PDF",
-        "description": "Limits and detection thresholds for reading PDFs: the size ceiling on an \
-                        accepted document, the caps on how much text, markdown and how many \
-                        positioned items one response returns, and how many pages classification \
-                        samples before deciding whether a document holds real text.",
+        "description": "PDF reading limits.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });

@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, List, ListItem } from '@iii-dev/console-ui'
-import { Circle, CircleDot } from 'lucide-react'
+import { Circle, CircleDot } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useCloud } from './api'
 import { bestFile, COMPOSE_ISSUE, composeFile, liveOf, looksLikeTest, plural, sha7 } from './model'

@@ -2,7 +2,7 @@ import { type Host, ShadcnButton } from '@iii-dev/console-ui'
 import { useState } from 'react'
 import { openPane } from '../plan-dialogs'
 import { type AgentProfile, type BoardData, TICKET_PAGE_ID, type TicketSummary } from '../shared'
-import { AssigneeAvatar } from '../ui/avatar'
+import { AssigneeName } from '../ui/avatar'
 import { ColumnStatusIcon, PriorityIcon } from '../ui/glyphs'
 import { LabelList } from '../ui/label-badge'
 
@@ -56,13 +56,19 @@ export function TicketRows({
               <span className="kb-plan-trow__labels">
                 <LabelList labels={ticket.labels} max={2} />
               </span>
-              <AssigneeAvatar agents={agents} id={ticket.assignee} />
+              <AssigneeName agents={agents} id={ticket.assignee} />
             </button>
           </li>
         ))}
       </ul>
       {tickets.length > shown.length ? (
-        <ShadcnButton className="kb-plan-trows__more" onClick={() => setAll(true)} size="sm" type="button" variant="ghost">
+        <ShadcnButton
+          className="kb-plan-trows__more"
+          onClick={() => setAll(true)}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
           Show {tickets.length - shown.length} more
         </ShadcnButton>
       ) : null}

@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger,
   PageBody,
 } from '@iii-dev/console-ui'
-import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from 'lucide-react'
+import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from '@iii-workers/icons'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { AlertRows, useAlerts } from './AlertOverlay'
 import { type Cloud, Feeds, useCloud } from './api'

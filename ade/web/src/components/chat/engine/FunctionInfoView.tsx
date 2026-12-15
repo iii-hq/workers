@@ -1,4 +1,4 @@
-import { SquareFunction } from 'lucide-react'
+import { SquareFunction } from '@iii-workers/icons'
 import { useState } from 'react'
 import {
   ActionLine,
@@ -6,6 +6,7 @@ import {
   MetaRow,
   StatusPill,
 } from '@/components/chat/sandbox/shared'
+import { Pressable } from '@/components/ui/Pressable'
 import { CodeHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import {
@@ -33,7 +34,7 @@ export function FunctionInfoView({
 
   if (running || !details) {
     return (
-      <div className="border-t border-border bg-bg">
+      <div className="border-t border-border">
         <MetaRow>
           <StatusPill label="loading…" variant="default" />
           {reqLabel ? (
@@ -45,7 +46,7 @@ export function FunctionInfoView({
             </Chip>
           ) : null}
         </MetaRow>
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
           · inspecting function…
         </div>
       </div>
@@ -53,7 +54,7 @@ export function FunctionInfoView({
   }
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       {details.length > 1 ? (
         <MetaRow>
           <StatusPill label="functions" variant="accent" />
@@ -112,7 +113,7 @@ function FunctionDetailBlock({
         </MetaRow>
       ) : null}
       <ActionLine icon={<SquareFunction />} tone="accent">
-        <span className="font-mono text-body text-accent break-all">
+        <span className="font-mono text-body text-accent-ink break-all">
           {detail.function_id}
         </span>
         {!summaryRow ? (
@@ -156,7 +157,7 @@ export function SchemaSection({
   const [open, setOpen] = useState(false)
   if (schema === undefined || schema === null) {
     return (
-      <div className="px-3 py-1.5 border-b border-border bg-paper-2 iii-ui-eyebrow">
+      <div className="px-3 py-1.5 border-b border-border iii-ui-eyebrow">
         {label} · none
       </div>
     )
@@ -164,11 +165,10 @@ export function SchemaSection({
   const isAny = treatEmptyAsAny && isAnySchema(schema)
   const pretty = tryStringifyJson(schema)
   return (
-    <div className="border-b border-border bg-paper-2">
-      <button
-        type="button"
+    <div className="border-b border-border">
+      <Pressable
         onClick={() => setOpen((v) => !v)}
-        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-paper-3 cursor-pointer"
+        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-surface-hover cursor-pointer"
         aria-expanded={open}
         disabled={pretty == null}
       >
@@ -184,20 +184,20 @@ export function SchemaSection({
           <span
             aria-hidden
             className={cn(
-              'text-ink-ghost transition-transform duration-[var(--motion-duration-control)] inline-block text-meta',
+              'text-ink-ghost transition-transform duration-(--motion-duration-control) inline-block text-meta',
               open && 'rotate-90',
             )}
           >
             ▸
           </span>
         ) : null}
-      </button>
+      </Pressable>
       {open && pretty != null ? (
         <CodeHighlight
           code={pretty}
           language="json"
           wrap
-          className="border-t border-border text-[11.5px] leading-[1.5]"
+          className="border-t border-border text-xs leading-[1.5]"
         />
       ) : null}
     </div>

@@ -23,7 +23,7 @@ import {
   RefreshCw,
   Trash2,
   Undo2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type GitAction, menuItems } from './ActionRail'
 import type { ContextMenuItem } from './ContextMenu'
 import { joinPath } from './coder'

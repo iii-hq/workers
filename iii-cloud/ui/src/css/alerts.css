@@ -86,7 +86,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-title {
   font-size: 14px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   line-height: 22.4px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-meta {

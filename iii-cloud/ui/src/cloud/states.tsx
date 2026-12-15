@@ -2,7 +2,7 @@
 // a read that is out (shaped skeletons, C10). Import as `cl.CloudLink`, `cl.ReadError`, `cl.Unread`, ...
 
 import { Button, Skeleton } from '@iii-dev/console-ui'
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowUpRight } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { plainMessage } from '../model'
 import { NewTabHint, Notice, type ReadState, RetryButton } from '../parts'

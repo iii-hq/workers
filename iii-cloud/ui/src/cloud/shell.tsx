@@ -2,7 +2,7 @@
 // them (the switchers, the menus, the counts) is the worker's own logic, passed in by `ProjectShell` (Sidebar.tsx).
 
 import { IconButton, Kbd, SearchField, Tabs, TabsList, TabsTrigger, Wordmark } from '@iii-dev/console-ui'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Count } from './parts'
 

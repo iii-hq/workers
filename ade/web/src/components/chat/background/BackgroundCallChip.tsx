@@ -1,4 +1,5 @@
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '@iii-workers/icons'
+import { Pressable } from '@/components/ui/Pressable'
 import { BackgroundStatusDot } from './BackgroundStatusDot'
 import { type BackgroundItem, chipLabel, itemTone } from './background-items'
 import './background.css'
@@ -17,9 +18,8 @@ export function BackgroundCallChip({
 }) {
   const label = chipLabel(item)
   return (
-    <button
-      type="button"
-      className="background-chip inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 font-sans text-xs font-medium transition-colors duration-(--motion-duration-control) focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+    <Pressable
+      className="background-chip inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 font-sans text-xs font-medium transition-colors duration-(--motion-duration-control)"
       data-background-chip={item.id}
       data-tone={itemTone(item)}
       aria-label={`${label}: show its output`}
@@ -28,6 +28,6 @@ export function BackgroundCallChip({
       <BackgroundStatusDot item={item} />
       <span className="min-w-0 truncate tabular-nums">{label}</span>
       <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
-    </button>
+    </Pressable>
   )
 }

@@ -4,7 +4,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Chip, ConfirmDialog, Eyebrow, IconButton, Panel, Select } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronUp } from '@iii-workers/icons'
 import { useRef, useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'

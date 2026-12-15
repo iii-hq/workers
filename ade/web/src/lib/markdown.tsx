@@ -1,6 +1,6 @@
 import { PreviewCard } from '@base-ui/react/preview-card'
+import { ArrowUpRight, ImageIcon, ImageOff } from '@iii-workers/icons'
 import type { Element, Root, RootContent, Text } from 'hast'
-import { ArrowUpRight, ImageIcon, ImageOff } from 'lucide-react'
 import {
   type ComponentPropsWithoutRef,
   createContext,
@@ -29,13 +29,13 @@ import {
   MermaidDiagram,
   MermaidStreamingContext,
 } from '@/components/ui/MermaidDiagram'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   Table,
   TableBody,
   TableCaption,
   TableCell,
   TableFooter,
-  TableFrame,
   TableHead,
   TableHeader,
   TableRow,
@@ -218,18 +218,24 @@ function splitMention(value: string): Array<Text | Element> {
 }
 
 const linkClassName =
-  'chat-prose-link text-ink underline decoration-1 underline-offset-[3px] transition-colors'
+  'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
 
-/** Open a validated local reference and announce recoverable failures beside its label. */
+/**
+ * Open a validated local reference and announce recoverable failures beside
+ * its label. `look` is what the button wears: a prose `link`, an
+ * `inline-file` code chip, or a file `mention` pill.
+ */
 function FileReferenceButton({
   reference,
   problem,
+  look,
   className,
   children,
   title,
 }: {
   reference?: FileMentionRef | null
   problem?: string | null
+  look: 'link' | 'inline-file' | 'mention'
   className?: string
   children: ReactNode
   title: string
@@ -239,9 +245,15 @@ function FileReferenceButton({
   const id = useId()
   return (
     <>
-      <button
-        type="button"
-        className={className}
+      <Pressable
+        className={cn(
+          look === 'link' &&
+            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+          look === 'inline-file' && 'chat-inline-file-button',
+          look === 'mention' &&
+            'inline-flex cursor-pointer rounded-xs align-middle hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+          className,
+        )}
         title={title}
         aria-describedby={error ? id : undefined}
         onClick={async () => {
@@ -259,7 +271,7 @@ function FileReferenceButton({
         }}
       >
         {children}
-      </button>
+      </Pressable>
       {error ? (
         <span
           id={id}
@@ -281,10 +293,12 @@ function FileReferenceButton({
  */
 function StorageLinkButton({
   link,
+  look,
   className,
   children,
 }: {
   link: StorageLink
+  look: 'link' | 'inline-file'
   className?: string
   children: ReactNode
 }) {
@@ -292,9 +306,13 @@ function StorageLinkButton({
   const id = useId()
   return (
     <>
-      <button
-        type="button"
-        className={className}
+      <Pressable
+        className={cn(
+          look === 'link' &&
+            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+          look === 'inline-file' && 'chat-inline-file-button',
+          className,
+        )}
         title={`open ${storageLinkLabel(link)} in Storage`}
         aria-describedby={error ? id : undefined}
         onClick={(event) => {
@@ -313,7 +331,7 @@ function StorageLinkButton({
         <InsideStorageLink.Provider value={true}>
           {children}
         </InsideStorageLink.Provider>
-      </button>
+      </Pressable>
       {error ? (
         <span
           id={id}
@@ -346,14 +364,7 @@ function MarkdownLink({
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
     return (
-      <StorageLinkButton
-        link={storage}
-        className={cn(
-          linkClassName,
-          'cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
-          className,
-        )}
-      >
+      <StorageLinkButton link={storage} look="link" className={className}>
         {children}
       </StorageLinkButton>
     )
@@ -365,11 +376,8 @@ function MarkdownLink({
       <FileReferenceButton
         reference={ref}
         problem={problem}
-        className={cn(
-          linkClassName,
-          'cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
-          className,
-        )}
+        look="link"
+        className={className}
         title={
           ref
             ? `open ${ref.path}${ref.range ? `:${ref.range.from}-${ref.range.to}` : ''} in the IDE (current file on disk)`
@@ -395,7 +403,7 @@ function MarkdownLink({
 }
 
 const INLINE_CODE_CLASS =
-  'font-code text-[12.5px] rounded-md border border-border bg-paper-2 text-ink px-1 py-0.5'
+  'font-code text-xs rounded-md border border-border bg-paper-2 text-ink px-1 py-0.5'
 
 /** A file's language mark (Material, as the IDE tree draws it), 16px. */
 function InlineFileMark({ icon }: { icon: string }) {
@@ -409,7 +417,7 @@ function InlineFileMark({ icon }: { icon: string }) {
       // where the sizing rule doesn't reach and the svg would fill the column.
       width={16}
       height={16}
-      className="chat-inline-file-mark"
+      className="chat-inline-file-mark inline-block size-4 shrink-0"
       // Generated from the bundled Material set, never from message content.
       // biome-ignore lint/security/noDangerouslySetInnerHtml: static, generated icon markup
       dangerouslySetInnerHTML={{ __html: svg.body }}
@@ -442,7 +450,7 @@ function InlineCode({
       : null
   if (storage) {
     return (
-      <StorageLinkButton link={storage} className="chat-inline-file-button">
+      <StorageLinkButton link={storage} look="inline-file">
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
@@ -469,7 +477,14 @@ function InlineCode({
   if (kind.kind === 'file') {
     const code = (
       <code
-        className={cn(INLINE_CODE_CLASS, 'chat-inline-file', className)}
+        // Laid out here, not in `.chat-prose`: worker pages (skill reader,
+        // previews) render this outside chat, where preflight's block svg
+        // would drop the mark onto a line of its own and split the chip.
+        className={cn(
+          INLINE_CODE_CLASS,
+          'chat-inline-file inline-flex max-w-full items-center gap-1 align-[-3px] wrap-anywhere',
+          className,
+        )}
         {...rest}
       >
         <InlineFileMark icon={kind.icon} />
@@ -481,7 +496,7 @@ function InlineCode({
       return (
         <FileReferenceButton
           reference={ref}
-          className="chat-inline-file-button"
+          look="inline-file"
           title={`open ${ref.path} in the IDE (current file on disk)`}
         >
           {code}
@@ -505,7 +520,7 @@ function MarkdownFileMention({ path, range }: FileMentionRef) {
   return (
     <FileReferenceButton
       reference={{ path, range }}
-      className="inline-flex align-middle cursor-pointer rounded-xs hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring"
+      look="mention"
       title={`open ${path} in the IDE (current file on disk)`}
     >
       {pill}
@@ -595,7 +610,7 @@ function MarkdownImage({
           <PreviewCard.Popup
             className={cn(
               NEUTRAL_SURFACE,
-              'chat-prose-image-preview rounded-xl bg-popover p-1.5 font-inter text-popover-foreground shadow-md ring-1 ring-popover-edge',
+              'chat-prose-image-preview rounded-lg bg-popover p-1.5 font-inter text-popover-foreground shadow-md ring-1 ring-popover-edge',
             )}
           >
             {previewFailed ? (
@@ -632,7 +647,7 @@ const components: Components = {
   h1: ({ className, ...rest }) => (
     <h1
       className={cn(
-        'chat-prose-h1 font-mono text-[20px] font-medium tracking-[-0.02em] text-ink mt-6 mb-3 first:mt-0',
+        'chat-prose-h1 font-mono text-lg font-medium tracking-[-0.02em] text-ink mt-6 mb-3 first:mt-0',
         className,
       )}
       {...rest}
@@ -771,7 +786,7 @@ const components: Components = {
     return (
       <pre
         className={cn(
-          'rounded-xl border border-border bg-bg overflow-x-auto px-5 py-4 my-4 font-code text-[12.5px] leading-[1.55] text-ink',
+          'rounded-lg border border-border bg-bg overflow-x-auto px-5 py-4 my-4 font-code text-xs leading-[1.55] text-ink',
           className,
         )}
         {...rest}
@@ -817,19 +832,30 @@ const components: Components = {
       </span>
     )
   },
-  /* The frame grows with the table (`inline-block min-w-full`) instead of
-     clipping it at the column width, so a wide table scrolls inside the
-     viewport rather than losing its last columns; cells wrap their text
+  /* The card's border and corners sit on the viewport, which stays the
+     column's width, so all four edges show while a wide table scrolls under
+     them. Inside, the table grows with its content (`inline-block
+     min-w-full`) rather than losing its last columns; cells wrap their text
      at a bounded width, so one long column cannot crowd out the others. */
   table: ({ className, ...rest }) => (
     <TableViewport
-      className="my-4 rounded-lg focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      variant="framed"
+      className="my-4"
       // A keyboard stop: Safari focuses no scroll container on its own.
       tabIndex={0}
     >
-      <TableFrame className="inline-block min-w-full align-top">
-        <Table density="compact" inset className={className} {...rest} />
-      </TableFrame>
+      <div
+        data-slot="table-frame"
+        className="inline-block min-w-full align-top"
+      >
+        <Table
+          density="compact"
+          inset
+          variant="data"
+          className={className}
+          {...rest}
+        />
+      </div>
     </TableViewport>
   ),
   thead: ({ className, ...rest }) => (

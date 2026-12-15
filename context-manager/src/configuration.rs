@@ -67,9 +67,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Context Manager",
-        "description": "Model-ready context assembly tuning: token-budget reserves, \
-                        function-result prune thresholds, compaction tail size, the \
-                        compaction lease TTL and directory, and the summariser timeout.",
+        "description": "How chat context is sized and trimmed.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

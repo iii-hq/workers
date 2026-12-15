@@ -1,4 +1,4 @@
-import { ChevronUp, LoaderCircle, Square } from 'lucide-react'
+import { ChevronUp, LoaderCircle, Square } from '@iii-workers/icons'
 import { useState } from 'react'
 import {
   Popover,
@@ -7,6 +7,7 @@ import {
 } from '@/components/shadcn/popover'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { Tray, TrayButton } from '@/components/ui/TrayButton'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
@@ -251,9 +252,8 @@ function BackgroundRow({
       data-state={item.state}
     >
       <div className="flex min-w-0 items-start gap-1">
-        <button
-          type="button"
-          className="flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start transition-colors duration-(--motion-duration-control) hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+        <Pressable
+          className="flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start transition-colors duration-(--motion-duration-control) hover:bg-surface-hover"
           aria-label={`${title}, ${itemName(item)}: show its ${item.kind === 'monitor' ? 'events' : 'output'}`}
           onClick={() => onOpen(item.id)}
         >
@@ -275,14 +275,12 @@ function BackgroundRow({
               </span>
             ) : null}
           </span>
-        </button>
+        </Pressable>
         {live ? (
           // One button in both states, so focus stays on it while it stops.
           <IconButton
             label={
-              stopping
-                ? `Stopping ${itemName(item)}…`
-                : `Stop ${itemName(item)}`
+              stopping ? `Stopping ${itemName(item)}` : `Stop ${itemName(item)}`
             }
             data-background-stop={item.id}
             data-background-stopping={stopping ? '' : undefined}

@@ -5,7 +5,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Input } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import { type FormEvent, useEffect, useState } from 'react'
 import { TypedConfirm } from './CheckStage'
 import * as cl from './cloud'

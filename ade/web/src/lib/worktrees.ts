@@ -177,7 +177,7 @@ export const lifecycleToneClass: Record<
   string
 > = {
   ink: 'text-ink-faint',
-  accent: 'text-accent',
+  accent: 'text-accent-ink',
   warn: 'text-warn',
   alert: 'text-alert',
 }

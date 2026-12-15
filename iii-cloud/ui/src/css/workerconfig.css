@@ -91,7 +91,7 @@
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-wc-barline > b {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-wc-bar[data-narrow] {
   align-self: stretch;

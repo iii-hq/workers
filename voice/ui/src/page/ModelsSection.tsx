@@ -6,7 +6,7 @@
  */
 
 import { ConfirmDialog, type Host, Selector, ShadcnButton, ShadcnCheckbox } from '@iii-dev/console-ui'
-import { Check, Mic, Trash2, Volume2 } from 'lucide-react'
+import { Check, Mic, Trash2, Volume2 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { modelsDownload, modelsRemove } from '../lib/client'
 import { patchConfig } from '../lib/config'

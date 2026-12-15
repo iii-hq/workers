@@ -23,7 +23,7 @@ import {
   sequencesFor,
 } from '@/lib/keybindings/registry'
 import { paneCommands, type RegisteredPageCommand } from '@/lib/page-commands'
-import { paneRootOf } from '@/lib/pane-focus'
+import { paneKeyOf } from '@/lib/pane-focus'
 
 /** How long a chord prefix waits for its next key before it is forgotten. */
 export const CHORD_TIMEOUT_MS = 1500
@@ -127,7 +127,7 @@ export function createKeyDispatcher(
   // chord pressed again has to reach the same pane to undo it.
   let lastPaneId: string | null = null
   const onFocusIn = (target: EventTarget | null): void => {
-    const paneId = paneRootOf(target)?.dataset.workspacePaneId
+    const paneId = paneKeyOf(target)
     if (paneId) lastPaneId = paneId
   }
   const cancel = () => {
@@ -214,7 +214,7 @@ export function createKeyDispatcher(
     // never both answer.
     onFocusIn(event.target)
     const paneId =
-      paneRootOf(event.target)?.dataset.workspacePaneId ??
+      paneKeyOf(event.target) ??
       (focusLost(event.target) ? lastPaneId : undefined)
     for (const entry of paneId ? getPaneCommands(paneId) : []) {
       const { command } = entry
@@ -232,7 +232,7 @@ export function createKeyDispatcher(
               chords,
               run: command.run,
               stillEligible: (next) =>
-                paneRootOf(next.target)?.dataset.workspacePaneId === paneId &&
+                paneKeyOf(next.target) === paneId &&
                 !standsDown(
                   guard,
                   next,

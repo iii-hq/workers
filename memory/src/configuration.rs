@@ -52,9 +52,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Memory",
-        "description": "Cross-session agent memory: bank data directory, default bank, \
-                        per-turn injection toggles and budgets, and the post-turn \
-                        extraction model/window.",
+        "description": "What agents remember across chats.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -762,7 +762,7 @@ export function ProviderConfigurationPanel({
             onCredentialChange={applyCredential}
           />
         ) : (
-          <div className="rounded-xl bg-surface px-5 py-4 text-[15px] leading-relaxed text-ink-faint ring-1 ring-inset ring-edge">
+          <div className="rounded-xl bg-surface px-5 py-4 text-sm leading-relaxed text-ink-faint ring-1 ring-inset ring-edge">
             {draft !== undefined && !isJsonObject(draft)
               ? 'This provider value is opaque; its provider-owned form must handle the value explicitly.'
               : 'This provider does not expose editable configuration.'}

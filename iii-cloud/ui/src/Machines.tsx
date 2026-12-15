@@ -6,7 +6,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, EmptyState, Eyebrow, Skeleton } from '@iii-dev/console-ui'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown } from '@iii-workers/icons'
 import { useState } from 'react'
 import * as cl from './cloud'
 import {

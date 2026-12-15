@@ -1,7 +1,7 @@
 // The Logs query bar: one field whose filters are tokens at its start (`source worker ×`), free text after them.
 // Typing `worker:api` and a space makes a token; Enter or leaving the field says the text; `/` focuses it.
 import { Kbd } from '@iii-dev/console-ui'
-import { Search, X } from 'lucide-react'
+import { Search, X } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { parseToken } from './loglines'
 import type { LogsFilter } from './route'

@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, PanelHeader } from '@iii-dev/console-ui'
-import { Rocket, RotateCcw, TriangleAlert } from 'lucide-react'
+import { Rocket, RotateCcw, TriangleAlert } from '@iii-workers/icons'
 import { type ReactNode, useEffect } from 'react'
 import { AutoButton } from './AutoButton'
 import { useCloud } from './api'

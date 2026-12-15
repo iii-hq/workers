@@ -128,7 +128,26 @@ const onlyIndex = (changes: readonly string[]) => changes.length > 0 && changes.
     chip, with no change heard since, stands in for a new one. Only the
     newest read lands, and until it does the last one stands. */
 export function useHead(host: Host, dir: string | null, refreshKey: string): Head | null {
-  const [probe, setProbe] = useState<{ dir: string; head: Head | null } | null>(null)
+  return useHeadProbe(host, dir, refreshKey) ?? null
+}
+
+/** The last head each folder was read with, across mounts: a chip that
+    mounts again (another chat, the same folder) shows it at once while the
+    read runs. `null` is a folder in no repository. */
+const lastHeads = new Map<string, Head | null>()
+
+/** As `useHead`, telling a folder not read yet (`undefined`) from one in no
+    repository (`null`). */
+export function useHeadProbe(host: Host, dir: string | null, refreshKey: string): Head | null | undefined {
+  const [probe, setProbeState] = useState<{ dir: string; head: Head | null } | null>(() =>
+    dir !== null && lastHeads.has(dir) ? { dir, head: lastHeads.get(dir) ?? null } : null,
+  )
+  const setProbe = (update: (last: typeof probe) => typeof probe) =>
+    setProbeState((last) => {
+      const next = update(last)
+      if (next !== null) lastHeads.set(next.dir, next.head)
+      return next
+    })
   const epoch = useWorktreeEpoch()
   const epochRef = useRef(epoch)
   epochRef.current = epoch
@@ -208,6 +227,10 @@ export function useHead(host: Host, dir: string | null, refreshKey: string): Hea
 
   // While a new folder is read the last head stays, so the switcher (its
   // open menu or dialog) does not vanish in between; a finished read that
-  // finds no repository is what hides it.
-  return dir === null ? null : (probe?.head ?? null)
+  // finds no repository is what hides it. A folder seen before answers with
+  // its last head straight away.
+  if (dir === null) return null
+  if (probe?.dir === dir) return probe.head
+  if (lastHeads.has(dir)) return lastHeads.get(dir) ?? null
+  return probe === null ? undefined : probe.head
 }

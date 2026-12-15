@@ -1,7 +1,7 @@
 /** `sandbox::fs::write` — bytes written + how the content travelled. */
 
 import { Badge } from '@iii-dev/console-ui'
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import { formatBytes } from './format'
 import { fsWriteRequestSchema, fsWriteResponseSchema, safeParseResponse, streamChannelRefSchema } from './parsers'
 import { Chip, SandboxIdChip } from './shared'

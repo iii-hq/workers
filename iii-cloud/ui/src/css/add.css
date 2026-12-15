@@ -55,7 +55,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-sheettitle {
   margin: 0;
   font-size: 20px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   line-height: 32px;
   letter-spacing: -0.03em;
 }
@@ -98,7 +98,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-step[data-state='now'] {
   color: var(--color-ink);
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-step + .iii-cloud-add-step::before {
   content: '';
@@ -133,7 +133,7 @@
   border-color: var(--color-ink);
   background: var(--color-ink);
   color: var(--color-panel);
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 /* The numerals of "What happens next" */
 [data-iii-ui='iii-cloud'] .iii-cloud-add-dot.iii-cloud-add-num {
@@ -379,7 +379,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-foot-note a {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-decoration: underline;
 }
 
@@ -403,7 +403,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-paneltitle {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* The review: numbered rows (label and why at the left, the control at the right), the GitHub line, what happens next */
@@ -442,7 +442,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-numrow-name {
   font-size: 14px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
   color: var(--color-ink);
 }
@@ -496,7 +496,7 @@
 /* A value in ink at 500: the project, the environment, the team inside a note. */
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-add-val {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 /* A row's problem (a name iii cloud refuses): the warning mark on the line of its sentence */
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-note .iii-cloud-mark {
@@ -534,7 +534,7 @@
   gap: 10px;
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-access .iii-cloud-add-where svg {
   width: 16px;
@@ -563,7 +563,7 @@
   gap: 10px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-next .iii-cloud-add-num {
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface-hover);
   color: var(--color-ink);
 }
@@ -627,7 +627,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-optcard-name {
   font-family: var(--font-mono);
   font-size: 14px;
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-optcard-line {
   font-size: 12px;
@@ -743,7 +743,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip .iii-cloud-linkbtn {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip svg {
   width: 14px;
@@ -779,12 +779,12 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard dd {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard dd.iii-cloud-mono {
   font-size: 13px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-waitscard {
   grid-template-columns: minmax(0, 1fr);
@@ -800,7 +800,7 @@
   border-radius: var(--radius-lg);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ned .iii-cloud-ned-title {
-  font-weight: 550;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ned .iii-cloud-ned-note {
   border-radius: var(--radius-field);

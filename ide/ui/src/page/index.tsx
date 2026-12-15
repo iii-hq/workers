@@ -33,12 +33,14 @@ import {
   PageBody,
   PageHeader,
   PageMain,
-  Panel,
   type PageRenderProps,
   PageShell,
   PageSidebar,
+  Panel,
   Toggle,
   Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   useConfirm,
 } from '@iii-dev/console-ui'
 import type { GitStatusEntry } from '@pierre/trees'
@@ -56,7 +58,7 @@ import {
   RefreshCw,
   SquareTerminal,
   Terminal,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { ActivityBar, SIDE_VIEWS, type SideView } from './ActivityBar'
@@ -2384,27 +2386,37 @@ export function ShellExplorerPage({
           Code put them: the eye looks for them where navigation starts. */}
       {info && root ? (
         <span className="shui-header-nav">
-          <Tooltip label="Go back (Shift+Alt+Left)">
-            <button
-              type="button"
-              className="shui-side-tab"
-              onClick={() => navigate(-1)}
-              disabled={!historyState.back}
-              aria-label="Go back"
-            >
-              <ArrowLeft aria-hidden className="shui-side-tab-icon" />
-            </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className="shui-side-tab"
+                  onClick={() => navigate(-1)}
+                  disabled={!historyState.back}
+                  aria-label="Go back"
+                >
+                  <ArrowLeft aria-hidden className="shui-side-tab-icon" />
+                </button>
+              }
+            />
+            <TooltipContent side="bottom">Go back (Shift+Alt+Left)</TooltipContent>
           </Tooltip>
-          <Tooltip label="Go forward (Shift+Alt+Right)">
-            <button
-              type="button"
-              className="shui-side-tab"
-              onClick={() => navigate(1)}
-              disabled={!historyState.forward}
-              aria-label="Go forward"
-            >
-              <ArrowRight aria-hidden className="shui-side-tab-icon" />
-            </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className="shui-side-tab"
+                  onClick={() => navigate(1)}
+                  disabled={!historyState.forward}
+                  aria-label="Go forward"
+                >
+                  <ArrowRight aria-hidden className="shui-side-tab-icon" />
+                </button>
+              }
+            />
+            <TooltipContent side="bottom">Go forward (Shift+Alt+Right)</TooltipContent>
           </Tooltip>
         </span>
       ) : null}
@@ -2624,12 +2636,17 @@ export function ShellExplorerPage({
                 onSelect={(view) => pickSideView(view, 'strip')}
               >
                 <DropdownMenu>
-                  <Tooltip label="More">
-                    <DropdownMenuTrigger asChild>
-                      <button type="button" className="shui-activity-more" aria-label="Sidebar options">
-                        <Ellipsis aria-hidden className="shui-activity-icon" />
-                      </button>
-                    </DropdownMenuTrigger>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <DropdownMenuTrigger asChild>
+                          <button type="button" className="shui-activity-more" aria-label="Sidebar options">
+                            <Ellipsis aria-hidden className="shui-activity-icon" />
+                          </button>
+                        </DropdownMenuTrigger>
+                      }
+                    />
+                    <TooltipContent side="bottom">More</TooltipContent>
                   </Tooltip>
                   <DropdownMenuContent align="end" className="shui-context-menu">
                     <DropdownMenuCheckboxItem checked={showHidden} onCheckedChange={(next) => setShowHidden(next === true)}>

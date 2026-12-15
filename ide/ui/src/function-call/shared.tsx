@@ -103,7 +103,7 @@ export function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>{functionId.slice(0, split + 2)}</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>{functionId.slice(split + 2)}</span>
+      <span style={{ color: 'var(--color-ink)' }}>{functionId.slice(split + 2)}</span>
     </>
   )
 }
