@@ -11,12 +11,13 @@
 //!   agent's sub-agent never gets it (`delegated.rs`, D5).
 //! - Claude Code takes the flag only when it starts. The session remembers
 //!   what it started with ([`crate::cli::sess::Launch::skip_permissions`]);
-//!   one started before the setting reads as its transcript proves it
-//!   ([`started_with`]). A turn that types into Claude Code and wants the
-//!   other value restarts it at a moment it is idle (no turn, dialog or
-//!   sub-agent running), under the same Claude session id, as a move to
-//!   another account's folder does (`ensure_claude`, D4), or as a copy when
-//!   `claude rm` must not forget the old one (`bg::rm_safely`).
+//!   one started before the setting reads as its transcript says it runs,
+//!   read once and saved ([`runs_skipping`], `Worker::settle_skip_seen`). A
+//!   turn that types into Claude Code and wants the other value restarts it
+//!   at a moment it is idle (no turn, dialog or sub-agent running; the Chat
+//!   is told once while it waits), under the same Claude session id, as a
+//!   move to another account's folder does (`ensure_claude`, D4), or as a
+//!   copy when `claude rm` must not forget the old one (`bg::rm_safely`).
 //! - Claude Code 2.1.347 refuses `claude --bg --dangerously-skip-permissions`
 //!   ("--bg with bypassPermissions requires accepting the disclaimer first")
 //!   until its one-time Bypass Permissions warning was accepted in a
@@ -81,26 +82,15 @@ pub fn in_flags(flags: &[String]) -> bool {
 }
 
 /// Whether a conversation's Claude Code is known to run without permission
-/// questions: as its last start recorded it (`launch`), or, for one started
-/// before the setting (nothing recorded), as its transcript proves it (the
-/// last `permission-mode` entry Claude Code wrote reads `bypassPermissions`,
-/// [`transcript_mode`]). Nothing proven reads as no: the rules screen shows
-/// only a mode it can prove, and a turn that wants the setting on restarts
-/// such a session once, at an idle point. An agent's sub-agent never does.
-pub fn started_with(
-    launch: Option<&Launch>,
-    delegated: bool,
-    transcript: impl FnOnce() -> Option<PathBuf>,
-) -> bool {
-    if delegated {
-        return false;
-    }
-    match launch.and_then(|l| l.skip_permissions) {
-        Some(skipping) => skipping,
-        None => transcript()
-            .and_then(|t| transcript_mode(&t))
-            .is_some_and(|mode| mode == BYPASS_MODE),
-    }
+/// questions: as its last start recorded it (`launch.skip_permissions`),
+/// or, for one started before the setting (nothing recorded), as its
+/// transcript said when the worker read it, once (`launch.skip_seen`, the
+/// mode it ran in then: [`Worker::settle_skip_seen`]). Nothing known reads
+/// as no: the rules screen shows only a mode it can prove, and a turn that
+/// wants the setting on restarts such a session once, at an idle point. An
+/// agent's sub-agent never does.
+pub fn runs_skipping(launch: Option<&Launch>, delegated: bool) -> bool {
+    !delegated && launch.is_some_and(|l| l.skip_permissions.or(l.skip_seen).unwrap_or(false))
 }
 
 /// The permission mode Claude Code runs in without questions.
@@ -119,34 +109,83 @@ pub fn fits(
     launch: Option<&Launch>,
     delegated: bool,
     claude_args: &[String],
-    transcript: impl FnOnce() -> Option<PathBuf>,
 ) -> bool {
     want.is_none_or(|on| {
-        launch.is_none()
-            || wanted(on, delegated, claude_args) == started_with(launch, delegated, transcript)
+        launch.is_none() || wanted(on, delegated, claude_args) == runs_skipping(launch, delegated)
     })
 }
 
-/// The permission mode of the last `permission-mode` entry of a Claude Code
-/// transcript (Claude Code writes one as a session starts, with the mode it
-/// starts in, and as the mode changes).
-pub fn transcript_mode(transcript: &Path) -> Option<String> {
+/// The permission mode a Claude Code transcript says the session runs in
+/// now: its last `permission-mode` entry (Claude Code writes one as a
+/// session starts, with the mode it starts in, and as the mode changes).
+/// None when it holds none; an error when the file cannot be read. Reads
+/// the whole file: called off the async runtime, once per session.
+pub fn last_permission_mode(transcript: &Path) -> std::io::Result<Option<String>> {
     use std::io::BufRead;
-    let file = std::fs::File::open(transcript).ok()?;
+    let mut reader = std::io::BufReader::new(std::fs::File::open(transcript)?);
     let mut last = None;
-    for line in std::io::BufReader::new(file).lines() {
-        let Ok(line) = line else { break };
-        if !line.contains("\"permission-mode\"") {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(last);
+        }
+        // Lines are JSON: a cheap look first, a parse only for the few.
+        if !line.windows(17).any(|w| w == b"\"permission-mode\"") {
             continue;
         }
-        if let Ok(entry) = serde_json::from_str::<Value>(&line)
+        if let Ok(entry) = serde_json::from_slice::<Value>(&line)
             && entry["type"] == "permission-mode"
             && let Some(mode) = entry["permissionMode"].as_str()
         {
             last = Some(mode.to_string());
         }
     }
-    last
+}
+
+impl crate::cli::worker::Worker {
+    /// For the conversation `id` whose Claude Code started before the
+    /// setting (nothing recorded): reads, once and off the async runtime,
+    /// whether its transcript says it runs in `bypassPermissions`, and saves
+    /// that on the session (`launch.skip_seen`) for its turns and the rules
+    /// screen. A transcript not found or not readable is asked again next
+    /// time.
+    pub async fn settle_skip_seen(self: &std::sync::Arc<Self>, id: &str) {
+        let unread = |s: &crate::cli::sess::Sess| {
+            !s.delegated
+                && s.launch
+                    .as_ref()
+                    .is_some_and(|l| l.skip_permissions.is_none() && l.skip_seen.is_none())
+        };
+        if self.with(id, |s| unread(s)) != Some(true) {
+            return;
+        }
+        let Some(path) = self.jsonl_path(id) else {
+            return;
+        };
+        let mode = match tokio::task::spawn_blocking(move || last_permission_mode(&path)).await {
+            Ok(Ok(mode)) => mode,
+            Ok(Err(error)) => {
+                tracing::debug!(session = %id, %error, "the transcript could not be read for its permission mode");
+                return;
+            }
+            Err(_) => return,
+        };
+        let seen = mode.as_deref() == Some(BYPASS_MODE);
+        let saved = self.with(id, |s| {
+            if !unread(s) {
+                return false;
+            }
+            if let Some(launch) = s.launch.as_mut() {
+                launch.skip_seen = Some(seen);
+            }
+            true
+        });
+        if saved == Some(true) {
+            tracing::info!(session = %id, mode = ?mode, skipping = seen, "a session started before the skip setting: its permission mode, from its transcript");
+            self.save_state();
+        }
+    }
 }
 
 /// What a launch, or a turn typed into a running session, expects of the
@@ -453,6 +492,7 @@ mod tests {
             effort: None,
             config_dir: None,
             skip_permissions: skip,
+            skip_seen: None,
         }
     }
 
@@ -508,68 +548,84 @@ mod tests {
         let on = launch(Some(true));
         let off = launch(Some(false));
         let old = launch(None);
-        let unread = || None::<PathBuf>;
         // An older harness asks nothing.
-        assert!(fits(None, Some(&off), false, &none, unread));
-        assert!(fits(None, Some(&on), false, &none, unread));
+        assert!(fits(None, Some(&off), false, &none));
+        assert!(fits(None, Some(&on), false, &none));
         // Started with what the turn wants.
-        assert!(fits(Some(true), Some(&on), false, &none, unread));
-        assert!(fits(Some(false), Some(&off), false, &none, unread));
+        assert!(fits(Some(true), Some(&on), false, &none));
+        assert!(fits(Some(false), Some(&off), false, &none));
         // Not: restarted when idle.
-        assert!(!fits(Some(true), Some(&off), false, &none, unread));
-        assert!(!fits(Some(false), Some(&on), false, &none, unread));
+        assert!(!fits(Some(true), Some(&off), false, &none));
+        assert!(!fits(Some(false), Some(&on), false, &none));
         // claude_args with the flag: skipping whatever the turn says.
-        assert!(fits(Some(false), Some(&on), false, &args, unread));
-        assert!(!fits(Some(false), Some(&off), false, &args, unread));
+        assert!(fits(Some(false), Some(&on), false, &args));
+        assert!(!fits(Some(false), Some(&off), false, &args));
         // An agent's sub-agent never skips.
-        assert!(fits(Some(true), Some(&off), true, &args, unread));
-        assert!(!started_with(Some(&on), true, unread));
+        assert!(fits(Some(true), Some(&off), true, &args));
+        assert!(!runs_skipping(Some(&on), true));
         assert!(!wanted(true, true, &args));
         // Nothing started yet: nothing to restart.
-        assert!(fits(Some(true), None, false, &none, unread));
+        assert!(fits(Some(true), None, false, &none));
 
-        // Started before the setting: what its transcript proves, never
-        // what claude_args say today.
+        // Started before the setting: what its transcript said, never what
+        // claude_args say today. Unknown (not read yet, or no mode in it):
+        // a turn that wants it on restarts it once; off keeps it.
+        assert!(!runs_skipping(Some(&old), false));
+        assert!(!fits(Some(true), Some(&old), false, &none));
+        assert!(fits(Some(false), Some(&old), false, &none));
+        assert!(!fits(Some(false), Some(&old), false, &args));
+        let seen = |s: bool| Launch {
+            skip_seen: Some(s),
+            ..launch(None)
+        };
+        assert!(runs_skipping(Some(&seen(true)), false));
+        assert!(fits(Some(true), Some(&seen(true)), false, &none));
+        assert!(!fits(Some(false), Some(&seen(true)), false, &none));
+        assert!(fits(Some(false), Some(&seen(true)), false, &args));
+        assert!(!runs_skipping(Some(&seen(false)), false));
+        // What a start recorded wins over what a transcript said.
+        let both = Launch {
+            skip_seen: Some(true),
+            ..launch(Some(false))
+        };
+        assert!(!runs_skipping(Some(&both), false));
+    }
+
+    // Prevents: the mode read as the one a session started in (a later
+    // `permission-mode` entry is the one it runs in now), a message that
+    // quotes the entry's name taken for one, and a line that is not UTF-8
+    // ending the read early.
+    #[test]
+    fn the_transcript_says_the_mode_the_session_runs_in_now() {
         let dir = tempfile::tempdir().unwrap();
         let transcript = dir.path().join("t.jsonl");
-        let t = || Some(transcript.clone());
-        assert!(!started_with(Some(&old), false, unread));
-        assert!(!started_with(Some(&old), false, t));
-        // Unknown: a turn that wants it on restarts it once; off keeps it.
-        assert!(!fits(Some(true), Some(&old), false, &none, t));
-        assert!(fits(Some(false), Some(&old), false, &none, t));
-        assert!(!fits(Some(false), Some(&old), false, &args, t));
+        assert!(last_permission_mode(&transcript).is_err());
         let mode =
             |m: &str| json!({ "type": "permission-mode", "permissionMode": m, "sessionId": "u1" });
-        std::fs::write(
-            &transcript,
-            format!(
-                "{}\n{}\n{}\n",
-                mode("default"),
-                json!({ "type": "user", "message": { "content": "say \"permission-mode\"" } }),
-                mode("bypassPermissions")
-            ),
+        let mut bytes = format!(
+            "{}\n{}\n",
+            mode("default"),
+            json!({ "type": "user", "message": { "content": "say \"permission-mode\"" } }),
         )
-        .unwrap();
+        .into_bytes();
+        bytes.extend_from_slice(b"{\"type\":\"user\",\"text\":\"\xff\"}\n");
+        bytes.extend_from_slice(format!("{}\n", mode("bypassPermissions")).as_bytes());
+        std::fs::write(&transcript, &bytes).unwrap();
         assert_eq!(
-            transcript_mode(&transcript).as_deref(),
+            last_permission_mode(&transcript).unwrap().as_deref(),
             Some("bypassPermissions")
         );
-        assert!(started_with(Some(&old), false, t));
-        assert!(fits(Some(true), Some(&old), false, &none, t));
-        assert!(!fits(Some(false), Some(&old), false, &none, t));
-        assert!(fits(Some(false), Some(&old), false, &args, t));
         std::fs::write(
             &transcript,
             format!("{}\n{}\n", mode("bypassPermissions"), mode("auto")),
         )
         .unwrap();
-        assert!(!started_with(Some(&old), false, t));
-        // What a start recorded wins over the transcript.
-        assert!(!started_with(Some(&off), false, || {
-            std::fs::write(&transcript, format!("{}\n", mode("bypassPermissions"))).unwrap();
-            Some(transcript.clone())
-        }));
+        assert_eq!(
+            last_permission_mode(&transcript).unwrap().as_deref(),
+            Some("auto")
+        );
+        std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
+        assert_eq!(last_permission_mode(&transcript).unwrap(), None);
     }
 
     fn config(root: &Path) -> Config {
@@ -867,6 +923,7 @@ mod tests {
         let script = r#"#!/bin/bash
 PATH=/usr/bin:/bin
 OUT='@OUT@'
+JOBS='@JOBS@'
 echo "$*" >> "$OUT/calls"
 case "$1" in
   --bg)
@@ -874,15 +931,32 @@ case "$1" in
       echo '--bg with bypassPermissions requires accepting the disclaimer first. Run `claude --dangerously-skip-permissions` once interactively.'
       exit 1
     fi
-    printf '%s\n' "$*" >> "$OUT/starts"; rm -f "$OUT/stopped"; echo 'backgrounded · 0b1c2d3e' ;;
+    printf '%s\n' "$*" >> "$OUT/starts"; rm -f "$OUT/stopped" "$OUT/removed"
+    # Like the daemon: a job record, with the folder it started in.
+    mkdir -p "$JOBS/0b1c2d3e"
+    printf '{"cwd":"%s"}' "$PWD" > "$JOBS/0b1c2d3e/state.json"
+    printf '%s' "$PWD" > "$OUT/cwd"
+    echo 'backgrounded · 0b1c2d3e' ;;
   agents)
-    if [ -e "$OUT/stopped" ]; then echo '[]'; exit 0; fi
+    # An interactive `claude` open in the same folder, as 2.1.348 lists
+    # it: no id (QA-1).
+    me='{"cwd":"/home/dev/acme-web","kind":"interactive","name":"acme-web","pid":4242,"sessionId":"6f1c2a9e-0d4b-4c1e-9a77-3b5f0e8d2c11","startedAt":1765800000000,"status":"busy"}'
+    # Ended: listed only with --all, with its folder and no pid.
+    if [ -e "$OUT/stopped" ]; then
+      if [ "$3" = --all ] && [ ! -e "$OUT/removed" ]; then
+        echo "[$me,{\"id\":\"0b1c2d3e\",\"cwd\":\"$(cat "$OUT/cwd")\",\"kind\":\"background\",\"sessionId\":\"@UUID@\",\"state\":\"stopped\"}]"
+      else
+        echo "[$me]"
+      fi
+      exit 0
+    fi
     s=$(cat "$OUT/status" 2>/dev/null || echo idle)
-    echo "[{\"id\":\"0b1c2d3e\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"@UUID@\",\"status\":\"$s\"}]" ;;
+    j=$(cat "$OUT/state" 2>/dev/null || echo done)
+    echo "[$me,{\"id\":\"0b1c2d3e\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"@UUID@\",\"status\":\"$s\",\"state\":\"$j\"}]" ;;
   stop)
     if [ -e "$OUT/stop-fails" ]; then echo 'error: the background service did not answer'; exit 1; fi
     touch "$OUT/stopped"; echo "stopped $2" ;;
-  rm) echo "removed $2" ;;
+  rm) touch "$OUT/removed"; rm -rf "$JOBS/$2"; echo "removed $2" ;;
   attach)
     stty raw -echo 2>/dev/null
     if [ -e "$OUT/die" ]; then
@@ -912,6 +986,7 @@ case "$1" in
 esac
 "#
         .replace("@OUT@", &out.display().to_string())
+        .replace("@JOBS@", &root.join("claude-config/jobs").display().to_string())
         .replace("@UUID@", UUID);
         let bin = root.join("claude");
         std::fs::write(&bin, script).unwrap();
@@ -1049,8 +1124,11 @@ esac
         // Off when it is idle: stopped, forgotten by the daemon, resumed
         // with the new flags under the same Claude session id. A harness that
         // could not read the project's setting sends it off (`unresolved`,
-        // D10): the same as off.
+        // D10): the same as off. Its last reply ended with a question (the
+        // job `blocked`, waiting on nothing: QA-3), and an interactive
+        // `claude` is open in the same folder (QA-1): neither holds it.
         std::fs::write(out.join("status"), "idle").unwrap();
+        std::fs::write(out.join("state"), "blocked").unwrap();
         w.on_turn(turn_from("t3", &cwd, "third", false, "unresolved"))
             .await;
         eventually("the third message", || file(&typed).contains("third")).await;
@@ -1270,20 +1348,32 @@ esac
         w.stop();
     }
 
-    // Prevents: a restart (here for the skip setting; the same holds for an
-    // account move, a model or an effort) that cuts the work of a running
-    // sub-agent, or of a turn Claude Code runs (`busy`), or waits on a
-    // dialog; and one that never comes once all of it is done.
+    // Prevents: a restart that cuts a running sub-agent or a Claude Code
+    // waiting on the person; a hold the Chat is never told about, or told
+    // at every turn; and a sub-agent that stopped writing (its end missed)
+    // holding the restart for ever.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_running_sub_agent_or_a_busy_claude_code_holds_the_restart() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         let (w, cwd, out) = running_with_the_flag(&root).await;
-        // A sub-agent (Agent tool) runs in the background.
+        let held = |w: &crate::cli::worker::Worker| {
+            crate::cli::worker::tests_support::calls(w)
+                .into_iter()
+                .filter(|(f, p)| {
+                    f == "session::append"
+                        && p["custom"]["data"]["message"] == crate::cli::turns::RESTART_HELD
+                })
+                .count()
+        };
+        // A sub-agent (Agent tool) runs in the background, writing.
+        let transcript = root.join("agent-a1.jsonl");
+        std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
         let mut child = crate::cli::sess::Sess::new("c1_a1", &cwd.to_string_lossy());
         child.parent = Some("c1".into());
         child.agent_id = Some("a1".into());
         child.ready = true;
+        child.file = Some(transcript.clone());
         w.world().sessions.insert("c1_a1".into(), child);
         w.with("c1", |s| s.children.push(("a1".into(), "c1_a1".into())));
         w.on_turn(turn("t2", &cwd, "second", Some(false))).await;
@@ -1293,7 +1383,8 @@ esac
         .await;
         assert_eq!(started(&out), 1);
         assert!(!called(&out, "stop"));
-        // Waiting on a dialog: held too.
+        assert_eq!(held(&w), 1, "the Chat is told the restart waits");
+        // Waiting on a dialog: held too, and not told again.
         w.with("c1_a1", |c| c.done = true);
         std::fs::write(out.join("status"), "waiting").unwrap();
         w.on_turn(turn("t3", &cwd, "third", Some(false))).await;
@@ -1303,7 +1394,19 @@ esac
         .await;
         assert_eq!(started(&out), 1);
         assert!(!called(&out, "stop"));
-        // All of it done: the next turn restarts it, without the flag.
+        assert_eq!(held(&w), 1);
+        // A sub-agent quiet for longer than SUBAGENT_QUIET_MS no longer
+        // holds it: the next idle turn restarts it, without the flag.
+        w.with("c1_a1", |c| c.done = false);
+        let quiet = std::time::SystemTime::now()
+            - std::time::Duration::from_millis(crate::cli::folder::SUBAGENT_QUIET_MS + 60_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&transcript)
+            .unwrap()
+            .set_modified(quiet)
+            .unwrap();
+        assert_eq!(w.running_subagents("c1"), 0);
         std::fs::write(out.join("status"), "idle").unwrap();
         w.on_turn(turn("t4", &cwd, "fourth", Some(false))).await;
         eventually("the fourth message", || {
@@ -1312,6 +1415,8 @@ esac
         .await;
         assert_eq!(started(&out), 2);
         assert!(!lines(&out.join("starts"))[1].contains(FLAG));
+        // Restarted: a later hold is told again.
+        assert_eq!(w.with("c1", |s| s.restart_held_told), Some(false));
         w.stop();
     }
 

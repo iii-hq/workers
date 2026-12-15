@@ -828,6 +828,7 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         effort: None,
         config_dir: None,
         skip_permissions: skip,
+        skip_seen: None,
     };
     w.record_rule(
         "c1",
@@ -852,8 +853,9 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
     );
     w.with("c1", |s| s.launch = Some(launch(Some(false))));
     assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
-    // Started before the setting: only what its transcript proves, never
-    // what harness.claude_args say today (D9).
+    // Started before the setting: only what its transcript proves, read
+    // once before the list (`settle_skip_seen`, off the async runtime),
+    // never what harness.claude_args say today (D9).
     w.with("c1", |s| s.launch = Some(launch(None)));
     assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
     let mut config = w.config.clone();
@@ -864,6 +866,10 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
     s.claude_session_id = Some("u2".into());
     s.launch = Some(launch(None));
     with_args.world().sessions.insert("c2".into(), s);
+    let seen = |w: &Worker| w.with("c2", |s| s.launch.as_ref().and_then(|l| l.skip_seen));
+    // No transcript yet: nothing proven, asked again next time.
+    with_args.settle_skip_seen("c2").await;
+    assert_eq!(seen(&with_args), Some(None));
     assert_eq!(with_args.permissions_list("c2").unwrap()["mode"], "auto");
     let transcript = with_args
         .config
@@ -872,21 +878,38 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         .join(crate::cli::worker::slug_for(&cwd))
         .join("u2.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    std::fs::write(
-        &transcript,
-        "{\"type\":\"permission-mode\",\"permissionMode\":\"auto\"}\n",
-    )
-    .unwrap();
+    let mode = |m: &str| {
+        std::fs::write(
+            &transcript,
+            format!("{{\"type\":\"permission-mode\",\"permissionMode\":\"{m}\"}}\n"),
+        )
+        .unwrap()
+    };
+    mode("bypassPermissions");
+    // The list itself never reads the transcript.
     assert_eq!(with_args.permissions_list("c2").unwrap()["mode"], "auto");
-    std::fs::write(
-        &transcript,
-        "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n",
-    )
-    .unwrap();
+    with_args.settle_skip_seen("c2").await;
+    assert_eq!(seen(&with_args), Some(Some(true)));
     assert_eq!(
         with_args.permissions_list("c2").unwrap()["mode"],
         "bypassPermissions"
     );
+    // Read once: saved with the session, not read again at every list.
+    mode("auto");
+    with_args.settle_skip_seen("c2").await;
+    assert_eq!(
+        with_args.permissions_list("c2").unwrap()["mode"],
+        "bypassPermissions"
+    );
+    with_args.flush_state().await;
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(with_args.config.state_file()).unwrap()).unwrap();
+    assert_eq!(saved["sessions"][0]["launch"]["skip_seen"], true, "{saved}");
+    // A transcript that runs in another mode reads as no.
+    with_args.with("c2", |s| s.launch = Some(launch(None)));
+    with_args.settle_skip_seen("c2").await;
+    assert_eq!(seen(&with_args), Some(Some(false)));
+    assert_eq!(with_args.permissions_list("c2").unwrap()["mode"], "auto");
     // An agent's sub-agent never runs in bypass (D5).
     with_args.with("c2", |s| {
         s.delegated = true;
@@ -1247,14 +1270,14 @@ fn removing(root: &Path) -> (Arc<Worker>, std::path::PathBuf) {
 }
 
 // Prevents: the idle restart stopping a session the daemon lists as working
-// (a prompt typed in its terminal) or blocked (a dialog), or one whose turn
+// (a prompt typed in its terminal) or waiting on a dialog, or one whose turn
 // started while the daemon was asked (a terminal turn takes no launch
 // lock), and a listing row it cannot read taken for the session gone.
 #[tokio::test]
 async fn the_idle_restart_never_stops_a_busy_session() {
     for row in [
         "\"pid\":7,\"status\":\"working\"",
-        "\"pid\":7,\"status\":\"idle\",\"state\":\"blocked\"",
+        "\"pid\":7,\"status\":\"idle\",\"state\":\"blocked\",\"waitingFor\":\"dialog open\"",
         "\"pid\":\"7\",\"status\":\"idle\"",
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -1289,6 +1312,52 @@ async fn the_idle_restart_never_stops_a_busy_session() {
         root.path(),
         &listing(root.path(), "\"pid\":7,\"status\":\"idle\""),
     );
+    w.rules_tick().await;
+    assert!(logged(root.path()).iter().any(|c| c == "stop"));
+    // The fake still lists it after the stop: kept until gone.
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+}
+
+// Prevents: the idle restart never happening while an interactive `claude`
+// runs in the same folder (QA-1): Claude Code 2.1.348 lists those with no
+// `id`, and a reply that ended with a question (a `blocked` job, idle,
+// waiting on nothing: QA-3) is no work in progress either.
+#[tokio::test]
+async fn an_interactive_claude_beside_it_never_holds_the_idle_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    let interactive = r#"{"cwd":"/home/dev/acme-web","kind":"interactive","name":"acme-web","pid":4242,"sessionId":"6f1c2a9e-0d4b-4c1e-9a77-3b5f0e8d2c11","startedAt":1765800000000,"status":"busy"}"#;
+    let ours = r#"{"id":"ab12cd34","kind":"background","pid":7,"sessionId":"u1","status":"idle","state":"blocked"}"#;
+    let body = format!(
+        "echo \"$1\" >> '{}'\ncase \"$1\" in agents) echo '[{interactive},{ours}]' ;; esac",
+        root.path().join("log").display()
+    );
+    let w = with_claude(&w, root.path(), &body);
+    w.rules_tick().await;
+    assert!(logged(root.path()).iter().any(|c| c == "stop"));
+    // The fake still lists it after the stop: kept until gone.
+    assert_eq!(load(&path).rules[0].state, REMOVING);
+}
+
+// Prevents: a removed rule kept for ever behind a background shell or
+// monitor (one may run for ever): they never hold the idle restart, which
+// ends them (logged).
+#[tokio::test]
+async fn a_background_shell_never_holds_the_idle_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (w, path) = removing(root.path());
+    let shell: crate::cli::background::Item = serde_json::from_value(json!({
+        "id": "bg_1", "kind": "shell", "n": 1, "tool_call_id": "toolu_1",
+        "transcript_session_id": "u1", "state": "running", "started_at_ms": 1, "rev": 1,
+    }))
+    .unwrap();
+    w.with("c1", |s| s.background.items.push(shell));
+    let w = with_claude(
+        &w,
+        root.path(),
+        &listing(root.path(), "\"pid\":7,\"status\":\"idle\""),
+    );
+    assert_eq!(w.with("c1", |s| s.background.busy()), Some(true));
     w.rules_tick().await;
     assert!(logged(root.path()).iter().any(|c| c == "stop"));
     // The fake still lists it after the stop: kept until gone.

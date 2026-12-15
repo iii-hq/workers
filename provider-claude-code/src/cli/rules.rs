@@ -734,7 +734,7 @@ fn args_mode(args: &[String]) -> Option<String> {
 
 impl Worker {
     /// The conversation whose rules `id` follows (a sub-agent's are its parent's).
-    fn rules_owner(&self, id: &str) -> Option<String> {
+    pub(crate) fn rules_owner(&self, id: &str) -> Option<String> {
         self.with(id, |s| {
             s.parent.clone().unwrap_or_else(|| s.session_id.clone())
         })
@@ -1235,11 +1235,10 @@ impl Worker {
             .unwrap_or_default();
         // Started with --dangerously-skip-permissions (the Chat's skip
         // setting, or `harness.claude_args`), as its start recorded it or,
-        // for one started before the setting, its transcript proves it:
-        // nothing is asked (D9). What cannot be proven is not shown.
-        let mode = if crate::cli::skip::started_with(launch.as_ref(), delegated, || {
-            self.jsonl_path(&owner)
-        }) {
+        // for one started before the setting, as its transcript said once
+        // read (`settle_skip_seen`, before this list): nothing is asked
+        // (D9). What cannot be proven is not shown.
+        let mode = if crate::cli::skip::runs_skipping(launch.as_ref(), delegated) {
             "bypassPermissions".to_string()
         } else {
             mode
@@ -1408,6 +1407,9 @@ impl Worker {
                             continue;
                         }
                         tracing::info!(session = %id, bg = %bg_id, "restarting Claude Code without the removed permission rules");
+                        if self.with(&id, |s| s.background.busy()) == Some(true) {
+                            tracing::info!(session = %id, "the restart ends the session's background shells and monitors");
+                        }
                         let attached = self.pane(&id).is_some();
                         self.set_pane(&id, None);
                         let stopped = match bg::stop(&config, &bg_id).await {
@@ -1452,15 +1454,13 @@ impl Worker {
     }
 
     /// Whether the conversation `id` is at an idle point a restart may take:
-    /// no turn, card, hook, terminal card, background shell or monitor, or
-    /// sub-agent running (the launch lock aside, which the caller takes).
+    /// no turn, card, hook, terminal card or sub-agent running (the launch
+    /// lock aside, which the caller takes). Background shells and monitors
+    /// do not hold it: one may run for ever, and the removed rule with it.
+    /// They end with the restart.
     fn rules_idle(&self, id: &str) -> bool {
         self.with(id, |s| {
-            s.turn.is_none()
-                && s.asks.is_empty()
-                && s.hooks_in_flight == 0
-                && s.term_card.is_none()
-                && !s.background.busy()
+            s.turn.is_none() && s.asks.is_empty() && s.hooks_in_flight == 0 && s.term_card.is_none()
         }) == Some(true)
             && self.running_subagents(id) == 0
     }

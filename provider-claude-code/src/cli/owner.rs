@@ -605,6 +605,7 @@ esac
                 effort: None,
                 config_dir: Some(work.clone()),
                 skip_permissions: None,
+                skip_seen: None,
             });
         });
         let want = crate::cli::sess::Want {
@@ -664,6 +665,7 @@ esac
                 effort: None,
                 config_dir: None,
                 skip_permissions: None,
+                skip_seen: None,
             })
         });
         let want = crate::cli::sess::Want {
