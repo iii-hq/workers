@@ -40,6 +40,82 @@ r7_failure_label() {
   esac
 }
 
+# Every check key execute.py can name: the slug of each base Check/require()
+# literal, then the allow-listed exception classes. test_r7_stage_diagnostics
+# keeps this list equal to the verifier.
+r7_accept_checks=(
+  all-captured-processes-exited-before-stop candidate-reported-startup-failure
+  duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf incomplete-fixture-write
+  ineligible-disposable-exact-project invalid-evidence-metadata invalid-evidence-metadata-length
+  invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
+  new-note-not-observed-on-the-same-connection no-definite-child-exit
+  no-live-observation-before-stop no-unique-mount-id original-processes-or-sealed-leaf-survived-stop
+  peer-did-not-observe-original-rw-file peer-did-not-observe-the-authorized-original-bytes
+  peer-did-not-read-back-the-write peer-survived-stop publisher-is-not-a-distinct-fuse-mount
+  publisher-listing-changed publisher-was-not-empty publisher-was-not-removed
+  qualification-needs-an-unused-delegated-parent ready-leaf-has-no-live-processes
+  sealed-leaf-disappeared-or-changed sealed-leaf-is-not-live short-february-write
+  short-january-write unexpected-acceptance-identity-or-scenario unexpected-cgroup-membership
+  unexpected-exact-placement unexpected-kernel-record unexpected-publisher-dependencies
+  unexpected-replacement-leaf unexpected-sealed-leaf-name unexpected-witness-length
+  unlisted-listener-received-traffic unrecognized-live-placement witness-bytes-changed
+  wrong-architecture wrong-scenario wrong-start-receipt wrong-stop-receipt
+  exception-brokenpipeerror exception-connectionabortederror exception-connectionrefusederror
+  exception-connectionreseterror exception-error exception-fileexistserror
+  exception-filenotfounderror exception-jsondecodeerror exception-keyerror exception-oserror
+  exception-other exception-permissionerror exception-timeouterror exception-timeoutexpired
+  exception-typeerror exception-unicodedecodeerror exception-valueerror
+)
+
+# The verifier's one-line summary of a failed acceptance run (execute.py, on
+# a descriptor that only the verifier holds). Printed only when every byte is
+# printable ASCII, the line has the fixed keys and allow-listed values, and
+# its phase equals the unit status; otherwise `unavailable`, never the bytes.
+# A diagnostic, not evidence. execute.py is not dumpable, so the same-UID
+# candidate cannot open its fd 3 through /proc; this check is the second guard.
+# usage: r7_accept_detail <file> <unit status>
+r7_accept_detail() {
+  local LC_ALL=C record='' size
+  local re='^phase=([0-9]{2,3}) check=([a-z0-9]+(-[a-z0-9]+)*) harness=(none|running|exit:[0-9]{1,3}|signal:[0-9]{1,2}) transcript=(absent|ok|failed|other) bytes=[0-9]{1,6}$'
+  if [[ -f $1 && ! -L $1 ]]; then
+    size=$(stat -c %s -- "$1")
+    if (( size > 0 && size <= 160 )) && [[ $(tr -d ' -~\n' < "$1" | wc -c) == 0 ]]; then
+      record=$(< "$1")
+    fi
+  fi
+  local phase='' check='' known=no item
+  if [[ $record =~ $re ]]; then
+    phase=${BASH_REMATCH[1]} check=${BASH_REMATCH[2]}
+  fi
+  for item in "${r7_accept_checks[@]}"; do
+    [[ $item != "$check" ]] || known=yes
+  done
+  if [[ $known == yes && $phase == "$2" ]]; then
+    printf 'R7 accept detail (diagnostic, not evidence): %s\n' "$record"
+  else
+    printf 'R7 accept detail: unavailable\n'
+  fi
+}
+
+# The failing test's panic or `Error:` lines that execute.py picked from the
+# harness transcript (fd 4). Untrusted candidate text, never parsed: at most
+# 2 lines and 300 bytes; bytes outside ' '..'~' are dropped and `#` becomes
+# `\x23`, so no line holds `##[` (the runner parses that anywhere in a line);
+# the fixed prefix keeps `::` and `R7 ` out of column 0.
+# usage: r7_accept_panic <file>
+r7_accept_panic() {
+  local LC_ALL=C text line left=300 n=0
+  [[ -f $1 && ! -L $1 ]] || return 0
+  text=$(head -c 1024 -- "$1" | tr -cd ' -~\n' | sed 's/#/\\x23/g') || return 0
+  while (( n < 2 && left > 0 )) && IFS= read -r line; do
+    [[ -n $line ]] || continue
+    line=${line:0:left}
+    left=$(( left - ${#line} ))
+    n=$(( n + 1 ))
+    printf 'R7 accept panic (candidate text, not evidence): %s\n' "$line"
+  done <<< "$text"
+}
+
 r7_unit() {
   local unit=$1 status label
   shift

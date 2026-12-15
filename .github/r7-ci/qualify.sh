@@ -158,6 +158,10 @@ if [[ $role == candidate && $scenario == live-folder ]]; then
 fi
 stage=device-setup
 accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=180s)
+# The jail (every arch but x86_64) mounts a fresh procfs in its PID namespace,
+# as NC7c's probe does: the kernel refuses that under the overmounts of
+# ProtectKernelTunables= and ProtectProc=. The VMM mounts no procfs.
+[[ $arch == x86_64 ]] || accept_props+=(-p ProtectKernelTunables=no -p ProtectProc=default)
 devices=(/dev/net/tun)
 [[ $arch != x86_64 ]] || devices+=(/dev/kvm)
 if [[ $scenario == live-folder ]]; then
@@ -227,9 +231,22 @@ if [[ $role == candidate ]]; then
   stage=accept
   accept_props+=(-p "BindReadOnlyPaths=$jail $vmm")
   accept_command=("${accept_props[@]}" /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$scenario" "$testname" "$(id -u r7accept)" "$(id -g r7accept)")
-  r7_unit accept systemd-run "${accept_command[@]}"
+  # The verifier's failure summary and panic lines (fds 3 and 4 of
+  # execute.py only, see accept.sh). Printed only for a failed run.
+  for f in "$r/infra/accept.detail" "$r/infra/accept.panic"; do
+    [[ ! -e $f && ! -L $f ]]
+    install -m 0600 -o root -g root /dev/null "$f"
+  done
+  accept_status=0
+  r7_unit accept systemd-run "${accept_command[@]}" || accept_status=$?
+  if (( accept_status != 0 )); then
+    r7_accept_detail "$r/infra/accept.detail" "$accept_status" >&2
+    r7_accept_panic "$r/infra/accept.panic" >&2
+    exit "$accept_status"
+  fi
   stage=accept-retirement
   unit_gone r7-accept
+  rm -- "$r/infra/accept.detail" "$r/infra/accept.panic"
 fi
 stage=survivors
 ids=()

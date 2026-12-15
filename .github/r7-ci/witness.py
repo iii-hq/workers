@@ -9,7 +9,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from observations import LeafWitness, delegated_parent, ready, require, stopped
+from observations import Check, LeafWitness, delegated_parent, ready, require, stopped
 
 LIVE_PROJECT = '/iii-note-project'
 LARGE = 2 * 1024 * 1024 + 37  # deterministic size of disposable test data only
@@ -119,7 +119,7 @@ def start_and_witness(ctrl, leaf, key, seal, boundary, until, mark):
         require(set(message) == {'stage', 'code'} and type(code) is int and 1 <= code <= 24,
                 'invalid startup refusal')
         mark(89 + code)  # 90-113: candidate-reported hints, never verifier observations.
-        raise ValueError('candidate reported startup failure')
+        raise Check('candidate reported startup failure')
     identity = ready(message, key, seal, boundary)
     mark(81)
     leaf.capture()
@@ -205,7 +205,7 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None):
             pass
         else:
             other.close()
-            raise ValueError('unlisted listener received traffic')
+            raise Check('unlisted listener received traffic')
         leaf.assert_live()
         mark(75)  # Exact-instance stop receipt.
         send(ctrl, dict(stage='stop', vm_id=identity[0], instance=identity[1]), until)

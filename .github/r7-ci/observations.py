@@ -14,9 +14,15 @@ from pathlib import Path
 LEAF = re.compile(r'iii-sealed-[0-9a-f]{32}\Z')
 
 
+class Check(ValueError):
+    """A failed base check. Its one argument is a string literal of the base
+    (test_r7_stage_diagnostics checks every call), so a failure summary may
+    name it; no other exception text ever leaves the verifier."""
+
+
 def require(value, reason):
     if not value:
-        raise ValueError(reason)
+        raise Check(reason)
 
 
 def ready(message, key, seal, boundary):
@@ -99,7 +105,7 @@ class LeafWitness:
             if not names and all(select.select([pid], [], [], 0)[0] for pid in self.pids):
                 return
             time.sleep(0.025)
-        raise ValueError('original processes or sealed leaf survived stop')
+        raise Check('original processes or sealed leaf survived stop')
 
     def close(self):
         for pid in self.pids:
