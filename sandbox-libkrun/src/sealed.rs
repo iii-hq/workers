@@ -15,6 +15,8 @@ pub(crate) mod control;
 #[cfg(target_os = "linux")]
 pub(crate) mod exact_file;
 pub(crate) mod handoff;
+#[cfg(target_os = "linux")]
+pub(crate) mod inherited;
 pub(crate) mod manifest;
 pub(crate) mod mounts;
 #[cfg(target_os = "linux")]

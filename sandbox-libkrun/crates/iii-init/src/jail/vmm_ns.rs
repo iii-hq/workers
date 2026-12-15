@@ -11,8 +11,9 @@
 //! ```
 //!
 //! On failure it writes one byte to stdout, the adapter's progress pipe:
-//! `u` (namespaces refused) or `m` (maps refused). The adapter writes every
-//! progress byte after it.
+//! `c` (inheritable or ambient capabilities at entry), `u` (namespaces
+//! refused) or `m` (maps refused). The adapter writes every progress byte
+//! after it.
 
 use std::os::fd::RawFd;
 
@@ -34,9 +35,19 @@ fn parse(rest: &[String]) -> Option<RawFd> {
         .filter(|n| *n >= 3 && *fd == n.to_string())
 }
 
+/// Why [`entry`] refuses.
+#[derive(Debug, PartialEq)]
+enum Refused {
+    /// Only the inheritable or ambient set is not empty: the caller kept
+    /// capabilities for its children (a systemd `User=` unit with seccomp
+    /// settings keeps two unless its bounding set lacks them).
+    Inherited,
+    Other,
+}
+
 /// A host user, not root, with one id per kind, no capabilities and
 /// `no_new_privs`. Supplementary groups stay: one may grant `/dev/kvm`.
-fn entry_ok(status: &str) -> bool {
+fn entry(status: &str) -> Result<(), Refused> {
     let field = |key: &str| {
         status
             .lines()
@@ -54,13 +65,17 @@ fn entry_ok(status: &str) -> bool {
             .and_then(|mut v| v.next())
             .and_then(|v| u64::from_str_radix(v, 16).ok())
     };
-    same("Uid:")
+    let base = same("Uid:")
         && same("Gid:")
         && field("Uid:").and_then(|mut ids| ids.next()) != Some("0")
-        && ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:"]
-            .iter()
-            .all(|key| value(key) == Some(0))
-        && value("NoNewPrivs:") == Some(1)
+        && value("CapPrm:") == Some(0)
+        && value("CapEff:") == Some(0)
+        && value("NoNewPrivs:") == Some(1);
+    match (base, value("CapInh:"), value("CapAmb:")) {
+        (true, Some(0), Some(0)) => Ok(()),
+        (true, Some(_), Some(_)) => Err(Refused::Inherited),
+        _ => Err(Refused::Other),
+    }
 }
 
 /// One byte to the adapter's progress pipe, then the exit code.
@@ -75,11 +90,17 @@ pub(super) fn main(rest: &[String]) -> i32 {
         eprintln!("iii-jail: {MODE} takes one descriptor");
         return 2;
     };
-    if std::env::vars_os().next().is_some()
-        || !std::fs::read_to_string("/proc/self/status").is_ok_and(|s| entry_ok(&s))
-    {
-        eprintln!("iii-jail: {MODE} needs a clean exec without privilege");
-        return 2;
+    let status = std::fs::read_to_string("/proc/self/status");
+    match status.as_deref().map(entry) {
+        Ok(Ok(())) if std::env::vars_os().next().is_none() => (),
+        Ok(Err(Refused::Inherited)) => {
+            eprintln!("iii-jail: {MODE}: inheritable or ambient capabilities present");
+            return refuse(b'c');
+        }
+        _ => {
+            eprintln!("iii-jail: {MODE} needs a clean exec without privilege");
+            return 2;
+        }
     }
     // SAFETY: no failure mode.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
@@ -155,19 +176,34 @@ mod tests {
 
     #[test]
     fn the_entry_is_one_host_user_without_privilege() {
-        assert!(entry_ok(STATUS));
+        assert_eq!(entry(STATUS), Ok(()));
         for (from, to) in [
             ("Uid:\t1000\t1000\t1000\t1000", "Uid:\t0\t0\t0\t0"),
             ("Uid:\t1000\t1000\t1000\t1000", "Uid:\t1000\t0\t1000\t1000"),
             ("Gid:\t1000\t1000\t1000\t1000", "Gid:\t1000\t1000\t1000"),
             ("NoNewPrivs:\t1", "NoNewPrivs:\t0"),
             ("CapEff:\t0000000000000000", "CapEff:\t0000000000200000"),
-            ("CapAmb:\t0000000000000000", "CapAmb:\t0000000000000001"),
             ("CapPrm:\t0000000000000000\n", ""),
+            ("CapInh:\t0000000000000000\n", ""),
         ] {
             let status = STATUS.replace(from, to);
             assert_ne!(status, STATUS);
-            assert!(!entry_ok(&status), "{to:?}");
+            assert_eq!(entry(&status), Err(Refused::Other), "{to:?}");
+        }
+    }
+
+    #[test]
+    fn inherited_capabilities_are_named() {
+        // systemd 255+: User=, seccomp settings, default bounding set.
+        for (from, to) in [
+            ("CapInh:\t0000000000000000", "CapInh:\t0000000000200100"),
+            ("CapAmb:\t0000000000000000", "CapAmb:\t0000000000000001"),
+        ] {
+            let status = STATUS.replace(from, to);
+            assert_eq!(entry(&status), Err(Refused::Inherited), "{to:?}");
+            // Any other fault is reported as such, not as inherited.
+            let root = status.replace("Uid:\t1000\t1000\t1000\t1000", "Uid:\t0\t0\t0\t0");
+            assert_eq!(entry(&root), Err(Refused::Other));
         }
     }
 }

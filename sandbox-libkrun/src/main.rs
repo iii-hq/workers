@@ -35,6 +35,10 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for ResilientStderr {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Single-threaded here: no thread or child keeps an inheritable or
+    // ambient capability that a sealed entry check refuses.
+    #[cfg(target_os = "linux")]
+    sandbox_libkrun::drop_inherited_capabilities();
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__folder-host")) {
         anyhow::ensure!(

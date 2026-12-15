@@ -22,6 +22,14 @@ pub mod worker_vm;
 pub use cli::app::{Cli, Commands};
 pub use cli::vm_boot::VmBootArgs;
 
+/// Clears this thread's inheritable and ambient capability sets. Call it
+/// first in `main`, before any other thread exists: every later thread and
+/// child then starts without them.
+#[cfg(target_os = "linux")]
+pub fn drop_inherited_capabilities() {
+    sealed::inherited::drop_inherited();
+}
+
 /// Entry point for the dedicated, explicitly provisioned folder-host exec only.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]

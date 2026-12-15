@@ -274,6 +274,7 @@ fn run(
     // BEFORE exec, and every granted fd remains CLOEXEC in the boot owner.
     unsafe {
         cmd.pre_exec(move || {
+            crate::sealed::inherited::drop_inherited();
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0
                 || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
             {

@@ -37,10 +37,10 @@ fn service_identity(status: &str) -> io::Result<()> {
 }
 pub fn verify_entry(status: &str) -> io::Result<()> {
     service_identity(status)?;
-    verify(
-        status,
-        &["CapInh", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs"],
-    )
+    verify(status, &["CapPrm", "CapEff", "NoNewPrivs"])?;
+    // The adapter clears both before this exec; name the cause if one is left.
+    verify(status, &["CapInh", "CapAmb"])
+        .map_err(|_| unsupported("inheritable or ambient capabilities present"))
 }
 pub fn verify_drop(status: &str) -> io::Result<()> {
     verify(
@@ -434,5 +434,21 @@ mod tests {
         assert!(verify_drop(good).is_ok());
         assert!(verify_drop(&good.replace("CapBnd: 0", "CapBnd: 200")).is_err());
         assert!(verify_drop(&good.replace("NoNewPrivs: 1", "")).is_err());
+    }
+    #[test]
+    fn inherited_capabilities_at_entry_are_named() {
+        let status = "Uid:\t10\t10\t10\t10\nGid:\t10\t10\t10\t10\nGroups:\t10\n\
+                      CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 1ff\nCapAmb: 0\nNoNewPrivs: 1\n";
+        assert!(verify_entry(status).is_ok());
+        let message = |s: &str| verify_entry(s).unwrap_err().to_string();
+        for (from, to) in [("CapInh: 0", "CapInh: 200100"), ("CapAmb: 0", "CapAmb: 1")] {
+            let inherited = status.replace(from, to);
+            assert!(message(&inherited).contains("inheritable or ambient capabilities"));
+            let privileged = inherited.replace("CapEff: 0", "CapEff: 1");
+            assert!(!message(&privileged).contains("inheritable"));
+        }
+        assert!(
+            !message(&status.replace("NoNewPrivs: 1", "NoNewPrivs: 0")).contains("inheritable")
+        );
     }
 }

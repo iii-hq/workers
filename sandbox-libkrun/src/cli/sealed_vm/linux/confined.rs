@@ -124,12 +124,31 @@ pub(super) fn unprivileged() -> io::Result<()> {
         libc::getuid() == 0
             || libc::getuid() != libc::geteuid()
             || libc::getgid() != libc::getegid()
-    } || !["CapEff:", "CapPrm:", "CapAmb:", "CapInh:"]
+    } {
+        return Err(unsupported(
+            "sealed VMM requires an unprivileged host identity",
+        ));
+    }
+    no_capabilities(&status)
+}
+
+/// Empty capability sets. Inheritable or ambient ones are named: `main`
+/// clears both, so one left means that the clear was refused.
+fn no_capabilities(status: &str) -> io::Result<()> {
+    if !["CapEff:", "CapPrm:"]
         .iter()
-        .all(|k| status_zero(&status, k))
+        .all(|k| status_zero(status, k))
     {
         return Err(unsupported(
             "sealed VMM requires an unprivileged host identity",
+        ));
+    }
+    if !["CapAmb:", "CapInh:"]
+        .iter()
+        .all(|k| status_zero(status, k))
+    {
+        return Err(unsupported(
+            "sealed VMM refuses inheritable or ambient capabilities",
         ));
     }
     Ok(())
@@ -520,6 +539,21 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_capabilities_are_named_at_the_host_identity_check() {
+        let clean = "CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n\
+                     CapEff:\t0000000000000000\nCapAmb:\t0000000000000000\n";
+        no_capabilities(clean).unwrap();
+        let message = |s: &str| no_capabilities(s).unwrap_err().to_string();
+        let inherited = clean.replace("CapInh:\t0000000000000000", "CapInh:\t0000000000200100");
+        assert!(message(&inherited).contains("inheritable or ambient"));
+        let ambient = clean.replace("CapAmb:\t0000000000000000", "CapAmb:\t0000000000000001");
+        assert!(message(&ambient).contains("inheritable or ambient"));
+        let privileged =
+            inherited.replace("CapPrm:\t0000000000000000", "CapPrm:\t0000000000200000");
+        assert!(message(&privileged).contains("unprivileged host identity"));
+    }
 
     #[test]
     fn only_a_one_line_map_of_a_host_user_counts_as_entered() {

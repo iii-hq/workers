@@ -120,6 +120,11 @@ mod tests {
             (F::VmStage(V::GuestCommand), StartCode::GuestInstall),
             (F::VmStage(V::BootAssets), StartCode::BootAssets),
             (F::VmStage(V::Pidfd), StartCode::Unclassified),
+            // A cause of its own, never the root step's NamespaceSetup.
+            (
+                F::VmStage(V::InheritedCapabilities),
+                StartCode::Unclassified,
+            ),
             (F::Preparation, StartCode::Unclassified),
             (F::Network, StartCode::NetworkSetup),
             (F::MountAdmission, StartCode::FileGrant),

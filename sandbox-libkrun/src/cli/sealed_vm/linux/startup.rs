@@ -26,10 +26,12 @@ const CHECKPOINTS: &[(u8, VmStage)] = &[
     (entry::PLACED, VmStage::VmmPlacement),
 ];
 
-/// The root step's VMM copy writes one of these in place of `V` when the
-/// kernel refuses its namespace step (`vmm_ns.rs` in iii-init).
+/// The root step's VMM copy writes one of these in place of `V` when its
+/// entry has inherited capabilities or the kernel refuses its namespace step
+/// (`vmm_ns.rs` in iii-init).
 fn helper_failure(byte: u8) -> Option<VmStage> {
     match byte {
+        b'c' => Some(VmStage::InheritedCapabilities),
         b'u' => Some(VmStage::NamespaceCreation),
         b'm' => Some(VmStage::IdentityMaps),
         _ => None,
@@ -75,6 +77,7 @@ mod tests {
     #[tokio::test]
     async fn the_vmm_copy_failure_bytes_name_the_namespace_step() {
         for (byte, stage) in [
+            (b'c', VmStage::InheritedCapabilities),
             (b'u', VmStage::NamespaceCreation),
             (b'm', VmStage::IdentityMaps),
             (b'x', VmStage::ChildFrame),

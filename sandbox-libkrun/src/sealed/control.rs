@@ -51,6 +51,8 @@ pub(crate) enum VmStage {
     CgroupMembership,
     SetupPipe,
     ChildFrame,
+    /// The root step's VMM copy found inheritable or ambient capabilities.
+    InheritedCapabilities,
     DescriptorInventory,
     NamespaceCreation,
     IdentityMaps,

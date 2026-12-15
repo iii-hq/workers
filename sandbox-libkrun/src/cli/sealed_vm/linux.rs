@@ -439,6 +439,7 @@ pub(super) async fn install(
     // std spawn error pipe. Only the explicit VMM resources survive exec.
     unsafe {
         cmd.pre_exec(move || {
+            crate::sealed::inherited::drop_inherited();
             // Only the trusted helper inherits this cwd. Unlike an open fd, cwd
             // is mapped to the copied mount tree by CLONE_NEWNS. The root fd
             // itself is CLOEXEC and is never included in the child frame.
