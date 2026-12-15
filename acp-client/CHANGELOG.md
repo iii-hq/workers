@@ -37,6 +37,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Why a turn ended early.** A turn the agent ended because it refused the
   request, hit the token limit or hit its limit of model requests ends with a
   notice line that says which. Before, it looked like any other end.
+- **The probe deletes its session.** After it closes the empty session it
+  opened to learn the agent's options, the probe deletes it when the agent
+  can delete sessions, so it no longer stays in the agent's history. A
+  failed or slow delete does not change the probe's result.
 
 ### Removed
 

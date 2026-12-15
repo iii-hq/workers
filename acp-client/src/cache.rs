@@ -38,6 +38,10 @@ pub struct AgentCaps {
     /// cache stored before this reads false.
     #[serde(default)]
     pub additional_directories: bool,
+    /// The agent deletes a session on `session/delete`; a cache stored
+    /// before this reads false.
+    #[serde(default)]
+    pub delete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -291,6 +295,7 @@ impl AgentCache {
                     .filter(|v| !v.is_null()),
             ),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
+            delete: advertised(session.get("delete").filter(|v| !v.is_null())),
             // `advertised` counts `null` as present, so it is dropped first.
             auth_status: advertised(
                 agent
@@ -314,6 +319,7 @@ impl AgentCache {
             prompt_image: marked("/session/prompt/image"),
             auth_status: marked("/auth/status"),
             additional_directories: marked("/session/additionalDirectories"),
+            delete: marked("/session/delete"),
         };
     }
 
@@ -570,6 +576,7 @@ mod tests {
                 prompt_image: true,
                 auth_status: false,
                 additional_directories: false,
+                delete: false,
             }
         );
         assert_eq!(
@@ -584,7 +591,7 @@ mod tests {
             "agent_capabilities": {
                 "load_session": true,
                 "prompt_capabilities": {"image": false},
-                "session_capabilities": {"close": {}},
+                "session_capabilities": {"close": {}, "delete": {}},
             },
             "auth_methods": [],
         }));
@@ -607,6 +614,7 @@ mod tests {
                 prompt_image: false,
                 auth_status: false,
                 additional_directories: false,
+                delete: true,
             }
         );
 
@@ -619,6 +627,17 @@ mod tests {
         assert!(!auth(json!({})));
         assert!(!auth(json!({"auth": {"status": null}})));
         assert!(!auth(json!({"auth": {"status": false}})));
+
+        let delete = |session_caps: Value| {
+            let mut cache = AgentCache::new("fp");
+            cache.absorb_initialize(
+                &json!({"agentCapabilities": {"sessionCapabilities": session_caps}}),
+            );
+            cache.caps.delete
+        };
+        assert!(!delete(json!({"delete": null})));
+        assert!(!delete(json!({"delete": false})));
+        assert!(!delete(json!({})));
     }
 
     #[test]
@@ -653,6 +672,7 @@ mod tests {
                 prompt_image: true,
                 auth_status: true,
                 additional_directories: true,
+                delete: true,
             }
         );
         assert_eq!(cache.auth_methods[0]["methodId"], "chat-gpt");
@@ -709,8 +729,10 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("auth_status");
+        stored["caps"].as_object_mut().unwrap().remove("delete");
         let back: AgentCache = serde_json::from_value(stored).unwrap();
         assert!(!back.caps.auth_status);
+        assert!(!back.caps.delete);
     }
 
     #[test]
