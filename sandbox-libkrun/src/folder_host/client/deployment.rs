@@ -6,7 +6,7 @@ use crate::folder_host::{
     PinId,
     service::{
         HANDSHAKE, frame,
-        mounted::{Admission, DeploymentRequest, Enroll, Mode, Placement, Receipt},
+        mounted::{Admission, DeploymentRequest, Enroll, Mode, Placement, ProjectRefusal, Receipt},
     },
 };
 use crate::sealed::handoff::packet;
@@ -158,9 +158,7 @@ impl Deployment {
         packet::send(&owner.admin, b"P", &[project.as_raw_fd()])?;
         let placement = match frame::read(&delivery, end)? {
             Admission::Placement(p) => p,
-            Admission::Refused(
-                super::super::service::mounted::ProjectRefusal::ProjectModeMismatch,
-            ) => return Err(denied("live-dir-v1: project mode mismatch")),
+            Admission::Refused(refused) => return Err(refusal(refused)),
         };
         if placement.project != project_id
             || placement.folder.mount == project_id.mount
@@ -235,10 +233,46 @@ impl Deployment {
         Ok((pending, expected.generation))
     }
 }
+fn refusal(refused: ProjectRefusal) -> io::Error {
+    denied(match refused {
+        ProjectRefusal::ProjectModeMismatch => "live-dir-v1: project mode mismatch",
+        ProjectRefusal::UnmountUnavailable => {
+            "live-dir-v1: cannot read /etc/mtab, so a non-root FUSE unmount would fail; \
+             link /etc/mtab to ../proc/self/mounts"
+        }
+    })
+}
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && !matches!(name, "." | "..")
         && !name.eq_ignore_ascii_case(".iii")
         && !name.contains(['/', '\0'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_unmount_refusal_reaches_the_manager_as_a_hint() -> io::Result<()> {
+        let (issuer, manager) = UnixStream::pair()?;
+        let end = Instant::now() + HANDSHAKE;
+        frame::write(&issuer, &ProjectRefusal::UnmountUnavailable, end)?;
+        let Admission::Refused(refused) = frame::read(&manager, end)? else {
+            panic!("a refusal must not decode as a placement");
+        };
+        let err = refusal(refused);
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            err.to_string(),
+            "live-dir-v1: cannot read /etc/mtab, so a non-root FUSE unmount would fail; \
+             link /etc/mtab to ../proc/self/mounts"
+        );
+        assert_eq!(
+            refusal(ProjectRefusal::ProjectModeMismatch).to_string(),
+            "live-dir-v1: project mode mismatch"
+        );
+        Ok(())
+    }
 }

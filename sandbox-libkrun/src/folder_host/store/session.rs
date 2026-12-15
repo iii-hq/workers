@@ -28,6 +28,15 @@ use std::{
 
 const LIMIT: Duration = Duration::from_secs(5);
 const TOOL: &str = "/usr/bin/fusermount3";
+/// A non-root `fusermount3 -u` reads this to find the caller's mount (libfuse
+/// `may_unmount`). The mount itself works without it; the detach does not.
+pub(in crate::folder_host) const MTAB: &str = "/etc/mtab";
+/// Whether this host could detach a folder that the publisher mounts.
+pub(in crate::folder_host) fn unmount_ready(mtab: &std::path::Path) -> bool {
+    File::open(mtab)
+        .and_then(|f| f.metadata())
+        .is_ok_and(|m| m.is_file())
+}
 struct Process(Child);
 impl Process {
     fn success(&mut self) -> io::Result<()> {

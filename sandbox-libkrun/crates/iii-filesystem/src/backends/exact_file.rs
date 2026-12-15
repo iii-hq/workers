@@ -200,6 +200,7 @@ impl DynFileSystem for ExactFileFs {
         if self.access_mode(ino, handle)? == 0 {
             return Err(platform::ebadf());
         }
+        // Tests only; for guest KILL_SUIDGID writes see src/sealed/exact_file/export.rs.
         if kill_priv || delayed {
             return Err(platform::eopnotsupp());
         }

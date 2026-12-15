@@ -22,6 +22,7 @@ mod persistent;
 mod placement;
 mod session;
 pub(super) use mounted::MountedOwner;
+pub(super) use session::{MTAB, unmount_ready};
 mod pins;
 mod publish;
 pub(super) use data::Publisher;

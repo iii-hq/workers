@@ -4,7 +4,11 @@
 //! Mounted-only private manager protocol. No mount labels or directory rights on control.
 
 use super::{HANDSHAKE, frame, inheritance, session};
-use crate::folder_host::{PinId, client::Activation, store::MountedOwner};
+use crate::folder_host::{
+    PinId,
+    client::Activation,
+    store::{self, MountedOwner},
+};
 use crate::sealed::handoff::packet;
 use crate::wire::SealRun;
 use serde::{Deserialize, Serialize};
@@ -12,6 +16,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::num::NonZeroU64;
 use std::os::{fd::AsRawFd, unix::net::UnixStream};
+use std::path::Path;
 use std::time::Instant;
 
 #[derive(Serialize, Deserialize)]
@@ -53,20 +58,29 @@ pub(in crate::folder_host) enum Admission {
     Placement(Placement),
     Refused(ProjectRefusal),
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::folder_host) enum ProjectRefusal {
     ProjectModeMismatch,
+    /// A non-root unmount could not find the folder: it would stay mounted.
+    UnmountUnavailable,
 }
 
-pub(super) fn serve(admin: UnixStream, delivery: UnixStream, project: File) -> io::Result<()> {
+/// Refusals that need no mount, state or helper process.
+fn refusal(project: &File, mtab: &Path) -> io::Result<Option<ProjectRefusal>> {
     use std::os::unix::fs::MetadataExt;
     // Necessary, never sufficient: the store still verifies the complete profile.
     if project.metadata()?.mode() & 0o7777 != 0o711 {
-        frame::write(
-            &delivery,
-            &ProjectRefusal::ProjectModeMismatch,
-            Instant::now() + HANDSHAKE,
-        )?;
+        return Ok(Some(ProjectRefusal::ProjectModeMismatch));
+    }
+    if !store::unmount_ready(mtab) {
+        return Ok(Some(ProjectRefusal::UnmountUnavailable));
+    }
+    Ok(None)
+}
+
+pub(super) fn serve(admin: UnixStream, delivery: UnixStream, project: File) -> io::Result<()> {
+    if let Some(refused) = refusal(&project, Path::new(store::MTAB))? {
+        frame::write(&delivery, &refused, Instant::now() + HANDSHAKE)?;
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let mut owner = MountedOwner::provision(&project)
@@ -115,4 +129,49 @@ fn deployed(owner: &mut MountedOwner, admin: UnixStream, delivery: UnixStream) -
     drop(control);
     drop(delivery);
     inheritance::supervised(admin, issuer, |s| session(s, |a| grant.authorize(a)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn refuses_before_mounting_when_a_non_root_unmount_cannot_work() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project)?;
+        let file = |mode| -> io::Result<File> {
+            std::fs::set_permissions(&project, std::fs::Permissions::from_mode(mode))?;
+            File::open(&project)
+        };
+        let linked = dir.path().join("mtab");
+        symlink("/proc/self/mounts", &linked)?;
+        let missing = dir.path().join("missing");
+        let dangling = dir.path().join("dangling");
+        symlink(&missing, &dangling)?;
+        assert_eq!(refusal(&file(0o711)?, &linked)?, None);
+        for bad in [&missing, &dangling, dir.path()] {
+            assert_eq!(
+                refusal(&file(0o711)?, bad)?,
+                Some(ProjectRefusal::UnmountUnavailable)
+            );
+        }
+        // The mode check keeps its place and wording.
+        assert_eq!(
+            refusal(&file(0o700)?, &missing)?,
+            Some(ProjectRefusal::ProjectModeMismatch)
+        );
+        // SAFETY: credential getter without arguments.
+        if unsafe { libc::geteuid() } != 0 {
+            let unreadable = dir.path().join("unreadable");
+            std::fs::write(&unreadable, b"")?;
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000))?;
+            assert_eq!(
+                refusal(&file(0o711)?, &unreadable)?,
+                Some(ProjectRefusal::UnmountUnavailable)
+            );
+        }
+        Ok(())
+    }
 }
