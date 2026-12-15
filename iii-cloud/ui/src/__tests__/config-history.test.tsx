@@ -7,14 +7,15 @@ import { byText, click, el, flush, board as mountBoard, text, ui, usePage } from
 
 usePage()
 
-/** The board, with the reads it makes settled, and the history unfolded (it is folded until the person asks). */
+/** The History tab of Secrets & variables. */
+const history = () => [...el.querySelectorAll('[role=tab]')].find((t) => t.textContent?.startsWith('History'))
+/** The board, with the reads it makes settled, and the History tab open. */
 const board = async (...a: Parameters<typeof mountBoard>) => {
   const h = await mountBoard(...a)
   for (let i = 0; i < 5; i++) await flush()
-  if (fold()) await click(fold())
+  await click(history())
   return h
 }
-const fold = () => el.querySelector('[aria-label="Configuration history"] button[aria-expanded]')
 
 const section = () => el.querySelector('[aria-label="Configuration history"]') as HTMLElement
 const reads = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
@@ -35,18 +36,18 @@ const changeSelect = async (label: string, value: string) => {
 }
 const links = () => [...section().querySelectorAll('a')].map((a) => a.textContent?.replace(' (opens in a new tab)', ''))
 
-describe('folded', () => {
-  it('is one line until the person asks: what runs now, the link to iii cloud and Show', async () => {
+describe('the tab', () => {
+  it('is the History tab: its count, what runs now and the link to iii cloud; no fold', async () => {
     await mountBoard('config-history')
     for (let i = 0; i < 5; i++) await flush()
+    expect(history()?.textContent).toMatch(/^History\d+$/)
+    expect(section()).toBeNull()
+    await click(history())
     expect(section().textContent).toContain('v2 is in production · applied')
     expect(section().textContent).toContain('by you')
-    expect(links()).toEqual(['In iii cloud'])
-    expect(section().querySelector('.iii-cloud-vrow')).toBeNull()
-    expect(fold()?.textContent).toBe('Show')
-    await click(fold())
-    expect(fold()?.textContent).toBe('Hide')
+    expect(links()[0]).toBe('In iii cloud')
     expect(section().querySelector('.iii-cloud-vrow')).not.toBeNull()
+    expect(section().querySelector('button[aria-expanded]:not([aria-label])')).toBeNull()
   })
 })
 

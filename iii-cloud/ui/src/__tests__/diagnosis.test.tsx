@@ -59,7 +59,7 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     await click(btn('Set REDIS_URL in dev'))
     await settle()
     expect(h.calls.some((c) => c.id === 'iii-cloud::handoff')).toBe(false)
-    expect(el.querySelector('.iii-cloud-ovtitle')?.textContent).toBe('Secrets & variables')
+    expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe('Secrets & variables')
   })
 
   it('another diagnosed cause keeps "Fix with your agent", with the diagnosis as what to do', async () => {
