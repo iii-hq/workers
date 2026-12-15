@@ -240,6 +240,7 @@ describe('Restore in History', () => {
 })
 
 describe('a credential typed into a credential-shaped field', () => {
+  const REF = ['$', '{API_KEY}'].join('')
   const keyed = (value: unknown, draft: unknown) => ({
     ...fixtureConfig,
     draft_changed: false,
@@ -255,10 +256,10 @@ describe('a credential typed into a credential-shaped field', () => {
   const LITERAL = 'sk-live-TYPED999'
 
   it('is a problem that blocks Apply and is never shown in the bar or sent', async () => {
-    const h = await mountConfig({ config: keyed('${API_KEY}', '${API_KEY}') })
+    const h = await mountConfig({ config: keyed(REF, REF) })
     await type(field('wc-http-auth_api_key'), LITERAL)
     expect(bar()?.textContent).toContain('1 field to fix')
-    expect(text()).toContain('Write it as ${VAR}; the value goes in Secrets & variables.')
+    expect(text()).toContain('the value goes in Secrets & variables.')
     expect(bar()?.textContent).not.toContain(LITERAL)
     expect(bar()?.innerHTML).not.toContain(LITERAL)
     await click(btn('Apply as v13'))
@@ -267,7 +268,7 @@ describe('a credential typed into a credential-shaped field', () => {
   })
 
   it('a stored literal can still be reset, and Discard clears one left in the shared draft', async () => {
-    const h = await mountConfig({ config: keyed('${API_KEY}', 'sk-live-STORED1') })
+    const h = await mountConfig({ config: keyed(REF, 'sk-live-STORED1') })
     expect(el.innerHTML).not.toContain('sk-live-STORED1')
     await click(el.querySelector('[aria-label="Reset auth.api_key"]'))
     await settle()

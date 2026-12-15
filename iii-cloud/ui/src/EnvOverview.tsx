@@ -450,7 +450,7 @@ export function nextAction(
               (d) =>
                 d.type !== 'rollback' &&
                 d.number < liveCloud.number &&
-                notServed.some((c) => sameCommit(c.sha, d.commit.sha)),
+                notServed.some((c) => sameCommit(c.sha, d.commit?.sha ?? '')),
             )
             .sort((x, y) => y.number - x.number)[0]
         : undefined
@@ -504,7 +504,7 @@ export function nextAction(
     detail: `${
       p && sameCommit(live.sha, p.checkout.head)
         ? `${name} serves ${branch ?? 'your branch'} at ${sha7(p.checkout.head)}, its newest commit.`
-        : `${name} serves ${sha7(live.sha)} on ${opts.cloud?.find((d) => d.id === live.id)?.commit.branch ?? env?.branch ?? `${name}'s branch`}.`
+        : `${name} serves ${sha7(live.sha)} on ${opts.cloud?.find((d) => d.id === live.id)?.commit?.branch ?? env?.branch ?? `${name}'s branch`}.`
     }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
   }
 }
@@ -688,8 +688,8 @@ export function servingOf(s: Status, envId: string, cloud: CloudDeployment[] | n
     return {
       id: c.id,
       number: c.number,
-      sha: c.commit.sha,
-      message: c.commit.message ?? null,
+      sha: c.commit?.sha ?? '',
+      message: c.commit?.message ?? null,
       since: c.finished_at ?? c.created_at,
       rollbackOf: c.type === 'rollback' ? (c.rollback_of ?? null) : null,
     }

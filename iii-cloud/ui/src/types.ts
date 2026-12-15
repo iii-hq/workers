@@ -117,7 +117,10 @@ export type CloudDeployment = {
   status: 'queued' | 'in_progress' | 'needs_action' | 'ready' | 'failed' | 'replaced' | 'canceled'
   /** The one that serves the environment. */
   current: boolean
-  commit: { sha: string; branch?: string; message?: string }
+  /** Where its code came from: a commit of the repository, or code the team's CI uploaded. */
+  source?: { kind: 'commit' | 'upload'; size?: number | null; upload_id?: string | null }
+  /** Null for uploaded code unless the CI named a commit. */
+  commit: { sha: string; branch?: string | null; message?: string } | null
   triggered_by: { user_id: string | null; api_key_id: string | null }
   /** The deployment a rollback brings back (`type: 'rollback'`); null for any other. */
   rollback_of?: string | null

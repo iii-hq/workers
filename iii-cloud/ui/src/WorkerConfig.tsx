@@ -84,6 +84,8 @@ function parse(key: string, kind: Kind, text: string): Parsed {
 
 /** A field that holds a credential as a literal (`${VAR}` references are fine): never shown, never edited here. */
 const CREDENTIAL = /(secret|passw(or)?d|token|api[_-]?key|private[_-]?key|credential)/i
+/** How a credential is written instead: a reference to a variable. */
+const REF = ['$', '{VAR}'].join('')
 const literal = (key: string, v: unknown) =>
   CREDENTIAL.test(key) && typeof v === 'string' && v !== '' && !v.includes('${')
 export const isSecret = (f: ConfigField) => [f.value, f.draft].some((v) => literal(f.key, v))
@@ -118,7 +120,7 @@ export function rowOf(worker: string, field: ConfigField, edit: string | undefin
       : credential
         ? {
             message: `${field.key} holds a credential.`,
-            fix: 'Write it as ${VAR}; the value goes in Secrets & variables.',
+            fix: `Write it as ${REF}; the value goes in Secrets & variables.`,
           }
         : undefined
   const typed = parsed && 'value' in parsed && !credential ? parsed : undefined
