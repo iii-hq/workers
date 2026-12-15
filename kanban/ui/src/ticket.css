@@ -355,7 +355,7 @@
 }
 
 /* Open ticket on the ticket already shown: the title it scrolled to glows once. */
-@keyframes kb-title-reveal {
+@keyframes kanban-title-reveal {
   from {
     background-color: var(--color-surface-active);
   }
@@ -366,7 +366,7 @@
 
 [data-iii-ui="kanban"] .kb-titlebar__title[data-revealed] {
   border-radius: var(--radius-sm);
-  animation: kb-title-reveal 1s var(--motion-ease-standard, ease-out);
+  animation: kanban-title-reveal calc(var(--motion-duration-panel) * 4) var(--motion-ease-standard, ease-out);
 }
 
 @media (prefers-reduced-motion: reduce) {

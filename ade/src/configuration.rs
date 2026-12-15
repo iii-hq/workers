@@ -741,7 +741,7 @@ mod tests {
         let description = s["properties"]["injectableUi"]["description"]
             .as_str()
             .unwrap();
-        assert!(description.contains("ade::ui::asset"), "{description}");
+        assert!(description.contains("Worker pages"), "{description}");
     }
 
     #[test]
