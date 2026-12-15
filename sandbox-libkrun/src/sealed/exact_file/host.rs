@@ -186,6 +186,25 @@ fn reply(ctrl: &mut UnixStream, g: &[u8; 32], seq: u64, result: io::Result<u64>)
     ctrl.write_all(&frame)
 }
 
+/// The VFS rule for a write without CAP_FSETID: clear set-user-ID, and
+/// set-group-ID when group execute is set. Linux puts FUSE_WRITE_KILL_SUIDGID
+/// on such guest writes; apply it here whatever this process's capabilities.
+fn kill_set_id(file: &File) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    const SUID: u32 = 0o4000;
+    const SGID: u32 = 0o2000;
+    const GROUP_EXEC: u32 = 0o010;
+    let mode = file.metadata()?.permissions().mode();
+    let mut kill = mode & SUID;
+    if mode & (SGID | GROUP_EXEC) == SGID | GROUP_EXEC {
+        kill |= SGID;
+    }
+    if kill != 0 {
+        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o7777 & !kill))?;
+    }
+    Ok(())
+}
+
 // The SDK decides buffer sizes. These positional reads run on the mediator's
 // dedicated thread, never an engine executor. Do not accumulate an entire
 // application request or mutate the shared file-description offset.
@@ -314,6 +333,7 @@ async fn serve(
                 let mut received = 0u64;
                 let mut written = 0u64;
                 let mut stopped = false;
+                let mut killed = false;
                 let mut error = None;
                 while received < size {
                     let piece = input
@@ -331,7 +351,13 @@ async fn serve(
                         if channels.closed.load(Ordering::SeqCst) {
                             return Err(ERR(libc::ECANCELED));
                         }
-                        match file.write_at(&piece, offset + written) {
+                        let ready = if killed {
+                            Ok(())
+                        } else {
+                            killed = true;
+                            kill_set_id(file)
+                        };
+                        match ready.and_then(|()| file.write_at(&piece, offset + written)) {
                             Ok(n) => {
                                 written += n as u64;
                                 stopped = n < piece.len();

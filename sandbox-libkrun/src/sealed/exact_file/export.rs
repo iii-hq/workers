@@ -109,7 +109,7 @@ impl DynFileSystem for Export {
         offset: u64,
         _: Option<u64>,
         delayed: bool,
-        kill_priv: bool,
+        _kill_priv: bool,
         _: u32,
     ) -> io::Result<usize> {
         if ino != LEAF {
@@ -118,7 +118,9 @@ impl DynFileSystem for Export {
         if self.0.read_only() {
             return Err(io::Error::from_raw_os_error(libc::EROFS));
         }
-        if delayed || kill_priv {
+        // Linux sets kill_priv on every direct write by a caller without
+        // CAP_FSETID, so it is the normal case. The host applies the rule.
+        if delayed {
             return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
         }
         let source = input
@@ -216,6 +218,90 @@ mod tests {
                 .export(0)
                 .is_err()
         );
+        owner.revoke()?;
+        owner.drain()
+    }
+
+    /// The R7 exact-files order: the host renames `b` and creates a new `b`,
+    /// then the unprivileged guest writes 2 MiB + 37 at offset 7 through its
+    /// held handle and reads it back. Its kernel sends the virtio-fs chunks
+    /// (at most 1 MiB each) with lock owner and KILL_SUIDGID set.
+    #[test]
+    fn guest_write_to_a_renamed_held_file_goes_to_its_inode_and_kills_set_id() -> io::Result<()> {
+        use std::fs::{OpenOptions, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+        const CHUNK: usize = 1 << 20;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("b");
+        std::fs::write(&path, [9; 16])?;
+        let held = OpenOptions::new().read(true).write(true).open(&path)?;
+        let g = [7; 32];
+        let (owner, ends) = Owner::new(g, vec![(held.try_clone()?, GrantMode::ReadWrite)])?;
+        let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export(0)?;
+        let ctx = Context {
+            uid: 1000,
+            gid: 1000,
+            pid: 1,
+        };
+        let flags = (libc::O_RDWR | libc::O_LARGEFILE) as u32;
+        let h = fs.open(ctx, LEAF, false, flags)?.0.unwrap();
+        std::fs::rename(&path, dir.path().join("held-b"))?;
+        std::fs::write(&path, [5; 16])?;
+        // A held file with set-ID bits: the write must not keep them.
+        held.set_permissions(Permissions::from_mode(0o6770))?;
+        let payload: Vec<u8> = (0..2 * CHUNK + 37).map(|i| (i % 251) as u8).collect();
+        for (i, chunk) in payload.chunks(CHUNK).enumerate() {
+            let at = 7 + (i * CHUNK) as u64;
+            let n = fs.write(
+                ctx,
+                LEAF,
+                h,
+                &mut In(chunk),
+                chunk.len() as u32,
+                at,
+                Some(1),
+                false,
+                true,
+                flags,
+            )?;
+            assert_eq!(n, chunk.len());
+        }
+        let mut back = Out(Vec::new());
+        while back.0.len() < payload.len() {
+            let left = (payload.len() - back.0.len()).min(CHUNK) as u32;
+            let at = 7 + back.0.len() as u64;
+            assert!(fs.read(ctx, LEAF, h, &mut back, left, at, Some(1), flags)? > 0);
+        }
+        assert_eq!(back.0, payload);
+        fs.release(ctx, LEAF, flags, h, false, false, Some(1))?;
+        let mut expected = vec![9; 7];
+        expected.extend_from_slice(&payload);
+        assert_eq!(std::fs::read(dir.path().join("held-b"))?, expected);
+        assert_eq!(std::fs::read(&path)?, [5; 16]);
+        assert_eq!(held.metadata()?.permissions().mode() & 0o7777, 0o770);
+        owner.revoke()?;
+        owner.drain()
+    }
+
+    #[test]
+    fn a_write_keeps_set_group_id_without_group_execute() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let file = tempfile::tempfile()?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o2660))?;
+        let g = [8; 32];
+        let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
+        let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export(0)?;
+        let ctx = Context {
+            uid: 1000,
+            gid: 1000,
+            pid: 1,
+        };
+        let h = fs.open(ctx, LEAF, false, 2)?.0.unwrap();
+        assert_eq!(
+            fs.write(ctx, LEAF, h, &mut In(b"x"), 1, 0, None, false, true, 2)?,
+            1
+        );
+        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, 0o2660);
         owner.revoke()?;
         owner.drain()
     }
