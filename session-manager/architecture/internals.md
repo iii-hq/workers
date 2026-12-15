@@ -184,10 +184,12 @@ Record per line, discriminated by `type`:
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
   update; there is **no compaction** today (see §11).
-- **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
-  `delete_meta` (the service calls all three when deleting a session) rewrite
+- **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
-  state becomes empty the file is removed.
+  state becomes empty the file is removed. `delete_active_leaf` appends a
+  `{"type":"leaf","entry_id":null}` line instead (nothing when there is no
+  leaf): deleting a session clears the leaf, then the entries, then the
+  meta, so no step copies the transcript it is about to remove.
 - **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
   replayed on first transcript access (read one line at a time, never whole), then kept
   in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the

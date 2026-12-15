@@ -1628,8 +1628,21 @@ impl SessionStore for FsStore {
         self.append_and_apply(session_id, record).await
     }
 
+    /// Appends a `leaf` record clearing the pointer instead of rewriting
+    /// the file: `session::delete` clears the leaf before the entries, and
+    /// a rewrite would first copy the whole transcript (failing when the
+    /// disk is short of that much space) only to remove it next. With no
+    /// leaf there is nothing to write, so an unknown session gets no file.
     async fn delete_active_leaf(&self, session_id: &str) -> Result<(), StoreError> {
-        self.mutate_snapshot(session_id, |s| s.leaf = None).await
+        let mut cache = self.loaded(session_id).await?;
+        if cache.session(session_id).leaf.is_none() {
+            return Ok(());
+        }
+        let record = Record::Leaf { entry_id: None };
+        let (loc, _) = self.append_record(session_id, &record)?;
+        cache.session(session_id).apply(record, loc);
+        cache.wrote(session_id);
+        Ok(())
     }
 
     async fn put_attachment(&self, meta: &AttachmentMeta, bytes: &[u8]) -> Result<(), StoreError> {
@@ -3465,7 +3478,10 @@ mod tests {
         check(store.list_entries("s_1").await.unwrap());
 
         // A snapshot rewrite (dropping the leaf) moves every line.
-        store.delete_active_leaf("s_1").await.unwrap();
+        store
+            .mutate_snapshot("s_1", |s| s.leaf = None)
+            .await
+            .unwrap();
         check(store.list_entries("s_1").await.unwrap());
         let ids = vec!["e_3".to_string(), "nope".to_string(), "e_1".to_string()];
         let picked = store.get_entries("s_1", &ids).await.unwrap();
@@ -3540,7 +3556,12 @@ mod tests {
         assert_eq!(swapped.len(), text.len());
         std::fs::write(&path, &swapped).unwrap();
 
-        assert!(store.delete_active_leaf("s_1").await.is_err());
+        assert!(
+            store
+                .mutate_snapshot("s_1", |s| s.leaf = None)
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), swapped);
         assert!(store.get_entry("s_1", "e_1").await.is_err());
     }
@@ -3611,7 +3632,10 @@ mod tests {
         let appended = held[0].size;
         assert!(appended > 10_000, "the append line carries the meta");
 
-        store.delete_active_leaf("s_1").await.unwrap();
+        store
+            .mutate_snapshot("s_1", |s| s.leaf = None)
+            .await
+            .unwrap();
 
         let cached = store.list_entry_summaries("s_1").await.unwrap()[0].size;
         let replayed = FsStore::new(dir.path())
@@ -3623,5 +3647,101 @@ mod tests {
         assert!(replayed < 1_000, "{replayed}");
         assert_eq!(cached, replayed);
         assert_eq!(held[0].size, appended, "a held summary is not changed");
+    }
+
+    /// `session::delete` clears the leaf before the entries. Clearing it
+    /// must append, not rewrite: a rewrite copies every live entry into a
+    /// temporary file first, so deleting a large session failed (and kept
+    /// failing) when the disk was short of that much space. No snapshot
+    /// written during a delete may hold an entry.
+    #[tokio::test]
+    async fn deleting_a_session_never_copies_its_transcript() {
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FsStore::new(dir.path()).unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        let copied = Arc::new(Mutex::new(Vec::<usize>::new()));
+        store.after_snapshot_write = Some(Arc::new({
+            let copied = Arc::clone(&copied);
+            let path = path.clone();
+            move |_| {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let entries = text
+                    .lines()
+                    .filter(|l| l.contains(r#""type":"entry""#) || l.contains(r#""type":"append""#))
+                    .count();
+                copied.lock().unwrap().push(entries);
+            }
+        }));
+        let store = Arc::new(store);
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        store
+            .put_entry("s_1", &entry("e_1", None, &"x".repeat(10_000), 0))
+            .await
+            .unwrap();
+        store
+            .commit_append("s_1", &entry("e_2", None, &"y".repeat(10_000), 0), false)
+            .await
+            .unwrap();
+
+        let service = crate::service::SessionService::new(
+            store.clone(),
+            &crate::config::WorkerConfig::default(),
+        );
+        let (deleted, _) = service
+            .delete(crate::functions::delete::DeleteRequest {
+                session_id: "s_1".into(),
+            })
+            .await
+            .unwrap();
+
+        assert!(deleted.deleted);
+        assert!(!path.exists());
+        let copied = copied.lock().unwrap().clone();
+        assert!(!copied.is_empty(), "the delete wrote snapshots");
+        assert!(
+            copied.iter().all(|n| *n == 0),
+            "a snapshot copied the transcript: {copied:?}"
+        );
+    }
+
+    /// Clearing the leaf appends one record and reads back as no leaf, the
+    /// entries untouched; with no leaf to clear it writes nothing, so an
+    /// unknown session gets no file.
+    #[tokio::test]
+    async fn clearing_the_leaf_appends_without_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        store
+            .commit_append("s_1", &entry("e_1", None, "one", 0), false)
+            .await
+            .unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        store.delete_active_leaf("s_1").await.unwrap();
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.starts_with(&before), "the file was rewritten");
+        assert_eq!(store.lock().rewrites("s_1"), 0);
+        assert_eq!(store.get_active_leaf("s_1").await.unwrap(), None);
+        let fresh = FsStore::new(dir.path()).unwrap();
+        assert_eq!(fresh.get_active_leaf("s_1").await.unwrap(), None);
+        assert_eq!(fresh.list_entries("s_1").await.unwrap().len(), 1);
+
+        store.delete_active_leaf("s_1").await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+        store.delete_active_leaf("s_unknown").await.unwrap();
+        assert!(
+            !dir.path()
+                .join(format!("{}.jsonl", encode_session_id("s_unknown")))
+                .exists()
+        );
     }
 }
