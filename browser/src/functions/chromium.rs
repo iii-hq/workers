@@ -29,8 +29,8 @@ pub struct InstallSupport {
     pub approx_download_mb: u64,
     /// iii cloud only: the first browser call installs a missing Chromium by
     /// itself (the answer can be `chromium_installing:`, retry after its hint).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub on_first_use: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_first_use: Option<bool>,
     /// Why there is no download here (unsupported platforms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -107,7 +107,7 @@ pub fn install_support() -> InstallSupport {
         platform: platform.map(str::to_string),
         dir: chromium::install_dir().display().to_string(),
         approx_download_mb: chromium::APPROX_DOWNLOAD_MB,
-        on_first_use: platform.is_some() && chromium::on_iii_cloud(),
+        on_first_use: (platform.is_some() && chromium::on_iii_cloud()).then_some(true),
         reason: platform
             .is_none()
             .then(|| chromium::unsupported_reason(os, arch)),
@@ -164,7 +164,7 @@ mod tests {
         assert!(support.dir.ends_with("chrome"), "{}", support.dir);
         assert_eq!(support.approx_download_mb, chromium::APPROX_DOWNLOAD_MB);
         // Off iii cloud the key is absent: local output is main's.
-        assert!(!support.on_first_use);
+        assert_eq!(support.on_first_use, None);
         let json = serde_json::to_value(&support).unwrap();
         assert!(json.get("on_first_use").is_none(), "{json}");
     }
