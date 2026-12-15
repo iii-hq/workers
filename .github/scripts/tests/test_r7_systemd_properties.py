@@ -10,6 +10,7 @@ sources (line numbers are v255); a property or a form outside it fails here.
 import ipaddress
 import re
 import shlex
+import time
 import unittest
 from pathlib import Path
 
@@ -31,8 +32,39 @@ NAMESPACES = {'cgroup', 'ipc', 'net', 'mnt', 'pid', 'user', 'uts'}
 CONTROLLERS = {'cpu', 'cpuacct', 'cpuset', 'io', 'blkio', 'memory', 'devices', 'pids', 'bpf-firewall',
                'bpf-devices', 'bpf-foreign', 'bpf-socket-bind', 'bpf-restrict-network-interfaces'}
 OUTPUTS = {'inherit', 'null', 'tty', 'kmsg', 'kmsg+console', 'journal', 'journal+console', 'socket'}
-TIME = re.compile(r'(\d+(\.\d+)?\s*(usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|'
-                  r'days|day|d|weeks|week|w|months|month|M|years|year|y)?\s*)+')
+# time-util.c parse_sec() units.
+TIME_UNITS = {'', 'usec', 'us', 'msec', 'ms', 'seconds', 'second', 'sec', 's', 'minutes', 'minute', 'min', 'm',
+              'hours', 'hour', 'hr', 'h', 'days', 'day', 'd', 'weeks', 'week', 'w', 'months', 'month', 'M',
+              'years', 'year', 'y'}
+TIME_PART = re.compile(r'\s*(\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*')
+# af-list.h, from generate-af-list.sh: the AF_ names of <sys/socket.h>
+# except AF_UNSPEC and AF_MAX (glibc 2.39, Ubuntu 24.04).
+ADDRESS_FAMILIES = {
+    'AF_ALG', 'AF_APPLETALK', 'AF_ASH', 'AF_ATMPVC', 'AF_ATMSVC', 'AF_AX25', 'AF_BLUETOOTH', 'AF_BRIDGE',
+    'AF_CAIF', 'AF_CAN', 'AF_DECnet', 'AF_ECONET', 'AF_FILE', 'AF_IB', 'AF_IEEE802154', 'AF_INET', 'AF_INET6',
+    'AF_IPX', 'AF_IRDA', 'AF_ISDN', 'AF_IUCV', 'AF_KCM', 'AF_KEY', 'AF_LLC', 'AF_LOCAL', 'AF_MCTP', 'AF_MPLS',
+    'AF_NETBEUI', 'AF_NETLINK', 'AF_NETROM', 'AF_NFC', 'AF_PACKET', 'AF_PHONET', 'AF_PPPOX', 'AF_QIPCRTR',
+    'AF_RDS', 'AF_ROSE', 'AF_ROUTE', 'AF_RXRPC', 'AF_SECURITY', 'AF_SMC', 'AF_SNA', 'AF_TIPC', 'AF_UNIX',
+    'AF_VSOCK', 'AF_WANPIPE', 'AF_X25', 'AF_XDP'}
+# errno-list.h, from generate-errno-list.sh: the E names of <errno.h>
+# except ECANCELLED and EREFUSED (Linux 6.8 headers, Ubuntu 24.04).
+ERRNO_NAMES = {
+    'E2BIG', 'EACCES', 'EADDRINUSE', 'EADDRNOTAVAIL', 'EADV', 'EAFNOSUPPORT', 'EAGAIN', 'EALREADY', 'EBADE',
+    'EBADF', 'EBADFD', 'EBADMSG', 'EBADR', 'EBADRQC', 'EBADSLT', 'EBFONT', 'EBUSY', 'ECANCELED', 'ECHILD',
+    'ECHRNG', 'ECOMM', 'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EDEADLK', 'EDEADLOCK', 'EDESTADDRREQ',
+    'EDOM', 'EDOTDOT', 'EDQUOT', 'EEXIST', 'EFAULT', 'EFBIG', 'EHOSTDOWN', 'EHOSTUNREACH', 'EHWPOISON', 'EIDRM',
+    'EILSEQ', 'EINPROGRESS', 'EINTR', 'EINVAL', 'EIO', 'EISCONN', 'EISDIR', 'EISNAM', 'EKEYEXPIRED',
+    'EKEYREJECTED', 'EKEYREVOKED', 'EL2HLT', 'EL2NSYNC', 'EL3HLT', 'EL3RST', 'ELIBACC', 'ELIBBAD', 'ELIBEXEC',
+    'ELIBMAX', 'ELIBSCN', 'ELNRNG', 'ELOOP', 'EMEDIUMTYPE', 'EMFILE', 'EMLINK', 'EMSGSIZE', 'EMULTIHOP',
+    'ENAMETOOLONG', 'ENAVAIL', 'ENETDOWN', 'ENETRESET', 'ENETUNREACH', 'ENFILE', 'ENOANO', 'ENOBUFS', 'ENOCSI',
+    'ENODATA', 'ENODEV', 'ENOENT', 'ENOEXEC', 'ENOKEY', 'ENOLCK', 'ENOLINK', 'ENOMEDIUM', 'ENOMEM', 'ENOMSG',
+    'ENONET', 'ENOPKG', 'ENOPROTOOPT', 'ENOSPC', 'ENOSR', 'ENOSTR', 'ENOSYS', 'ENOTBLK', 'ENOTCONN', 'ENOTDIR',
+    'ENOTEMPTY', 'ENOTNAM', 'ENOTRECOVERABLE', 'ENOTSOCK', 'ENOTSUP', 'ENOTTY', 'ENOTUNIQ', 'ENXIO',
+    'EOPNOTSUPP', 'EOVERFLOW', 'EOWNERDEAD', 'EPERM', 'EPFNOSUPPORT', 'EPIPE', 'EPROTO', 'EPROTONOSUPPORT',
+    'EPROTOTYPE', 'ERANGE', 'EREMCHG', 'EREMOTE', 'EREMOTEIO', 'ERESTART', 'ERFKILL', 'EROFS', 'ESHUTDOWN',
+    'ESOCKTNOSUPPORT', 'ESPIPE', 'ESRCH', 'ESRMNT', 'ESTALE', 'ESTRPIPE', 'ETIME', 'ETIMEDOUT', 'ETOOMANYREFS',
+    'ETXTBSY', 'EUCLEAN', 'EUNATCH', 'EUSERS', 'EWOULDBLOCK', 'EXDEV', 'EXFULL'}
+ERRNO_MAX = 4095  # errno-list.h:9
 
 
 def absolute(path):
@@ -56,25 +88,44 @@ def words(check):
 
 
 def inverted_list(check, empty_ok=True):
-    """`[~]word...`, the (bas) filter form of bus-unit-util.c:1533."""
+    """`[~]word...`, the (bas) filter form of bus-unit-util.c:1533; `check(word, allow_list)`."""
     def run(v):
-        rest = v[1:] if v.startswith('~') else v
+        allow_list = not v.startswith('~')
+        rest = v if allow_list else v[1:]
         if not rest.split():
             return None if empty_ok else 'empty list'
-        bad = [w for w in rest.split() if check(w)]
+        bad = [w for w in rest.split() if check(w, allow_list)]
         return f'invalid entries {bad}' if bad else None
     return run
 
 
-def address_family(w):
-    # dbus-execute.c:2509-2511 af_from_name(); a word that is not a family name
-    # returns a bare -EINVAL. `none` is such a word: the client
+def address_family(w, _allow_list):
+    # dbus-execute.c:2509-2511 af_from_name(); a word that is not in the af-list
+    # table returns a bare -EINVAL. `none` is such a word: the client
     # (bus-unit-util.c:1533-1597) never turns it into the empty allow-list.
-    return None if re.fullmatch(r'AF_[A-Z0-9_]+', w) else f'{w!r} is not an address family'
+    return None if w in ADDRESS_FAMILIES else f'{w!r} is not an address family'
 
 
-def syscall(w):
-    name = w.split(':', 1)[0]
+def errno_or_action(v, zero_ok=False):
+    """seccomp_parse_errno_or_action(): `kill`, an errno name, or a number.
+
+    parse_errno() (parse-util.c:334-352) takes 0..ERRNO_MAX; the
+    SystemCallErrorNumber= setter then needs 1..ERRNO_MAX or kill
+    (seccomp_errno_or_action_is_valid, seccomp-util.h:166)."""
+    low = 0 if zero_ok else 1
+    if v == 'kill' or v in ERRNO_NAMES or (re.fullmatch(r'\d+', v) and low <= int(v) <= ERRNO_MAX):
+        return None
+    return f'{v!r} is not kill, an errno name or {low}..{ERRNO_MAX}'
+
+
+def syscall(w, allow_list):
+    # parse_syscall_and_errno() (seccomp-util.c:2370-2400): name[:errno].
+    name, colon, errno = w.partition(':')
+    if colon:
+        if allow_list:  # dbus-execute.c:2346-2347: bare -EINVAL
+            return f'{w!r}: no errno in an allow-list'
+        if why := errno_or_action(errno, zero_ok=True):
+            return why
     if name.startswith('@'):
         return None if name in SYSCALL_GROUPS else f'unknown group {name!r}'
     return None if re.fullmatch(r'[a-z0-9_]+', name) else f'{name!r} is not a system call name'
@@ -83,7 +134,7 @@ def syscall(w):
 def restrict_namespaces(v):
     if v.lower() in BOOLEAN:  # bus-unit-util.c:1605
         return None
-    return inverted_list(one_of(NAMESPACES, 'namespace'), empty_ok=False)(v)
+    return inverted_list(lambda w, _: one_of(NAMESPACES, 'namespace')(w), empty_ok=False)(v)
 
 
 def capabilities(v):
@@ -93,13 +144,14 @@ def capabilities(v):
 
 
 def path_list(w):
-    # dbus-execute.c:3129: optional '-' then '+', then an absolute path.
-    return None if absolute(w.lstrip('-').lstrip('+')) else f'{w!r} is not [-][+]/path'
+    # dbus-execute.c:3142-3144: at most one '-', then at most one '+', then an absolute path.
+    rest = w.removeprefix('-').removeprefix('+')
+    return None if absolute(rest) else f'{w!r} is not [-][+]/path'
 
 
 def bind(w):
-    # bus-unit-util.c:1635: [-]source[:destination[:rbind|norbind]], both absolute.
-    parts = w.lstrip('-').split(':')
+    # bus-unit-util.c:1635-1668: [-]source[:destination[:rbind|norbind]], both absolute; one '-'.
+    parts = w.removeprefix('-').split(':')
     if len(parts) > 3 or not all(absolute(p) for p in parts[:2]):
         return f'{w!r} is not [-]/src[:/dst[:opts]]'
     if len(parts) == 3 and parts[2] not in ('', 'rbind', 'norbind'):
@@ -118,11 +170,50 @@ def output(v):
 
 
 def timespan(v):
-    return None if v == 'infinity' or TIME.fullmatch(v) else f'{v!r} is not a time span'
+    """parse_sec(): `infinity` or number[unit] parts. One linear scan, no nested repetition."""
+    if v == 'infinity':
+        return None
+    at = 0
+    while at < len(v):
+        m = TIME_PART.match(v, at)
+        if not m or m.group(2) not in TIME_UNITS:
+            return f'{v!r} is not a time span'
+        at = m.end()
+    return None if at else f'{v!r} is not a time span'
+
+
+def permyriad(v):
+    """parse_permyriad() (percent-util.c:57-157): N%, N.N% or N.NN% up to 100%, in 1/10000.
+    None for any other word: the client then tries the absolute form, which refuses '%'."""
+    m = re.fullmatch(r'(\d+)(?:\.(\d{1,2}))?%', v)
+    if not m:
+        return None
+    scaled = int(m.group(1)) * 100 + int((m.group(2) or '0').ljust(2, '0'))
+    return scaled if scaled <= 10000 else None
 
 
 def size(v):
-    return None if v == 'infinity' or re.fullmatch(r'\d+[KMGTPE]?|\d+(\.\d+)?%', v) else f'{v!r} is not a size'
+    """MemoryMax= (bus-unit-util.c:622-673): infinity, a percentage, or parse_size().
+    PID 1 needs at least one byte (dbus-cgroup.c:955-985, BUS_DEFINE_SET_CGROUP_LIMIT minimum 1)."""
+    if v == 'infinity':
+        return None
+    scaled = permyriad(v)
+    if scaled is not None:
+        return None if scaled > 0 else f'{v!r} is not in (0%, 100%]'
+    m = re.fullmatch(r'(\d+)[KMGTPE]?', v)
+    return None if m and int(m.group(1)) >= 1 else f'{v!r} is not a size of at least one byte'
+
+
+def tasks_max(v):
+    """TasksMax= (bus-unit-util.c:622-673): infinity, a percentage, or an integer.
+    PID 1 needs TasksMax >= 1 (dbus-cgroup.c:1048-1050) and a scale in
+    [1, UINT32_MAX), so 100% is refused too (dbus-cgroup.c:1084)."""
+    if v == 'infinity':
+        return None
+    scaled = permyriad(v)
+    if scaled is not None:
+        return None if 0 < scaled < 10000 else f'{v!r} is not in (0%, 100%)'
+    return None if re.fullmatch(r'\d+', v) and int(v) >= 1 else f'{v!r} is not an integer >= 1'
 
 
 def rlimit(v):
@@ -194,11 +285,9 @@ PROPERTIES = {
     'StandardOutput': (output, 'bus-unit-util.c:1358', 'dbus-execute.c:1708'),
     'SystemCallArchitectures': (words(lambda w: None if w in ARCHES else w), 'bus-unit-util.c:1098',
                                 'dbus-execute.c:2432'),
-    'SystemCallErrorNumber': (lambda v: None if re.fullmatch(r'E[A-Z0-9]+|kill|\d+', v) else f'{v!r}',
-                              'bus-unit-util.c:1124', 'dbus-execute.c:2283'),
+    'SystemCallErrorNumber': (errno_or_action, 'bus-unit-util.c:1124', 'dbus-execute.c:2283'),
     'SystemCallFilter': (inverted_list(syscall), 'bus-unit-util.c:1535', 'dbus-execute.c:2286'),
-    'TasksMax': (lambda v: None if re.fullmatch(r'\d+%?|infinity', v) else f'{v!r}', 'bus-unit-util.c:631',
-                 'dbus-cgroup.c:1093'),
+    'TasksMax': (tasks_max, 'bus-unit-util.c:631', 'dbus-cgroup.c:1093'),
     'TimeoutStopSec': (timespan, 'bus-unit-util.c:2275', 'dbus-service.c:577'),
     'UMask': (lambda v: None if re.fullmatch(r'0?[0-7]{1,3}', v) else f'{v!r}', 'bus-unit-util.c:1138',
               'dbus-execute.c:1831'),
@@ -264,6 +353,39 @@ class TransientProperties(unittest.TestCase):
         ):
             self.assertIsNotNone(refusal(assignment), assignment)
         self.assertIn('af_from_name', Path(__file__).read_text())
+
+    def test_value_bounds_follow_the_v255_parsers(self):
+        refused = (
+            'RuntimeMaxSec=5x', 'RuntimeMaxSec=1.5.3s', 'RuntimeMaxSec=',
+            'RestrictAddressFamilies=AF_UNSPEC', 'RestrictAddressFamilies=AF_MAX', 'RestrictAddressFamilies=AF_BOGUS',
+            'SystemCallErrorNumber=999999', 'SystemCallErrorNumber=4096', 'SystemCallErrorNumber=0',
+            'SystemCallErrorNumber=EBOGUS', 'SystemCallFilter=~kill:999999', 'SystemCallFilter=~kill:EBOGUS',
+            'InaccessiblePaths=--/tmp', 'InaccessiblePaths=-++/tmp', 'InaccessiblePaths=+-/tmp',
+            'ReadWritePaths=--/tmp', 'BindPaths=--/tmp', 'BindReadOnlyPaths=--/a:/b',
+            'MemoryMax=101%', 'MemoryMax=0%', 'MemoryMax=0', 'MemoryMax=1.234%',
+            'TasksMax=101%', 'TasksMax=100%', 'TasksMax=0%',
+            'SystemCallFilter=kill:EPERM', 'SystemCallFilter=@sync:kill',
+            'TasksMax=0',
+        )
+        for assignment in refused:
+            self.assertIsNotNone(refusal(assignment), assignment)
+        accepted = (
+            'RuntimeMaxSec=5min 30s', 'RuntimeMaxSec=1h30m', 'RuntimeMaxSec=2.5s', 'RuntimeMaxSec=180',
+            'RestrictAddressFamilies=~AF_PACKET AF_NETLINK',
+            'SystemCallErrorNumber=kill', 'SystemCallErrorNumber=4095', 'SystemCallErrorNumber=EAFNOSUPPORT',
+            'SystemCallFilter=~kill:EPERM', 'SystemCallFilter=~kill:0', 'SystemCallFilter=~@sync:kill',
+            'SystemCallFilter=kill tkill',
+            'InaccessiblePaths=-+/tmp', 'InaccessiblePaths=+/tmp', 'BindPaths=-/a:/b:rbind',
+            'MemoryMax=100%', 'MemoryMax=0.01%', 'MemoryMax=1',
+            'TasksMax=99.99%', 'TasksMax=1', 'TasksMax=infinity',
+        )
+        for assignment in accepted:
+            self.assertIsNone(refusal(assignment), assignment)
+
+    def test_a_long_malformed_duration_fails_fast(self):
+        started = time.monotonic()
+        self.assertIsNotNone(refusal('RuntimeMaxSec=' + '1' * 10_000 + 'x'))
+        self.assertLess(time.monotonic() - started, 1.0)
 
     def test_the_empty_allow_list_is_accepted_and_scanned(self):
         # (true, []) reaches dbus-execute.c:2489: allow-list, no family; at
