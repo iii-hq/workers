@@ -140,6 +140,13 @@ fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
     if let Some(refusal) = crate::sealed::root_step::refusal(&error) {
         return refusal;
     }
+    if error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<StartupFailure>())
+        == Some(&StartupFailure::ExactFilesNeedVm)
+    {
+        return StartupFailure::ExactFilesNeedVm;
+    }
     match error.kind() {
         io::ErrorKind::Unsupported => StartupFailure::Unsupported,
         io::ErrorKind::NetworkUnreachable

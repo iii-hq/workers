@@ -89,13 +89,18 @@ fn staged(base: &File, rel: &Path) -> io::Result<File> {
     )?
     .into())
 }
-fn file_grant(kind: SealMountKind, _read_only: bool) -> io::Result<()> {
+/// The jail takes no raw file grant. Only the VM mediates exact files, and the
+/// manager refuses them before launch; this is the second check.
+fn file_grant(kind: SealMountKind) -> io::Error {
     if kind != SealMountKind::File {
-        Err(unsupported(
+        unsupported(
             "live jail directory grant cannot hide .iii and reserved directory identities throughout the run (read-only or writable)",
-        ))
+        )
     } else {
-        Ok(())
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            crate::sealed::control::StartupFailure::ExactFilesNeedVm,
+        )
     }
 }
 fn deadline(s: &UnixStream) -> io::Result<()> {
@@ -153,18 +158,8 @@ fn run(
             read_only: true,
         });
     }
-    for (i, m) in mounts.iter().enumerate() {
-        let s = m.slot();
-        file_grant(s.kind, s.read_only)?;
-        if plan.hidden_dirs.contains(&(s.device, s.inode)) {
-            return Err(unsupported("reserved identity in jail grant"));
-        }
-        specs.push(MountSpec {
-            tag: format!("grant{i}"),
-            guest_path: s.guest_path.clone(),
-            file: true,
-            read_only: s.read_only,
-        });
+    if let Some(m) = mounts.first() {
+        return Err(file_grant(m.slot().kind));
     }
     if !cfg!(all(
         target_pointer_width = "64",
@@ -392,13 +387,23 @@ mod tests {
         }
     }
     #[test]
-    fn directory_policy_is_not_a_point_in_time_scan() {
-        for ro in [true, false] {
-            assert_eq!(
-                file_grant(SealMountKind::Directory, ro).unwrap_err().kind(),
-                io::ErrorKind::Unsupported
-            );
-            assert!(file_grant(SealMountKind::File, ro).is_ok());
-        }
+    fn the_jail_takes_no_directory_or_exact_file_grant() {
+        use crate::sealed::control::StartupFailure;
+        let typed = |e: &io::Error| {
+            e.get_ref()
+                .and_then(|e| e.downcast_ref::<StartupFailure>())
+                .copied()
+        };
+        let directory = file_grant(SealMountKind::Directory);
+        assert_eq!(directory.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(typed(&directory), None);
+        // Read-only and read-write alike: the kind alone decides.
+        let file = file_grant(SealMountKind::File);
+        assert_eq!(file.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(typed(&file), Some(StartupFailure::ExactFilesNeedVm));
+        assert_eq!(
+            file.to_string(),
+            crate::sealed::control::EXACT_FILES_NEED_VM
+        );
     }
 }

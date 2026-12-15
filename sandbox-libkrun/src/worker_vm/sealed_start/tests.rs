@@ -406,6 +406,21 @@ async fn exact_files_on_a_jail_never_reach_spawn() {
     }
 }
 
+#[test]
+fn the_jail_refusal_of_exact_files_is_the_managers_s305() {
+    use crate::sandbox_daemon::errors::SandboxErrorCode;
+    use crate::sealed::{control, supervisor};
+    let failure = |f| supervisor::Error::Control(control::Error::Startup(f));
+    let refused = start_error(failure(control::StartupFailure::ExactFilesNeedVm));
+    assert!(
+        matches!(&refused, SandboxError::BoundaryUnavailable(r) if r == EXACT_FILES_NEED_VM),
+        "{refused}"
+    );
+    assert_eq!(refused.code(), SandboxErrorCode::S305);
+    let other = start_error(failure(control::StartupFailure::JailUnsupported));
+    assert!(matches!(other, SandboxError::BootFailed(_)), "{other}");
+}
+
 #[tokio::test]
 async fn reserved_boot_to_notices_and_one_start_per_key() {
     if !isolated("reserved_boot_to_notices_and_one_start_per_key") {

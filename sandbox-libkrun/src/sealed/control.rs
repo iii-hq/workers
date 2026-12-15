@@ -29,6 +29,8 @@ mod tests;
 const FRAME_LIMIT: usize = 32 * 1024;
 const HISTORY: usize = 32;
 const START_LIMIT: Duration = Duration::from_secs(30);
+/// Exact file grants on a boundary other than `vm`.
+pub(crate) const EXACT_FILES_NEED_VM: &str = "exact files require VM";
 
 /// Last trusted operation attempted, never a claim of readiness. The names are
 /// private wire/log identifiers; no guest strings, paths, errno text or fd values.
@@ -108,6 +110,9 @@ pub(crate) enum StartupFailure {
     RootStep,
     #[error("sealed mount admission failed; check the private grant handoff")]
     MountAdmission,
+    /// The jail got exact file grants, which only the VM mediates.
+    #[error("{}", EXACT_FILES_NEED_VM)]
+    ExactFilesNeedVm,
     #[error(
         "sealed network setup failed; check destination reachability and network prerequisites"
     )]

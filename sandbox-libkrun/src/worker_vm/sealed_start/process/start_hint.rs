@@ -36,6 +36,8 @@ fn classify(e: &supervisor::Error) -> StartCode {
         S::Control(E::Startup(failure)) => match failure {
             F::ReleaseUnconfirmed => StartCode::Release,
             F::MountAdmission => StartCode::FileGrant,
+            // The same cause and code as the manager's refusal before launch.
+            F::ExactFilesNeedVm => StartCode::BoundarySelection,
             F::Network => StartCode::NetworkSetup,
             F::RootStep => StartCode::NamespaceSetup,
             F::Unsupported | F::Preparation | F::JailUnsupported => StartCode::Unclassified,
@@ -128,6 +130,7 @@ mod tests {
             (F::Preparation, StartCode::Unclassified),
             (F::Network, StartCode::NetworkSetup),
             (F::MountAdmission, StartCode::FileGrant),
+            (F::ExactFilesNeedVm, StartCode::BoundarySelection),
             (F::ReleaseUnconfirmed, StartCode::Release),
         ] {
             p.record_supervisor_error(&control::Error::Startup(failure).into());

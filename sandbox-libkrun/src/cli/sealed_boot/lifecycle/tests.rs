@@ -186,3 +186,22 @@ async fn installer_errors_are_redacted_and_propagated_without_a_receipt() {
         assert_eq!(exit, Err(expected.into()));
     }
 }
+
+#[tokio::test]
+async fn the_jail_refusal_of_exact_files_stays_typed() {
+    use control::StartupFailure::ExactFilesNeedVm;
+    let (parent, boot) = tokio::io::duplex(64);
+    // An Unsupported error, but not the generic JailUnsupported.
+    let boot = supervise(boot, run(), SealBoundary::Jail, |_| async {
+        Err(super::super::backend_failure(io::Error::new(
+            io::ErrorKind::Unsupported,
+            ExactFilesNeedVm,
+        )))
+    });
+    let (reply, exit) = tokio::join!(control::await_install(parent, run()), boot);
+    assert!(matches!(
+        reply,
+        Err(control::Error::Startup(ExactFilesNeedVm))
+    ));
+    assert_eq!(exit, Err(ExactFilesNeedVm.into()));
+}

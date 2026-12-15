@@ -38,11 +38,21 @@ pub(super) use process::Process;
 mod tests;
 
 const START_LIMIT: Duration = Duration::from_secs(30);
-/// Exact file grants on a boundary other than `vm`.
-const EXACT_FILES_NEED_VM: &str = "exact files require VM";
+use crate::sealed::control::EXACT_FILES_NEED_VM;
 
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
+}
+/// The jail's own refusal of exact files keeps the manager's S305; every
+/// other backend failure is a boot failure.
+fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
+    use crate::sealed::control::{Error, StartupFailure};
+    match e {
+        crate::sealed::supervisor::Error::Control(Error::Startup(
+            StartupFailure::ExactFilesNeedVm,
+        )) => SandboxError::BoundaryUnavailable(EXACT_FILES_NEED_VM.into()),
+        e => boot_error(e),
+    }
 }
 fn closed() -> SandboxError {
     boot_error("no live confirmed seal for this run")
@@ -527,7 +537,7 @@ impl WorkerVms {
         let supervisor_error = |e| {
             #[cfg(target_os = "linux")]
             process.record_supervisor_error(&e);
-            boot_error(e)
+            start_error(e)
         };
         let ready = Supervisor::start(
             io,
