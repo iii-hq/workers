@@ -249,7 +249,7 @@ describe('sign-in words', () => {
 
   it('first-run lead names GitHub; the key help starts for a project already on iii cloud and links the cloud', async () => {
     await mount({ ...base, connection: signedOut, project: null } as Status)
-    expect(text()).toContain('iii cloud builds your app from your GitHub repository.')
+    expect(text()).toContain('The same page creates one.')
     await click(btn("Can't use a browser here? Use an API key"))
     expect(text()).toContain('For a project already on iii cloud')
     expect(text()).toContain("this machine's secrets")

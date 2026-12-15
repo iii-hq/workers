@@ -13,7 +13,7 @@ import { WithMiniChat } from './MiniChat'
 import { drafts, needsConnect, needsProject, signInRequired, whoLine } from './model'
 import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
-import { SetupArea } from './Setup'
+import { SetupArea, setupCancel, setupSignedOut } from './Setup'
 import { ProjectShell } from './Sidebar'
 import { StartArea } from './Start'
 import type { Status } from './types'
@@ -142,11 +142,13 @@ export function CloudPage({
       </PageMain>
     )
   }
+  // Add a project is a sheet over Projects once there is a Projects to go back to; the first sign-in is its own panel.
+  const overStart = !!status && route?.at === 'setup' && !setupSignedOut(status) && !!setupCancel(route, status)
   const notes = (
     <>
       {status ? <LaunchNote check={status.check?.id} /> : null}
       {status ? <ChatDidntStart host={host} status={status} /> : null}
-      {status?.reset && route?.at !== 'start' ? (
+      {status?.reset && route?.at !== 'start' && !overStart ? (
         <div className="iii-cloud-body">
           <ResetNotice host={host} status={status} />
         </div>
@@ -190,6 +192,29 @@ export function CloudPage({
       </PageShell>
     )
   }
+  if (status && route && route.at === 'setup' && overStart) {
+    const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
+    const home: Route = { at: 'start' }
+    return (
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+        <ProjectShell
+          host={host}
+          status={status}
+          route={home}
+          go={go}
+          narrow={narrow}
+          side={panelSide}
+          onClose={onRequestClose}
+          notes={notes}
+        >
+          <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
+            <StartArea {...props} route={home} />
+            <SetupArea {...props} route={route} over />
+          </Guard>
+        </ProjectShell>
+      </PageShell>
+    )
+  }
   if (status && route && route.at !== 'setup' && route.at !== 'start') {
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
     // A project's places share its frame: the header, the scope tabs, the environments' deployments.
@@ -227,19 +252,15 @@ export function CloudPage({
     )
   }
 
-  // Add a project on a phone (canvas Ov19): its step bar is the top, the worker's own header gives way.
-  const stepBar = !!status && narrow && route?.at === 'setup' && !needsConnect(status) && !signInRequired(status)
   return (
     <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
-      {stepBar ? null : (
-        <PageHeader
-          icon={<Cloud />}
-          title="iii cloud"
-          // Every place, Home included, says who is signed in here: Home's Account panel can be below the fold.
-          description={status ? whoLine(status) : undefined}
-          onClose={onRequestClose}
-        />
-      )}
+      <PageHeader
+        icon={<Cloud />}
+        title="iii cloud"
+        // Every place, Home included, says who is signed in here: Home's Account panel can be below the fold.
+        description={status ? whoLine(status) : undefined}
+        onClose={onRequestClose}
+      />
       {notes}
       <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
         {body}

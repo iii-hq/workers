@@ -54,6 +54,7 @@ import {
   when,
   workingOnIds,
 } from './model'
+import { StatePill } from './cloud'
 import { StepList, useNow } from './parts'
 import type { Route } from './route'
 import type { AgentFeed, AgentRun, Deploy, FeedAsk, FeedLine, Status } from './types'
@@ -293,10 +294,14 @@ function Pill({
   )
 }
 
+const scopeOf = (s: Status) =>
+  [s.project?.cloud_project?.name, s.project?.environment?.name].filter(Boolean).join(' · ')
+
 /** The window's frame: the head (the bot, the title, the status word and what it adds, the buttons) and the body. */
 function Frame({
   label,
   mark,
+  scope,
   word,
   since,
   onMin,
@@ -305,6 +310,8 @@ function Frame({
 }: {
   label: string
   mark: 'live' | 'ok' | 'warn' | null
+  /** `project · environment`, in mono beside the title. */
+  scope?: string
   word?: string
   since?: string
   onMin: () => void
@@ -326,8 +333,17 @@ function Frame({
       <header className="iii-cloud-mini-head">
         <Bot aria-hidden />
         <b>Your agent</b>
-        {mark ? <MiniDot mark={mark} /> : null}
-        {word ? <span className="iii-cloud-mini-word">{word}</span> : null}
+        {scope ? <span className="iii-cloud-mini-scope">{scope}</span> : null}
+        {word && mark ? (
+          <span className="iii-cloud-mini-word">
+            <StatePill tone={mark === 'ok' ? 'ok' : mark === 'warn' ? 'warn' : 'info'}>{word}</StatePill>
+          </span>
+        ) : (
+          <>
+            {mark ? <MiniDot mark={mark} /> : null}
+            {word ? <span className="iii-cloud-mini-word">{word}</span> : null}
+          </>
+        )}
         <span className="iii-cloud-mini-since">{since}</span>
         {onClose ? (
           <IconButton label="Close" variant="ghost" onClick={onClose}>
@@ -489,6 +505,7 @@ function Idle({ host, status: s, open, setOpen, want, focus, narrow }: Shared) {
   return (
     <Frame
       label="Your agent"
+      scope={scopeOf(s)}
       mark={null}
       since="· nothing running"
       onMin={() => {
@@ -944,6 +961,7 @@ function Active({
   return (
     <Frame
       label={doing ? 'Your agent, doing it for you' : 'Your agent'}
+      scope={scopeOf(s)}
       mark={mark}
       word={word}
       since={

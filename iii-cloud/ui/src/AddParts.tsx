@@ -2,8 +2,8 @@
 // with Browse, a row of a list with the state of its folder, and the tabs of step 1.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
-import { ArrowLeft, ArrowUp, Check, Cloud, Folder, FolderGit2 } from 'lucide-react'
+import { Button, Eyebrow, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
+import { ArrowUp, Check, Cloud, Folder, FolderGit2, X } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useFolders } from './AddProject'
 import { plainMessage, tilde } from './model'
@@ -12,11 +12,7 @@ import { BackLink, ListRow, Notice, Tile } from './parts'
 export type AddStep = 1 | 2 | 3
 const STEPS = ['Folder', 'Review', 'Check']
 
-/** The steps' names: the last is "Open" for an environment already live (nothing to check before it). */
 const stepsOf = (last?: string) => [STEPS[0], STEPS[1], last ?? STEPS[2]]
-
-/** `Step 2 of 3 · Review`: what a phone's bar says where a desktop draws the three steps. */
-export const stepLine = (step: AddStep, last?: string) => `Step ${step} of 3 · ${stepsOf(last)[step - 1]}`
 
 /** The three steps, the one in progress filled and the ones done checked (Ov14). */
 function Steps({ step, last }: { step: AddStep; last?: string }) {
@@ -38,13 +34,15 @@ function Steps({ step, last }: { step: AddStep; last?: string }) {
 }
 
 /**
- * Every screen of the flow: the steps (a phone's bar says the step instead), the way back, the title with its
- * lead, the body, and `foot`, the bar that stays at the bottom with the one action.
+ * Every screen of the flow, as the cloud's sheet (a phone: the full screen) over the page it was opened from: the head
+ * (an eyebrow, the title, the steps and the way out), the body with the way back and the lead, and `foot`, the band
+ * that stays at the bottom with the one action.
  */
 export function AddPage({
   step,
   narrow,
   back,
+  onClose,
   title,
   lead,
   center,
@@ -56,6 +54,8 @@ export function AddPage({
   narrow: boolean
   /** Where Back goes (a name and an action); none on the first run's first screen. */
   back?: { label: string; onClick: () => void }
+  /** The sheet's close: back to the page under it; none when there is no page to go back to. */
+  onClose?: () => void
   title: ReactNode
   lead?: ReactNode
   /** The centred column of the GitHub screen. */
@@ -66,31 +66,87 @@ export function AddPage({
   last?: string
 }) {
   return (
-    <div className="iii-cloud-add iii-cloud-place" data-narrow={narrow ? '' : undefined}>
-      {narrow ? (
-        <div className="iii-cloud-add-bar">
-          {back ? (
-            <IconButton label={back.label} variant="ghost" onClick={back.onClick}>
-              <ArrowLeft />
-            </IconButton>
-          ) : null}
-          <span className="iii-cloud-add-bartext">
-            <span className="iii-cloud-add-bartitle">Add a project</span>
-            <span className="iii-cloud-desc">{stepLine(step, last)}</span>
-          </span>
+    <div className="iii-cloud-sheetroot" data-narrow={narrow ? '' : undefined}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the scrim is a pointer shortcut; Close is the button. */}
+      <div className="iii-cloud-sheetscrim" onClick={onClose} />
+      <section
+        className="iii-cloud-add iii-cloud-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Add a project"
+        data-narrow={narrow ? '' : undefined}
+      >
+        <header className="iii-cloud-sheethead">
+          <div className="iii-cloud-sheettop">
+            <Eyebrow>Add a project</Eyebrow>
+            {onClose ? (
+              <IconButton label="Close" variant="ghost" onClick={onClose}>
+                <X />
+              </IconButton>
+            ) : null}
+          </div>
+          <h1 className="iii-cloud-sheettitle">{title}</h1>
+          <Steps step={step} last={last} />
+        </header>
+        <div className="iii-cloud-sheetbody">
+          <div className="iii-cloud-add-col" data-center={center ? '' : undefined} data-step={step}>
+            {back ? <BackLink onClick={back.onClick}>{back.label}</BackLink> : null}
+            {lead ? <p className="iii-cloud-add-lead">{lead}</p> : null}
+            {children}
+          </div>
         </div>
-      ) : (
-        <Steps step={step} last={last} />
-      )}
-      <div className="iii-cloud-add-col" data-center={center ? '' : undefined} data-step={step}>
-        {!narrow && back ? <BackLink onClick={back.onClick}>{back.label}</BackLink> : null}
-        <div className="iii-cloud-add-head">
-          <h1 className="iii-cloud-start-title">{title}</h1>
-          {lead ? <p className="iii-cloud-add-lead">{lead}</p> : null}
-        </div>
-        {children}
         {foot}
-      </div>
+      </section>
+    </div>
+  )
+}
+
+/** One numbered row of the review: its label and one line of why at the left, the control (a tile) at the right. */
+export function NumRow({
+  n,
+  label,
+  why,
+  note,
+  action,
+  onChange,
+  changeLabel,
+  bare,
+  children,
+}: {
+  n: string
+  label: string
+  why: ReactNode
+  /** What the choice comes to, under the value in its tile. */
+  note?: ReactNode
+  action?: ReactNode
+  /** Shorthand for the "Change" action. */
+  onChange?: () => void
+  changeLabel?: string
+  /** The control is not a tile (option cards, a field). */
+  bare?: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className="iii-cloud-detail iii-cloud-numrow">
+      <span className="iii-cloud-numrow-n" aria-hidden>
+        {n}
+      </span>
+      <span className="iii-cloud-numrow-label">
+        <span className="iii-cloud-detail-label iii-cloud-numrow-name">{label}</span>
+        <span className="iii-cloud-numrow-why">{why}</span>
+      </span>
+      <span className="iii-cloud-detail-value" data-bare={bare ? '' : undefined}>
+        {children}
+        {note ? <span className="iii-cloud-detail-note">{note}</span> : null}
+      </span>
+      {action ??
+        (onChange ? (
+          <button type="button" className="iii-cloud-linkbtn iii-cloud-small" aria-label={changeLabel} onClick={onChange}>
+            Change
+          </button>
+        ) : (
+          <span />
+        ))}
     </div>
   )
 }

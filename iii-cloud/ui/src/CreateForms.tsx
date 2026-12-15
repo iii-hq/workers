@@ -1,7 +1,7 @@
 // The fields of the review's Project and First environment rows when the choice is "New project" or "New
 // environment", and the calls that make them. Nothing is created here: the confirm button does it, in order.
 
-import { Input, Select, Selector, Switch } from '@iii-dev/console-ui'
+import { Input, Select, Selector } from '@iii-dev/console-ui'
 import { type Choice as ChoiceItem, Choices } from './AddReview'
 import { composeFile, deployWay, plainDetail, plainMessage, pullRequestWay } from './model'
 import { Mono, Notice } from './parts'
@@ -99,14 +99,28 @@ export function NewProjectFields({
               aria-invalid={badEnv || undefined}
               aria-describedby="iii-cloud-np-env-hint"
             />
-            <span className="iii-cloud-add-switch">
-              <Switch
-                aria-label="Production"
-                checked={value.production}
-                onChange={(e) => onChange({ ...value, production: e.target.checked })}
-              />
-              Production
-            </span>
+          </div>
+          <div className="iii-cloud-optcards" role="radiogroup" aria-label="Production">
+            {[
+              { on: false, name: 'Not production', line: 'Your agent can deploy it after the check.' },
+              { on: true, name: 'Production', line: 'Every deploy waits for you.' },
+            ].map((o) => (
+              <button
+                key={o.name}
+                type="button"
+                role="radio"
+                aria-checked={value.production === o.on}
+                className="iii-cloud-optcard"
+                data-selected={value.production === o.on ? '' : undefined}
+                onClick={() => onChange({ ...value, production: o.on })}
+              >
+                <span className="iii-cloud-optcard-radio" aria-hidden />
+                <span className="iii-cloud-optcard-text">
+                  <span className="iii-cloud-optcard-name">{o.name}</span>
+                  <span className="iii-cloud-optcard-line">{o.line}</span>
+                </span>
+              </button>
+            ))}
           </div>
           <p id="iii-cloud-np-env-hint" className="iii-cloud-desc iii-cloud-add-hint">
             {badEnv

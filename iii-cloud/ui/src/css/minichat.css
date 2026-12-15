@@ -30,7 +30,7 @@
   width: min(380px, calc(100cqw - 24px));
   max-height: min(720px, calc(100cqh - 48px));
   overflow-y: auto;
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini > * {
@@ -40,9 +40,16 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
-  padding: 0 6px 0 12px;
-  background: var(--color-panel);
+  height: 44px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-scope {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > svg {
   width: 16px;
@@ -50,7 +57,7 @@
   flex-shrink: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > b {
-  font-weight: 600;
+  font-weight: 550;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-dot {
   width: 8px;
@@ -189,12 +196,18 @@
 /* The agent's question, and its choices: full width, 36 px. */
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-ask {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xl);
-  background: var(--color-panel-raised);
+  flex-flow: row wrap;
+  gap: 10px 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-warn-muted);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > :not(button) {
+  flex: 1 1 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say,
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say > * {
+  font-family: var(--font-sans);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > p {
   margin: 0;
@@ -210,10 +223,11 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > button,
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-body > button {
-  width: 100%;
+  align-self: flex-start;
+  max-width: 100%;
   height: auto;
-  min-height: 36px;
-  padding-block: 6px;
+  min-height: 32px;
+  padding-block: 4px;
   white-space: normal;
 }
 /* A choice: its label, and what it means as a second line. */
@@ -304,8 +318,9 @@
   gap: 4px;
   min-height: 36px;
   padding: 0 4px 0 12px;
-  border-radius: var(--radius-lg);
-  background: var(--color-panel);
+  border-radius: var(--radius-field);
+  background: var(--color-surface);
+  box-shadow: 0 0 0 1px var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-field > textarea {
   flex: 1;
@@ -388,7 +403,7 @@
   gap: 8px;
   height: 36px;
   padding: 0 12px 0 10px;
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-full);
   font: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -444,7 +459,7 @@
   max-height: min(78dvh, calc(var(--iii-cloud-mini-vh, 100dvh) - 16px));
   overflow-y: auto;
   border-width: 1px 0 0;
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-pill {
   height: 44px;

@@ -3,11 +3,11 @@
 // creates what is new, selects it and opens the environment, where the first check is next. The check, the values
 // and the deploy are Deploy's.
 
-import { Button, ConfirmDialog, Select, Skeleton } from '@iii-dev/console-ui'
+import { Button, ConfirmDialog, Eyebrow, Select, Skeleton } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CloudStep, FolderStep } from './AddFolder'
 import { GitHubStep } from './AddGitHub'
-import { AddPage, type AddTab, AddTabs, Where } from './AddParts'
+import { AddPage, type AddTab, AddTabs, NumRow, Where } from './AddParts'
 import { type Listed, Refusal, useAccountProjects } from './AddProject'
 import { AddFoot, appFiles, Choices, EnvLive, fileNote, NextSteps, Open, pickFile } from './AddReview'
 import type { Cloud } from './api'
@@ -41,12 +41,10 @@ import {
   tilde,
 } from './model'
 import {
-  DetailRow,
   ErrorPanel,
   Mono,
   Notice,
   PathMono,
-  SectionCard,
   StepLink,
   secretsNote,
   uncommittedCount,
@@ -492,12 +490,13 @@ export function AddFlow({
   ) : null
 
   const back = cancel ? { label: 'Back to Projects', onClick: () => go(cancel) } : undefined
+  const onClose = cancel ? () => go(cancel) : undefined
 
   // ── step 1 ──
   if (!project || picking) {
     if (arriving && !err)
       return (
-        <AddPage step={1} narrow={narrow} back={back} title="Add a project">
+        <AddPage step={1} narrow={narrow} back={back} onClose={onClose} title="Add a project">
           <Skeleton className="iii-cloud-setup-skel" />
         </AddPage>
       )
@@ -506,6 +505,7 @@ export function AddFlow({
         step={1}
         narrow={narrow}
         back={back}
+        onClose={onClose}
         title="Add a project"
         lead={
           tab === 'folder'
@@ -562,6 +562,7 @@ export function AddFlow({
   if (noAccess)
     return (
       <GitHubStep
+        onClose={onClose}
         host={host}
         status={status}
         narrow={narrow}
@@ -804,10 +805,22 @@ export function AddFlow({
           },
         ]
 
+  const gh =
+    project.github_access === null ? null : (
+      <div className="iii-cloud-add-access" data-ok={project.github_access ? '' : undefined}>
+        <Where kind={project.github_access ? 'machine' : 'plain'}>
+          {project.github_access
+            ? `iii cloud can see ${narrow ? 'it' : project.repository}`
+            : `iii cloud can't see ${project.repository}`}
+        </Where>
+      </div>
+    )
+
   return (
     <AddPage
       step={2}
       narrow={narrow}
+      onClose={onClose}
       back={{ label: 'Folder', onClick: toStepOne }}
       title={isLive ? `${cp?.name ?? repoName} is already on iii cloud` : `Put ${repoName} on iii cloud`}
       last={isLive ? 'Open' : undefined}
@@ -829,9 +842,7 @@ export function AddFlow({
                   ? 'A check is running on this page: this waits until it ends.'
                   : isLive
                     ? 'Nothing changes in iii cloud.'
-                    : narrow
-                      ? `${what.replace(/ in iii cloud$/, '')}. Nothing deploys yet.`
-                      : 'Nothing deploys yet.'))
+                    : 'Nothing deploys yet.'))
           }
           working={actions.busy === 'create' || actions.busy === 'use'}
           busy={busy}
@@ -847,10 +858,12 @@ export function AddFlow({
       {readable
         ? envList.map((e) => <FeedReader key={e.id} host={host} status={view} envId={e.id} onRead={onRead} />)
         : null}
-      <SectionCard title={isLive ? 'What this folder links to' : 'What goes to iii cloud'} flush>
-        <div className="iii-cloud-add-rows">
-          <DetailRow
+      {isLive ? <Eyebrow>What this folder links to</Eyebrow> : null}
+      <section className="iii-cloud-add-rows" aria-label={isLive ? 'What this folder links to' : 'What goes to iii cloud'}>
+          <NumRow
+            n="01"
             label="Folder"
+            why="Read from this machine."
             changeLabel="Change folder"
             onChange={toStepOne}
             note={`${project.repository}${narrow ? '' : ' on GitHub'} · ${narrow ? '' : 'you are on '}${onBranch}${changed ? ` · ${plural(changed, 'uncommitted change')} stay${changed === 1 ? 's' : ''} ${narrow ? 'here' : 'in your folder'}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
@@ -863,12 +876,14 @@ export function AddFlow({
                 what="the uncommitted changes"
               />
             ) : null}
-          </DetailRow>
+          </NumRow>
           {open === 'project' ? (
             projectEditor
           ) : (
-            <DetailRow
+            <NumRow
+              n="02"
               label="Project"
+              why="Where the app is built from this repository."
               changeLabel="Change project"
               onChange={changeProject && !needsTeam ? toggle('project') : undefined}
               action={
@@ -889,10 +904,15 @@ export function AddFlow({
               ) : (
                 <span className="iii-cloud-add-val">{projectValue}</span>
               )}
-            </DetailRow>
+            </NumRow>
           )}
           {creatingProject ? (
-            <DetailRow label="First environment">
+            <NumRow
+              n="03"
+              label="First environment"
+              why="Production comes later, as a pull request."
+              bare
+            >
               <NewProjectFields
                 part="env"
                 teams={teams}
@@ -901,10 +921,16 @@ export function AddFlow({
                 branch={base}
                 narrow={narrow}
               />
-            </DetailRow>
+            </NumRow>
           ) : creatingEnv && envList.length === 0 && cp && open !== 'env' ? (
             // A project with no environment yet: its first one is named here, as a new project's is.
-            <DetailRow label="First environment" note={envNote}>
+            <NumRow
+              n="03"
+              label="First environment"
+              why="Production comes later, as a pull request."
+              note={envNote}
+              bare
+            >
               <NewEnvironmentFields
                 project={cp}
                 copyFrom={[]}
@@ -912,12 +938,14 @@ export function AddFlow({
                 value={newEnv}
                 onChange={setNe}
               />
-            </DetailRow>
+            </NumRow>
           ) : open === 'env' ? (
             envEditor
           ) : (
-            <DetailRow
+            <NumRow
+              n="03"
               label="Environment"
+              why="One live copy of the app, with its own address."
               changeLabel="Change environment"
               onChange={toggle('env')}
               note={
@@ -931,13 +959,15 @@ export function AddFlow({
               }
             >
               <span className="iii-cloud-add-val">{envValue}</span>
-            </DetailRow>
+            </NumRow>
           )}
           {open === 'file' ? (
             fileEditor
           ) : (
-            <DetailRow
+            <NumRow
+              n="04"
               label="Compose file"
+              why="The file iii cloud runs."
               changeLabel="Change compose file"
               // The environment's own file not in this folder: the folder's one can still be picked instead.
               onChange={files.length > 1 || (!file && !!env && files.length > 0) ? toggle('file') : undefined}
@@ -958,10 +988,12 @@ export function AddFlow({
               note={narrow && !noFile ? undefined : fileNoteText}
             >
               {fileValue ? <Mono>{fileValue}</Mono> : <span className="iii-cloud-faint">None</span>}
-            </DetailRow>
+            </NumRow>
           )}
-          <DetailRow
-            label="If you ask an agent"
+          <NumRow
+            n="05"
+            label="Your agent"
+            why={mode === 'checkout' ? 'It would change this folder.' : 'It never edits your folder.'}
             action={
               mode === 'worktree' ? (
                 <StepLink onClick={() => setAskCheckout(true)}>Edit this folder instead</StepLink>
@@ -980,21 +1012,13 @@ export function AddFlow({
             }
           >
             {mode === 'checkout' ? 'It works in your own files' : 'It works in a separate copy of what is committed'}
-          </DetailRow>
-          {project.github_access === null ? null : (
-            <DetailRow label="GitHub">
-              <Where kind={project.github_access ? 'machine' : 'plain'}>
-                {project.github_access
-                  ? `iii cloud can see ${narrow ? 'it' : project.repository}`
-                  : `iii cloud can't see ${project.repository}`}
-              </Where>
-            </DetailRow>
-          )}
-        </div>
-      </SectionCard>
-      <SectionCard title="What happens next" flush>
+          </NumRow>
+      </section>
+      {gh}
+      <section className="iii-cloud-add-next" aria-label="What happens next">
+        <Eyebrow>What happens next</Eyebrow>
         <NextSteps steps={steps} />
-      </SectionCard>
+      </section>
       {errors}
       <ConfirmDialog
         open={askCheckout}

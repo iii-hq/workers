@@ -426,7 +426,7 @@ describe('Your agent', () => {
     const openScreen = vi.fn()
     const h = await stage(B('deploy-fixing'), { 'iii-cloud::handoff::stop': {} }, { openScreen })
     const bar = region('Your agent')
-    expect(bar?.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/Your agentWorking· 4 min/)
+    expect(bar?.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/Your agent.*Working· 4 min/)
     // What it did last (the feed has none here: the status's own line) is one of its lines.
     expect(bar?.querySelector('.iii-cloud-mini-lines')?.textContent).toContain(
       'Removing pg_stat_statements from 0008_trgm.sql',
@@ -3794,7 +3794,7 @@ describe('your agent doing it for you', () => {
     await stage(fixing())
     const w = region('Your agent') as HTMLElement
     expect(w.className).toBe('iii-cloud-mini')
-    expect(w.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/^Your agentWorking· \d+ min/)
+    expect(w.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/^Your agent.*Working· \d+ min/)
     expect([...w.querySelectorAll('.iii-cloud-steps > li')].map((s) => s.getAttribute('data-state'))).toEqual([
       'done',
       'now',
@@ -3834,7 +3834,7 @@ describe('your agent doing it for you', () => {
       }) as Status
     await stage(auto(false))
     const w = region('Your agent, doing it for you') as HTMLElement
-    expect(w.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/^Your agentWorking· \d+ min/)
+    expect(w.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/^Your agent.*Working· \d+ min/)
     expect(
       [...w.querySelectorAll('.iii-cloud-steps > li b, .iii-cloud-steps-text > span:first-child')].map(
         (x) => x.textContent,
