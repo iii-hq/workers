@@ -1,8 +1,17 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AcpSignInDialog } from '@/components/chat/AcpSignInDialog'
 import { HarnessMark } from '@/components/chat/HarnessMark'
 import { Button } from '@/components/shadcn/button'
+import { useConfirm } from '@/components/ui/ConfirmDialog'
+import * as W from '@/lib/acp-sign-in-words'
 import { getDefaultBackend } from '@/lib/backend'
+import {
+  type AcpAgentRow,
+  listAcpAgents,
+  signOutAcpAgent,
+} from '@/lib/backend/acp-sign-in'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { errText } from '@/lib/errors'
 import {
   DEFAULT_HARNESS_ID,
   type HarnessEntry,
@@ -35,16 +44,62 @@ function stateClass(entry: HarnessEntry): string {
  * Settings › Harnesses (chat harnesses M2): the harnesses on this engine and
  * their state, and the default a new chat starts on. iii's model layer (the
  * providers, their keys and sign-ins) is filed under iii (D15). Renders only
- * on an engine with the catalogue; read again each time it shows.
+ * on an engine with the catalogue; read again each time it shows. With
+ * acp-client's sign-in, an ACP agent's row signs it in or out.
  */
 export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const caps = useChatCapabilities(getDefaultBackend().id === 'real')
   const catalog = useHarnessCatalog(caps.harnesses)
+  const [agents, setAgents] = useState<AcpAgentRow[]>([])
+  const [signingIn, setSigningIn] = useState<{
+    agent: string
+    name: string
+  } | null>(null)
+  const [signingOut, setSigningOut] = useState<string | null>(null)
+  const [signOutError, setSignOutError] = useState<{
+    agent: string
+    message: string
+  } | null>(null)
+  const readSeq = useRef(0)
+  const { confirm, dialog } = useConfirm()
+
+  const reload = useCallback(() => {
+    void refreshHarnessCatalog()
+    if (!caps.agentSignIn) return
+    const seq = ++readSeq.current
+    // A failed read keeps the last rows.
+    listAcpAgents().then(
+      (rows) => seq === readSeq.current && setAgents(rows),
+      () => {},
+    )
+  }, [caps.agentSignIn])
   useEffect(() => {
-    if (caps.harnesses) void refreshHarnessCatalog()
-  }, [caps.harnesses])
+    if (caps.harnesses) reload()
+  }, [caps.harnesses, reload])
   if (!caps.harnesses) return null
   const fallback = harnessEntry(catalog, catalog.default)
+  const agentOf = (harness: string) =>
+    caps.agentSignIn ? agents.find((a) => a.harness === harness) : undefined
+
+  const signOut = async (agent: string, name: string) => {
+    const yes = await confirm({
+      title: W.signOutTitle(name),
+      description: W.signOutBody(name),
+      confirmLabel: W.SIGN_OUT,
+      cancelLabel: W.CANCEL,
+    })
+    if (!yes) return
+    setSigningOut(agent)
+    setSignOutError(null)
+    try {
+      await signOutAcpAgent(agent)
+    } catch (error) {
+      setSignOutError({ agent, message: errText(error) })
+    } finally {
+      setSigningOut(null)
+      reload()
+    }
+  }
 
   return (
     <SettingsSection
@@ -64,46 +119,99 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
             </span>
           }
         />
-        {catalog.harnesses.map((entry) => (
-          <SettingsRow
-            key={entry.id}
-            data-harness-setting={entry.id}
-            label={
-              <span className="flex min-w-0 items-center gap-2">
-                <HarnessMark harness={entry} />
-                <span className="truncate">{entry.name}</span>
-                <span className="truncate font-mono text-meta font-normal text-ink-faint">
-                  {entry.worker}
+        {catalog.harnesses.map((entry) => {
+          const agent = agentOf(entry.id)
+          const failure =
+            agent && signOutError?.agent === agent.agent
+              ? signOutError.message
+              : null
+          // Signed out with a button: the text about a command is hidden.
+          const text =
+            entry.detail && entry.state !== 'ready' && !agent?.canSignIn
+              ? entry.detail
+              : entry.description
+          return (
+            <SettingsRow
+              key={entry.id}
+              data-harness-setting={entry.id}
+              label={
+                <span className="flex min-w-0 items-center gap-2">
+                  <HarnessMark harness={entry} />
+                  <span className="truncate">{entry.name}</span>
+                  <span className="truncate font-mono text-meta font-normal text-ink-faint">
+                    {entry.worker}
+                  </span>
                 </span>
-              </span>
-            }
-            description={
-              entry.detail && entry.state !== 'ready'
-                ? entry.detail
-                : entry.description
-            }
-            control={
-              <span className={cn('text-sm', stateClass(entry))}>
-                {harnessStateLabel(entry, '')}
-              </span>
-            }
-            action={
-              entry.id === DEFAULT_HARNESS_ID && entry.capabilities.model ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    onClose?.()
-                    requestModelLibrary()
-                  }}
-                >
-                  Models and providers
-                </Button>
-              ) : undefined
-            }
-          />
-        ))}
+              }
+              description={
+                failure ? (
+                  <>
+                    {text}
+                    <span role="alert" className="block text-alert">
+                      {failure}
+                    </span>
+                  </>
+                ) : (
+                  text
+                )
+              }
+              control={
+                <span className={cn('text-sm', stateClass(entry))}>
+                  {agent?.canSignIn
+                    ? 'Signed out'
+                    : harnessStateLabel(entry, '')}
+                </span>
+              }
+              action={
+                agent?.canSignIn ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    aria-label={`Sign in to ${entry.name}`}
+                    onClick={() =>
+                      setSigningIn({ agent: agent.agent, name: entry.name })
+                    }
+                  >
+                    Sign in
+                  </Button>
+                ) : agent?.canSignOut ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    aria-label={`Sign out of ${entry.name}`}
+                    disabled={signingOut === agent.agent}
+                    onClick={() => void signOut(agent.agent, entry.name)}
+                  >
+                    {signingOut === agent.agent ? W.SIGNING_OUT : W.SIGN_OUT}
+                  </Button>
+                ) : entry.id === DEFAULT_HARNESS_ID &&
+                  entry.capabilities.model ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      onClose?.()
+                      requestModelLibrary()
+                    }}
+                  >
+                    Models and providers
+                  </Button>
+                ) : undefined
+              }
+            />
+          )
+        })}
       </SettingsList>
+      {dialog}
+      {caps.agentSignIn ? (
+        <AcpSignInDialog
+          target={signingIn}
+          onOpenChange={(open) => {
+            if (!open) setSigningIn(null)
+          }}
+          onSignedIn={reload}
+        />
+      ) : null}
     </SettingsSection>
   )
 }

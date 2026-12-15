@@ -1,0 +1,310 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { setHarnessCatalogForTests } from '@/lib/harnesses'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+interface Held {
+  resolve: (value: unknown) => void
+  reject: (reason: unknown) => void
+}
+// The engine: the harness catalogue, acp-client's agent rows (or a failure
+// when `agents` is null), and `sign_out`, answered by `signOut` or held.
+const engine = vi.hoisted(() => ({
+  calls: [] as [string, unknown][],
+  agents: null as unknown[] | null,
+  signOut: null as ((payload: unknown) => unknown) | null,
+  held: [] as Held[],
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({
+    call: async (fn: string, payload?: unknown) => {
+      engine.calls.push([fn, payload])
+      if (fn === 'harness::harnesses::list') return { harnesses: HARNESSES }
+      if (fn === 'acp-client::agents::list') {
+        if (!engine.agents) throw new Error('no acp-client')
+        return { agents: engine.agents }
+      }
+      if (fn === 'acp-client::sign_out') {
+        if (engine.signOut) return engine.signOut(payload)
+        return new Promise((resolve, reject) => {
+          engine.held.push({ resolve, reject })
+        })
+      }
+      throw new Error(`no ${fn} in tests`)
+    },
+  }),
+}))
+
+// The dialog has its own tests: here only who it opens for, and its done.
+vi.mock('@/components/chat/AcpSignInDialog', () => ({
+  AcpSignInDialog: ({
+    target,
+    onSignedIn,
+  }: {
+    target: { agent: string; name: string } | null
+    onSignedIn: () => void
+  }) =>
+    target ? (
+      <div data-sign-in-dialog={target.agent}>
+        {target.name}
+        <button type="button" onClick={onSignedIn}>
+          signed in
+        </button>
+      </div>
+    ) : null,
+}))
+
+import { HarnessesSection } from './HarnessesSection'
+
+const HARNESSES = [
+  {
+    id: 'iii',
+    name: 'iii',
+    description: 'Built in',
+    worker: 'harness',
+    state: 'ready',
+    capabilities: { model: true },
+  },
+  {
+    id: 'acp-codex',
+    name: 'Codex',
+    description: 'OpenAI’s agent',
+    worker: 'acp-client',
+    state: 'sign_in',
+    detail: 'Run codex login on this computer',
+  },
+  {
+    id: 'acp-opencode',
+    name: 'OpenCode',
+    description: 'The open agent',
+    worker: 'acp-client',
+    state: 'ready',
+  },
+  {
+    id: 'acp-gemini',
+    name: 'Gemini',
+    description: 'Google’s agent',
+    worker: 'acp-client',
+    state: 'sign_in',
+    detail: 'Run gemini on this computer',
+  },
+]
+
+const AGENTS = [
+  {
+    agent: 'codex',
+    harness: 'acp-codex',
+    name: 'Codex',
+    state: 'sign_in',
+    can_sign_in: true,
+    can_sign_out: false,
+  },
+  {
+    agent: 'opencode',
+    harness: 'acp-opencode',
+    name: 'OpenCode',
+    state: 'ready',
+    can_sign_in: false,
+    can_sign_out: true,
+  },
+  // An older acp-client: neither flag.
+  { agent: 'gemini', harness: 'acp-gemini', name: 'Gemini', state: 'sign_in' },
+]
+
+let root: Root | null = null
+let host: HTMLElement | null = null
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+}
+
+async function render(caps: { agentSignIn: boolean }) {
+  setChatCapabilitiesForTests({ harnesses: true, ...caps })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  act(() => {
+    root?.render(
+      <TooltipProvider delay={0}>
+        <HarnessesSection />
+      </TooltipProvider>,
+    )
+  })
+  await flush()
+}
+
+const row = (harness: string) =>
+  document.querySelector(
+    `[data-harness-setting="${harness}"]`,
+  ) as HTMLElement | null
+const button = (scope: ParentNode | null, label: string) =>
+  [...(scope?.querySelectorAll('button') ?? [])].find(
+    (b) => b.textContent === label,
+  ) as HTMLButtonElement | undefined
+const labelled = (label: string) =>
+  document.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement | null
+const confirmDialog = () =>
+  document.querySelector('[role="alertdialog"]') as HTMLElement | null
+const count = (fn: string) => engine.calls.filter(([f]) => f === fn).length
+
+beforeEach(() => {
+  engine.calls.length = 0
+  engine.agents = AGENTS
+  engine.signOut = null
+  engine.held.length = 0
+})
+
+afterEach(() => {
+  act(() => root?.unmount())
+  host?.remove()
+  root = null
+  setChatCapabilitiesForTests(null)
+  setHarnessCatalogForTests(null)
+})
+
+describe('Settings › Harnesses: signing in to an ACP agent and out of it', () => {
+  it('shows no buttons and reads no agents without the capability', async () => {
+    await render({ agentSignIn: false })
+    expect(row('acp-codex')?.textContent).toContain('Codex')
+    expect(count('acp-client::agents::list')).toBe(0)
+    expect(document.querySelector('[aria-label^="Sign in to"]')).toBeNull()
+    expect(document.querySelector('[aria-label^="Sign out of"]')).toBeNull()
+    expect(row('acp-codex')?.textContent).toContain(
+      'Run codex login on this computer',
+    )
+  })
+
+  it('gives each row the buttons its flags allow', async () => {
+    await render({ agentSignIn: true })
+    expect(count('acp-client::agents::list')).toBe(1)
+
+    const codex = row('acp-codex')
+    const signIn = codex?.querySelector('[aria-label="Sign in to Codex"]')
+    expect(signIn?.textContent).toBe('Sign in')
+    expect(codex?.textContent).toContain('Signed out')
+    expect(codex?.textContent).toContain('OpenAI’s agent')
+    expect(codex?.textContent).not.toContain('Run codex login')
+    expect(codex?.querySelector('[aria-label^="Sign out"]')).toBeNull()
+
+    const opencode = row('acp-opencode')
+    expect(
+      opencode?.querySelector('[aria-label="Sign out of OpenCode"]')
+        ?.textContent,
+    ).toBe('Sign out')
+    expect(opencode?.querySelector('[aria-label^="Sign in"]')).toBeNull()
+
+    // A row without the flags keeps today's text and no button.
+    const gemini = row('acp-gemini')
+    expect(gemini?.querySelector('button')).toBeNull()
+    expect(gemini?.textContent).toContain('Run gemini on this computer')
+    expect(gemini?.textContent).not.toContain('Signed out')
+
+    expect(button(row('iii'), 'Models and providers')).toBeDefined()
+  })
+
+  it('opens the dialog for that agent, and reads both lists again once signed in', async () => {
+    await render({ agentSignIn: true })
+    expect(document.querySelector('[data-sign-in-dialog]')).toBeNull()
+    act(() => labelled('Sign in to Codex')?.click())
+    const dialog = document.querySelector('[data-sign-in-dialog="codex"]')
+    expect(dialog?.textContent).toContain('Codex')
+
+    const lists = count('acp-client::agents::list')
+    const catalogs = count('harness::harnesses::list')
+    act(() => button(dialog, 'signed in')?.click())
+    await flush()
+    expect(count('acp-client::agents::list')).toBe(lists + 1)
+    expect(count('harness::harnesses::list')).toBe(catalogs + 1)
+  })
+
+  it('keeps the last rows when a read fails', async () => {
+    await render({ agentSignIn: true })
+    engine.agents = null
+    act(() => labelled('Sign in to Codex')?.click())
+    act(() =>
+      button(
+        document.querySelector('[data-sign-in-dialog]'),
+        'signed in',
+      )?.click(),
+    )
+    await flush()
+    expect(
+      row('acp-codex')?.querySelector('[aria-label="Sign in to Codex"]'),
+    ).not.toBeNull()
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('asks before signing out, and does nothing on Cancel', async () => {
+    await render({ agentSignIn: true })
+    const signOut = () =>
+      row('acp-opencode')?.querySelector(
+        '[aria-label="Sign out of OpenCode"]',
+      ) as HTMLButtonElement
+    act(() => signOut().click())
+    expect(confirmDialog()?.textContent).toContain('Sign out of OpenCode?')
+    expect(confirmDialog()?.textContent).toContain(
+      'This signs OpenCode out on this computer, also outside iii. Its chats need a new sign-in at their next message.',
+    )
+    act(() => button(confirmDialog(), 'Cancel')?.click())
+    await flush()
+    expect(count('acp-client::sign_out')).toBe(0)
+
+    act(() => signOut().click())
+    act(() => button(confirmDialog(), 'Sign out')?.click())
+    await flush()
+    expect(engine.calls).toContainEqual([
+      'acp-client::sign_out',
+      { agent: 'opencode' },
+    ])
+    expect(signOut().disabled).toBe(true)
+    expect(signOut().textContent).toBe('Signing out…')
+
+    const lists = count('acp-client::agents::list')
+    const catalogs = count('harness::harnesses::list')
+    engine.agents = [
+      {
+        ...AGENTS[1],
+        state: 'sign_in',
+        can_sign_in: true,
+        can_sign_out: false,
+      },
+    ]
+    await act(async () => {
+      engine.held[0]?.resolve(engine.agents?.[0])
+    })
+    await flush()
+    expect(count('acp-client::agents::list')).toBe(lists + 1)
+    expect(count('harness::harnesses::list')).toBe(catalogs + 1)
+    expect(
+      row('acp-opencode')?.querySelector('[aria-label="Sign in to OpenCode"]'),
+    ).not.toBeNull()
+  })
+
+  it('shows a refused sign-out’s sentence in the row', async () => {
+    engine.signOut = () => {
+      throw new Error('A sign-in to OpenCode is running. Cancel it first.')
+    }
+    await render({ agentSignIn: true })
+    act(() => labelled('Sign out of OpenCode')?.click())
+    act(() => button(confirmDialog(), 'Sign out')?.click())
+    await flush()
+    const alert = row('acp-opencode')?.querySelector('[role="alert"]')
+    expect(alert?.textContent).toBe(
+      'A sign-in to OpenCode is running. Cancel it first.',
+    )
+    const signOut = row('acp-opencode')?.querySelector(
+      '[aria-label="Sign out of OpenCode"]',
+    ) as HTMLButtonElement
+    expect(signOut.disabled).toBe(false)
+    expect(signOut.textContent).toBe('Sign out')
+  })
+})
