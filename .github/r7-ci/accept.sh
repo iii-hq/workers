@@ -30,10 +30,12 @@ else
 fi
 phase=63
 cd /
-# Only execute.py writes here: a root-owned file of the controller, on fd 3,
-# which the harness never inherits. Diagnostic only, never evidence.
-[[ -f /infra/accept.detail && ! -L /infra/accept.detail && ! -s /infra/accept.detail ]]
-exec 3>> /infra/accept.detail
+# Only execute.py writes here: root-owned files of the controller on fds 3
+# and 4, which the harness never inherits. Diagnostics only, never evidence.
+for f in /infra/accept.detail /infra/accept.panic; do
+  [[ -f $f && ! -L $f && ! -s $f ]]
+done
+exec 3>> /infra/accept.detail 4>> /infra/accept.panic
 python=(/usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups --ambient-caps=-all --inh-caps=-all /usr/bin/env -i
         PATH=/usr/bin:/bin HOME=/run/r7 TMPDIR=/run/r7 XDG_RUNTIME_DIR=/run/r7 SEALED_TEST_ADAPTER=/infra/adapter SEALED_TEST_PEER=/infra/peer /usr/bin/python3 -I)
 exec "${python[@]}" /infra/execute.py "$scenario" "$name"

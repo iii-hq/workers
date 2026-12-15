@@ -231,18 +231,22 @@ if [[ $role == candidate ]]; then
   stage=accept
   accept_props+=(-p "BindReadOnlyPaths=$jail $vmm")
   accept_command=("${accept_props[@]}" /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$scenario" "$testname" "$(id -u r7accept)" "$(id -g r7accept)")
-  # The verifier's failure summary (fd 3 of execute.py only, see accept.sh).
-  [[ ! -e $r/infra/accept.detail && ! -L $r/infra/accept.detail ]]
-  install -m 0600 -o root -g root /dev/null "$r/infra/accept.detail"
+  # The verifier's failure summary and panic lines (fds 3 and 4 of
+  # execute.py only, see accept.sh). Printed only for a failed run.
+  for f in "$r/infra/accept.detail" "$r/infra/accept.panic"; do
+    [[ ! -e $f && ! -L $f ]]
+    install -m 0600 -o root -g root /dev/null "$f"
+  done
   accept_status=0
   r7_unit accept systemd-run "${accept_command[@]}" || accept_status=$?
   if (( accept_status != 0 )); then
     r7_accept_detail "$r/infra/accept.detail" "$accept_status" >&2
+    r7_accept_panic "$r/infra/accept.panic" >&2
     exit "$accept_status"
   fi
   stage=accept-retirement
   unit_gone r7-accept
-  rm -- "$r/infra/accept.detail"
+  rm -- "$r/infra/accept.detail" "$r/infra/accept.panic"
 fi
 stage=survivors
 ids=()

@@ -1,4 +1,5 @@
 """Non-root supervisor. A libtest success is necessary but never sufficient."""
+import ctypes
 import os
 import re
 import socket
@@ -10,9 +11,19 @@ import threading
 import time
 
 LOG_LIMIT = 32 * 1024  # Candidate test transcript only, not filesystem I/O.
-# accept.sh (UID 0) opens this descriptor on a root-owned 0600 file before it
-# drops to the acceptance user. The harness never gets it (close_fds).
+# accept.sh (UID 0) opens these on root-owned 0600 files before it drops to
+# the acceptance user. The harness never gets them (close_fds), and the
+# process is not dumpable, so the same-UID candidate cannot open them through
+# /proc/<pid>/fd.
 DETAIL_FD = 3
+PANIC_FD = 4
+PANIC_LINES = 2
+PANIC_BYTES = 300
+# After a failure the harness may still be in its own cleanup; it prints its
+# test result only when it ends. Bounded well inside RuntimeMaxSec=180s.
+GRACE = 20
+PR_GET_DUMPABLE = 3
+PR_SET_DUMPABLE = 4
 # Exception classes a failure summary may name. Never an exception's text.
 NAMED = frozenset({
     'BrokenPipeError', 'ConnectionAbortedError', 'ConnectionRefusedError', 'ConnectionResetError',
@@ -29,6 +40,28 @@ class Facts:
         self.returncode = None
         self.reader = None
         self.output = []
+        self.partial = bytearray()
+
+
+def undumpable():
+    """Make this process non-dumpable before any candidate code runs. The flag
+    resets when the harness execs, so the harness itself is not affected."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 or libc.prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), 'PR_SET_DUMPABLE')
+
+
+def settle(proc, observer):
+    """End the evidence stream and give the failed harness a bounded time to
+    print its own result. Only on a failure; it never changes the verdict."""
+    try:
+        observer.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=GRACE)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def transcript_ok(raw, case):
@@ -81,9 +114,17 @@ def main(scenario, case, *, mark, facts=None):
         subject.close()
         facts.started = True
         output = facts.output
+        partial = facts.partial
         def capture():
+            # Same bytes as one read(LOG_LIMIT + 1); the prefix stays readable
+            # if a descendant keeps the pipe open.
             with proc.stdout as pipe:
-                output.append(pipe.read(LOG_LIMIT + 1))
+                while len(partial) <= LOG_LIMIT:
+                    chunk = pipe.read1(LOG_LIMIT + 1 - len(partial))
+                    if not chunk:
+                        break
+                    partial.extend(chunk)
+                output.append(bytes(partial))
         reader = threading.Thread(target=capture, daemon=True)
         facts.reader = reader
         reader.start()
@@ -96,6 +137,9 @@ def main(scenario, case, *, mark, facts=None):
             reader.join(max(0, until - time.monotonic()))
             if status or reader.is_alive() or len(output) != 1 or not transcript_ok(output[0], case):
                 raise Check('missing exact successful test')
+        except Exception:
+            settle(proc, observer)
+            raise
         finally:
             facts.returncode = proc.poll()  # Before any kill below.
             if proc.poll() is None:
@@ -120,6 +164,47 @@ def check_key(error):
     return 'exception-' + (name.lower() if name in NAMED else 'other')
 
 
+def transcript(facts):
+    if facts.reader is not None:
+        facts.reader.join(2)
+    if len(facts.output) == 1 and isinstance(facts.output[0], bytes):
+        return facts.output[0]
+    return bytes(facts.partial)
+
+
+def printable(line):
+    """Bytes outside ' '..'~', and '#', as \\xNN: no ANSI, NUL or CR, and no
+    `##[`, which the runner parses as a command anywhere in a line."""
+    return ''.join(chr(b) if 32 <= b < 127 and b != 0x23 else f'\\x{b:02x}' for b in line)
+
+
+def panic_lines(raw, case):
+    """Candidate text, never parsed for a verdict: the first panic or `Error:`
+    line of the failing test's captured output and the next line, at most
+    PANIC_LINES lines and PANIC_BYTES bytes."""
+    lines = raw.split(b'\n')
+    header = f'---- {case} stdout ----'.encode()
+    if header not in lines:
+        return []
+    picked = []
+    for line in lines[lines.index(header) + 1:]:
+        text = line.strip()
+        if text == b'failures:' or len(picked) == PANIC_LINES:
+            break
+        if picked:
+            if text and text != b'Caused by:':
+                picked.append(text)
+        elif (text.startswith(b"thread '") and b"' panicked at " in text) or text.startswith(b'Error: '):
+            picked.append(text)
+    out, left = [], PANIC_BYTES
+    for line in picked:
+        text = printable(line)[:left]
+        if text:
+            out.append(text)
+            left -= len(text)
+    return out
+
+
 def summary(phase, error, facts, case):
     """One line of allow-listed fields: never transcript, path or exception text."""
     if not facts.started:
@@ -130,19 +215,17 @@ def summary(phase, error, facts, case):
         harness = f'signal:{-facts.returncode}'
     else:
         harness = f'exit:{facts.returncode}'
-    if facts.reader is not None:
-        facts.reader.join(2)  # The harness is reaped by now; its pipe is at EOF.
-    raw = facts.output[0] if len(facts.output) == 1 and isinstance(facts.output[0], bytes) else b''
+    raw = transcript(facts)
     if not raw:
-        transcript = 'absent'
+        shape = 'absent'
     elif transcript_ok(raw, case):
-        transcript = 'ok'
+        shape = 'ok'
     elif raw.startswith(b'test result: FAILED') or b'\ntest result: FAILED' in raw:
-        transcript = 'failed'
+        shape = 'failed'
     else:
-        transcript = 'other'
+        shape = 'other'
     record = (f'phase={phase} check={check_key(error)} harness={harness} '
-              f'transcript={transcript} bytes={len(raw)}')
+              f'transcript={shape} bytes={len(raw)}')
     return record if RECORD.fullmatch(record) else None
 
 
@@ -155,7 +238,7 @@ def write_summary(fd, record):
         pass
 
 
-def exit_status(*args, detail_fd=None):
+def exit_status(*args, detail_fd=None, panic_fd=None, harden=None):
     phase = 70
     facts = Facts()
 
@@ -166,19 +249,28 @@ def exit_status(*args, detail_fd=None):
         phase = code
 
     try:
+        if harden is not None:
+            harden()
         main(*args, mark=mark, facts=facts)
     except Exception as error:
-        # Only a fixed negative status, and the allow-listed summary on the
-        # verifier's own descriptor, cross the unit boundary. The candidate,
-        # transcript, exception text and host paths stay private.
+        # Only a fixed negative status and, on the verifier's own descriptors,
+        # the allow-listed summary and the bounded panic lines cross the unit
+        # boundary. The rest of the transcript, exception text and host paths
+        # stay private.
+        case = args[1] if len(args) > 1 else ''
         try:
-            record = summary(phase, error, facts, args[1] if len(args) > 1 else '')
+            record = summary(phase, error, facts, case)
         except Exception:
             record = None
         write_summary(detail_fd, record)
+        try:
+            panic = '\n'.join(panic_lines(transcript(facts), case)) or None
+        except Exception:
+            panic = None
+        write_summary(panic_fd, panic)
         return phase
     return 0
 
 
 if __name__ == '__main__':
-    sys.exit(exit_status(*sys.argv[1:], detail_fd=DETAIL_FD))
+    sys.exit(exit_status(*sys.argv[1:], detail_fd=DETAIL_FD, panic_fd=PANIC_FD, harden=undumpable))

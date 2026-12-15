@@ -71,8 +71,8 @@ r7_accept_checks=(
 # a descriptor that only the verifier holds). Printed only when every byte is
 # printable ASCII, the line has the fixed keys and allow-listed values, and
 # its phase equals the unit status; otherwise `unavailable`, never the bytes.
-# A diagnostic, not evidence: the candidate shares the verifier's UID, so it
-# can reach fd 3 through /proc and choose among these values, nothing more.
+# A diagnostic, not evidence. execute.py is not dumpable, so the same-UID
+# candidate cannot open its fd 3 through /proc; this check is the second guard.
 # usage: r7_accept_detail <file> <unit status>
 r7_accept_detail() {
   local LC_ALL=C record='' size
@@ -95,6 +95,25 @@ r7_accept_detail() {
   else
     printf 'R7 accept detail: unavailable\n'
   fi
+}
+
+# The failing test's panic or `Error:` lines that execute.py picked from the
+# harness transcript (fd 4). Untrusted candidate text, never parsed: at most
+# 2 lines and 300 bytes; bytes outside ' '..'~' are dropped and `#` becomes
+# `\x23`, so no line holds `##[` (the runner parses that anywhere in a line);
+# the fixed prefix keeps `::` and `R7 ` out of column 0.
+# usage: r7_accept_panic <file>
+r7_accept_panic() {
+  local LC_ALL=C text line left=300 n=0
+  [[ -f $1 && ! -L $1 ]] || return 0
+  text=$(head -c 1024 -- "$1" | tr -cd ' -~\n' | sed 's/#/\\x23/g') || return 0
+  while (( n < 2 && left > 0 )) && IFS= read -r line; do
+    [[ -n $line ]] || continue
+    line=${line:0:left}
+    left=$(( left - ${#line} ))
+    n=$(( n + 1 ))
+    printf 'R7 accept panic (candidate text, not evidence): %s\n' "$line"
+  done <<< "$text"
 }
 
 r7_unit() {
