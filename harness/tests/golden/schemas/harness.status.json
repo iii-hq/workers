@@ -917,7 +917,7 @@
         "description": "Which level decided a turn's setting.",
         "oneOf": [
           {
-            "description": "The conversation's project says `on` or `off`.",
+            "description": "The conversation's project says `on` or `off` (a mode this harness cannot read counts as `off`).",
             "enum": [
               "project"
             ],
@@ -927,6 +927,13 @@
             "description": "The global Chat setting (no project, or one that inherits).",
             "enum": [
               "global"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The conversation's project could not be told (its metadata, a parent's, or the projects could not be read): the turn asks (D10).",
+            "enum": [
+              "unresolved"
             ],
             "type": "string"
           }

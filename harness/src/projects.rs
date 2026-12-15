@@ -79,7 +79,9 @@ pub struct Project {
     /// Whether the project's Claude Code conversations skip permission
     /// prompts (claude-code-skip-permissions §2): `{mode: "inherit"}` (the
     /// default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`.
-    /// A record stored before it reads as inherit.
+    /// A record stored before it reads as inherit; a stored value this
+    /// harness cannot read is kept as written, and counts (and lists) as
+    /// off (D10).
     #[serde(default = "crate::skip_permissions::default_project_setting")]
     #[schemars(with = "Map<String, Value>")]
     pub skip_permissions: Value,

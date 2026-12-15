@@ -1367,8 +1367,11 @@ Its `skip_permissions` is `{ mode: "inherit" }` (the default: the Chat
 settings' `claude_code.skip_permissions`), `{ mode: "on" }` (Claude Code runs
 with `--dangerously-skip-permissions` in its conversations) or `{ mode: "off" }`
 (it always asks); any other value is `bad_setting` with `field:
-"skip_permissions"`, an `update` without it keeps the stored value, and a
-project stored before it reads as `inherit` (see
+"skip_permissions"`, an `update` without it (or with `skip_permissions: null`,
+as for `autocompact`) keeps the stored value, and a project stored before it
+reads as `inherit`. A stored value this harness cannot read (written by hand,
+or by a later harness) is kept as written until an update sets it, but counts
+as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
@@ -1736,14 +1739,21 @@ the Chat's limit card reads.
 `claude-code` (provider-claude-code) that reaches its worker resolves, when it
 starts, whether its Claude Code runs with `--dangerously-skip-permissions`
 (claude-code-skip-permissions): the conversation's project, when its
-`skip_permissions` is `{ mode: "on" }` or `{ mode: "off" }`, decides (a
-sub-agent's project is its parent's); otherwise the Chat settings'
-`claude_code.skip_permissions` does. `<namespace>::harness::turn` gets
-`skip_permissions { on, source }`, `source` being `project` or `global`,
-always, `on: false` included, so the worker tells "ask" from a harness without
-this setting (no key). When the conversation's metadata or the projects cannot
-be read, the turn follows the global value and the harness logs a warning; it
-never fails a turn for this. No other harness gets the key. The turn record
+`skip_permissions` is `{ mode: "on" }` or `{ mode: "off" }` (a mode this
+harness cannot read counts as `off`), decides; otherwise the Chat settings'
+`claude_code.skip_permissions` does. A sub-agent's or a side chat's project is
+its root conversation's, found by walking up `parent_session_id` and
+`side_chat_of` (at most 16 links), not the copy it got when it started: a
+conversation moved to another project takes its sub-agents and side chats
+with it at their next turn. An ancestor that is gone leaves the deepest
+conversation that still exists to decide. `<namespace>::harness::turn` gets
+`skip_permissions { on, source }`, `source` being `project`, `global` or
+`unresolved`, always, `on: false` included, so the worker tells "ask" from a
+harness without this setting (no key). When the project cannot be told (the
+conversation's metadata, an ancestor's, or the projects cannot be read, or the
+parents loop or run deeper than 16), the turn asks: `{ on: false, source:
+"unresolved" }`, and the harness logs a warning; it never fails a turn for
+this. Doubt never turns the prompts off. No other harness gets the key. The turn record
 keeps it, and the verbose `harness::status` shows it next to `account`. The
 worker applies it: it starts Claude Code with the flag, never for a
 conversation an iii agent started as its sub-agent, and a running Claude Code
