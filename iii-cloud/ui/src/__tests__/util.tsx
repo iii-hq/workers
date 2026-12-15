@@ -72,7 +72,7 @@ export const where = () => {
   const name = (label: string) => top.querySelector(`[aria-label^="${label}"] .iii-cloud-topname`)?.textContent
   // A place's title: the bar's, or a title row of its own (Deployments, canvas Ov6).
   const place = el.querySelector(
-    '[role=toolbar] h2, .iii-cloud-placetitle h2, .iii-cloud-set .iii-cloud-ovtitle, .cl-pagehead h2',
+    '[role=toolbar] h2, .iii-cloud-placetitle h2, .iii-cloud-set .iii-cloud-ovtitle, .cl-pagehead h2, h1.iii-cloud-sr',
   )?.textContent
   // A phone has one switcher for both: "registry · dev".
   const at = [name('Project:'), name('Environment:')].filter(Boolean).join(' · ')
