@@ -54,8 +54,9 @@ pub struct MessagesRequest {
     /// Found by walking the path's entry index, with no entry body read,
     /// so a reader that needs only the path since its latest compaction
     /// record never pages the history before it. `latest_custom_type` /
-    /// `first_custom_type` with no such entry on the path start at the
-    /// root; an `entry_id` not on the path is `session/invalid_cursor`.
+    /// `first_custom_type` with no such entry on the path, and an
+    /// `entry_id` not on it, start at the root (never an error: the caller
+    /// tells by the first entry's id).
     /// Ignored when `cursor` or `after_entry_id` is set. A session-manager
     /// that predates it ignores it and reads from the root: the response's
     /// `start_offset` tells the two apart.

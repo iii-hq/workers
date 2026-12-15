@@ -206,7 +206,8 @@ latest entry of that custom type), `{ "first_custom_type": "…" }`, or
 entry body read, and the page then reads only what it returns, so the
 harness builds a turn's context from its latest compaction record instead
 of paging the whole history. A type with no entry on the path starts at the
-root; an `entry_id` off the path is `session/invalid_cursor`. The first
+root, and so does an `entry_id` off the path (no error: the first entry
+is not the one asked for). The first
 page answers `start_offset` (path entries before the start); later pages
 follow `next_cursor` as usual. An older session-manager ignores the field
 and sends no `start_offset`, which is how a caller knows it read from the

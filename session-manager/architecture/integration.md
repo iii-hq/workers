@@ -251,8 +251,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // other roles' content is [] and details null, origin is left out — what
 // harness::metrics reads. kind:"custom" entries come back as stored.
 // start_at opens the first page at the latest / first entry of a custom
-// type (none on the path: the root) or at an entry (off the path:
-// session/invalid_cursor), found over summaries with no body read; that
+// type (none on the path: the root) or at an entry (off the path: the
+// root too, never an error), found over summaries with no body read; that
 // page answers start_offset (path entries before it). Ignored with cursor
 // or after_entry_id; an older session-manager ignores it and omits
 // start_offset.

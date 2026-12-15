@@ -1595,7 +1595,7 @@ impl SessionService {
         };
 
         let path = active_path(&by_id, &leaf)?;
-        let start_offset = start_at.map(|start| path_start(&path, start)).transpose()?;
+        let start_offset = start_at.map(|start| path_start(&path, start));
 
         let include_custom = req.include_custom.unwrap_or(false);
         let (positions, filtered): (Vec<usize>, Vec<&EntrySummary>) = path
@@ -2373,28 +2373,21 @@ impl PathNode for EntrySummary {
 
 /// Where a `session::messages` `start_at` opens `path`: the index of its
 /// entry, over summaries only. A custom type with no entry on the path
-/// starts at the root; an entry id off the path is an invalid cursor, as
-/// for `after_entry_id`.
-fn path_start(path: &[&EntrySummary], start: &PathStart) -> Result<usize, SessionError> {
+/// starts at the root, and so does an entry id off the path: a reader
+/// probing a boundary it holds (a compaction's kept tail) gets the path it
+/// falls back to, not an error, and tells by the first entry's id.
+fn path_start(path: &[&EntrySummary], start: &PathStart) -> usize {
     fn of_type(entry: &&EntrySummary, wanted: &str) -> bool {
         entry.custom_type.as_deref() == Some(wanted)
     }
     match start {
         PathStart::LatestCustomType(wanted) => {
-            Ok(path.iter().rposition(|e| of_type(e, wanted)).unwrap_or(0))
+            path.iter().rposition(|e| of_type(e, wanted)).unwrap_or(0)
         }
         PathStart::FirstCustomType(wanted) => {
-            Ok(path.iter().position(|e| of_type(e, wanted)).unwrap_or(0))
+            path.iter().position(|e| of_type(e, wanted)).unwrap_or(0)
         }
-        PathStart::EntryId(id) => {
-            path.iter()
-                .position(|entry| *entry.id == **id)
-                .ok_or_else(|| {
-                    SessionError::InvalidCursor(format!(
-                        "start_at entry_id {id} is not on the requested path"
-                    ))
-                })
-        }
+        PathStart::EntryId(id) => path.iter().position(|entry| *entry.id == **id).unwrap_or(0),
     }
 }
 
@@ -4787,15 +4780,10 @@ mod tests {
         let (ids, _, offset) =
             read(serde_json::json!({ "latest_custom_type": "missing" }), true).await;
         assert_eq!((ids.len(), offset), (7, Some(0)));
-        // An entry off the path is the watermark's error.
-        let off_path = service
-            .messages(
-                serde_json::from_value(serde_json::json!({ "session_id": id,
-                    "start_at": { "entry_id": "ghost" } }))
-                .unwrap(),
-            )
-            .await;
-        assert!(matches!(off_path, Err(SessionError::InvalidCursor(_))));
+        // An entry off the path opens at the root too, with no error: the
+        // first entry is not the one asked for.
+        let (ids, _, offset) = read(serde_json::json!({ "entry_id": "ghost" }), true).await;
+        assert_eq!((ids.len(), ids[0].as_str(), offset), (7, "u1", Some(0)));
         // A watermark keeps its own position and reports no start.
         let (watermarked, _) = service
             .messages(

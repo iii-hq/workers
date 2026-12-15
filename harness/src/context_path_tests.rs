@@ -75,21 +75,19 @@ impl Fake {
             .get("start_at")
             .filter(|s| !self.old && !s.is_null() && payload["cursor"].is_null());
         let of_type = |e: &Value, t: &Value| e["custom"]["custom_type"] == *t;
-        let offset = match start_at {
-            None => None,
-            Some(s) => Some(if let Some(t) = s.get("latest_custom_type") {
+        let offset = start_at.map(|s| {
+            if let Some(t) = s.get("latest_custom_type") {
                 self.path.iter().rposition(|e| of_type(e, t)).unwrap_or(0)
             } else if let Some(t) = s.get("first_custom_type") {
                 self.path.iter().position(|e| of_type(e, t)).unwrap_or(0)
             } else {
+                // Off the path: the root, as session-manager answers it.
                 self.path
                     .iter()
                     .position(|e| e["entry_id"] == s["entry_id"])
-                    .ok_or_else(|| {
-                        HarnessError::Dependency("session::messages: session/invalid_cursor".into())
-                    })?
-            }),
-        };
+                    .unwrap_or(0)
+            }
+        });
         let start = match payload["cursor"].as_str() {
             Some(cursor) => {
                 filtered
@@ -277,6 +275,12 @@ async fn a_missing_unusable_or_off_path_boundary_reads_the_whole_path() {
         let context = read_and_compare(&fake, None).await;
         assert!(!context.partial, "{data}");
         assert_eq!(context.entries.len(), 14, "{data}");
+        // The off-path boundary's read succeeds from the root (no error
+        // span on the turn's trace) and is the whole path: never read twice.
+        let served = fake.served.lock().unwrap();
+        if data["tail_start_entry_id"] == "gone" {
+            assert_eq!(served.entries, 1 + 14, "{data}: {:?}", served.calls);
+        }
     }
 }
 

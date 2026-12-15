@@ -10,7 +10,8 @@
 //!   null) or at its kept tail (a string): the slice starts there, so the
 //!   latest record, the boundary and `record_index` resolve the same way. A
 //!   record without a summary, a boundary that is missing, not a string or
-//!   not on the path all open the window at the root: the whole path;
+//!   not on the path all open the window at the root: the whole path (an
+//!   off-path boundary's read already starts at the root, with no error);
 //! - the session's first `runtime_context` entry (the frozen system-prompt
 //!   aid) is fetched on its own and put first when the slice lacks it;
 //! - a `message_order` in the slice naming an entry outside it (it could move
@@ -167,13 +168,18 @@ async fn from_compaction<S: PathSource + Sync>(
         Some(Value::String(tail)) => {
             let mut payload = page_payload(session_id, None);
             payload["start_at"] = json!({ "entry_id": tail });
-            // Off the path (`session/invalid_cursor`): the whole path.
+            // A tail off the path opens the read at the root, never as an
+            // error (a failed call errors the turn's trace even when it
+            // recovers): that read is the whole path the window falls back to.
             let Ok(page) = source.call(MESSAGES, payload).await else {
                 return Ok(Read::Fallback);
             };
             entries.clear();
             push_page(session_id, &page, &mut entries);
             rest(source, session_id, &page, &mut entries).await?;
+            if entries.first().is_none_or(|first| first.entry_id != *tail) {
+                return Ok(Read::Whole(entries));
+            }
             // A tail after the record would leave the record out.
             if !entries.iter().any(|e| e.entry_id == record_id) {
                 return Ok(Read::Fallback);

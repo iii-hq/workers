@@ -304,8 +304,10 @@ Feature: session::messages — load the active path, oldest first
     And the response field "messages.0.entry_id" is "e_006"
     And the response has no field "start_offset"
 
-  # Prevents: a session never compacted reading nothing, or a kept tail
-  # that starts before the record being unreachable.
+  # Prevents: a session never compacted reading nothing, a kept tail that
+  # starts before the record being unreachable, or a boundary that left
+  # the path failing the read (and erroring its trace span) instead of
+  # giving the whole path its reader falls back to.
   Scenario: start_at falls back to the root, and entry_id opens at that entry
     Given a user message "one" appended to "s_001"
     And a user message "two" appended to "s_001"
@@ -328,4 +330,7 @@ Feature: session::messages — load the active path, oldest first
       """
       { "session_id": "s_001", "start_at": { "entry_id": "ghost" } }
       """
-    Then the call fails with code "session/invalid_cursor"
+    Then the call succeeds
+    And the response field "messages" has length 2
+    And the response field "messages.0.entry_id" is "e_001"
+    And the response field "start_offset" is 0

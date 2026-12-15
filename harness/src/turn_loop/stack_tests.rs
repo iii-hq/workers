@@ -577,7 +577,7 @@ fn serve_path(path: &[Value], data: &Value) -> Value {
             } else {
                 path.iter()
                     .position(|e| e["entry_id"] == s["entry_id"])
-                    .expect("start_at entry on the path")
+                    .unwrap_or(0)
             }
         });
     let start = match data["cursor"].as_str() {
