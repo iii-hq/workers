@@ -46,6 +46,8 @@ export type Route =
   | { at: 'secrets'; env: string }
   /** The environment's deployments, newest first; a row opens its record (`env` with `deploy`). */
   | { at: 'deployments'; env: string }
+  /** The environment's machines: groups, sizes, replicas and usage; restart, stop and start are the person's. */
+  | { at: 'machines'; env: string }
   /** The environment's activity: this machine's check and iii cloud's log of the environment. */
   | { at: 'activity'; env: string }
   /** The environment's settings: its folder on this machine and the way to its settings in iii cloud. */
@@ -142,6 +144,8 @@ export function routeFromContext(ctx: unknown): Route | null {
       return { at: 'secrets', env: str(c.env) ?? '' }
     case 'deployments':
       return { at: 'deployments', env: str(c.env) ?? '' }
+    case 'machines':
+      return { at: 'machines', env: str(c.env) ?? '' }
     case 'activity':
       return { at: 'activity', env: str(c.env) ?? '' }
     case 'settings':
@@ -212,6 +216,7 @@ export const PLACE_LABEL = {
   deploy: 'Check',
   deployments: 'Deployments',
   logs: 'Logs',
+  machines: 'Machines',
   secrets: 'Secrets & variables',
   activity: 'Activity',
   settings: 'Settings',
@@ -257,6 +262,8 @@ export function pathOf(r: Route, s: Status, _narrow = false): PathItem[] {
       return [projects, env(r.env), { label: PLACE_LABEL.secrets }]
     case 'logs':
       return [projects, env(r.env), { label: PLACE_LABEL.logs }]
+    case 'machines':
+      return [projects, env(r.env), { label: PLACE_LABEL.machines }]
     case 'activity':
       return [projects, env(r.env), { label: PLACE_LABEL.activity }]
     case 'settings':

@@ -8,6 +8,7 @@ import { ActivityPlace, SettingsPlace } from './EnvPlaces'
 import { EnvSettings } from './EnvSettings'
 import { useActions, useLocked, useStale } from './hub'
 import { LogsPage } from './Logs'
+import { MachinesPlace } from './Machines'
 import { deletionsUrl, deployState, isFailedDeploy, servingId, shortDate, signInRequired } from './model'
 import { EnvHome } from './Overview'
 import { ErrorPanel, Fresh, InShell, NewTabHint, Notice, PathBar, Spinner, StaleNotice, useSwitch } from './parts'
@@ -15,7 +16,7 @@ import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, pathOf, type Route, type RouteAt } from './route'
 import type { CloudDeployment, Status, WorkerError } from './types'
 
-type ManageProps = AreaProps<RouteAt<'env' | 'secrets' | 'logs' | 'deployments' | 'activity' | 'settings'>>
+type ManageProps = AreaProps<RouteAt<'env' | 'secrets' | 'logs' | 'machines' | 'deployments' | 'activity' | 'settings'>>
 
 /** An environment of the project in use (its sidebar and tabs are the shell's, CloudPage) or its secrets and variables. */
 /** What was just done, said on arrival (board Ov18): its first sentence leads, the rest is the detail. */
@@ -268,6 +269,8 @@ function EnvPage(props: ManageProps) {
     blocked ??
     (route.at === 'secrets' ? (
       <EnvSettings {...props} route={route} envId={route.env} />
+    ) : route.at === 'machines' ? (
+      <MachinesPlace host={host} status={status} envId={route.env} />
     ) : route.at === 'activity' ? (
       <ActivityPlace host={host} status={status} envId={route.env} go={go} />
     ) : route.at === 'settings' ? (
@@ -289,7 +292,7 @@ function EnvPage(props: ManageProps) {
   return (
     <>
       {/* The overview's head and the Deployments title row are their own titles (the top bar says where it is). */}
-      {(home || ['deployments', 'secrets', 'activity', 'settings'].includes(route.at)) && inShell ? null : (
+      {(home || ['deployments', 'machines', 'secrets', 'activity', 'settings'].includes(route.at)) && inShell ? null : (
         <PathBar
           path={pathOf(route, status)}
           status={status}

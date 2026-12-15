@@ -218,7 +218,7 @@ describe('the three groups', () => {
       'What the next deploy runs',
       "Workers' config",
       'Rotate credentials',
-      'Machine',
+      'Restart the engine',
     ]) {
       expect(text()).not.toContain(gone)
     }
