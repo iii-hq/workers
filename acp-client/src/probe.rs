@@ -238,7 +238,7 @@ async fn talk(
     // Sign-in found from here on is reported after the session is closed.
     let mut sign_in = false;
     let deadline = Instant::now() + timings.usage_wait;
-    // Codex on v2 tells no window before a turn, and writes any sign-in change before its `session/new` answer.
+    // Codex on v2 tells no window before a turn; a sign-in change comes before its answer.
     while (agent.rpc.wire() == Wire::V1 && cache.context_size.is_none())
         || cache.available_commands.is_none()
     {

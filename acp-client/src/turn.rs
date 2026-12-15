@@ -662,7 +662,7 @@ impl Turn {
 
     /// Sends `method` for the ACP session `id` and, until it answers, drops
     /// what the agent replays of the conversation and its sub-agents: the
-    /// transcripts already hold it.
+    /// transcripts already hold it. A v2 notice is new, and is written.
     async fn replay(
         &mut self,
         process: &AgentProcess,

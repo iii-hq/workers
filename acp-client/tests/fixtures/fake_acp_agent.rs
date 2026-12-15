@@ -40,8 +40,8 @@
 //!   after sending `permission_after_cancel` as a request and waiting for
 //!   its answer, when set) or
 //!   `exit` (exits with `exit_code`, default 1, without answering);
-//!   `exit_after_end` exits with that code right after an `end`. After
-//!   the answer, `later`: updates sent with `later_delay_ms` before each,
+//!   `exit_after_end` exits with that code right after an `end`, before
+//!   any `later`. After the answer, `later`: updates sent with `later_delay_ms` before each,
 //!   as an agent whose sub-agents work on after its turn.
 //! - `ignore_cancel`: a stalled prompt never answers, and stdin EOF does not
 //!   end the agent: it is stuck in its turn until a signal ends it.
