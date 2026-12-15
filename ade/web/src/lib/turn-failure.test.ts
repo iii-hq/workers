@@ -6,7 +6,40 @@ import {
   SEND_FAILED_CODE,
 } from './turn-failure'
 
+const PREPARING_REASON =
+  'OpenCode did not start the turn: This chat is still being prepared. Send the message again in a moment.'
+
 describe('categorizeTurnFailure', () => {
+  it('reads a turn refused while the chat is prepared from the code and the sentence at a line end', () => {
+    expect(
+      categorizeTurnFailure({
+        code: 'harness_start_failed',
+        text: PREPARING_REASON,
+      }),
+    ).toBe('preparing')
+    expect(
+      categorizeTurnFailure({
+        code: 'harness_start_failed',
+        text: `${PREPARING_REASON}\nOpenCode did not start the turn`,
+      }),
+    ).toBe('preparing')
+    expect(
+      categorizeTurnFailure({
+        code: 'harness_start_failed',
+        text: 'OpenCode did not start the turn: spawn failed',
+      }),
+    ).toBe('unknown')
+    expect(
+      categorizeTurnFailure({
+        code: 'harness_start_failed',
+        text: `${PREPARING_REASON} (exit 1)`,
+      }),
+    ).toBe('unknown')
+    expect(
+      categorizeTurnFailure({ code: 'acp/other', text: PREPARING_REASON }),
+    ).toBe('unknown')
+  })
+
   it('reads expired credentials from the harness class or router code', () => {
     expect(
       categorizeTurnFailure({
@@ -125,6 +158,28 @@ describe('categorizeTurnFailure', () => {
 })
 
 describe('classifyTurnFailure', () => {
+  it('says the chat is still being prepared, as temporary, with no steps', () => {
+    expect(
+      classifyTurnFailure({
+        content: PREPARING_REASON,
+        failure: { summary: PREPARING_REASON, retryable: false },
+        technicalDetails: {
+          code: 'harness_start_failed',
+          detail: PREPARING_REASON,
+        },
+        nextActions: ['Retry the turn.'],
+      }),
+    ).toMatchObject({
+      category: 'preparing',
+      owner: 'environment',
+      ownerLabel: 'Temporary',
+      title: 'This chat is still being prepared',
+      ownership:
+        'It wasn’t ready for a message yet. Send your message again in a moment.',
+      actions: [],
+    })
+  })
+
   it('names the owner and the provider in plain words for a credentials failure', () => {
     const presentation = classifyTurnFailure({
       content: 'The provider authentication needs attention.',

@@ -13,6 +13,7 @@ pub mod host;
 pub mod manager;
 pub mod media;
 pub mod permission;
+pub mod preview;
 pub mod probe;
 pub mod process;
 pub mod reconcile;

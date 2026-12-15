@@ -22,6 +22,7 @@
  * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
  * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
  * | `backgroundHarnesses` | `<harness>::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in that harness's chats (chat harnesses H26) |
+ * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -71,6 +72,8 @@ export interface ChatCapabilities {
   harnesses: boolean
   /** `harness::harnesses::models`: each harness's model list (chat harnesses D15). */
   harnessModels: boolean
+  /** `acp-client::sessions::preview`: an acp-client that replays a listed session for the import dialog's preview. */
+  sessionPreview: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
@@ -110,6 +113,7 @@ export const CAPABILITY_FUNCTIONS = {
   autocompact: 'harness::autocompact::models',
   harnesses: 'harness::harnesses::list',
   harnessModels: 'harness::harnesses::models',
+  sessionPreview: 'acp-client::sessions::preview',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -128,6 +132,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   autocompact: false,
   harnesses: false,
   harnessModels: false,
+  sessionPreview: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
   backgroundHarnesses: [],
@@ -215,6 +220,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     autocompact: ids.has(CAPABILITY_FUNCTIONS.autocompact),
     harnesses: ids.has(CAPABILITY_FUNCTIONS.harnesses),
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
+    sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: backgroundHarnessesIn(ids),

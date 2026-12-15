@@ -494,6 +494,30 @@ fn a_cut_with_no_person_left_writes_nothing() {
 }
 
 #[test]
+fn a_cut_keeps_the_rows_before_its_first_person_apart() {
+    let mut updates = vec![user_chunk("u", None)];
+    for _ in 0..17 {
+        updates.push(agent_chunk(&"a".repeat(250 * 1024), None));
+    }
+    let h = history(updates);
+    assert!(h.rows.is_empty());
+    assert_eq!(h.before.len(), 1);
+    assert_eq!(h.before[0]["role"], "assistant");
+
+    let mut updates = Vec::new();
+    for i in 0..20 {
+        updates.push(user_chunk(&format!("{i} {}", "x".repeat(250 * 1024)), None));
+        updates.push(agent_chunk(&format!("{i}"), None));
+    }
+    let h = history(updates);
+    assert_eq!(h.before, [reply(json!([text("3")]), "end")]);
+    assert_eq!(h.rows[0]["role"], "user");
+
+    let h = history(vec![user_chunk("u", None), agent_chunk("a", None)]);
+    assert!(h.before.is_empty());
+}
+
+#[test]
 fn messages_count_text_rows_and_the_first_message_is_cut_to_300_characters() {
     let h = history(vec![
         user_chunk(&"é".repeat(301), None),
