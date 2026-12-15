@@ -170,8 +170,11 @@ for dev in "${devices[@]}"; do
 done
 accept_props+=("${device_props[@]}")
 # Controls: the same image root, devices and network as the acceptance unit,
-# as r7accept, with no-new-privileges set before the exec under test.
-control_props=("${common[@]}" --unit=r7-control -p PrivateNetwork=yes -p RuntimeMaxSec=30s -p User=r7accept -p Group=r7accept -p NoNewPrivileges=yes "${device_props[@]}")
+# as r7accept, with no-new-privileges set before the exec under test. F
+# requires empty capability sets, as setpriv gives the acceptance run. systemd
+# keeps CAP_SYS_ADMIN and CAP_SETPCAP inheritable in a User= unit with seccomp
+# settings unless the bounding set lacks them, so the bounding set is empty.
+control_props=("${common[@]}" --unit=r7-control -p PrivateNetwork=yes -p RuntimeMaxSec=30s -p User=r7accept -p Group=r7accept -p NoNewPrivileges=yes -p CapabilityBoundingSet= "${device_props[@]}")
 stage=build
 build_args=(launcher "$arch" "$build_sha")
 [[ $role == reference ]] || build_args=(full "$arch" "$build_sha" "$testname")
