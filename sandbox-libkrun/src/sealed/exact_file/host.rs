@@ -186,23 +186,36 @@ fn reply(ctrl: &mut UnixStream, g: &[u8; 32], seq: u64, result: io::Result<u64>)
     ctrl.write_all(&frame)
 }
 
-/// The VFS rule for a write without CAP_FSETID: clear set-user-ID, and
-/// set-group-ID when group execute is set. Linux puts FUSE_WRITE_KILL_SUIDGID
-/// on such guest writes; apply it here whatever this process's capabilities.
+/// Linux puts FUSE_WRITE_KILL_SUIDGID on a guest write by a caller without
+/// CAP_FSETID. The kernel's own clear on the mediator's write (it has no
+/// CAP_FSETID) is the full rule. This explicit fchmod only clears set-user-ID,
+/// and set-group-ID with group execute, on a file this service owns: fchmod
+/// needs ownership and must not refuse a write that the kernel allows.
 fn kill_set_id(file: &File) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = file.metadata()?;
+    // SAFETY: credential getter without arguments.
+    let kill = set_id_to_clear(meta.mode(), meta.uid(), unsafe { libc::geteuid() });
+    if kill != 0 {
+        file.set_permissions(std::fs::Permissions::from_mode(
+            meta.mode() & 0o7777 & !kill,
+        ))?;
+    }
+    Ok(())
+}
+
+fn set_id_to_clear(mode: u32, owner: u32, euid: u32) -> u32 {
     const SUID: u32 = 0o4000;
     const SGID: u32 = 0o2000;
     const GROUP_EXEC: u32 = 0o010;
-    let mode = file.metadata()?.permissions().mode();
+    if owner != euid {
+        return 0;
+    }
     let mut kill = mode & SUID;
     if mode & (SGID | GROUP_EXEC) == SGID | GROUP_EXEC {
         kill |= SGID;
     }
-    if kill != 0 {
-        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o7777 & !kill))?;
-    }
-    Ok(())
+    kill
 }
 
 // The SDK decides buffer sizes. These positional reads run on the mediator's
@@ -414,4 +427,24 @@ async fn service_unwind_reports_loss_and_caches_join_error() -> io::Result<()> {
     }
     assert!(owner.worker.lock().unwrap().is_empty());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::set_id_to_clear;
+
+    #[test]
+    fn the_explicit_set_id_clear_is_only_for_the_owner() {
+        for (mode, kill) in [
+            (0o106770, 0o6000),
+            (0o104755, 0o4000),
+            (0o102660, 0),
+            (0o100644, 0),
+        ] {
+            assert_eq!(set_id_to_clear(mode, 1000, 1000), kill, "{mode:o}");
+            // Another owner's file: fchmod would fail with EPERM. The
+            // kernel clears the bits on the write itself.
+            assert_eq!(set_id_to_clear(mode, 0, 1000), 0, "{mode:o}");
+        }
+    }
 }
