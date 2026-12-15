@@ -95,6 +95,9 @@ pub struct Store {
     /// compare-and-set's first wait for the lock is bounded even with no
     /// worker configured. Kept by [`State`].
     worker_held: std::sync::Arc<AtomicBool>,
+    /// The background drops started so far, for tests to wait on.
+    #[cfg(test)]
+    drops: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// What the env store last saw of a shared variable: a digest of its value,
@@ -491,6 +494,8 @@ impl Store {
             caller: None,
             budget_ms: AtomicU64::new(0),
             worker_held,
+            #[cfg(test)]
+            drops: std::sync::Mutex::default(),
         }
     }
 
@@ -561,7 +566,7 @@ impl Store {
         };
         let caller = self.caller.clone();
         let state = self.state.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let remotes = Remotes {
                 caller: caller.as_deref(),
                 configured: configured.as_ref(),
@@ -596,6 +601,10 @@ impl Store {
             }
             Values::delete(&name, &remote, remotes).await;
         });
+        #[cfg(test)]
+        self.drops.lock().unwrap().push(task);
+        #[cfg(not(test))]
+        drop(task);
     }
 
     /// Commit `write` (see [`commit_write`]), release the vault lock, then
@@ -2398,6 +2407,14 @@ mod tests {
         (store, stand_in)
     }
 
+    /// Wait for every background drop started so far to finish.
+    async fn drops_done(store: &Store) {
+        let drops = std::mem::take(&mut *store.drops.lock().unwrap());
+        for task in drops {
+            task.await.unwrap();
+        }
+    }
+
     /// The reference `name`'s record points at.
     async fn reference_of(store: &Store, name: &str) -> String {
         store.state.lock().await.vault().unwrap().secrets[name]
@@ -3178,8 +3195,8 @@ mod tests {
             .set("A", &"x-rotated-value-1".into(), None, None)
             .await;
         let deleted = store.delete("B").await;
-        // The drops run on this test's thread while it sleeps.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The drops finish while the directory still cannot be synced.
+        drops_done(&store).await;
         mode(0o700).unwrap();
         rotated.unwrap();
         assert!(deleted.unwrap().is_some());
@@ -3754,15 +3771,23 @@ mod tests {
             waiting.unwrap().await.unwrap().unwrap().expose(),
             "x-moved-value-1"
         );
-        assert_eq!(
-            stand_in
-                .timeouts
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(function_id, _)| function_id.ends_with("::get"))
-                .collect::<Vec<_>>(),
-            [&("other-keeper::secrets::get".to_owned(), 1_500)]
+        // The call gets the 1500 ms budget less what finding its host took.
+        let gets: Vec<_> = stand_in
+            .timeouts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(function_id, _)| function_id.ends_with("::get"))
+            .cloned()
+            .collect();
+        assert!(
+            matches!(
+                gets.as_slice(),
+                [(function_id, timeout)]
+                    if function_id == "other-keeper::secrets::get"
+                        && (751..=1_500).contains(timeout)
+            ),
+            "{gets:?}"
         );
     }
 
@@ -4091,8 +4116,7 @@ mod tests {
         gate.notify_one();
         assert!(swap.unwrap().await.unwrap().unwrap().is_none());
         *stand_in.answer.lock().unwrap() = None;
-        // The drops run on this test's thread while it sleeps.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        drops_done(&store).await;
         assert!(
             !stand_in
                 .calls

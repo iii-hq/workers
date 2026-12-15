@@ -1,8 +1,7 @@
 //! A vault secret whose value another worker keeps (`backend: worker`).
 //!
 //! `secrets` keeps the record (name, allowlist, hint, fingerprint) and
-//! forwards the value itself to `<worker>::secrets::put`, `get` and `delete`,
-//! the way `storage` forwards a worker bucket to `<worker>::storage::<op>`.
+//! forwards the value itself to `<worker>::secrets::put`, `get` and `delete`.
 //! A failure is the reply `{ "error": { "code", "message" } }`; the
 //! backend's message is never passed on, and its code only when it is one
 //! of a fixed set, since either could quote a value.
@@ -27,6 +26,10 @@ pub const MIN_TIMEOUT_MS: u64 = 1_000;
 /// credential store) give up while a `compare-and-set` still commits.
 pub const MAX_TIMEOUT_MS: u64 = 9_000;
 const FUNCTION_NOT_FOUND: &str = "function_not_found";
+/// Which worker serves a function, by the engine's own record.
+const FUNCTION_INFO: &str = "engine::functions::info";
+/// A named worker and the functions it serves.
+const WORKER_INFO: &str = "engine::workers::info";
 /// The backend codes passed on as `inner_code`. Any other code a backend
 /// sends becomes [`UNRECOGNIZED`]: a backend could put anything there, a
 /// value included.
@@ -44,12 +47,96 @@ pub trait Caller: Send + Sync {
         payload: Value,
         timeout_ms: u64,
     ) -> BoxFuture<'a, Result<Value, iii_sdk::errors::Error>>;
+
+    /// The name of the connected, named worker that serves `function_id`
+    /// in this worker's namespace; `None` when no such worker does.
+    ///
+    /// `engine::functions::info` alone is not enough: on iii 0.27.1, when no
+    /// named worker owns a function it names the function id's first
+    /// segment, so a connection that registers `w::secrets::put` and no
+    /// worker name is reported as worker `w`. So the worker it names must
+    /// also be listed by `engine::workers::info` under that exact name, in
+    /// this namespace, with the function among its own.
+    fn host_of<'a>(
+        &'a self,
+        function_id: &'a str,
+        timeout_ms: u64,
+    ) -> BoxFuture<'a, Result<Option<String>, iii_sdk::errors::Error>> {
+        Box::pin(async move {
+            let started = std::time::Instant::now();
+            let own = self.namespace();
+            let detail = match self
+                .call(
+                    FUNCTION_INFO,
+                    json!({ "function_id": function_id, "namespace": own }),
+                    timeout_ms,
+                )
+                .await
+            {
+                Ok(detail) => detail,
+                Err(error) if is_not_found(&error) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let Some(named) = detail.get("worker_name").and_then(Value::as_str) else {
+                return Ok(None);
+            };
+            // The second lookup gets only what the first left.
+            let left = timeout_ms
+                .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+            if left == 0 {
+                return Err(iii_sdk::errors::Error::Timeout);
+            }
+            let info = match self
+                .call(
+                    WORKER_INFO,
+                    json!({ "name": named, "namespace": own }),
+                    left,
+                )
+                .await
+            {
+                Ok(info) => info,
+                Err(error) if is_not_found(&error) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let worker = &info["worker"];
+            let listed = worker.get("name").and_then(Value::as_str) == Some(named)
+                && worker.get("namespace").and_then(Value::as_str) == Some(own.as_str());
+            let serves = info["functions"].as_array().is_some_and(|functions| {
+                functions.iter().any(|function| {
+                    function.get("function_id").and_then(Value::as_str) == Some(function_id)
+                        && function.get("namespace").and_then(Value::as_str) == Some(own.as_str())
+                })
+            });
+            Ok((listed && serves).then(|| named.to_owned()))
+        })
+    }
+
+    /// This worker's namespace on the engine.
+    fn namespace(&self) -> String {
+        crate::access::DEFAULT_NAMESPACE.to_owned()
+    }
+}
+
+fn is_not_found(error: &iii_sdk::errors::Error) -> bool {
+    matches!(
+        error,
+        iii_sdk::errors::Error::Remote { code, .. }
+            if code.eq_ignore_ascii_case(FUNCTION_NOT_FOUND)
+                || code.eq_ignore_ascii_case("not_found")
+    )
 }
 
 /// Calls through the engine.
 pub struct EngineCaller(pub Arc<IIIClient>);
 
 impl Caller for EngineCaller {
+    fn namespace(&self) -> String {
+        self.0
+            .namespace()
+            .filter(|namespace| !namespace.trim().is_empty())
+            .unwrap_or_else(|| crate::access::DEFAULT_NAMESPACE.to_owned())
+    }
+
     fn call<'a>(
         &'a self,
         function_id: &'a str,
@@ -101,7 +188,10 @@ impl BackendConfig {
             Self::File {} => Ok(None),
             Self::Worker { worker, timeout_ms } => {
                 let worker = worker.trim();
+                // The engine lets any number of connections use a name that
+                // starts `iii-cli:`, so such a name is no one worker.
                 if worker.is_empty()
+                    || worker.starts_with("iii-cli:")
                     || worker.contains("::")
                     || worker.chars().any(|c| c.is_whitespace() || c.is_control())
                 {
@@ -138,7 +228,56 @@ async fn invoke(
     payload: Value,
 ) -> Result<Value, SecretsError> {
     let function_id = format!("{}::secrets::{op}", target.worker);
-    let reply = match caller.call(&function_id, payload, target.timeout_ms).await {
+    // Only the worker named as backend gets a value or a reference: a
+    // function of that id served by another worker is not asked, within the
+    // same time budget. Worker names are what a connection registers, so
+    // this keeps a value from another worker that took the id, not from one
+    // that took the name too.
+    let started = std::time::Instant::now();
+    match caller.host_of(&function_id, target.timeout_ms).await {
+        Ok(Some(host)) if host == target.worker => {}
+        Ok(Some(host)) => {
+            return Err(unavailable(format!(
+                "`{function_id}` is served by worker `{host}`, not `{}`: nothing was sent",
+                target.worker
+            )));
+        }
+        Ok(None) => {
+            return Err(unavailable(format!(
+                "no worker serves `{function_id}`; is the `{}` worker running?",
+                target.worker
+            )));
+        }
+        Err(iii_sdk::errors::Error::NotConnected | iii_sdk::errors::Error::WebSocket(_)) => {
+            return Err(unavailable(format!(
+                "`{function_id}` could not be reached: this worker has no engine connection"
+            )));
+        }
+        Err(iii_sdk::errors::Error::Timeout) => {
+            return Err(unavailable(format!(
+                "the engine did not say who serves `{function_id}` within {} ms",
+                target.timeout_ms
+            )));
+        }
+        Err(_) => {
+            return Err(unavailable(format!(
+                "the engine could not say who serves `{function_id}`: nothing was sent"
+            )));
+        }
+    }
+    let left = target
+        .timeout_ms
+        .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    // The lookups take a millisecond or two. One that took half the budget
+    // or more leaves a call that may time out and land late, so none is sent.
+    if left == 0 || left.saturating_mul(2) <= target.timeout_ms {
+        return Err(unavailable(format!(
+            "`{function_id}` was not asked: finding who serves it took {} of {} ms",
+            target.timeout_ms - left,
+            target.timeout_ms
+        )));
+    }
+    let reply = match caller.call(&function_id, payload, left).await {
         Ok(reply) => reply,
         Err(iii_sdk::errors::Error::Remote { code, message, .. })
             if code.eq_ignore_ascii_case(FUNCTION_NOT_FOUND)
@@ -262,9 +401,11 @@ pub async fn get(
         json!({ "name": name, "reference": reference }),
     )
     .await?;
+    // `secrets` never stores an empty value, so an empty answer is no value.
     reply
         .get("value")
         .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
         .map(SecretString::from)
         .ok_or_else(|| invalid_reply(&format!("{}::secrets::get", target.worker), "VALUE"))
 }
@@ -330,6 +471,9 @@ pub mod testing {
         /// stops waiting; the backend may still do them, in [`Self::land_late`].
         late: Mutex<Vec<(String, Value)>>,
         next_id: Mutex<usize>,
+        /// Who the engine says serves a function: `None` (the default) is the
+        /// worker the id names; `Some(None)` is no worker.
+        pub host: Mutex<Option<Option<String>>>,
     }
 
     impl StandIn {
@@ -404,6 +548,32 @@ pub mod testing {
     }
 
     impl Caller for StandIn {
+        fn host_of<'a>(
+            &'a self,
+            function_id: &'a str,
+            _timeout_ms: u64,
+        ) -> BoxFuture<'a, Result<Option<String>, iii_sdk::errors::Error>> {
+            Box::pin(async move {
+                // The engine answers this itself; only a lost connection fails it.
+                if let Some(error) = *self.call_error.lock().unwrap() {
+                    let error = error();
+                    if matches!(
+                        error,
+                        iii_sdk::errors::Error::NotConnected | iii_sdk::errors::Error::WebSocket(_)
+                    ) {
+                        return Err(error);
+                    }
+                }
+                if *self.missing.lock().unwrap() {
+                    return Ok(None);
+                }
+                Ok(match self.host.lock().unwrap().clone() {
+                    Some(host) => host,
+                    None => function_id.split("::").next().map(str::to_owned),
+                })
+            })
+        }
+
         fn call<'a>(
             &'a self,
             function_id: &'a str,
@@ -542,6 +712,128 @@ mod tests {
         *stand_in.missing.lock().unwrap() = true;
         let error = get(&stand_in, &target(), "A", "item-1").await.unwrap_err();
         assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn a_function_another_worker_serves_is_never_sent_a_value() {
+        let stand_in = StandIn::default();
+        // Another worker took `vault-keeper::secrets::put`.
+        *stand_in.host.lock().unwrap() = Some(Some("intruder".into()));
+        let value: SecretString = "x-never-sent-123456".into();
+        for error in [
+            put(&stand_in, &target(), "A", &value).await.unwrap_err(),
+            get(&stand_in, &target(), "A", "item-1").await.unwrap_err(),
+            delete(&stand_in, &target(), "A", "item-1")
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE, "{error}");
+            assert!(
+                error.message.contains("served by worker `intruder`"),
+                "{error}"
+            );
+        }
+        assert!(
+            stand_in.calls.lock().unwrap().is_empty(),
+            "nothing was sent"
+        );
+        // No worker serves it at all.
+        *stand_in.host.lock().unwrap() = Some(None);
+        let error = put(&stand_in, &target(), "A", &value).await.unwrap_err();
+        assert!(error.message.contains("no worker serves"), "{error}");
+        assert!(stand_in.calls.lock().unwrap().is_empty());
+        // The named worker serves it: the call goes through.
+        *stand_in.host.lock().unwrap() = Some(Some("vault-keeper".into()));
+        assert!(put(&stand_in, &target(), "A", &value).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_empty_value_is_no_value() {
+        let stand_in = StandIn::default();
+        *stand_in.answer.lock().unwrap() = Some(json!({ "value": "" }));
+        let error = get(&stand_in, &target(), "A", "item-1").await.unwrap_err();
+        assert_eq!(error.code, codes::BACKEND_ERROR, "{error}");
+        assert!(error.message.contains("INVALID_REPLY_VALUE"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_host_is_a_named_worker_the_engine_lists_with_the_function() {
+        // The engine as it answers the two lookups. `workers` is what
+        // engine::workers::info knows, by name.
+        struct Engine {
+            named: &'static str,
+            workers: Value,
+        }
+        impl Caller for Engine {
+            fn call<'a>(
+                &'a self,
+                function_id: &'a str,
+                payload: Value,
+                _timeout_ms: u64,
+            ) -> BoxFuture<'a, Result<Value, iii_sdk::errors::Error>> {
+                Box::pin(async move {
+                    match function_id {
+                        FUNCTION_INFO => Ok(json!({
+                            "function_id": payload["function_id"],
+                            "worker_name": self.named,
+                            "namespace": "default",
+                        })),
+                        WORKER_INFO => match self.workers.get(payload["name"].as_str().unwrap()) {
+                            Some(info) => Ok(info.clone()),
+                            None => Err(iii_sdk::errors::Error::Remote {
+                                code: "NOT_FOUND".into(),
+                                message: "no such worker".into(),
+                                stacktrace: None,
+                            }),
+                        },
+                        other => panic!("unexpected call {other}"),
+                    }
+                })
+            }
+        }
+        const ID: &str = "vault-keeper::secrets::get";
+        let serving = |namespace: &str, functions: Value| {
+            json!({
+                "worker": { "name": "vault-keeper", "namespace": namespace, "id": "w1" },
+                "functions": functions,
+            })
+        };
+        let own =
+            json!([{ "function_id": ID, "namespace": "default", "worker_name": "vault-keeper" }]);
+
+        // The named worker lists the function: it is the host.
+        let engine = Engine {
+            named: "vault-keeper",
+            workers: json!({ "vault-keeper": serving("default", own.clone()) }),
+        };
+        assert_eq!(
+            engine.host_of(ID, 1000).await.unwrap(),
+            Some("vault-keeper".into())
+        );
+
+        // A connection that registered the function and no worker name: the
+        // engine still names the id's first segment, but no worker of that
+        // name is listed.
+        let engine = Engine {
+            named: "vault-keeper",
+            workers: json!({}),
+        };
+        assert_eq!(engine.host_of(ID, 1000).await.unwrap(), None);
+
+        // A worker of that name runs, but the function is not among its own
+        // (another connection holds it).
+        let engine = Engine {
+            named: "vault-keeper",
+            workers: json!({ "vault-keeper": serving("default", json!([])) }),
+        };
+        assert_eq!(engine.host_of(ID, 1000).await.unwrap(), None);
+
+        // The named worker is in another namespace.
+        let engine = Engine {
+            named: "vault-keeper",
+            workers: json!({ "vault-keeper": serving("other", own) }),
+        };
+        assert_eq!(engine.host_of(ID, 1000).await.unwrap(), None);
     }
 
     #[tokio::test]

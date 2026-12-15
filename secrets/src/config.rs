@@ -140,6 +140,7 @@ mod tests {
         );
         for bad in [
             json!({"backend": {"provider": "worker", "worker": "a::b"}}),
+            json!({"backend": {"provider": "worker", "worker": "iii-cli:vault"}}),
             json!({"backend": {"provider": "worker"}}),
             json!({"backend": {"provider": "worker", "worker": "w", "timeout_ms": 10}}),
             json!({"backend": {"provider": "cloud"}}),

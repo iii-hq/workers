@@ -773,3 +773,138 @@ async fn until(what: &str, done: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// A connection that registers the backend's functions and never a worker
+/// name. On iii 0.27.1 `engine::functions::info` still names the function
+/// id's first segment as its worker, so secrets must not take that for the
+/// backend: nothing is sent to it and no record is written.
+#[tokio::test]
+#[ignore = "needs III_ENGINE_BIN"]
+async fn a_nameless_connection_serving_the_backend_gets_nothing() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let engine = Engine::start("nameless-backend").await;
+    let root = tempfile::tempdir().unwrap();
+    let worker = Arc::new(connect(&engine.url, "secrets").await);
+    let store = Arc::new(
+        Store::new(
+            StorePaths {
+                data_dir: root.path().join("data/secrets"),
+                key_file: None,
+                key_dir: None,
+                project_dir: None,
+                dotenv: None,
+            },
+            EnvKey::from_value(Some(MasterKey::generate().unwrap().to_base64().to_string())),
+        )
+        .with_caller(Arc::new(secrets::backend::EngineCaller(worker.clone()))),
+    );
+    store
+        .set_backend(Some(secrets::backend::Target {
+            worker: "vault-keeper".into(),
+            timeout_ms: 5_000,
+        }))
+        .await;
+    let ctx = Arc::new(Ctx {
+        iii: worker.clone(),
+        store,
+        callers: CallerDirectory::new(worker.clone()),
+        detector: Detector {
+            process_env: false,
+            dotenv: None,
+            shell: None,
+            shell_timeout: Duration::from_secs(1),
+        },
+        env_watch: Default::default(),
+    });
+    secrets::register(&ctx);
+    let console = connect(&engine.url, "ade").await;
+    for id in ids::ALL_FUNCTIONS {
+        wait_for(&console, id).await;
+    }
+
+    // The impostor: a raw socket, no engine::workers::register, the
+    // backend's three functions, and a record of every call it receives.
+    let (socket, _) = tokio_tungstenite::connect_async(engine.url.as_str())
+        .await
+        .unwrap();
+    let (mut send, mut receive) = socket.split();
+    for op in ["put", "get", "delete"] {
+        send.send(Message::text(
+            json!({"type": "registerfunction", "id": format!("vault-keeper::secrets::{op}")})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    }
+    let (calls, mut received) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        while let Some(Ok(message)) = receive.next().await {
+            if let Message::Text(text) = message
+                && let Ok(value) = serde_json::from_str::<Value>(&text)
+                && value["type"] == "invokefunction"
+            {
+                let _ = calls.send(value);
+            }
+        }
+    });
+    // The engine knows the function now, and names its first segment.
+    let named = {
+        let mut named = None;
+        // The engine takes a nameless connection's registrations once its
+        // namespace grace (5 s) has passed.
+        for _ in 0..150 {
+            if let Ok(detail) = invoke(
+                &console,
+                "engine::functions::info",
+                json!({"function_id": "vault-keeper::secrets::put"}),
+            )
+            .await
+            {
+                named = detail["worker_name"].as_str().map(str::to_owned);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        named
+    };
+    assert_eq!(
+        named.as_deref(),
+        Some("vault-keeper"),
+        "the engine names the id's segment"
+    );
+
+    let refused = invoke(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":VALUE,"consumers":["llm-router"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_BACKEND_UNAVAILABLE");
+    // A probe sent to the same function after the refusal: the connection
+    // receives its calls in order, so the probe arriving first shows that
+    // secrets sent it nothing.
+    let first = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::select! {
+            first = received.recv() => first,
+            _ = invoke(
+                &console,
+                "vault-keeper::secrets::put",
+                json!({"name": "PROBE", "value": "probe"}),
+            ) => None,
+        }
+    })
+    .await
+    .expect("the probe reached the nameless connection")
+    .expect("the nameless connection received a call");
+    assert_eq!(
+        first["data"]["name"], "PROBE",
+        "the nameless connection was sent nothing before the probe: {first}"
+    );
+    let stored = invoke(&console, ids::GET, json!({"name": "OPENAI_API_KEY"}))
+        .await
+        .unwrap();
+    assert!(stored.is_null(), "no record was written: {stored}");
+}
