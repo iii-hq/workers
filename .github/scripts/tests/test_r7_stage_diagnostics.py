@@ -81,8 +81,8 @@ class StageDiagnostics(unittest.TestCase):
         for stage in stages:
             self.assertRegex(stage, r'^[a-z]+(-[a-z]+)*$')
         grant = ['tighten', 'host-packages', 'image-bootstrap', 'build', 'build-retirement', 'artifact-import',
-                 'snapshot-before', 'controls-before', 'root-step', 'effects', 'controls-after', 'accept',
-                 'accept-retirement', 'survivors', 'end']
+                 'snapshot-before', 'controls-before', 'baseline', 'root-step', 'root-step-survivors', 'effects',
+                 'controls-after', 'accept', 'accept-retirement', 'survivors', 'effects-after', 'end']
         self.assertEqual([s for s in stages if s in grant], grant)
         # The root step is a labelled unit like the others; an unknown status is never success.
         self.assertIn('r7_unit root-step systemd-run ', (INFRA / 'grant.sh').read_text())

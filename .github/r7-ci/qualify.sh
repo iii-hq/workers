@@ -129,9 +129,10 @@ resolver=/run/systemd/resolve/io.systemd.Resolve
 [[ -S $resolver ]]
 sed -i 's/^hosts:.*/hosts: files resolve/' "$r/etc/nsswitch.conf"
 grep -qx 'hosts: files resolve' "$r/etc/nsswitch.conf"
+# Gone: no cgroup, and systemd has unloaded the transient unit.
 unit_gone() {
   local until=$((SECONDS + 10))
-  while [[ -e /sys/fs/cgroup/system.slice/$1.service ]]; do
+  while [[ -e /sys/fs/cgroup/system.slice/$1.service || -e /run/systemd/transient/$1.service ]]; do
     if (( SECONDS >= until )); then return 1; fi
     sleep 0.05
   done
@@ -180,8 +181,9 @@ unit_gone r7-build
 stage=artifact-import
 /usr/bin/python3 -IS "$base/transfer.py" "$role"
 chmod 0555 "$base/adapter"
-# Steps 2-6 of the grant (grant.sh). S0 is taken after every host package
+# Steps 2-7 of the grant (grant.sh). S0 is taken after every host package
 # and before the first control, so the only change after it is the root step.
+# S2 after the last unit must equal S1.
 stage=snapshot-before
 r7_snapshot "$base/s0"
 stage=controls-before
@@ -189,8 +191,15 @@ r7_control NC1 denied "$neutral" jail unconfined
 r7_control NC2 denied "$jail" jail unconfined
 r7_control NC2v denied "$vmm" vmm unconfined
 [[ $role == candidate ]] || r7_jail_probe NC7a refused /infra/iii-jail "$base/adapter/iii-jail"
+stage=baseline
+# Timers start trusted host units on their own; stop them so that the scans
+# against this baseline see only what the job starts.
+systemctl stop '*.timer'
+r7_baseline "$base/b0"
 stage=root-step
 r7_root_step
+stage=root-step-survivors
+r7_nothing_new 'after the root step' "$base/b0"
 stage=effects
 r7_snapshot "$base/s1"
 r7_effects "$role" "$base/s0" "$base/s1"
@@ -223,5 +232,9 @@ for u in r7accept r7build r7deps; do ids+=("$(id -u "$u")"); done
 left=$(r7_survivors "${ids[@]}")
 printf 'R7 survivors after the last unit: %s\n' "$left"
 [[ $left == 0 ]]
+r7_nothing_new 'after the last unit' "$base/b0"
+stage=effects-after
+r7_snapshot "$base/s2"
+r7_effects_same "$base/s1" "$base/s2"
 stage=end
 printf 'R7 %s passed: %s on %s.\n' "$role" "$scenario" "$arch"

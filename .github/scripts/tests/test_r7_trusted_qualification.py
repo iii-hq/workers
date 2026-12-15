@@ -225,15 +225,21 @@ class ControllerTests(unittest.TestCase):
                    'r7_unit peer systemd-run', 'unit_gone r7-peer', 'install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"',
                    'r7_unit build systemd-run', 'unit_gone r7-build', '/usr/bin/python3 -IS "$base/transfer.py" "$role"',
                    'r7_snapshot "$base/s0"', 'r7_control NC1 denied', 'r7_control NC2 denied', 'r7_control NC2v denied',
-                   'r7_root_step', 'r7_snapshot "$base/s1"', 'r7_effects "$role" "$base/s0" "$base/s1"',
+                   "systemctl stop '*.timer'", 'r7_baseline "$base/b0"', 'r7_root_step', "r7_nothing_new 'after the root step' \"$base/b0\"",
+                   'r7_snapshot "$base/s1"', 'r7_effects "$role" "$base/s0" "$base/s1"',
                    'r7_control PC3 granted', 'r7_control NC4 denied', 'r7_control NC5 no-grant',
                    'r7_control PC3v granted', 'r7_control NC2w denied', 'r7_survivor_control',
                    'r7_unit accept systemd-run "${accept_command[@]}"', 'unit_gone r7-accept',
-                   'left=$(r7_survivors "${ids[@]}")', '[[ $left == 0 ]]', 'stage=end']
+                   'left=$(r7_survivors "${ids[@]}")', '[[ $left == 0 ]]',
+                   "r7_nothing_new 'after the last unit' \"$base/b0\"", 'r7_snapshot "$base/s2"',
+                   'r7_effects_same "$base/s1" "$base/s2"', 'stage=end']
         positions = [driver.index(s) for s in ordered]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(driver.count('r7_unit accept '), 1)
         self.assertEqual(driver.count('r7_root_step'), 1)
+        # Gone means no cgroup and no transient unit file left.
+        self.assertIn('while [[ -e /sys/fs/cgroup/system.slice/$1.service || -e /run/systemd/transient/$1.service ]]; do',
+                      driver)
         self.assertIn('set -euo pipefail\nshopt -s inherit_errexit\n', driver)
         # The trap only prints a fixed phase label and the status.
         trap = next(line for line in driver.splitlines() if line.startswith('trap '))
@@ -255,12 +261,22 @@ class ControllerTests(unittest.TestCase):
         text = GRANT.read_text()
         props = unit_props(text, 'r7_root_step() {')
         self.assertEqual(props, {
-            'NoNewPrivileges=yes', 'CapabilityBoundingSet=CAP_MAC_ADMIN', 'ProtectSystem=strict',
+            'NoNewPrivileges=yes', 'CapabilityBoundingSet=CAP_MAC_ADMIN', 'UMask=0022', 'ProtectSystem=strict',
             'ReadWritePaths=/usr/local/libexec /etc/apparmor.d /sys/kernel/security/apparmor',
-            'ReadOnlyPaths=/proc/sys /sys/module', 'ProtectHome=yes', 'ProtectProc=invisible',
-            'PrivateNetwork=yes', 'PrivateTmp=yes', 'ProtectKernelModules=yes', 'RestrictSUIDSGID=yes',
-            'RestrictNamespaces=yes', 'RuntimeMaxSec=60', 'KillMode=control-group', 'TimeoutStopSec=5',
+            'ProtectKernelTunables=yes', 'ProtectKernelModules=yes', 'ProtectKernelLogs=yes',
+            'ProtectControlGroups=yes', 'ProtectClock=yes', 'ProtectHostname=yes', 'ProtectHome=yes',
+            'ProtectProc=invisible', 'PrivateDevices=yes', 'PrivateTmp=yes', 'PrivateIPC=yes',
+            'PrivateNetwork=yes', 'RestrictAddressFamilies=none',
+            'InaccessiblePaths=-/run/systemd/private -/run/systemd/notify -/run/dbus -/run/user '
+            '-/run/udev/control -/run/docker.sock -/run/containerd -/dev/shm -/dev/mqueue',
+            'SystemCallFilter=~@aio @debug @mount @module @reboot @swap @raw-io @cpu-emulation @obsolete',
+            'SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal',
+            'SystemCallErrorNumber=EPERM', 'SystemCallArchitectures=native', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes',
+            'RestrictRealtime=yes', 'LockPersonality=yes', 'KeyringMode=private',
+            'RuntimeMaxSec=60', 'KillMode=control-group', 'TimeoutStopSec=5',
             'StandardOutput=null', 'StandardError=null'})
+        # PrivateUsers= is not in the set: a policy load needs CAP_MAC_ADMIN
+        # in the initial user namespace.
         body = text[text.index('r7_root_step() {'):]
         self.assertIn('/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$base/adapter/iii-jail" install\n'
                       '  unit_gone r7-root-step\n', body)
@@ -339,9 +355,114 @@ class GrantEffects(unittest.TestCase):
             b.write_text('profile private-name complain -\nvalue /x 1\ntree f 0:0 644 1 /etc/apparmor.d/p -\n'
                          'tree f 0:0 644 1 /etc/apparmor.d/local/iii-jail -\n')
             r = grant('r7_effects_diff "$1" "$2"', a, b)
-            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'profile=2 value=0 tree=1\n', ''))
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'namespace=0 profile=2 value=0 tree=1\n', ''))
             r = grant('r7_effects_diff "$1" "$2"', a, a)
-            self.assertEqual(r.stdout, 'profile=0 value=0 tree=0\n')
+            self.assertEqual(r.stdout, 'namespace=0 profile=0 value=0 tree=0\n')
+
+    def test_policy_inventory_covers_every_namespace_and_child_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pol = Path(tmp) / 'policy'
+
+            def profile(path, name, mode, sha=None):
+                d = pol / path
+                d.mkdir(parents=True)
+                (d / 'name').write_text(name + '\n')
+                (d / 'mode').write_text(mode + '\n')
+                if sha:
+                    (d / 'raw_sha256').write_text(sha + '\n')
+            profile('profiles/a.1', 'a', 'enforce', '1' * 64)
+            profile('profiles/a.1/profiles/hat.2', 'hat', 'complain', '2' * 64)
+            profile('profiles/.hidden.3', '.hidden', 'unconfined')
+            profile('namespaces/ns1/profiles/p.4', 'p', 'enforce', '4' * 64)
+            profile('namespaces/ns1/namespaces/ns2/profiles/q.5', 'q', 'kill', '5' * 64)
+            (pol / 'namespaces/empty').mkdir(parents=True)
+            (pol / 'raw_data/1').mkdir(parents=True)
+            r = grant('r7_policy "$1" "" ""', pol)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(r.stdout.splitlines()), sorted([
+                'profile a enforce ' + '1' * 64, 'profile a//hat complain ' + '2' * 64,
+                'profile .hidden unconfined -', 'namespace :ns1:', 'profile :ns1:p enforce ' + '4' * 64,
+                'namespace :ns1//ns2:', 'profile :ns1//ns2:q kill ' + '5' * 64, 'namespace :empty:']))
+            # An unlistable namespace or an unreadable profile stops the inventory.
+            ns2 = pol / 'namespaces/ns1/namespaces'
+            ns2.chmod(0)
+            try:
+                self.assertNotEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+            finally:
+                ns2.chmod(0o755)
+            self.assertEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+            (pol / 'profiles/a.1/mode').unlink()
+            self.assertNotEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+
+    def test_an_extra_profile_in_any_namespace_fails_the_effects_check(self):
+        launcher, raw = 'a' * 64, 'b' * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
+            s0.write_text('namespace :glycin:\nprofile :glycin:bwrap enforce ' + 'c' * 64 + '\n')
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            s1.write_text(exact)
+            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+            self.assertEqual((r.returncode, r.stdout), (0, 'R7 root step effects: exact (reference)\n'))
+            for extra, counts in [('profile :glycin:extra unconfined ' + 'd' * 64, 'namespace=0 profile=1'),
+                                  ('namespace :new:', 'namespace=1 profile=0'),
+                                  ('profile iii-jail//hat unconfined -', 'namespace=0 profile=1')]:
+                with self.subTest(extra=extra):
+                    lines = sorted(exact.splitlines() + [extra], key=lambda x: x.encode())
+                    s1.write_text('\n'.join(lines) + '\n')
+                    r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(r.stderr, f'R7 root step effects: differ; {counts} value=0 tree=0\n')
+                    self.assertNotIn('extra', r.stdout + r.stderr)
+
+    def test_the_inventory_after_the_last_unit_must_equal_s1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s1, s2 = Path(tmp) / 's1', Path(tmp) / 's2'
+            s1.write_text('profile iii-jail unconfined ' + 'a' * 64 + '\nvalue /x 1\n')
+            s2.write_text(s1.read_text())
+            r = grant('r7_effects_same "$1" "$2"', s1, s2)
+            self.assertEqual((r.returncode, r.stdout), (0, 'R7 effects after the last unit: unchanged\n'))
+            s2.write_text(s1.read_text().replace('value /x 1', 'value /x 0'))
+            r = grant('r7_effects_same "$1" "$2"', s1, s2)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr, 'R7 effects after the last unit: changed; namespace=0 profile=0 value=2 tree=0\n')
+
+    def test_new_cgroups_and_transient_units_since_the_baseline_are_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cg, proc, run, b0 = (Path(tmp) / n for n in ('cgroup', 'proc', 'run', 'b0'))
+            for d in ('system.slice/runner.service', 'system.slice/cron.service', 'init.scope'):
+                (cg / d).mkdir(parents=True)
+            (run / 'transient').mkdir(parents=True)
+            (run / 'transient/session-1.scope').write_text('')
+            r = grant('r7_baseline "$@"', b0, cg, run)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(b0.read_text().splitlines(), [
+                'cgroup /', 'cgroup /init.scope', 'cgroup /system.slice', 'cgroup /system.slice/cron.service',
+                'cgroup /system.slice/runner.service', 'transient session-1.scope'])
+
+            def task(pid, path):
+                (proc / pid).mkdir(parents=True)
+                (proc / pid / 'cgroup').write_text(f'0::{path}\n')
+            task('1', '/init.scope')
+            task('2', '/')
+            task('77', '/system.slice/runner.service')
+            task('78', '/system.slice/cron.service')
+            r = grant('r7_new_since "$@"', b0, proc, run)
+            self.assertEqual((r.returncode, r.stdout), (0, '0 0\n'))
+            # A root task in a unit that did not exist, and a new transient unit.
+            task('90', '/system.slice/escaped.service')
+            task('91', '/system.slice/r7-root-step.service (deleted)')
+            (run / 'transient/escaped.service').write_text('')
+            (run / 'system.control').mkdir()
+            (run / 'system.control/cron.service.d').mkdir()
+            r = grant('r7_new_since "$@"', b0, proc, run)
+            self.assertEqual((r.returncode, r.stdout), (0, '2 2\n'))
+            # A unit that ended and was unloaded leaves nothing.
+            (run / 'transient/session-1.scope').unlink()
+            for n in ('90', '91'):
+                (proc / n / 'cgroup').unlink()
+                (proc / n).rmdir()
+            r = grant('r7_new_since "$@"', b0, proc, run)
+            self.assertEqual(r.stdout, '0 2\n')
 
     def test_survivor_scan_counts_tasks_by_any_uid(self):
         own = grant('r7_survivors "$1"', os.getuid())

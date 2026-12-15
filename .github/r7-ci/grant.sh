@@ -53,20 +53,46 @@ r7_tighten() {
   [[ -d /usr/local/libexec && ! -L /usr/local/libexec ]]
 }
 
+# Every profile in every AppArmor policy namespace, nested namespaces and
+# child profiles included, by label (`:ns1//ns2:parent//child`), with its
+# mode and the hash of the policy it was loaded from. A listing or read
+# error stops the job.
+# usage: r7_policy <policy dir> <namespace prefix> <parent label>
+r7_policy() {
+  local dir=$1 ns=$2 parent=$3 d name mode sha label dirs=()
+  if [[ -d $dir/profiles ]]; then
+    mapfile -d '' -t dirs < <(find "$dir/profiles/" -noleaf -mindepth 1 -maxdepth 1 -type d -print0)
+    wait "$!"
+    for d in "${dirs[@]}"; do
+      name=$(< "$d/name")
+      mode=$(< "$d/mode")
+      sha=-
+      if [[ -e $d/raw_sha256 ]]; then sha=$(< "$d/raw_sha256"); fi
+      label=${parent:+$parent//}$name
+      printf 'profile %s%s %s %s\n' "$ns" "$label" "$mode" "$sha"
+      r7_policy "$d" "$ns" "$label"
+    done
+  fi
+  if [[ -z $parent && -d $dir/namespaces ]]; then
+    mapfile -d '' -t dirs < <(find "$dir/namespaces/" -noleaf -mindepth 1 -maxdepth 1 -type d -print0)
+    wait "$!"
+    for d in "${dirs[@]}"; do
+      name=${d##*/}
+      if [[ -z $ns ]]; then label=":$name:"; else label="${ns%:}//$name:"; fi
+      printf 'namespace %s\n' "$label"
+      r7_policy "$d" "$label" ''
+    done
+  fi
+}
+
 # Step 2 and 5. Profile inventory, AppArmor and userns knobs, and the two
 # trees the root step may write. One sorted line per item; any read error
 # stops the job.
 r7_snapshot() {
-  local out=$1 list=$1.paths d name mode sha f value path type meta sum
+  local out=$1 list=$1.paths f value path type meta sum
   find /usr/local/libexec /etc/apparmor.d -xdev -print0 > "$list"
   {
-    for d in /sys/kernel/security/apparmor/policy/profiles/*/; do
-      name=$(< "${d}name")
-      mode=$(< "${d}mode")
-      sha=-
-      if [[ -e ${d}raw_sha256 ]]; then sha=$(< "${d}raw_sha256"); fi
-      printf 'profile %s %s %s\n' "$name" "$mode" "$sha"
-    done
+    r7_policy /sys/kernel/security/apparmor/policy '' ''
     for f in /proc/sys/kernel/apparmor_* /proc/sys/user/* /sys/module/apparmor/parameters/*; do
       value=$(< "$f")
       printf 'value %s %s\n' "$f" "$value"
@@ -107,20 +133,36 @@ r7_expected_s1() {
 }
 
 # Fixed counts per section, never the lines (no host profile list in logs).
+# usage: r7_effects_diff <expected> <actual>
 r7_effects_diff() {
-  local section changed out=()
-  for section in profile value tree; do
-    changed=$(diff -- <(grep "^$section " "$1" || :) <(grep "^$section " "$2" || :) | grep -c '^[<>] ' || :)
+  local section changed out=() a b
+  # Read each input once: either may be a pipe.
+  a=$(< "$1")
+  b=$(< "$2")
+  for section in namespace profile value tree; do
+    changed=$(diff -- <(grep "^$section " <<< "$a" || :) <(grep "^$section " <<< "$b" || :) | grep -c '^[<>] ' || :)
     out+=("$section=$changed")
   done
   printf '%s\n' "${out[*]}"
+}
+
+# The comparison of step 5, with the compiled hashes given.
+# usage: r7_effects_check <role> <S0> <S1> <launcher sha256> <compiled sha256 per name>
+r7_effects_check() {
+  local role=$1 s0=$2 s1=$3 expected
+  expected=$(r7_expected_s1 "$role" "$s0" "${@:4}")
+  if ! cmp -s -- <(printf '%s\n' "$expected") "$s1"; then
+    printf 'R7 root step effects: differ; %s\n' "$(r7_effects_diff <(printf '%s\n' "$expected") "$s1")" >&2
+    return 1
+  fi
+  printf 'R7 root step effects: exact (%s)\n' "$role"
 }
 
 # Step 5. The kernel shows `<unknown>` as the attachment of a path profile on
 # 7.0, so the controller compiles each reviewed text itself (no load) and
 # requires the loaded raw_sha256 to equal that output.
 r7_effects() {
-  local role=$1 s0=$2 s1=$3 name out launcher hashes=() expected=$base/s1.expected
+  local role=$1 s0=$2 s1=$3 name out launcher hashes=()
   out=$(sha256sum < "$base/adapter/iii-jail")
   launcher=${out%% *}
   install -d -m 0700 "$base/expected"
@@ -129,26 +171,90 @@ r7_effects() {
     out=$(apparmor_parser -S "$base/expected/$name" | sha256sum)
     hashes+=("${out%% *}")
   done
-  r7_expected_s1 "$role" "$s0" "$launcher" "${hashes[@]}" > "$expected"
-  if ! cmp -s -- "$expected" "$s1"; then
-    printf 'R7 root step effects: differ; %s\n' "$(r7_effects_diff "$expected" "$s1")" >&2
+  r7_effects_check "$role" "$s0" "$s1" "$launcher" "${hashes[@]}"
+}
+
+# Step 7. Nothing in the inventory changed after S1: not in the controls,
+# not in the acceptance run.
+# usage: r7_effects_same <S1> <S2>
+r7_effects_same() {
+  if ! cmp -s -- "$1" "$2"; then
+    printf 'R7 effects after the last unit: changed; %s\n' "$(r7_effects_diff "$1" "$2")" >&2
     return 1
   fi
-  printf 'R7 root step effects: exact (%s)\n' "$role"
+  printf 'R7 effects after the last unit: unchanged\n'
 }
 
 # Step 4. The product command and arguments, as UID 0, in a unit that can
-# change only AppArmor policy and the two product folders.
+# write only the two product folders and the AppArmor policy interface. It
+# has no socket at all (no PID 1, D-Bus, journal or container daemon), sends
+# no signal (UID 0 could signal PID 1 without CAP_KILL), cannot leave its
+# cgroup, and keeps only CAP_MAC_ADMIN. PrivateUsers= is not set:
+# a policy load needs CAP_MAC_ADMIN in the initial user namespace. The
+# AppArmor interface stays writable inside ProtectKernelTunables= by the
+# documented nesting of ReadWritePaths=.
 r7_root_step() {
   r7_unit root-step systemd-run --quiet --wait --collect --service-type=exec --unit=r7-root-step \
-    -p NoNewPrivileges=yes -p CapabilityBoundingSet=CAP_MAC_ADMIN \
+    -p NoNewPrivileges=yes -p CapabilityBoundingSet=CAP_MAC_ADMIN -p UMask=0022 \
     -p ProtectSystem=strict -p 'ReadWritePaths=/usr/local/libexec /etc/apparmor.d /sys/kernel/security/apparmor' \
-    -p 'ReadOnlyPaths=/proc/sys /sys/module' -p ProtectHome=yes -p ProtectProc=invisible \
-    -p PrivateNetwork=yes -p PrivateTmp=yes -p ProtectKernelModules=yes -p RestrictSUIDSGID=yes \
-    -p RestrictNamespaces=yes -p RuntimeMaxSec=60 -p KillMode=control-group -p TimeoutStopSec=5 \
+    -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes \
+    -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectHome=yes \
+    -p ProtectProc=invisible -p PrivateDevices=yes -p PrivateTmp=yes -p PrivateIPC=yes \
+    -p PrivateNetwork=yes -p RestrictAddressFamilies=none \
+    -p 'InaccessiblePaths=-/run/systemd/private -/run/systemd/notify -/run/dbus -/run/user -/run/udev/control -/run/docker.sock -/run/containerd -/dev/shm -/dev/mqueue' \
+    -p 'SystemCallFilter=~@aio @debug @mount @module @reboot @swap @raw-io @cpu-emulation @obsolete' \
+    -p 'SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal' \
+    -p SystemCallErrorNumber=EPERM -p SystemCallArchitectures=native -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes \
+    -p RestrictRealtime=yes -p LockPersonality=yes -p KeyringMode=private \
+    -p RuntimeMaxSec=60 -p KillMode=control-group -p TimeoutStopSec=5 \
     -p StandardOutput=null -p StandardError=null \
     /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$base/adapter/iii-jail" install
   unit_gone r7-root-step
+}
+
+# The systemd state that a unit start or a runtime property change leaves:
+# transient unit files and runtime drop-ins, by name.
+# usage: r7_systemd_state [/run/systemd]
+r7_systemd_state() {
+  local run=${1:-/run/systemd} d
+  for d in transient system.control; do
+    if [[ -d $run/$d ]]; then find "$run/$d/" -noleaf -mindepth 1 -printf "$d %P\n"; fi
+  done
+}
+
+# Before the root step: every cgroup, and the systemd state above.
+# usage: r7_baseline <out> [/sys/fs/cgroup] [/run/systemd]
+r7_baseline() {
+  {
+    find "${2:-/sys/fs/cgroup}/" -noleaf -xdev -type d -printf 'cgroup /%P\n'
+    r7_systemd_state "${3:-/run/systemd}"
+  } | LC_ALL=C sort > "$1"
+}
+
+# Live tasks of any UID whose cgroup did not exist at the baseline, and
+# transient units or drop-ins that were not there.
+# usage: r7_new_since <baseline> [/proc] [/run/systemd]
+r7_new_since() {
+  local -A known=()
+  local line f tasks=0 units
+  while IFS= read -r line; do
+    if [[ $line == 'cgroup '* ]]; then known[${line#cgroup }]=1; fi
+  done < "$1"
+  for f in "${2:-/proc}"/[0-9]*/cgroup; do
+    line=$(grep -m1 '^0::' "$f" 2>/dev/null) || continue
+    if [[ -z ${known[${line#0::}]:-} ]]; then tasks=$((tasks + 1)); fi
+  done
+  units=$(LC_ALL=C comm -13 <(grep -E '^(transient|system\.control) ' "$1" || :) \
+    <(r7_systemd_state "${3:-/run/systemd}" | LC_ALL=C sort) | grep -c . || :)
+  printf '%s %s\n' "$tasks" "$units"
+}
+
+# usage: r7_nothing_new <label> <baseline>
+r7_nothing_new() {
+  local counts
+  counts=$(r7_new_since "$2")
+  printf 'R7 %s: tasks in new cgroups=%s; new transient units=%s\n' "$1" "${counts% *}" "${counts#* }"
+  [[ $counts == '0 0' ]]
 }
 
 # One run of the trusted fixture F as r7accept, with the acceptance device
