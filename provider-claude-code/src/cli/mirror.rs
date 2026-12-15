@@ -238,7 +238,12 @@ impl Worker {
             } else {
                 text
             };
-            let failure = crate::cli::accounts::Failure::Api { message };
+            let failure = crate::cli::accounts::Failure::Api {
+                message: message.clone(),
+            };
+            // Noted as Claude Code said it: a "Not logged in" that a switch
+            // of the global account caused gets its words where the turn
+            // ends on it (`Worker::turn_failure`), not while it is read.
             self.with(id, |s| {
                 if s.turn.is_some() && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
                 {

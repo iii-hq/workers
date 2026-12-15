@@ -1028,9 +1028,13 @@ impl Worker {
         else {
             return;
         };
-        // A limit names the account the request went out as.
+        // A limit names the account the request went out as; a "Not logged
+        // in" after the account became global says where its sign-in went.
         let failure = match failure {
-            Some(failure) if status != "cancelled" => Some(self.name_limit(id, failure).await),
+            Some(failure) if status != "cancelled" => {
+                let failure = self.name_limit(id, failure).await;
+                Some(self.turn_failure(id, failure).await)
+            }
             _ => None,
         };
         // A limit, an account without a token, an API error: the turn fails,

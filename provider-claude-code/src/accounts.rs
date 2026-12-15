@@ -217,6 +217,9 @@ pub trait AccountSource: Send + Sync {
     /// global account moves sign-ins between the slot and the folders).
     /// Another account than the global one must be signed in.
     fn home<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<AccountHome, AccountError>>;
+    /// Whether `account` is the global one and the slot (`~/.claude`) holds
+    /// its sign-in now, asked anew (never a cached token).
+    fn slot_signed_in<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<bool, AccountError>>;
     /// The account whose sign-in a Claude Code folder holds now, asked
     /// anew (never the id [`Self::global`] keeps a while: right after a
     /// switch that would be the old global account). `None` is the slot,
@@ -478,6 +481,20 @@ impl<E: Engine> AccountSource for TmuxAccounts<E> {
         })
     }
 
+    fn slot_signed_in<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<bool, AccountError>> {
+        Box::pin(async move {
+            let raw = self
+                .engine
+                .invoke(ACCOUNTS_LIST_FN, json!({}), LIST_TIMEOUT_MS)
+                .await
+                .map_err(|error| self.unavailable(ACCOUNTS_LIST_FN, error))?;
+            if let Ok(id) = global_id(&raw) {
+                *self.global.lock().expect("global lock") = Some((Instant::now(), id));
+            }
+            Ok(slot_holds(&raw, account))
+        })
+    }
+
     fn account_in<'a>(
         &'a self,
         dir: Option<&'a Path>,
@@ -498,6 +515,23 @@ impl<E: Engine> AccountSource for TmuxAccounts<E> {
             })
         })
     }
+}
+
+/// Whether `tmux::accounts::list` says `account` is the global one and is
+/// signed in: tmux reads the global account's sign-in from the slot.
+fn slot_holds(raw: &Value, account: &str) -> bool {
+    raw.get("global").and_then(Value::as_str).map(str::trim) == Some(account)
+        && raw
+            .get("accounts")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.get("id").and_then(Value::as_str).map(str::trim) == Some(account)
+                })
+            })
+            .and_then(|row| row.get("signed_in"))
+            .and_then(Value::as_bool)
+            == Some(true)
 }
 
 /// The account whose own folder `dir` is in a `tmux::accounts::list`
