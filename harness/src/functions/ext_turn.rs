@@ -416,6 +416,9 @@ pub async fn send(
             .as_ref()
             .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY)),
     );
+    // Membership on send (D8) takes the default folder only for a session
+    // this send creates, as an iii send does.
+    let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
     // With no folder anywhere, the default an iii chat gets, so a new ADE
     // chat without a folder works on any harness.
     let cwd = sent_root
@@ -448,7 +451,8 @@ pub async fn send(
     }
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
-    let session_id = match req.session_id {
+    // The metadata the session holds now, for membership on send.
+    let (session_id, known_metadata) = match req.session_id {
         Some(id) => {
             super::delete_session_tree::ensure_live(deps, &id).await?;
             // A send that requires an existing session never ensures it:
@@ -469,6 +473,7 @@ pub async fn send(
                         .filter(|h| !h.is_empty())
                         .unwrap_or(III),
                 )?;
+                (id, Some(now.metadata))
             } else {
                 let ensured = session
                     .ensure(
@@ -486,24 +491,41 @@ pub async fn send(
                     &id,
                     ensured.stored_harness.as_deref().unwrap_or(III),
                 )?;
+                (id, Some(ensured.metadata))
             }
-            id
         }
         None => {
-            session
+            let id = session
                 .create(
                     &target.harness,
                     init.title.as_deref(),
                     init.metadata.as_ref(),
                     init.kind.as_deref(),
                 )
-                .await?
+                .await?;
+            (
+                id,
+                init.metadata.as_ref().and_then(Value::as_object).cloned(),
+            )
         }
     };
     drop(topology);
     if guard.is_none() {
         guard = Some(deps.locks.guard(&session_id).await);
     }
+    // Membership on send (D8), as for an iii turn: a conversation without
+    // `project_id` whose working folder belongs to a project joins it before
+    // its turn starts, so the turn's account and skip_permissions follow that
+    // project. `"none"` (kept out on purpose) is never stamped.
+    let stamp_root = cwd.as_deref().filter(|_| folder_known || stored.is_none());
+    super::projects::stamp_on_send(
+        deps,
+        &session,
+        &session_id,
+        known_metadata.as_ref(),
+        stamp_root,
+    )
+    .await;
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
     let mut last = get_record(deps, &session_id).await?;
     // Only a turn that ran before this send takes it in: one `wait_behind`
