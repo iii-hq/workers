@@ -211,15 +211,21 @@ impl WorkerConfig {
     /// differs) or only a per-call list-limit swap (it matches). Both paths
     /// apply live — nothing requires a restart.
     pub fn boot_signature(&self) -> BootSignature {
-        BootSignature {
-            adapter: self.adapter.clone(),
+        let mut adapter = self.adapter.clone();
+        // The index cache budget is applied to the live store (see
+        // `configuration::apply_runtime`): a rebuild for it would open a
+        // second store, with its own cache and lock, over the same files.
+        if let StorageAdapter::Fs(fs) = &mut adapter {
+            fs.index_cache_mb = 0;
         }
+        BootSignature { adapter }
     }
 }
 
 /// Signature of the adapter-defining config fields (see
 /// [`WorkerConfig::boot_signature`]). Two configs with an equal signature
-/// differ only in the per-call list limits (a cheap snapshot swap); any other
+/// differ only in the per-call list limits or the fs index cache budget (a
+/// cheap snapshot swap, the budget set on the live store); any other
 /// difference (an adapter swap, a new `data_dir`, a bridge URL/timeout change)
 /// rebuilds and hot-swaps the runtime.
 #[derive(Clone, Debug, PartialEq)]
@@ -463,6 +469,21 @@ mod tests {
             default_list_limit: boot.default_list_limit + 1,
             max_list_limit: boot.max_list_limit + 1,
             max_attachment_bytes: boot.max_attachment_bytes + 1,
+            ..boot.clone()
+        };
+        assert_eq!(tuned.boot_signature(), boot.boot_signature());
+    }
+
+    /// The index cache budget is applied to the live store: a rebuild for it
+    /// would open a second store over the same `data_dir`.
+    #[test]
+    fn boot_signature_matches_for_index_cache_only_change() {
+        let boot = WorkerConfig::default();
+        let tuned = WorkerConfig {
+            adapter: StorageAdapter::Fs(FsBackendConfig {
+                index_cache_mb: 7,
+                ..FsBackendConfig::default()
+            }),
             ..boot.clone()
         };
         assert_eq!(tuned.boot_signature(), boot.boot_signature());

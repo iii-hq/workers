@@ -796,8 +796,21 @@ impl FsStore {
     /// Cap the index cache at `bytes` of heap (see
     /// [`DEFAULT_INDEX_CACHE_BYTES`]).
     pub fn with_index_cache_bytes(self, bytes: u64) -> Self {
-        self.lock().budget = bytes;
+        self.set_index_cache_bytes(bytes);
         self
+    }
+
+    /// Change the cap of a live store; sessions past it are evicted now,
+    /// least recently used first.
+    pub fn set_index_cache_bytes(&self, bytes: u64) {
+        let mut cache = self.lock();
+        cache.budget = bytes;
+        cache.evict_over_budget("");
+    }
+
+    #[cfg(test)]
+    pub fn index_cache_budget(&self) -> u64 {
+        self.lock().budget
     }
 
     /// Heap the index cache holds now, by the same count its cap uses.
