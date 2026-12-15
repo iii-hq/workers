@@ -444,7 +444,8 @@ heap, with the same speed.
 `session::search` keeps for per-session text; past it the least recently
 searched sessions are dropped and rebuilt from their transcripts on the next
 search. A search visits every session, so a cap below the text of all
-searchable sessions makes each search rebuild the ones that did not fit. On a
+searchable sessions makes each search rebuild the ones that did not fit. A
+lowered cap applies on the next search. On a
 925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
 64 MB and 1.3-1.6 s at 16 MB.
 

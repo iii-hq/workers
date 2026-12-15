@@ -172,17 +172,22 @@ impl SearchCache {
             self.bytes -= old.bytes;
         }
         self.bytes += bytes;
+        self.trim(cap);
+    }
+
+    /// Drop the least recently used docs until `cap` holds, never the most
+    /// recently used one (the doc just built or searched). Run on every
+    /// insert and after every search pass, so a lowered cap applies on the
+    /// next search even when every doc was a cache hit.
+    fn trim(&mut self, cap: u64) {
         // ponytail: linear scan per eviction, fine for thousands of sessions.
-        while self.bytes > cap {
-            let Some(victim) = self
+        while self.bytes > cap && self.docs.len() > 1 {
+            let victim = self
                 .docs
                 .iter()
-                .filter(|(id, _)| id.as_str() != session_id)
                 .min_by_key(|(_, cached)| cached.used)
                 .map(|(id, _)| id.clone())
-            else {
-                break;
-            };
+                .expect("more than one doc is cached");
             let gone = self.docs.remove(&victim).expect("victim is cached");
             self.bytes -= gone.bytes;
         }
@@ -517,11 +522,17 @@ impl SessionService {
             ));
         }
         // Forget sessions that are gone, so a deleted chat's text does not
-        // linger in memory.
-        self.search_docs
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .retain(|id| all_ids.contains(id));
+        // linger in memory, and apply a cap lowered since the docs were
+        // cached (a pass of cache hits inserts nothing).
+        let cache_cap = self.config.read().await.search_cache_bytes();
+        {
+            let mut docs = self
+                .search_docs
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            docs.retain(|id| all_ids.contains(id));
+            docs.trim(cache_cap);
+        }
         if built {
             // Building text read whole transcripts: hand the memory that
             // reading freed back to the OS instead of keeping it.
@@ -3081,6 +3092,48 @@ mod tests {
             content: vec![ContentBlock::Text { text: text.into() }],
             timestamp: 1_000,
         }
+    }
+
+    /// Lowering `search_cache_mb` by a reload trims the cached docs on the
+    /// next search, even when every session it visits is a cache hit.
+    #[tokio::test]
+    async fn a_lowered_search_cache_cap_trims_on_the_next_search() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        let service = SessionService::with_config_cell(store, cell.clone());
+        for text in ["walrus one", "walrus two"] {
+            let (created, _) = service
+                .create(serde_json::from_value(serde_json::json!({})).unwrap())
+                .await
+                .expect("create");
+            service
+                .append(
+                    AppendRequest {
+                        session_id: created.session_id,
+                        message: Some(user_text(text)),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+        }
+        let cached = |service: &SessionService| service.search_docs.lock().unwrap().docs.len();
+        assert_eq!(search_ids(&service, "walrus").await.len(), 2);
+        assert_eq!(cached(&service), 2);
+
+        let lowered = WorkerConfig {
+            search_cache_mb: 0,
+            ..WorkerConfig::default()
+        };
+        *cell.write().await = Arc::new(lowered);
+        // Every doc is a hit now: nothing is built or inserted.
+        assert_eq!(search_ids(&service, "walrus").await.len(), 2);
+        assert_eq!(cached(&service), 1, "the lowered cap was not applied");
     }
 
     async fn search_ids(service: &SessionService, query: &str) -> Vec<String> {
