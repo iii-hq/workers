@@ -134,7 +134,6 @@
 [data-iii-ui='iii-cloud'] .cl-mch-spark-bar {
   flex: 1;
   min-width: 0;
-  border-radius: 1px;
   background: var(--color-ink-faint);
   opacity: 0.6;
 }
