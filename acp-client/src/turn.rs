@@ -664,7 +664,7 @@ impl Turn {
     /// what the agent replays of the conversation and its sub-agents: the
     /// transcripts already hold it.
     async fn replay(
-        &self,
+        &mut self,
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         values: &mut AgentCache,
@@ -682,7 +682,9 @@ impl Turn {
             tokio::select! {
                 Some(message) = inbound.recv(), if !fenced => match message {
                     Inbound::Fence(_) => fenced = true,
-                    message => replayed(&process.rpc, values, id, message),
+                    message => if let Some(n) = replayed(&process.rpc, values, id, message) {
+                        self.write_unprepared(&n).await;
+                    },
                 },
                 answer = &mut answer => break answer,
             }
@@ -692,7 +694,11 @@ impl Turn {
             while let Ok(message) = inbound.try_recv() {
                 match message {
                     Inbound::Fence(_) => break,
-                    message => replayed(&process.rpc, values, id, message),
+                    message => {
+                        if let Some(n) = replayed(&process.rpc, values, id, message) {
+                            self.write_unprepared(&n).await;
+                        }
+                    }
                 }
             }
         }
@@ -1772,8 +1778,13 @@ fn is_echo(message: &Inbound, session: &str) -> bool {
 
 /// Keeps what a replayed message says about the session `session`'s
 /// options and window, not a sub-agent's; answers what it asks, a
-/// permission request or a question, as unseen.
-fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: Inbound) {
+/// permission request or a question, as unseen. Hands back a notice to write.
+fn replayed(
+    rpc: &RpcClient,
+    values: &mut AgentCache,
+    session: &str,
+    message: Inbound,
+) -> Option<Value> {
     match message {
         Inbound::Request { id, method, .. } => {
             let _ = rpc.respond(id, Ok(elicitation::unshown(&method)));
@@ -1791,6 +1802,8 @@ fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: In
                 Some("available_commands_update") if rpc.wire() == Wire::V2 => {
                     values.absorb_update(update);
                 }
+                // v2 replays no history before this answer, so its notice is live.
+                Some("notice") if rpc.wire() == Wire::V2 => return Some(update.clone()),
                 _ => {}
             }
         }
@@ -1799,6 +1812,7 @@ fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: In
         | Inbound::State { .. }
         | Inbound::ReplayComplete { .. } => {}
     }
+    None
 }
 
 fn too_late(method: &str, limit: Duration) -> Failure {

@@ -11,7 +11,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   the `codex` built-in and speaks version 1 with every other agent and with
   your own entries. An adapter that refuses version 2 is started again on
   version 1, and the refusal is remembered until the agent answers version 2.
-  The new setting `protocol_v2` (default `true`) turns it off.
+  The new setting `protocol_v2` (default `true`) turns it off. Codex's
+  notices (a config warning, a model reroute, a hook that blocked the
+  prompt) show as notice lines in the transcript.
 - **Messages that join a running Codex turn.** The harness function
   `acp-<key>::harness::steer` hands a plain-text message to the running
   turn, and `describe` says `"steer": true` for such an agent. A message

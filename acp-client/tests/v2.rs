@@ -1077,6 +1077,68 @@ async fn a_later_turn_resumes_the_session_without_a_replay() {
     assert!(!s.methods().iter().any(|m| m == "session/load"));
 }
 
+fn notice(title: &str) -> Value {
+    json!({"sessionUpdate": "notice", "severity": "warning", "title": title})
+}
+
+#[tokio::test]
+async fn a_hooks_notice_in_a_turn_shows_its_reason_next_to_the_empty_turn_line() {
+    let mut blocked = notice("UserPromptSubmit hook blocked the prompt");
+    blocked["description"] = json!("policy");
+    let s = boot(
+        v2_steps(json!([{"updates": [blocked]}])),
+        wants_v2(),
+        fast_run(),
+    )
+    .await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    let line = entry(&s, "e_t1_agent_notice_1").expect("the notice");
+    assert_eq!(line["custom"]["custom_type"], "notice");
+    assert_eq!(
+        line["custom"]["data"],
+        json!({"reason": "agent_notice", "message": "UserPromptSubmit hook blocked the prompt: policy", "tone": "warn"})
+    );
+    assert!(entry(&s, "e_t1_empty").is_some(), "{:?}", ids(&s));
+}
+
+#[tokio::test]
+async fn a_notice_before_the_resume_answer_is_written_and_an_empty_turn_still_says_so() {
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let s = boot(v2_steps(json!([{"updates": [msg("ok")]}])), wants_v2(), run).await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+    s.agent
+        .rewrite(json!({"protocol": 2, "prompts": [{"updates": []}],
+        "before": {"session/resume": [notice("Deprecated configuration")]}}));
+    assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "completed");
+    let line = entry(&s, "e_t2_agent_notice_1").expect("the notice");
+    assert_eq!(
+        line["custom"]["data"],
+        json!({"reason": "agent_notice", "message": "Deprecated configuration", "tone": "warn"})
+    );
+    assert!(entry(&s, "e_t2_empty").is_some(), "{:?}", ids(&s));
+}
+
+#[tokio::test]
+async fn a_notice_while_the_session_opens_is_written_before_the_prompt() {
+    let mut warning = notice("Configuration warning");
+    warning["session"] = json!("fake-1");
+    let script = json!({"protocol": 2, "prompts": [{"updates": [msg("ok")]}],
+        "before": {"session/new": [warning]}});
+    let s = boot(script, wants_v2(), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    let ids = ids(&s);
+    let at = |id: &str| ids.iter().position(|i| i == id);
+    let notice = at("e_t1_before_agent_notice_1").expect("the notice");
+    assert!(Some(notice) < at("e_t1_1_assistant"), "{ids:?}");
+}
+
 #[tokio::test]
 async fn a_resumed_session_keeps_the_commands_of_the_resume_answer() {
     let run = RunTimings {
