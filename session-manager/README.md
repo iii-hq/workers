@@ -132,7 +132,11 @@ now, records an earlier date for an import or a demo seed), both under the sessi
 write lock without bumping `updated_at` (so an unarchived conversation
 returns to its old place), both answering `{ meta, changed }` and calling
 `session::on-meta-updated` only when something changed; archiving again
-keeps the first date. They take only a root: a session whose metadata has
+keeps the first date. The event's `timestamp` is read under that lock, so
+a later commit never carries an earlier time; two in the same millisecond
+carry the same one, and a client that gets an archive and an unarchive of
+one session with equal times cannot order them (it re-reads the session).
+They take only a root: a session whose metadata has
 `spawned_by`, `parent_session_id` or `side_chat_of` is
 `session/invalid_request`, an unknown one `session/not_found`. Sub-agents
 and side chats are never marked: a session counts as archived when it or an
@@ -162,7 +166,8 @@ date changed between calls, so dedupe by id.
 
 `session::sizes { session_ids }` (at most 500) answers `{ sizes: { [id]:
 { bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known
-id: the session's tree (itself, its sub-agents and side chats), each log as
+id: the session's tree (itself, its sub-agents and side chats, found by
+walking down from the id, so the cost follows that tree), each log as
 stored (superseded records included) plus every attachment file, which is
 what `harness::delete-session-tree` frees. Sizes come from a `stat`, never
 a log replay; a bridged instance asks its main

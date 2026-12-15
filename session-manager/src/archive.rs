@@ -178,21 +178,50 @@ impl<'a> Forest<'a> {
     }
 
     /// The sessions whose stored size the trees of `targets` need: each
-    /// stored session with the targets among its lineage (itself or an
-    /// ancestor).
+    /// stored target and every stored session below it. Children are indexed
+    /// by parent once per call and the walk goes down from the targets only,
+    /// so the cost follows the trees asked for, not every session's
+    /// ancestry. A session is listed once, with every target whose tree
+    /// holds it; a session met twice in one walk (a cycle) ends that branch,
+    /// and an unknown target has no tree. The same members as the sessions
+    /// with a target in their [`Forest::lineage`].
     pub fn tree_members(&self, targets: &HashSet<&str>) -> Vec<TreeMember<'a>> {
-        self.metas
-            .iter()
-            .filter_map(|meta| {
-                let roots: Vec<&'a str> = self
-                    .lineage(meta)
-                    .into_iter()
-                    .filter(|id| targets.contains(id))
-                    .collect();
-                (!roots.is_empty()).then_some(TreeMember {
-                    session_id: meta.session_id.as_str(),
-                    in_trees_of: roots,
-                })
+        let mut children: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+        for meta in self.metas {
+            if let Some(parent) = parent_id(meta) {
+                children
+                    .entry(parent)
+                    .or_default()
+                    .push(meta.session_id.as_str());
+            }
+        }
+        let mut order: Vec<&'a str> = Vec::new();
+        let mut in_trees_of: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+        for target in targets {
+            let Some(root) = self.get(target) else {
+                continue;
+            };
+            let root = root.session_id.as_str();
+            let mut seen: HashSet<&'a str> = HashSet::from([root]);
+            let mut stack = vec![root];
+            while let Some(id) = stack.pop() {
+                let trees = in_trees_of.entry(id).or_insert_with(|| {
+                    order.push(id);
+                    Vec::new()
+                });
+                trees.push(root);
+                for &child in children.get(id).into_iter().flatten() {
+                    if seen.insert(child) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        order
+            .into_iter()
+            .map(|session_id| TreeMember {
+                session_id,
+                in_trees_of: in_trees_of.remove(session_id).unwrap_or_default(),
             })
             .collect()
     }
@@ -338,6 +367,99 @@ mod tests {
         assert!(is_child(&session("s", json!({ "spawned_by": null }))));
         assert!(is_child(&session("p", json!({ "parent_session_id": "r" }))));
         assert!(is_child(&session("c", json!({ "side_chat_of": "r" }))));
+    }
+
+    /// Review (CodeRabbit 4923816908): the walk goes down from the targets,
+    /// and finds what the ancestry rule says: every stored session with a
+    /// target in its lineage, each once, cycles and unknown links included.
+    #[test]
+    fn tree_members_are_the_sessions_with_a_target_in_their_lineage() {
+        use std::collections::{BTreeMap, BTreeSet};
+        // A fixed pseudo-random forest: parents, side chats, empty and
+        // unknown links, self-links and longer cycles.
+        let mut seed: u64 = 0x5eed;
+        let mut next = |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let metas: Vec<SessionMeta> = (0..300)
+            .map(|i| {
+                let parent = format!("s{}", next(320));
+                let metadata = match next(6) {
+                    0 => json!({}),
+                    1 => json!({ "parent_session_id": "" }),
+                    2 => json!({ "side_chat_of": parent }),
+                    _ => json!({ "parent_session_id": parent }),
+                };
+                session(&format!("s{i}"), metadata)
+            })
+            .collect();
+        let forest = Forest::new(&metas);
+        let by_lineage = |targets: &HashSet<&str>| -> BTreeMap<String, BTreeSet<String>> {
+            metas
+                .iter()
+                .filter_map(|meta| {
+                    let trees: BTreeSet<String> = forest
+                        .lineage(meta)
+                        .into_iter()
+                        .filter(|id| targets.contains(id))
+                        .map(str::to_string)
+                        .collect();
+                    (!trees.is_empty()).then(|| (meta.session_id.clone(), trees))
+                })
+                .collect()
+        };
+        let walked = |targets: &HashSet<&str>| -> BTreeMap<String, BTreeSet<String>> {
+            let members = forest.tree_members(targets);
+            let out: BTreeMap<String, BTreeSet<String>> = members
+                .iter()
+                .map(|m| {
+                    (
+                        m.session_id.to_string(),
+                        m.in_trees_of.iter().map(|id| id.to_string()).collect(),
+                    )
+                })
+                .collect();
+            assert_eq!(out.len(), members.len(), "a member listed twice");
+            out
+        };
+        let names: Vec<String> = (0..320).map(|i| format!("s{i}")).collect();
+        for round in 0..40 {
+            let size = [1, 2, 5, 40][round % 4];
+            let targets: HashSet<&str> = (0..size)
+                .map(|_| names[next(320) as usize].as_str())
+                .collect();
+            assert_eq!(
+                walked(&targets),
+                by_lineage(&targets),
+                "targets {targets:?}"
+            );
+        }
+        let all: HashSet<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(walked(&all), by_lineage(&all));
+    }
+
+    /// One tree asked for in a long chain reads that tree, and the walk ends.
+    #[test]
+    fn a_deep_chain_is_walked_from_the_target_down() {
+        let metas: Vec<SessionMeta> = (0..20_000)
+            .map(|i| {
+                if i == 0 {
+                    session("c0", json!({}))
+                } else {
+                    session(
+                        &format!("c{i}"),
+                        json!({ "parent_session_id": format!("c{}", i - 1) }),
+                    )
+                }
+            })
+            .collect();
+        let forest = Forest::new(&metas);
+        assert_eq!(forest.tree_members(&HashSet::from(["c0"])).len(), 20_000);
+        assert_eq!(forest.tree_members(&HashSet::from(["c19990"])).len(), 10);
+        assert!(forest.tree_members(&HashSet::from(["gone"])).is_empty());
     }
 
     #[test]

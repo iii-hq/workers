@@ -179,7 +179,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // with session/invalid_request.
 // A sub-agent or side chat (spawned_by, parent_session_id or side_chat_of) is
 // session/invalid_request; unknown is session/not_found. Archive keeps the first date.
-// Calls session::on-meta-updated only when changed.
+// Calls session::on-meta-updated only when changed; its timestamp is read under the
+// session's write lock (equal times in one millisecond: a client re-reads to order them).
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).

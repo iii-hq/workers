@@ -682,12 +682,15 @@ impl SessionService {
     /// Set (`archive: Some(at)`) or remove (`None`) `metadata.archived_at`
     /// under the session's write lock — the lock `patch-meta` takes —
     /// keeping `updated_at`. One `session::on-meta-updated` when it changed;
-    /// nothing written or emitted otherwise.
+    /// nothing written or emitted otherwise. The clock is read under the
+    /// lock, like every other meta write, so a later commit never carries an
+    /// earlier event timestamp (two in the same millisecond carry the same).
     async fn write_archived(
         &self,
         session_id: &str,
         archive: Option<Option<i64>>,
     ) -> ServiceResult<(SessionMeta, bool)> {
+        let _guard = self.lock_session(session_id).await;
         let now = self.clock.now_ms();
         if let Some(Some(at)) = archive
             && !(0..=now).contains(&at)
@@ -696,7 +699,6 @@ impl SessionService {
                 "at must be an epoch-ms date no later than now ({now}), got {at}"
             )));
         }
-        let _guard = self.lock_session(session_id).await;
         let mut meta = self.meta_or_not_found(session_id).await?;
         if archive::is_child(&meta) {
             return Err(SessionError::InvalidRequest(format!(
@@ -3402,6 +3404,44 @@ mod tests {
         let ((_, changed), events) = service.unarchive(&root).await.expect("unarchive");
         assert!(!changed);
         assert!(events.is_empty());
+    }
+
+    /// Review (CodeRabbit 4923816922): the event's time is read under the
+    /// session's write lock, so an archive that waited for another write
+    /// never carries a time from before that write's commit.
+    #[tokio::test]
+    async fn archive_reads_the_clock_under_the_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let (root, ..) = conversation_tree(&service).await;
+        for archiving in [true, false] {
+            let guard = service.lock_session(&root).await;
+            let write = async {
+                if archiving {
+                    service.archive(&root, None).await
+                } else {
+                    service.unarchive(&root).await
+                }
+            };
+            let other_commit = async {
+                // `write` is parked on the lock by now.
+                tokio::task::yield_now().await;
+                let committed_at = service.clock.now_ms();
+                drop(guard);
+                committed_at
+            };
+            let (result, committed_at) = tokio::join!(write, other_commit);
+            let ((_, changed), events) = result.expect("archive write");
+            assert!(changed);
+            let SessionEvent::MetaUpdated(event) = &events[0].event else {
+                panic!("expected a meta update, got {:?}", events[0].event);
+            };
+            assert!(
+                event.timestamp > committed_at,
+                "archiving={archiving}: event at {} predates the commit it waited for ({committed_at})",
+                event.timestamp
+            );
+        }
     }
 
     #[tokio::test]
