@@ -368,8 +368,47 @@ async fn stop(vms: &WorkerVms, run: &SealRun) {
 }
 
 #[tokio::test]
-async fn reserved_boot_to_notices_disjoint_writes_and_scoped_empty_or_read_only() {
-    if !isolated("reserved_boot_to_notices_disjoint_writes_and_scoped_empty_or_read_only") {
+async fn exact_files_on_a_jail_never_reach_spawn() {
+    use std::sync::atomic::AtomicUsize;
+    let f = Fixture::new();
+    let vms = f.manager();
+    for (read_only, scoped) in [(true, false), (true, true), (false, false), (false, true)] {
+        let selections = Arc::new(AtomicUsize::new(0));
+        let counted = selections.clone();
+        let error = vms
+            .start_sealed_with(
+                f.req("files", Some(("a", read_only)), scoped),
+                move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Ok(SealBoundary::Jail)
+                },
+                |_| panic!("boot descriptors created for exact files on a jail"),
+            )
+            .await
+            .unwrap_err();
+        if scoped && !read_only {
+            // A scoped caller never gets a writable file, on any boundary.
+            assert!(matches!(error, SandboxError::ScopeRefused(_)), "{error}");
+            assert_eq!(selections.load(Ordering::SeqCst), 0);
+        } else {
+            let SandboxError::BoundaryUnavailable(reason) = &error else {
+                panic!("expected a boundary refusal, got {error}")
+            };
+            assert_eq!(reason, EXACT_FILES_NEED_VM);
+            assert_eq!(
+                error.code(),
+                crate::sandbox_daemon::errors::SandboxErrorCode::S305
+            );
+            assert_eq!(selections.load(Ordering::SeqCst), 1);
+        }
+        assert!(vms.slot(&vm_id("files")).is_err());
+        assert!(!vms.base.exists());
+    }
+}
+
+#[tokio::test]
+async fn reserved_boot_to_notices_and_one_start_per_key() {
+    if !isolated("reserved_boot_to_notices_and_one_start_per_key") {
         return;
     }
     tokio::time::timeout(LIMIT, async {
@@ -378,15 +417,10 @@ async fn reserved_boot_to_notices_disjoint_writes_and_scoped_empty_or_read_only(
         let mut notices = vms.subscribe_seal_breaches();
         let listener = f.listener("gate");
         let mut live = Vec::new();
-        for (key, grant, modes, scoped) in [
-            ("a", Some(("a", false)), &[0][..], false),
-            ("b", Some(("b", false)), &[0][..], false),
-            ("empty", None, &[][..], true),
-            ("read", Some(("a", true)), &[1][..], true),
-        ] {
-            let req = f.req(key, grant, scoped);
+        for (key, scoped) in [("project", false), ("scoped", true)] {
+            let req = f.req(key, None, scoped);
             let mut start = launch(&vms, &req, &listener);
-            let mut peer = gate_while(&listener, modes, &mut start, SandboxError::code).await;
+            let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
             let id = vm_id(key);
             let instance = vms.slot(&id).unwrap().instance().try_into().unwrap();
             let run = SealRun {
@@ -420,26 +454,6 @@ async fn reserved_boot_to_notices_disjoint_writes_and_scoped_empty_or_read_only(
             assert!(vms.seal_events(wrong).await.is_err());
             live.push((peer, run));
         }
-        assert!(
-            launch(
-                &vms,
-                &f.req("overlap", Some(("a", false)), false),
-                &listener
-            )
-            .await
-            .unwrap()
-            .is_err()
-        );
-        assert!(
-            launch(
-                &vms,
-                &f.req("scoped-write", Some(("b", false)), true),
-                &listener
-            )
-            .await
-            .unwrap()
-            .is_err()
-        );
         for (_peer, run) in live {
             stop(&vms, &run).await;
         }

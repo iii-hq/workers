@@ -38,6 +38,8 @@ pub(super) use process::Process;
 mod tests;
 
 const START_LIMIT: Duration = Duration::from_secs(30);
+/// Exact file grants on a boundary other than `vm`.
+const EXACT_FILES_NEED_VM: &str = "exact files require VM";
 
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
@@ -314,6 +316,13 @@ impl WorkerVms {
         } else {
             None
         };
+        // Only the VM mediates exact host files; a jail would bind them in
+        // directly. Refuse there, never fall back.
+        if !files.is_empty() && selected != Some(SealBoundary::Vm) {
+            return Err(SandboxError::BoundaryUnavailable(
+                EXACT_FILES_NEED_VM.into(),
+            ));
+        }
         attempting!(SourceAdmission);
         let (source_fd, pins) =
             self.pin_grants(grants, &dir, selected, !mounts.is_empty(), &process)?;

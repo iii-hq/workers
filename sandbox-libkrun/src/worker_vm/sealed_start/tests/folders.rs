@@ -203,7 +203,7 @@ async fn source_pin_and_file_pin_failures_have_distinct_hints() {
         let manager = WorkerVms::new(f.root.join("manager"), Some(TOKEN.into()), roots);
         let (p, start) = manager.tracked_start(
             f.req("notes", Some(("absent", true)), false),
-            || Ok(SealBoundary::Jail),
+            || Ok(SealBoundary::Vm),
             |_| panic!("pin refusal must precede spawn"),
         );
         assert!(start.await.is_err());

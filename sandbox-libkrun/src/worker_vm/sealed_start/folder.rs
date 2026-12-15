@@ -170,7 +170,7 @@ impl WorkerVms {
             || match select()? {
                 SealBoundary::Vm => Ok(SealBoundary::Vm),
                 _ => Err(SandboxError::BoundaryUnavailable(
-                    "exact files require VM".into(),
+                    super::EXACT_FILES_NEED_VM.into(),
                 )),
             },
             boot_command,
