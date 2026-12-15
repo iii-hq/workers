@@ -1,0 +1,53 @@
+{
+  "function_id": "browser::stream::renew",
+  "description": "Internal: renew a live-view stream's lease (and its density). alive=false: the stream is gone, start a new one. Not an agent function.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StreamRenewInput",
+    "type": "object",
+    "required": [
+      "session_id",
+      "viewer_id"
+    ],
+    "properties": {
+      "lease_ms": {
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "scale": {
+        "description": "The viewer's current density (it may have moved to another screen).",
+        "default": null,
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "double"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "viewer_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StreamRenewOutput",
+    "type": "object",
+    "required": [
+      "alive"
+    ],
+    "properties": {
+      "alive": {
+        "description": "False when the stream is gone (ended, lapsed, the tab slept): start a new one.",
+        "type": "boolean"
+      }
+    }
+  }
+}

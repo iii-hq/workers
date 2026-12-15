@@ -10,6 +10,7 @@ pub mod deadline;
 pub mod events;
 pub mod functions;
 pub mod judge;
+pub mod live;
 pub mod logging;
 pub mod manifest;
 pub mod native_ui;
