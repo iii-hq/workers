@@ -149,9 +149,18 @@
 }
 
 [data-iii-ui='iii-cloud'] .cl-mch-foot {
+  display: flex;
+  align-items: center;
+  min-height: 45px;
   margin: 0;
-  padding: 12px 16px;
+  padding: 0 16px;
   border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-skel-kpi {
+  width: 56px;
+  height: 20px;
 }
 [data-iii-ui='iii-cloud'] .cl-mch-events {
   display: flex;

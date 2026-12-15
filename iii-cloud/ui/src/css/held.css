@@ -125,3 +125,34 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-held-row > .cl-stamp {
   justify-self: start;
 }
+/* The head: the facts take what is left of the row, the actions sit at its end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-held .cl-pagehead-text {
+  flex: 1 1 320px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held .cl-pagehead-actions {
+  margin-left: auto;
+}
+/* A plan issue: its stamp, then its words right beside it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-held-row[data-issue] {
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-row[data-issue] > .iii-cloud-held-issue {
+  grid-column: 2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .iii-cloud-held-row[data-issue] {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .iii-cloud-held-row[data-issue] > .iii-cloud-held-issue {
+  grid-column: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .cl-pagehead-actions {
+  margin-left: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-rows + p.iii-cloud-held-help {
+  margin: 0;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .cl-pagehead-text {
+  flex: none;
+}

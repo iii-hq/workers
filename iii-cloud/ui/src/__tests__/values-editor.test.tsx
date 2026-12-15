@@ -677,7 +677,7 @@ describe('read-only', () => {
     expect(text()).toContain(
       "An API key can't write secrets and variables. Set them on iii cloud's website, or sign in with the browser.",
     )
-    const link = byText('a', "Open test's values in iii cloud")
+    const link = byText('a', "test's values in iii cloud")
     expect(link?.getAttribute('href')).toMatch(/\/test\/config$/)
     expect(el.querySelector('select, input, textarea')).toBeNull()
     expect(btn('Paste a .env')).toBeNull()

@@ -15,12 +15,13 @@ import {
   EmptyState,
   Eyebrow,
   Input,
-  Skeleton,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
+import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Box, ChevronDown, Database as DbIcon, Inbox, Plus, RotateCw, Server as ServerIcon, Zap } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { useCloud } from './api'
+import { ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import {
   addSchema,
@@ -31,7 +32,7 @@ import {
   useResources,
 } from './cloudData'
 import { dialogWriteKey, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
-import { ago, projectName, workerError } from './model'
+import { ago, plainMessage, projectName, workerError } from './model'
 import { ErrorPanel, Mono } from './parts'
 import {
   ALIAS,
@@ -93,16 +94,15 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
       <div className="cl-ov rs">
         {head()}
         {read.error ? (
-          <ErrorPanel
-            error={read.error}
-            action={
-              <Button variant="secondary" onClick={read.refetch}>
-                Try again
-              </Button>
-            }
+          <ReadError
+            headline="iii cloud didn't answer"
+            detail={`${plainMessage(read.error)} The resources of ${env} are not shown until it does.`}
+            retry={read.refetch}
           />
         ) : (
-          <Skeleton className="iii-cloud-skeleton" aria-label="Reading the resources" />
+          <cl.Panel title="Resources" role="region" aria-label="Reading the resources" flush>
+            <SkelRows rows={4} />
+          </cl.Panel>
         )}
       </div>
     )
@@ -153,6 +153,7 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
       {head(inventory(serversOf(databases), databases, rest))}
       <cl.FilterTabs
         label="Filter resources"
+        variant="line"
         value={current.value}
         onChange={setFilter}
         options={filters.map((f) => ({
@@ -496,7 +497,7 @@ function Peek({
                 <cl.Fact label="Workers read">
                   <span className="rs-names">
                     {names.map((n) => (
-                      <cl.CodeLine key={n}>{n}</cl.CodeLine>
+                      <CopyLine key={n} text={n} />
                     ))}
                   </span>
                 </cl.Fact>
@@ -573,7 +574,7 @@ function Peek({
                     : 'no rule'}
               </cl.Fact>
             ) : null}
-            <cl.Fact label="Data">{dataOf(r, others)}</cl.Fact>
+            <cl.Fact label="Kept">{dataOf(r, others)}</cl.Fact>
             <cl.Fact label="Created">{ago(r.created_at)}</cl.Fact>
           </cl.Facts>
         </cl.PeekColumn>
@@ -655,6 +656,19 @@ function Peek({
         </cl.PeekActions>
       )}
     </>
+  )
+}
+
+/** A name the workers read, on the code ground with its Copy. */
+function CopyLine({ text }: { text: string }) {
+  const copy = useCopyFlash(text, 3000)
+  return (
+    <span className="rs-copyline">
+      <cl.CodeLine>{text}</cl.CodeLine>
+      <Button size="sm" variant="ghost" aria-label={`Copy ${text}`} onClick={copy.copy}>
+        {copy.state === 'copied' ? 'Copied' : 'Copy'}
+      </Button>
+    </span>
   )
 }
 
