@@ -140,6 +140,12 @@ describe('ChecklistStatus', () => {
     ).toEqual(['', ''])
   })
 
+  it('stays silent when a read comes back without the finished lists', async () => {
+    expect(
+      await said({ list, finished: [done(1)] }, { list: null, finished: [] }),
+    ).toEqual(['Checklist: 1 of 4 completed. Extend the sheet', ''])
+  })
+
   it('stays silent when the list is cleared without being done', async () => {
     expect(
       await said(

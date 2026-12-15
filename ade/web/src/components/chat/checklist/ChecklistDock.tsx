@@ -123,14 +123,14 @@ export function ChecklistStatus({ lists }: { lists: ChecklistState }) {
   const { list, finished } = lists
   const open = checklistShown(list)
   const newest = finished[0]?.finishedAt ?? 0
-  // The newest finished list while a step was open: a newer one, once no step is, is this list done (a cleared list adds none).
+  // The newest finished list while a step was open: a newer one, once no step is, is this list done. A cleared list adds none, and a read that lost the finished ones holds none newer.
   const [whileOpen, setWhileOpen] = useState<number | null>(null)
   if (open && whileOpen !== newest) setWhileOpen(newest)
   let text = ''
   if (open) {
     const { total, completed, current } = checklistProgress(list)
     text = `Checklist: ${completed} of ${total} completed${current ? `. ${current.label}` : ''}`
-  } else if (whileOpen !== null && newest !== whileOpen) {
+  } else if (whileOpen !== null && newest > whileOpen) {
     text = 'Checklist completed'
   }
   return (
