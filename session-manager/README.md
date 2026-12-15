@@ -431,12 +431,14 @@ Past it the least recently used sessions are dropped and read again on next
 use; the session in use always stays. It is not the whole process: request
 buffers, the search cache and the allocator's free memory come on top.
 
-**Whole-session passes.** Building a session's search text, forking a
-session and checking whether an attachment is still referenced read the
-transcript a chunk at a time (4 MiB of stored entries per read), never the
-whole session at once. On a 925-session data dir this cut the peak of forking
-the largest session (66 MB file) from +119 MB to +27 MB of heap, with the same
-speed.
+**Whole-session passes.** With the `fs` adapter, building a session's search
+text, forking a session and checking whether an attachment is still referenced
+read the transcript a chunk at a time, never the whole session at once: a chunk
+targets 4 MiB of stored entries, and an entry larger than that is read by
+itself. The `bridge` adapter reads the session in one call, since each of its
+reads lists the whole session anyway. On a 925-session data dir (`fs`) this cut
+the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
+heap, with the same speed.
 
 **Search cache.** `search_cache_mb` (default 64) caps the heap that
 `session::search` keeps for per-session text; past it the least recently
