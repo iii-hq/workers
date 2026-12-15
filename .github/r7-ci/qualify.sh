@@ -1,6 +1,10 @@
 #!/bin/bash
 # Trusted base only. Candidate code never runs under this identity.
+# usage: qualify.sh reference|candidate <arch> <scenario> <workspace> <base sha> <head sha>
+# One disposable VM per job. Exclusivity is per VM: every check stops the job
+# at once, nothing is unloaded or retried, and GitHub deletes the VM last.
 set -euo pipefail
+shopt -s inherit_errexit
 plan() {
   case "$1:$2" in
     x86_64:live-folder|aarch64:live-folder) echo worker_vm::sealed_start::platform_tests::selected_managed_live_folder;;
@@ -19,40 +23,57 @@ image_packages() {
 }
 if [[ ${1:-} == --package-plan ]]; then [[ $# == 2 ]]; image_packages "$2"; exit; fi
 if [[ ${1:-} == --plan ]]; then [[ $# == 3 ]]; plan "$2" "$3"; exit; fi
-[[ $# == 4 && $EUID == 0 && ${R7_DISPOSABLE_GITHUB_ACTIONS:-} == 1 && $1 == "$(uname -m)" && $4 =~ ^[a-f0-9]{40}$ ]]
-testname=$(plan "$1" "$2")
-[[ $3 == /*/candidate && $(realpath -e -- "$3") == "$3" && -d $3/.git && ! -L $3/.git ]]
-workspace=${3%/candidate}
-src=$workspace/trusted/.github/r7-ci
+[[ $# == 6 && $EUID == 0 && ${R7_DISPOSABLE_GITHUB_ACTIONS:-} == 1 && ( $1 == reference || $1 == candidate ) && $2 == "$(uname -m)" ]]
+[[ $5 =~ ^[a-f0-9]{40}$ && $6 =~ ^[a-f0-9]{40}$ && $5 != "$6" ]]
+role=$1 arch=$2 scenario=$3 workspace=$4 base_sha=$5 head_sha=$6
+testname=$(plan "$arch" "$scenario")
+[[ $workspace == /* && $(realpath -e -- "$workspace") == "$workspace" ]]
+trusted=$workspace/trusted
+# The reference job builds the base launcher from the trusted tree; only the
+# candidate job reads the head, and only as build input.
+source_tree=$trusted build_sha=$base_sha
+if [[ $role == candidate ]]; then source_tree=$workspace/candidate build_sha=$head_sha; fi
+for tree in "$trusted" "$source_tree"; do
+  [[ $(realpath -e -- "$tree") == "$tree" && -d $tree/.git && ! -L $tree/.git ]]
+done
+src=$trusted/.github/r7-ci
 [[ $(realpath -e -- "$src") == "$src" ]]
 cd /
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
 base=/opt/r7-qualification
 if [[ $0 == "$src/qualify.sh" ]]; then
   mkdir -m 0755 "$base"
-  for f in qualify.sh diagnostics.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c ns-reference.c python-requirements.txt; do install -m 0555 "$src/$f" "$base/$f"; done
+  for f in qualify.sh diagnostics.sh grant.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c ns-reference.c python-requirements.txt; do install -m 0555 "$src/$f" "$base/$f"; done
   exec /bin/bash "$base/qualify.sh" "$@"
 fi
 [[ $0 == "$base/qualify.sh" ]]
-# This copy belongs to the trusted base, not to the candidate or any unit.
+# These copies belong to the trusted base, not to the candidate or any unit.
 source "$base/diagnostics.sh"
+source "$base/grant.sh"
+stage=tighten
+# A fixed label only: the stage that did not finish and its status.
+# shellcheck disable=SC2154 # rc is set inside the trap
+trap 'rc=$?; if (( rc != 0 )); then printf "R7 controller failed: phase=%s; status=%d\n" "$stage" "$rc" >&2; fi; exit "$rc"' EXIT
+r7_tighten
+stage=host-packages
 apt-get update -qq
 apt-get install -y --no-install-recommends debootstrap acl apparmor-utils e2fsprogs ubuntu-keyring
 r=$base/root
 # A plain chroot into a host subdirectory is not a mount root. The publisher
 # checks that / is a filesystem root and its project is a separate direct child.
+stage=image-bootstrap
 mkdir -m 0755 "$r"
 truncate -s 6G "$base/root.ext4"
 mkfs.ext4 -q -F -m 0 "$base/root.ext4"
 mount -o loop "$base/root.ext4" "$r"
 [[ $(findmnt -n -o FSROOT --mountpoint "$r") == / ]]
 mirror=https://archive.ubuntu.com/ubuntu
-[[ $1 != aarch64 ]] || mirror=https://ports.ubuntu.com/ubuntu-ports
+[[ $arch != aarch64 ]] || mirror=https://ports.ubuntu.com/ubuntu-ports
 # debootstrap is not a full dependency solver. Its bootstrap transaction
 # installs only the minimal OS and CA roots. Let apt select a consistent
 # installation order (and providers for alternatives) for optional packages.
 # These diagnostics run before candidate checkout data enters the image.
-printf 'R7 image stage: authenticated minbase (%s)\n' "$1"
+printf 'R7 image stage: authenticated minbase (%s)\n' "$arch"
 if ! debootstrap --force-check-gpg --variant=minbase --components=main --include=ca-certificates noble "$r" "$mirror"; then
   if [[ -f $r/debootstrap/debootstrap.log ]]; then
     grep -E '^(dpkg: (error|warning)|E: |Errors were encountered while processing:)' "$r/debootstrap/debootstrap.log" | tail -15 >&2 || :
@@ -64,9 +85,9 @@ fi
 printf '#!/bin/sh\nexit 101\n' > "$r/usr/sbin/policy-rc.d"
 chmod 0755 "$r/usr/sbin/policy-rc.d"
 printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] %s noble main universe\n' "$mirror" > "$r/etc/apt/sources.list"
-package_plan=$(image_packages "$2")
+package_plan=$(image_packages "$scenario")
 mapfile -t packages <<< "$package_plan"
-printf 'R7 image stage: resolve and configure %s packages (%s)\n' "${#packages[@]}" "$2"
+printf 'R7 image stage: resolve and configure %s packages (%s)\n' "${#packages[@]}" "$scenario"
 chroot "$r" /usr/bin/apt-get -o APT::Update::Error-Mode=any update
 chroot "$r" /usr/bin/apt-get install -y --no-install-recommends "${packages[@]}"
 chroot "$r" /usr/bin/apt-get check
@@ -74,8 +95,7 @@ audit=$(chroot "$r" /usr/bin/dpkg --audit)
 if [[ -n $audit ]]; then printf '%s\n' 'R7 image has unconfigured packages' >&2; exit 1; fi
 printf 'R7 image stage: package database clean\n'
 stage=publisher-config
-trap 'rc=$?; if (( rc != 0 )); then printf "R7 controller failed: phase=%s; status=%d\n" "$stage" "$rc" >&2; fi; exit "$rc"' EXIT
-if [[ $2 == live-folder ]]; then echo user_allow_other > "$r/etc/fuse.conf"; fi
+if [[ $scenario == live-folder ]]; then echo user_allow_other > "$r/etc/fuse.conf"; fi
 stage=identity-setup
 n=27000
 for u in r7deps r7build r7accept; do
@@ -91,12 +111,20 @@ done
 stage=prepare-paths
 install -d -m 0700 -o r7deps -g r7deps "$base/deps"
 install -d -m 0700 -o r7build -g r7build "$base/work" "$base/out"
+# The host adapter folder: the product root step runs <adapter folder>/iii-jail.
+install -d -m 0755 "$base/adapter"
 mkdir -p "$r"/{work,out,source,infra/site,deps,run/r7,run/systemd/resolve,iii-note-project,iii-note-state,usr/local/libexec/iii,usr/local/lib/python3.12/dist-packages}
 for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c ns-reference.c python-requirements.txt; do install -m 0555 "$base/$f" "$r/infra/$f"; done
+# Empty mount points only. Units bind F, or the product-installed files at
+# the same paths; the image itself never holds a launcher.
+jail=/usr/local/libexec/iii/iii-jail vmm=/usr/local/libexec/iii/iii-sealed-vmm neutral=/infra/ns-reference
+mounts=("$r$jail" "$r$vmm")
+[[ $role == candidate ]] || mounts+=("$r/infra/adapter" "$r/infra/iii-jail")
+for f in "${mounts[@]}"; do install -m 0444 /dev/null "$f"; done
 find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/fusermount3" -exec chmod a-s {} +
 # Only the host resolver's dedicated NSS socket, not a private-address HTTP
 # exception, the system bus, or the runner's general /run.
-stage=resolver-setup
+stage='resolver-setup'
 resolver=/run/systemd/resolve/io.systemd.Resolve
 [[ -S $resolver ]]
 sed -i 's/^hosts:.*/hosts: files resolve/' "$r/etc/nsswitch.conf"
@@ -118,9 +146,10 @@ r7_unit peer systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-pee
 stage=peer-retirement
 unit_gone r7-peer
 install -m 0555 "$base/deps/peer" "$r/infra/peer"
-# Capture the trusted, statically built fixture before any other producer runs.
+# Capture the trusted, statically built fixture F before any other producer runs.
 install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"
-if [[ $2 == live-folder ]]; then
+install -m 0555 "$base/deps/ns-reference" "$r$neutral"
+if [[ $role == candidate && $scenario == live-folder ]]; then
   stage=deps
   r7_unit deps systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-deps /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin /bin/bash /infra/deps.sh live-folder
   stage=deps-retirement
@@ -129,63 +158,70 @@ fi
 stage=device-setup
 accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=180s)
 devices=(/dev/net/tun)
-[[ $1 != x86_64 ]] || devices+=(/dev/kvm)
-if [[ $2 == live-folder ]]; then
+[[ $arch != x86_64 ]] || devices+=(/dev/kvm)
+if [[ $scenario == live-folder ]]; then
   devices+=(/dev/fuse)
-  accept_props+=(-p "BindReadOnlyPaths=$base/deps/site:/infra/site")
+  [[ $role != candidate ]] || accept_props+=(-p "BindReadOnlyPaths=$base/deps/site:/infra/site")
 fi
+device_props=()
 for dev in "${devices[@]}"; do
-  [[ -c $dev ]]; setfacl -m u:r7accept:rw "$dev"; accept_props+=(-p "BindPaths=$dev")
+  [[ -c $dev ]]; setfacl -m u:r7accept:rw "$dev"; device_props+=(-p "BindPaths=$dev")
 done
-stage=profile-setup
-aa=inactive
-if [[ -e /sys/module/apparmor/parameters/enabled ]]; then
-  setting=$(cat /sys/module/apparmor/parameters/enabled)
-  case $setting in Y) aa=active;; N) :;; *) exit 1;; esac
-fi
-if [[ $aa == active ]]; then
-  for path in /usr/local/libexec/iii/iii-jail /infra/adapter; do
-    printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile r7-%s %s%s flags=(unconfined) {\n userns,\n}\n' "${path##*/}" "$r" "$path" > "$base/profile"; apparmor_parser -a "$base/profile"
-  done
-fi
-r7_reference_inventory "$aa" /sys/kernel/security/apparmor/profiles
-accept_command=("${accept_props[@]}" /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$2" "$testname" "$(id -u r7accept)" "$(id -g r7accept)")
-# No candidate build or artifact exists yet. Use the ordinary immutable paths
-# in this fresh image; no alternate attachment, permission or exec override.
-stage=reference-install
-ref_paths=("$r/infra/harness" "$r/infra/adapter")
-[[ $1 != aarch64 ]] || ref_paths+=("$r/usr/local/libexec/iii/iii-jail")
-for dest in "${ref_paths[@]}"; do
-  [[ ! -e $dest && ! -L $dest ]]; install -m 0555 "$base/ns-reference" "$dest"
-done
-proof=$r/infra/ns-reference.result
-records=("$proof" "$proof.entry" "$proof.boot")
-for record in "${records[@]}"; do
-  [[ ! -e $record && ! -L $record ]]; install -o r7accept -g r7accept -m 0200 /dev/null "$record"
-done
-stage=reference
-reference_status=0
-systemd-run "${accept_command[@]}" reference "$aa" || reference_status=$?
-stage=reference-retirement
-unit_gone r7-accept
-printf 'R7 reference adapter execs: entry=%s; boot=%s\n' "$(r7_reference_exec_label "$proof.entry")" "$(r7_reference_exec_label "$proof.boot")"
-reference_rc=0
-r7_reference_result "$reference_status" "$aa" "$proof" || reference_rc=$?
-rm -- "${records[@]}" "${ref_paths[@]}"
+accept_props+=("${device_props[@]}")
+# Controls: the same image root, devices and network as the acceptance unit,
+# as r7accept, with no-new-privileges set before the exec under test.
+control_props=("${common[@]}" --unit=r7-control -p PrivateNetwork=yes -p RuntimeMaxSec=30s -p User=r7accept -p Group=r7accept -p NoNewPrivileges=yes "${device_props[@]}")
 stage=build
-r7_unit build systemd-run "${common[@]}" "${build[@]}" --unit=r7-build -p RuntimeMaxSec=40min -p User=r7build -p Group=r7build -p "BindReadOnlyPaths=$3/.git:/source" -p "BindPaths=$base/work:/work $base/out:/out" -p 'ReadWritePaths=/work /out' /usr/bin/env -i HOME=/work PATH=/usr/bin:/bin /bin/bash /infra/build.sh "$1" "$4" "$testname"
-stage=build-retirement
+build_args=(launcher "$arch" "$build_sha")
+[[ $role == reference ]] || build_args=(full "$arch" "$build_sha" "$testname")
+r7_unit build systemd-run "${common[@]}" "${build[@]}" --unit=r7-build -p RuntimeMaxSec=40min -p User=r7build -p Group=r7build -p "BindReadOnlyPaths=$source_tree/.git:/source" -p "BindPaths=$base/work:/work $base/out:/out" -p 'ReadWritePaths=/work /out' /usr/bin/env -i HOME=/work PATH=/usr/bin:/bin /bin/bash /infra/build.sh "${build_args[@]}"
+stage='build-retirement'
 unit_gone r7-build
 stage=artifact-import
-/usr/bin/python3 -IS "$base/transfer.py"
-stage=accept
-accept_rc=0
-r7_unit accept systemd-run "${accept_command[@]}" || accept_rc=$?
-stage=accept-retirement
-unit_gone r7-accept
-stage=image-unmount
-umount "$r"
-# The reference never substitutes for the real case; preserve failures from either.
-if (( accept_rc != 0 )); then stage=accept; exit "$accept_rc"; fi
-stage=reference-result
-exit "$reference_rc"
+/usr/bin/python3 -IS "$base/transfer.py" "$role"
+chmod 0555 "$base/adapter"
+# Steps 2-6 of the grant (grant.sh). S0 is taken after every host package
+# and before the first control, so the only change after it is the root step.
+stage=snapshot-before
+r7_snapshot "$base/s0"
+stage=controls-before
+r7_control NC1 denied "$neutral" jail unconfined
+r7_control NC2 denied "$jail" jail unconfined
+r7_control NC2v denied "$vmm" vmm unconfined
+[[ $role == candidate ]] || r7_jail_probe NC7a refused /infra/iii-jail "$base/adapter/iii-jail"
+stage=root-step
+r7_root_step
+stage=effects
+r7_snapshot "$base/s1"
+r7_effects "$role" "$base/s0" "$base/s1"
+stage=controls-after
+r7_control PC3 granted "$jail" jail iii-jail
+r7_control NC4 denied "$neutral" jail unconfined
+r7_control NC5 no-grant "$neutral" jail iii-jail change-onexec
+if [[ $role == candidate ]]; then
+  r7_control PC3v granted "$vmm" vmm iii-sealed-vmm
+else
+  r7_control NC2w denied "$vmm" vmm unconfined
+  r7_jail_probe NC7b refused /infra/iii-jail "$base/adapter/iii-jail"
+  r7_jail_probe NC7c works "$jail" "$jail"
+  # Trusted evidence that the adapter path itself has no grant (the KVM gap).
+  [[ $arch != x86_64 ]] || r7_control NC8 denied /infra/adapter vmm unconfined
+fi
+r7_survivor_control
+if [[ $role == candidate ]]; then
+  # Exactly one acceptance run, with the product-installed files at their paths.
+  stage=accept
+  accept_props+=(-p "BindReadOnlyPaths=$jail $vmm")
+  accept_command=("${accept_props[@]}" /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$scenario" "$testname" "$(id -u r7accept)" "$(id -g r7accept)")
+  r7_unit accept systemd-run "${accept_command[@]}"
+  stage=accept-retirement
+  unit_gone r7-accept
+fi
+stage=survivors
+ids=()
+for u in r7accept r7build r7deps; do ids+=("$(id -u "$u")"); done
+left=$(r7_survivors "${ids[@]}")
+printf 'R7 survivors after the last unit: %s\n' "$left"
+[[ $left == 0 ]]
+stage=end
+printf 'R7 %s passed: %s on %s.\n' "$role" "$scenario" "$arch"
