@@ -7,7 +7,6 @@
 //! picks typed fields that hold no credential.
 
 pub mod credentials;
-pub mod hujson;
 pub mod secrets;
 
 use std::future::Future;

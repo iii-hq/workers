@@ -3,9 +3,6 @@
 //! - **Answers:** [`withhold`] replaces every credential in an API answer
 //!   (fields named like `key`, `secret`, `clientSecret`, `token`, and any
 //!   string that is a Tailscale key, `tskey-…`) with `"[withheld]"`.
-//! - **Bodies:** [`prepare_body`] refuses, unsent, a body carrying a
-//!   credential as a value. A credential field may hold `secret://NAME` or
-//!   `env://NAME`; the worker resolves it and sends the value.
 //! - **New keys:** [`store`] files a key the API just minted in the `secrets`
 //!   worker under a name the caller picked, created only if absent, and the
 //!   caller gets `secret://NAME` back.
@@ -163,61 +160,6 @@ fn walk(value: Value, path: &str, taken: &mut Vec<Withheld>) -> Value {
     }
 }
 
-/// The body to send: credential fields holding a reference get its value; a
-/// credential anywhere as a value is refused before anything is sent.
-pub async fn prepare_body(engine: &EngineCall, body: Value) -> Result<Value, String> {
-    let mut references = Vec::new();
-    check(&body, "", &mut references)?;
-    let mut body = body;
-    for (pointer, reference) in references {
-        let value = resolve(engine, &reference).await?;
-        if let Some(slot) = body.pointer_mut(&pointer) {
-            *slot = Value::String(value);
-        }
-    }
-    Ok(body)
-}
-
-fn check(
-    value: &Value,
-    pointer: &str,
-    references: &mut Vec<(String, String)>,
-) -> Result<(), String> {
-    match value {
-        Value::Object(map) => {
-            for (field, inner) in map {
-                let here = format!("{pointer}/{}", field.replace('~', "~0").replace('/', "~1"));
-                match inner {
-                    Value::String(text) if is_credential_field(field) && !text.is_empty() => {
-                        match reference(text) {
-                            Some(found) => references.push((here, found)),
-                            None => return Err(refusal(&here)),
-                        }
-                    }
-                    other => check(other, &here, references)?,
-                }
-            }
-            Ok(())
-        }
-        Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .try_for_each(|(index, item)| check(item, &format!("{pointer}/{index}"), references)),
-        Value::String(text) if looks_like_key(text) || reference(text).is_some() => {
-            Err(refusal(pointer))
-        }
-        _ => Ok(()),
-    }
-}
-
-fn refusal(pointer: &str) -> String {
-    format!(
-        "credential_in_body: `{}` carries a credential; nothing was sent. Give a \
-         credential field as secret://NAME (the worker resolves it), never the value",
-        if pointer.is_empty() { "/" } else { pointer }
-    )
-}
-
 /// Refuse early when `name` is taken, so a key is never minted only to be lost.
 pub async fn ensure_free(engine: &EngineCall, name: &str) -> Result<(), String> {
     if !valid_name(name) {
@@ -336,25 +278,5 @@ mod tests {
         ] {
             assert!(!is_credential_field(name), "{name}");
         }
-    }
-
-    #[test]
-    fn bodies_with_credentials_are_refused() {
-        let mut refs = Vec::new();
-        assert!(check(&json!({"token": "plain"}), "", &mut refs).is_err());
-        assert!(check(&json!({"name": "tskey-auth-x"}), "", &mut refs).is_err());
-        // A reference outside a credential field could leak a value into a readable field.
-        assert!(check(&json!({"name": "secret://X"}), "", &mut refs).is_err());
-        assert!(refs.is_empty());
-        check(
-            &json!({"token": "secret://LOG_TOKEN", "url": "https://x"}),
-            "",
-            &mut refs,
-        )
-        .unwrap();
-        assert_eq!(
-            refs,
-            vec![("/token".to_string(), "secret://LOG_TOKEN".to_string())]
-        );
     }
 }
