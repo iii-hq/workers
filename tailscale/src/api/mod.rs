@@ -257,21 +257,26 @@ fn into_result(response: Response, bearer: &str) -> Result<Response, String> {
     };
     // An error must not carry a credential the API echoed back.
     let (body, _) = secrets::withhold(response.body);
-    let detail = body
-        .get("message")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| match &body {
-            Value::String(text) => text.chars().take(300).collect(),
-            Value::Null => String::new(),
-            other => other.to_string().chars().take(300).collect(),
-        });
+    let (detail, whole) = match body.get("message").and_then(Value::as_str) {
+        Some(message) => (message.to_owned(), true),
+        None => match &body {
+            Value::String(text) => (text.clone(), false),
+            Value::Null => (String::new(), true),
+            other => (other.to_string(), false),
+        },
+    };
+    // Redact before shortening: a bearer cut in two would no longer match.
     let detail = if bearer.is_empty() {
         detail
     } else {
         detail.replace(bearer, secrets::WITHHELD)
     };
     let detail = secrets::scrub(&detail);
+    let detail = if whole {
+        detail
+    } else {
+        detail.chars().take(300).collect()
+    };
     Err(format!(
         "{code}: the Tailscale admin API answered {}{}",
         response.status,
@@ -416,6 +421,23 @@ mod tests {
         .unwrap_err();
         assert!(!error.contains("opaque-bearer-123"), "{error}");
         assert!(error.contains("lacks scope"), "{error}");
+    }
+
+    #[test]
+    fn a_bearer_across_the_cut_is_withheld_whole() {
+        let bearer = "opaque-bearer-123";
+        for padding in [283, 284, 290, 299] {
+            let error = into_result(
+                Response {
+                    status: 403,
+                    etag: None,
+                    body: Value::String(format!("{}{bearer} lacks scope", "x".repeat(padding))),
+                },
+                bearer,
+            )
+            .unwrap_err();
+            assert!(!error.contains("opaque-bear"), "{padding}: {error}");
+        }
     }
 
     #[test]
