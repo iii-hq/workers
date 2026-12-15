@@ -62,6 +62,14 @@ pub struct WorkerConfig {
     /// bytes. Larger uploads are refused with `session/attachment_too_large`.
     #[serde(default = "default_max_attachment_bytes")]
     pub max_attachment_bytes: u64,
+
+    /// Heap for `session::search`'s cached per-session text, in MiB. Past
+    /// it the least recently searched sessions are dropped and rebuilt from
+    /// their transcripts when next searched. A search visits every session,
+    /// so a cap below the text of all searchable sessions makes each search
+    /// rebuild the sessions that did not fit.
+    #[serde(default = "default_search_cache_mb")]
+    pub search_cache_mb: u64,
 }
 
 /// Storage adapter selection. Adjacently tagged (`name` + `config`) so the
@@ -136,6 +144,11 @@ pub struct BridgeBackendConfig {
 }
 
 impl WorkerConfig {
+    /// [`Self::search_cache_mb`] in bytes.
+    pub fn search_cache_bytes(&self) -> u64 {
+        self.search_cache_mb.saturating_mul(1024 * 1024)
+    }
+
     /// The validated storage adapter. Parsing already enforces each adapter's
     /// shape (`fs` needs nothing; `bridge` requires `url`), so this is simply
     /// the typed selection cloned for the boot wiring in `main.rs`.
@@ -218,6 +231,10 @@ pub fn default_data_dir() -> String {
     iii_worker_paths::default_path("data/session-manager")
 }
 
+fn default_search_cache_mb() -> u64 {
+    64
+}
+
 fn default_index_cache_mb() -> u64 {
     crate::store::DEFAULT_INDEX_CACHE_BYTES / (1024 * 1024)
 }
@@ -282,6 +299,7 @@ impl Default for WorkerConfig {
             default_list_limit: default_default_list_limit(),
             max_list_limit: default_max_list_limit(),
             max_attachment_bytes: default_max_attachment_bytes(),
+            search_cache_mb: default_search_cache_mb(),
         }
     }
 }

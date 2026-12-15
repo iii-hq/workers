@@ -110,7 +110,10 @@ impl LoadedSession {
     fn apply(&mut self, record: Record, loc: Loc) {
         let index = |entry: &SessionEntry| IndexedEntry {
             loc,
-            summary: std::sync::Arc::new(EntrySummary::of(entry)),
+            summary: std::sync::Arc::new(EntrySummary {
+                size: loc.len,
+                ..EntrySummary::of(entry)
+            }),
         };
         match record {
             Record::Meta { meta } => {
@@ -225,26 +228,32 @@ pub fn decode_session_id(stem: &str) -> Option<String> {
 }
 
 /// The entries at `wanted` (id and offset) in the file at `path`, in that
-/// order. Each line must hold an entry record for the expected id.
+/// order. The file is read in offset order (one forward pass, whatever order
+/// `wanted` asks in). Each line must hold an entry record for the expected id.
 fn read_entries_at(path: &Path, wanted: &[(String, Loc)]) -> std::io::Result<Vec<SessionEntry>> {
     let file = open_for_read(path)?;
-    wanted
-        .iter()
-        .map(|(id, loc)| {
-            let entry = read_entry_at(&file, *loc)?;
-            if entry.id() != id {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!(
-                        "expected entry {id} at offset {}, found {}",
-                        loc.offset,
-                        entry.id()
-                    ),
-                ));
-            }
-            Ok(entry)
-        })
-        .collect()
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by_key(|&i| wanted[i].1.offset);
+    let mut read: Vec<Option<SessionEntry>> = (0..wanted.len()).map(|_| None).collect();
+    for i in order {
+        let (id, loc) = &wanted[i];
+        let entry = read_entry_at(&file, *loc)?;
+        if entry.id() != id {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "expected entry {id} at offset {}, found {}",
+                    loc.offset,
+                    entry.id()
+                ),
+            ));
+        }
+        read[i] = Some(entry);
+    }
+    Ok(read
+        .into_iter()
+        .map(|entry| entry.expect("every index is read"))
+        .collect())
 }
 
 /// Open a session file for reading. On Windows the handle allows the file
@@ -1612,6 +1621,12 @@ impl SessionStore for FsStore {
                 .collect()
         })
         .await
+    }
+
+    /// Bodies are read from the file per call, so a pass over a large
+    /// session holds one 4 MiB chunk of them at a time.
+    fn entry_read_chunk_bytes(&self) -> u64 {
+        4 * 1024 * 1024
     }
 
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError> {

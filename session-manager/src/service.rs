@@ -60,7 +60,7 @@ use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::pagination::{self, BlockKind};
-use crate::search::{self as text_search, SearchDoc, Tier};
+use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry,
@@ -110,9 +110,96 @@ impl Clock for SystemClock {
     }
 }
 
-/// A session's search text, keyed by what it was built from: the session's
-/// `(updated_at, message_count)` and this instance's write generation for it.
-type CachedSearchDoc = ((i64, u64), u64, Arc<SearchDoc>);
+/// One session's search text in [`SearchCache`], with what it was built
+/// from: the session's `(updated_at, message_count)` and this instance's
+/// write generation for it.
+struct CachedSearchDoc {
+    stamp: (i64, u64),
+    generation: u64,
+    doc: Arc<SearchDoc>,
+    bytes: u64,
+    /// [`SearchCache::clock`] at the last use; the smallest goes first.
+    used: u64,
+}
+
+/// `session::search`'s per-session text, bounded by `search_cache_mb`.
+/// Past it the least recently searched sessions are dropped and rebuilt
+/// from their transcripts when next searched. The doc just built always
+/// stays, so one session larger than the cap is still searchable.
+#[derive(Default)]
+struct SearchCache {
+    docs: HashMap<String, CachedSearchDoc>,
+    bytes: u64,
+    clock: u64,
+}
+
+impl SearchCache {
+    /// The cached doc, if it was built from this stamp and generation.
+    fn get(
+        &mut self,
+        session_id: &str,
+        stamp: (i64, u64),
+        generation: u64,
+    ) -> Option<Arc<SearchDoc>> {
+        self.clock += 1;
+        let cached = self.docs.get_mut(session_id)?;
+        if cached.stamp != stamp || cached.generation != generation {
+            return None;
+        }
+        cached.used = self.clock;
+        Some(cached.doc.clone())
+    }
+
+    fn insert(
+        &mut self,
+        session_id: &str,
+        stamp: (i64, u64),
+        generation: u64,
+        doc: Arc<SearchDoc>,
+        cap: u64,
+    ) {
+        self.clock += 1;
+        let bytes = doc.heap_bytes();
+        let cached = CachedSearchDoc {
+            stamp,
+            generation,
+            doc,
+            bytes,
+            used: self.clock,
+        };
+        if let Some(old) = self.docs.insert(session_id.to_string(), cached) {
+            self.bytes -= old.bytes;
+        }
+        self.bytes += bytes;
+        // ponytail: linear scan per eviction, fine for thousands of sessions.
+        while self.bytes > cap {
+            let Some(victim) = self
+                .docs
+                .iter()
+                .filter(|(id, _)| id.as_str() != session_id)
+                .min_by_key(|(_, cached)| cached.used)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            let gone = self.docs.remove(&victim).expect("victim is cached");
+            self.bytes -= gone.bytes;
+        }
+    }
+
+    /// Keep only the sessions `keep` accepts.
+    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        let mut dropped = 0;
+        self.docs.retain(|id, cached| {
+            let kept = keep(id);
+            if !kept {
+                dropped += cached.bytes;
+            }
+            kept
+        });
+        self.bytes -= dropped;
+    }
+}
 
 /// Bumps a session's search generation when dropped, so every exit from a
 /// transcript write (success or error, after any partial write) leaves the
@@ -159,7 +246,7 @@ pub struct SessionService {
     /// `session::search`'s per-session text, keyed by session id and
     /// stamped with the `(updated_at, message_count)` it was built from: a
     /// search re-reads only the sessions that changed since the last one.
-    search_docs: Mutex<HashMap<String, CachedSearchDoc>>,
+    search_docs: Mutex<SearchCache>,
     /// Per-session count of transcript writes on this instance. The stamp
     /// alone misses an edit landing in the same millisecond as the build
     /// (`update_message` keeps `message_count` and may keep `updated_at`).
@@ -201,7 +288,7 @@ impl SessionService {
             clock,
             config,
             locks: Mutex::new(HashMap::new()),
-            search_docs: Mutex::new(HashMap::new()),
+            search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
         }
     }
@@ -389,9 +476,12 @@ impl SessionService {
 
         let by_id: HashMap<&str, &SessionMeta> =
             all.iter().map(|m| (m.session_id.as_str(), m)).collect();
+        let cache_cap = self.config.read().await.search_cache_bytes();
+        let mut built = false;
         let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
         for meta in metas {
-            let doc = self.search_doc(meta).await?;
+            let (doc, rebuilt) = self.search_doc(meta, cache_cap).await?;
+            built |= rebuilt;
             let found = match &origin {
                 Some(want) => text_search::match_scoped(&query, &doc, want),
                 None => text_search::match_doc(&query, &meta.title, &doc),
@@ -430,7 +520,12 @@ impl SessionService {
         self.search_docs
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .retain(|id, _| all_ids.contains(id.as_str()));
+            .retain(|id| all_ids.contains(id));
+        if built {
+            // Building text read whole transcripts: hand the memory that
+            // reading freed back to the OS instead of keeping it.
+            crate::memory::release_free_memory();
+        }
         hits.sort_by(|(a_tier, a), (b_tier, b)| {
             a_tier
                 .cmp(b_tier)
@@ -444,29 +539,67 @@ impl SessionService {
     }
 
     /// The searchable text of one session, rebuilt only when the session
-    /// changed since it was last read.
-    async fn search_doc(&self, meta: &SessionMeta) -> Result<Arc<SearchDoc>, SessionError> {
+    /// changed since it was last read or the cache dropped it; `true` with
+    /// it when it was built now. Building reads the transcript a chunk at a
+    /// time (see [`Self::for_each_entry`]), so it never holds a whole large
+    /// session's bodies at once.
+    async fn search_doc(
+        &self,
+        meta: &SessionMeta,
+        cache_cap: u64,
+    ) -> Result<(Arc<SearchDoc>, bool), SessionError> {
         let stamp = (meta.updated_at, meta.message_count);
         // Read before the entries: a write that lands while they load bumps
         // past this value, so the doc built from them is never reused.
         let generation = self.search_generation(&meta.session_id);
-        if let Some((cached, cached_generation, doc)) = self
+        if let Some(doc) = self
             .search_docs
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .get(&meta.session_id)
-            && *cached == stamp
-            && *cached_generation == generation
+            .get(&meta.session_id, stamp, generation)
         {
-            return Ok(doc.clone());
+            return Ok((doc, false));
         }
-        let entries = self.store.list_entries(&meta.session_id).await?;
-        let doc = Arc::new(SearchDoc::from_entries(&entries));
+        let ids: Vec<(String, u64)> = self
+            .store
+            .list_entry_summaries(&meta.session_id)
+            .await?
+            .into_iter()
+            .map(|summary| (summary.id.to_string(), summary.size))
+            .collect();
+        let mut builder = SearchDocBuilder::default();
+        self.for_each_entry(&meta.session_id, &ids, |entry| {
+            builder.add(&entry);
+            true
+        })
+        .await?;
+        let doc = Arc::new(builder.finish());
         self.search_docs
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .insert(meta.session_id.clone(), (stamp, generation, doc.clone()));
-        Ok(doc)
+            .insert(&meta.session_id, stamp, generation, doc.clone(), cache_cap);
+        Ok((doc, true))
+    }
+
+    /// Read the entries `ids` names, in that order, a chunk at a time (as
+    /// the store reads best; see `SessionStore::entry_read_chunk_bytes`), handing
+    /// each to `f` until it returns `false`. A pass over a whole session
+    /// then holds one chunk of bodies, not the session. Entries deleted
+    /// meanwhile are skipped.
+    async fn for_each_entry(
+        &self,
+        session_id: &str,
+        ids: &[(String, u64)],
+        mut f: impl FnMut(SessionEntry) -> bool + Send,
+    ) -> Result<(), SessionError> {
+        for chunk in size_chunks(ids, self.store.entry_read_chunk_bytes()) {
+            for entry in self.store.get_entries(session_id, &chunk).await? {
+                if !f(entry) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn search_generation(&self, session_id: &str) -> u64 {
@@ -1905,18 +2038,34 @@ impl SessionService {
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let holder = entries.iter().find(|entry| match entry {
-            SessionEntry::Message { message, .. } => {
-                ContentBlock::attachment_ids(message.content()).contains(&req.attachment_id)
+        // In id order, a chunk at a time: the first holder by id, as before.
+        let mut ids: Vec<(String, u64)> = self
+            .store
+            .list_entry_summaries(&req.session_id)
+            .await?
+            .into_iter()
+            .map(|summary| (summary.id.to_string(), summary.size))
+            .collect();
+        ids.sort_unstable();
+        let mut holder: Option<String> = None;
+        self.for_each_entry(&req.session_id, &ids, |entry| {
+            let holds = match &entry {
+                SessionEntry::Message { message, .. } => {
+                    ContentBlock::attachment_ids(message.content()).contains(&req.attachment_id)
+                }
+                SessionEntry::Custom { .. } => false,
+            };
+            if holds {
+                holder = Some(entry.id().to_string());
             }
-            SessionEntry::Custom { .. } => false,
-        });
-        if let Some(entry) = holder {
+            !holds
+        })
+        .await?;
+        crate::memory::release_free_memory();
+        if let Some(entry_id) = holder {
             return Err(SessionError::AttachmentInUse(format!(
-                "attachment {} is referenced by entry {}",
-                req.attachment_id,
-                entry.id()
+                "attachment {} is referenced by entry {entry_id}",
+                req.attachment_id
             )));
         }
 
@@ -2022,8 +2171,9 @@ impl SessionService {
         let _guard = self.lock_session(&req.session_id).await;
         let source = self.meta_or_not_found(&req.session_id).await?;
 
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|e| (e.id(), e)).collect();
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        let by_id: HashMap<&str, &EntrySummary> =
+            summaries.iter().map(|e| (e.id.as_ref(), e)).collect();
         if !by_id.contains_key(req.entry_id.as_str()) {
             return Err(SessionError::EntryNotFound(format!(
                 "entry {} does not exist in session {}",
@@ -2041,66 +2191,39 @@ impl SessionService {
         // entry of the path, earlier or later, and still be remapped.
         let id_map: HashMap<String, String> = path
             .iter()
-            .map(|entry| (entry.id().to_string(), self.ids.entry_id()))
+            .map(|entry| (entry.id.to_string(), self.ids.entry_id()))
             .collect();
-        let mut copies = Vec::with_capacity(path.len());
-        let mut message_count: u64 = 0;
+        let message_count = path.iter().filter(|entry| entry.is_message()).count() as u64;
+        let path_ids: Vec<(String, u64)> = path
+            .iter()
+            .map(|entry| (entry.id.to_string(), entry.size))
+            .collect();
 
-        for entry in &path {
-            let new_id = id_map[entry.id()].clone();
-            let new_parent = entry.parent_id().map(|p| {
-                id_map
-                    .get(p)
-                    .cloned()
-                    .expect("parents precede children on the path")
-            });
-
-            let copy = match entry {
-                SessionEntry::Message {
-                    timestamp,
-                    origin,
-                    message,
-                    ..
-                } => {
-                    message_count += 1;
-                    SessionEntry::Message {
-                        id: new_id,
-                        parent_id: new_parent,
-                        timestamp: *timestamp,
-                        // Fresh entries start a fresh revision space.
-                        revision: 0,
-                        origin: origin.clone(),
-                        message: message.clone(),
+        // The path is read and copied a chunk at a time, so a fork of a
+        // large session never holds all of its bodies at once.
+        let mut attachment_ids: Vec<String> = Vec::new();
+        for chunk in size_chunks(&path_ids, self.store.entry_read_chunk_bytes()) {
+            let entries = self.store.get_entries(&req.session_id, &chunk).await?;
+            if entries.len() != chunk.len() {
+                return Err(page_raced(&req.session_id));
+            }
+            for entry in &entries {
+                for id in referenced_attachment_ids(&[entry]) {
+                    if !attachment_ids.contains(&id) {
+                        attachment_ids.push(id);
                     }
                 }
-                SessionEntry::Custom {
-                    timestamp,
-                    origin,
-                    custom_type,
-                    data,
-                    ..
-                } => SessionEntry::Custom {
-                    id: new_id,
-                    parent_id: new_parent,
-                    timestamp: *timestamp,
-                    revision: 0,
-                    origin: origin.clone(),
-                    custom_type: custom_type.clone(),
-                    data: remap_custom_data(custom_type, &data.to_value(), &id_map).into(),
-                },
-            };
-            copies.push(copy);
+                let copy = fork_copy(entry, &id_map);
+                self.store.put_entry(&new_session_id, &copy).await?;
+            }
         }
-
-        for copy in &copies {
-            self.store.put_entry(&new_session_id, copy).await?;
-        }
+        crate::memory::release_free_memory();
 
         // The copied messages keep their `file` blocks verbatim, so every
         // attachment they point at is copied under the SAME id into the new
         // session — a fork that dropped them would render dead chips. Only
         // referenced attachments travel; unreferenced uploads stay behind.
-        for attachment_id in referenced_attachment_ids(&path) {
+        for attachment_id in attachment_ids {
             let Some((meta, bytes)) = self
                 .store
                 .get_attachment(&req.session_id, &attachment_id)
@@ -2350,6 +2473,69 @@ fn remap_custom_data(
 
 /// Every attachment id the messages on `path` reference, in first-seen
 /// order, deduplicated across entries.
+/// `items` (id, stored size) as runs of ids whose sizes add up to at most
+/// `budget` bytes each; an entry larger than `budget` gets a run of its own.
+fn size_chunks(items: &[(String, u64)], budget: u64) -> Vec<Vec<String>> {
+    let mut chunks = Vec::new();
+    let mut current = Vec::new();
+    let mut bytes = 0u64;
+    for (id, size) in items {
+        if !current.is_empty() && bytes.saturating_add(*size) > budget {
+            chunks.push(std::mem::take(&mut current));
+            bytes = 0;
+        }
+        current.push(id.clone());
+        bytes = bytes.saturating_add(*size);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+/// A fork's copy of `entry`: its fresh id and parent from `id_map`, a
+/// fresh revision space, and custom data whose entry ids follow the map.
+fn fork_copy(entry: &SessionEntry, id_map: &HashMap<String, String>) -> SessionEntry {
+    let new_id = id_map[entry.id()].clone();
+    let new_parent = entry.parent_id().map(|p| {
+        id_map
+            .get(p)
+            .cloned()
+            .expect("parents precede children on the path")
+    });
+    match entry {
+        SessionEntry::Message {
+            timestamp,
+            origin,
+            message,
+            ..
+        } => SessionEntry::Message {
+            id: new_id,
+            parent_id: new_parent,
+            timestamp: *timestamp,
+            // Fresh entries start a fresh revision space.
+            revision: 0,
+            origin: origin.clone(),
+            message: message.clone(),
+        },
+        SessionEntry::Custom {
+            timestamp,
+            origin,
+            custom_type,
+            data,
+            ..
+        } => SessionEntry::Custom {
+            id: new_id,
+            parent_id: new_parent,
+            timestamp: *timestamp,
+            revision: 0,
+            origin: origin.clone(),
+            custom_type: custom_type.clone(),
+            data: remap_custom_data(custom_type, &data.to_value(), id_map).into(),
+        },
+    }
+}
+
 fn referenced_attachment_ids(path: &[&SessionEntry]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for entry in path {

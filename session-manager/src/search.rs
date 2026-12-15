@@ -77,104 +77,165 @@ impl SearchDoc {
     /// the active path: a branch switch does not move `updated_at`, and a
     /// word in an abandoned branch is still something the chat said.
     pub fn from_entries(entries: &[SessionEntry]) -> Self {
-        let mut sorted: Vec<&SessionEntry> = entries.iter().collect();
-        sorted.sort_by(|a, b| {
-            a.timestamp()
-                .cmp(&b.timestamp())
-                .then_with(|| a.id().cmp(b.id()))
-        });
-        let stamps = stamps(&sorted);
-        let mut doc = SearchDoc::default();
-        for entry in sorted {
-            let SessionEntry::Message {
-                id,
-                message,
-                timestamp,
-                ..
-            } = entry
-            else {
-                continue;
-            };
-            let (role, content) = match message.as_ref() {
-                AgentMessage::User { content, .. } => (SnippetRole::User, content),
-                AgentMessage::Assistant { content, .. } => (SnippetRole::Assistant, content),
-                _ => continue,
-            };
-            let stamp = stamps.get(id.as_str()).cloned().flatten();
-            let text = content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .filter(|text| !text.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if text.trim().is_empty() {
-                continue;
-            }
-            for (start, end) in words(&text) {
-                doc.vocabulary.insert(text[start..end].to_lowercase());
-            }
-            doc.messages.push(DocMessage {
-                entry_id: id.clone(),
-                role,
-                created_at: *timestamp,
-                text,
-                stamp,
-            });
+        let mut builder = SearchDocBuilder::default();
+        for entry in entries {
+            builder.add(entry);
         }
-        doc
+        builder.finish()
+    }
+
+    /// Heap the doc holds, roughly: each message's text and id plus its
+    /// fixed part, and each vocabulary word plus its table slot.
+    pub fn heap_bytes(&self) -> u64 {
+        let messages: usize = self
+            .messages
+            .iter()
+            .map(|m| m.text.len() + m.entry_id.len() + std::mem::size_of::<DocMessage>() + 32)
+            .sum();
+        let words: usize = self.vocabulary.iter().map(|w| w.len() + 56).sum();
+        (messages + words) as u64
     }
 }
 
-/// Each message's stamp by entry id. An assistant message keeps its own
-/// `origin`. A user message without one takes the stamp of the first
-/// assistant message (in `sorted` order) whose parent chain reaches it
-/// through non-assistant entries only; the walk stops at the previous
-/// assistant message, stamped or not. A user message with its own `origin`
-/// is a harness notice and gets no stamp.
-fn stamps<'a>(sorted: &[&'a SessionEntry]) -> HashMap<&'a str, Option<Arc<JsonMap>>> {
-    let by_id: HashMap<&str, &SessionEntry> = sorted.iter().map(|e| (e.id(), *e)).collect();
-    let mut stamps = HashMap::new();
-    for entry in sorted {
+/// Builds a [`SearchDoc`] from a session's entries fed in any order, in
+/// chunks, so a reader can stream a large session through it instead of
+/// holding every entry at once. Of each entry it keeps only what the doc
+/// needs: the text of user and assistant messages and, for the stamps (see
+/// [`SearchDocBuilder::finish`]), each entry's parent, kind and timestamp.
+#[derive(Default)]
+pub struct SearchDocBuilder {
+    nodes: HashMap<String, Node>,
+    messages: Vec<DocMessage>,
+}
+
+/// What the stamps need of one entry.
+struct Node {
+    parent: Option<String>,
+    timestamp: i64,
+    kind: NodeKind,
+}
+
+enum NodeKind {
+    /// An assistant message, with its own `origin`.
+    Assistant(Option<Arc<JsonMap>>),
+    /// A user message without an `origin`: the person's own words.
+    PlainUser,
+    /// Anything else the parent walk passes through.
+    Other,
+}
+
+impl SearchDocBuilder {
+    pub fn add(&mut self, entry: &SessionEntry) {
+        let kind = match entry {
+            SessionEntry::Message {
+                message, origin, ..
+            } => match message.as_ref() {
+                AgentMessage::Assistant { .. } => NodeKind::Assistant(origin.clone().map(Arc::new)),
+                AgentMessage::User { .. } if origin.is_none() => NodeKind::PlainUser,
+                _ => NodeKind::Other,
+            },
+            SessionEntry::Custom { .. } => NodeKind::Other,
+        };
+        self.nodes.insert(
+            entry.id().to_string(),
+            Node {
+                parent: entry.parent_id().map(str::to_string),
+                timestamp: entry.timestamp(),
+                kind,
+            },
+        );
         let SessionEntry::Message {
             id,
-            parent_id,
-            origin,
             message,
+            timestamp,
             ..
         } = entry
         else {
-            continue;
+            return;
         };
-        if !matches!(message.as_ref(), AgentMessage::Assistant { .. }) {
-            continue;
+        let (role, content) = match message.as_ref() {
+            AgentMessage::User { content, .. } => (SnippetRole::User, content),
+            AgentMessage::Assistant { content, .. } => (SnippetRole::Assistant, content),
+            _ => return,
+        };
+        let text = content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.trim().is_empty() {
+            return;
         }
-        let stamp = origin.clone().map(Arc::new);
-        stamps.insert(id.as_str(), stamp.clone());
-        let mut parent = parent_id.as_deref();
-        // Bounded by the entry count: a `parent_id` cycle must not spin.
-        for _ in 0..sorted.len() {
-            let Some(up) = parent.and_then(|p| by_id.get(p)) else {
-                break;
-            };
-            match up {
-                SessionEntry::Message {
-                    message, origin, ..
-                } => match message.as_ref() {
-                    AgentMessage::Assistant { .. } => break,
-                    AgentMessage::User { .. } if origin.is_none() => {
-                        stamps.entry(up.id()).or_insert_with(|| stamp.clone());
-                    }
-                    _ => {}
-                },
-                SessionEntry::Custom { .. } => {}
-            }
-            parent = up.parent_id();
-        }
+        self.messages.push(DocMessage {
+            entry_id: id.clone(),
+            role,
+            created_at: *timestamp,
+            text,
+            stamp: None,
+        });
     }
-    stamps
+
+    /// The doc: messages in `(timestamp, id)` order, each with its stamp.
+    ///
+    /// An assistant message keeps its own `origin`. A user message without
+    /// one takes the stamp of the first assistant message (in `(timestamp,
+    /// id)` order) whose parent chain reaches it through non-assistant
+    /// entries only; the walk stops at the previous assistant message,
+    /// stamped or not. A user message with its own `origin` is a harness
+    /// notice and gets no stamp.
+    pub fn finish(self) -> SearchDoc {
+        let mut assistants: Vec<(i64, &str)> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| matches!(node.kind, NodeKind::Assistant(_)))
+            .map(|(id, node)| (node.timestamp, id.as_str()))
+            .collect();
+        assistants.sort_unstable();
+        let mut stamps: HashMap<&str, Option<Arc<JsonMap>>> = HashMap::new();
+        for (_, id) in assistants {
+            let NodeKind::Assistant(stamp) = &self.nodes[id].kind else {
+                continue;
+            };
+            stamps.insert(id, stamp.clone());
+            let mut parent = self.nodes[id].parent.as_deref();
+            // Bounded by the entry count: a `parent_id` cycle must not spin.
+            for _ in 0..self.nodes.len() {
+                let Some((up_id, up)) = parent.and_then(|p| self.nodes.get_key_value(p)) else {
+                    break;
+                };
+                match up.kind {
+                    NodeKind::Assistant(_) => break,
+                    NodeKind::PlainUser => {
+                        stamps
+                            .entry(up_id.as_str())
+                            .or_insert_with(|| stamp.clone());
+                    }
+                    NodeKind::Other => {}
+                }
+                parent = up.parent.as_deref();
+            }
+        }
+        let mut messages = self.messages;
+        messages.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.entry_id.cmp(&b.entry_id))
+        });
+        let mut doc = SearchDoc::default();
+        for mut message in messages {
+            message.stamp = stamps.get(message.entry_id.as_str()).cloned().flatten();
+            for (start, end) in words(&message.text) {
+                doc.vocabulary
+                    .insert(message.text[start..end].to_lowercase());
+            }
+            doc.messages.push(message);
+        }
+        doc
+    }
 }
 
 /// Ranking tiers, best first.

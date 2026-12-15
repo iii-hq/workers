@@ -41,6 +41,9 @@ pub struct EntrySummary {
     pub custom_type: Option<String>,
     /// Part of an activity run (see `pagination::activity_blocks`).
     pub run_member: bool,
+    /// Bytes of the entry as stored, to size reads; 0 when the store does
+    /// not know.
+    pub size: u64,
 }
 
 impl EntrySummary {
@@ -54,6 +57,7 @@ impl EntrySummary {
                 SessionEntry::Message { .. } => None,
             },
             run_member: crate::pagination::is_run_member(entry),
+            size: 0,
         }
     }
 
@@ -152,6 +156,14 @@ pub trait SessionStore: Send + Sync {
             .iter()
             .filter_map(|id| by_id.get(id.as_str()).map(|e| (*e).clone()))
             .collect())
+    }
+    /// How many bytes of entries (by [`EntrySummary::size`]) a whole-session
+    /// pass (search text, fork, an attachment check) asks for per
+    /// [`Self::get_entries`] call. The default reads everything in one call,
+    /// for a backend where a call is costly (the bridge's is a round trip
+    /// that lists the whole session).
+    fn entry_read_chunk_bytes(&self) -> u64 {
+        u64::MAX
     }
     /// Remove every entry of the session.
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError>;
