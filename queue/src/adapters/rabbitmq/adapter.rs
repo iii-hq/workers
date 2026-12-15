@@ -80,6 +80,10 @@ use crate::runtime::RECONNECT_CONNECT_TIMEOUT;
 /// status, in case the error hook never fires.
 const CONNECTION_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a stopping worker lets in-flight topic jobs finish. An iii cloud
+/// group pod gets 30 s from SIGTERM to SIGKILL (`terminationGracePeriodSeconds`).
+const SHUTDOWN_DRAIN: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Base retry delay of a subscription that sets none (the README's default).
 const DEFAULT_BACKOFF_MS: u64 = 1_000;
 
@@ -104,6 +108,8 @@ pub struct RabbitMQAdapter {
     function_consumer_counter: AtomicU64,
     function_consumer_tasks: RwLock<Vec<FunctionConsumerHandle>>,
     function_queue_configs: RwLock<HashMap<String, FunctionQueueConfig>>,
+    /// How long `shutdown` lets in-flight topic jobs finish.
+    shutdown_drain: std::time::Duration,
 }
 
 /// A second connection for the per-call channels: inspection, DLQ browsing
@@ -586,6 +592,7 @@ impl RabbitMQAdapter {
             function_consumer_counter: AtomicU64::new(1),
             function_consumer_tasks: RwLock::new(Vec::new()),
             function_queue_configs: RwLock::new(HashMap::new()),
+            shutdown_drain: SHUTDOWN_DRAIN,
         })
     }
 
@@ -594,6 +601,12 @@ impl RabbitMQAdapter {
     /// [`RabbitMQConfig::from_value`]) and connects. Mirrors
     /// `RedisAdapter::from_config`'s convention for this crate's other
     /// adapters.
+    /// Overrides how long `shutdown` waits for in-flight topic jobs.
+    pub fn with_shutdown_drain(mut self, drain: std::time::Duration) -> Self {
+        self.shutdown_drain = drain;
+        self
+    }
+
     pub async fn from_config(
         config: Option<&Value>,
         invoker: Arc<dyn Invoker>,
@@ -1746,14 +1759,22 @@ impl QueueAdapter for RabbitMQAdapter {
                 .basic_cancel(consumer_tag, BasicCancelOptions::default())
                 .await;
         }
-        // Shutdown is process exit: abandon in-flight deliveries mid-
-        // invocation ON PURPOSE — they are unacked, so the broker redelivers
-        // them (at-least-once). Draining here could hang exit behind one
-        // blocked invocation. Contrast `unsubscribe`, where the process
-        // keeps running and the drain preserves acks.
-        for (_, task) in subs {
-            task.abort();
-            let _ = task.await;
+        // Graceful stop: the consumers are cancelled above, so nothing new
+        // arrives; in-flight jobs get `shutdown_drain` to finish and ack (or
+        // publish their retry). Whatever is still running after that is
+        // abandoned ON PURPOSE: it is unacked, and closing the connection
+        // below hands it back to the queue with its body, and so its attempt
+        // count, untouched (at-least-once). A job is never acked before its
+        // retry or DLQ copy is published, so no stop point loses one.
+        let deadline = tokio::time::Instant::now() + self.shutdown_drain;
+        for (_, mut task) in subs {
+            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+                tracing::warn!(
+                    "in-flight jobs outlived the shutdown drain; they go back to the queue"
+                );
+                task.abort();
+                let _ = task.await;
+            }
         }
 
         let tasks = self
@@ -1781,6 +1802,8 @@ impl QueueAdapter for RabbitMQAdapter {
         if let Err(err) = requeue_rabbitmq_deliveries(&self.delivery_map, None).await {
             tracing::error!(error = %err, "failed to requeue RabbitMQ function queue deliveries during shutdown");
         }
+        // Unacked deliveries return to their queues with the connection.
+        let _ = self.connection.close(200, "queue worker stopping").await;
     }
 }
 

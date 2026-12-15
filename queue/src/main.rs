@@ -123,6 +123,17 @@ async fn main() -> Result<()> {
 
     tracing::info!("queue worker ready");
 
+    // SIGTERM is what a pod stop sends; only Ctrl-C was handled, so a stop
+    // killed the worker with its jobs in flight.
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r?,
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     tracing::info!("queue worker shutting down");
     boot.shutdown().await;

@@ -216,14 +216,10 @@ impl Worker {
                     .map_err(|e| format!("Failed to handle success: {}", e))?;
             }
             Err(e) => {
-                delivery
-                    .nack(BasicNackOptions {
-                        requeue: false,
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(|e| format!("Failed to nack message: {}", e))?;
-
+                // The retry (or DLQ) copy is published and confirmed BEFORE
+                // the original is acked: a stop between the two leaves both,
+                // so the job runs again (at-least-once). Acking first lost
+                // the job whenever the worker stopped in that gap.
                 self.retry_handler
                     .handle_failure(
                         topic,
@@ -234,6 +230,11 @@ impl Worker {
                     )
                     .await
                     .map_err(|e| format!("Failed to handle failure: {}", e))?;
+
+                delivery
+                    .ack(BasicAckOptions::default())
+                    .await
+                    .map_err(|e| format!("Failed to ack failed message: {}", e))?;
             }
         }
 
