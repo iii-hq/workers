@@ -15,6 +15,7 @@ config:
   webhook_listener: null
   default_timeout: 30000
   concurrency_request_limit: 1024
+  expose_error_detail: false
   cors:
     allowed_origins: ['*']
     allowed_methods: [GET, POST, PUT, DELETE, OPTIONS]

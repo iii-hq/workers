@@ -222,8 +222,13 @@ fn record_status(
 }
 
 /// The HTTP response for the call's result when no target streamed: a
-/// buffered response, or a `500` for a failed call.
-fn buffered(result: Result<Result<Value, Error>, tokio::task::JoinError>, path: &str) -> Response {
+/// buffered response, a `503` for a call refused as `OVERFLOW`, or a `500`
+/// for any other failed call (its detail only with `expose_detail`).
+fn buffered(
+    result: Result<Result<Value, Error>, tokio::task::JoinError>,
+    path: &str,
+    expose_detail: bool,
+) -> Response {
     match result {
         Ok(Ok(value)) => HttpResponse::from_function_return(value).into_axum_response(),
         Ok(Err(err)) => {
@@ -234,11 +239,12 @@ fn buffered(result: Result<Result<Value, Error>, tokio::task::JoinError>, path: 
                 error_id = %error_id,
                 "http::on-request call failed"
             );
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(middleware::error_body_for_call_error(&err, Some(&error_id))),
-            )
-                .into_response()
+            HttpResponse::from_function_return(middleware::call_failure(
+                &err,
+                &error_id,
+                expose_detail,
+            ))
+            .into_axum_response()
         }
         Err(join_err) => {
             let error_id = generate_error_id();
@@ -413,6 +419,7 @@ async fn respond(
     default_timeout: u64,
 ) -> Response {
     let path = request.path.clone();
+    let expose_detail = state.config.read().await.expose_error_detail;
     let payload = match serde_json::to_value(&request) {
         Ok(v) => v,
         Err(e) => {
@@ -462,9 +469,9 @@ async fn respond(
         biased;
         reader = opened => match reader {
             Ok(reader) => reader,
-            Err(_) => return buffered((&mut call).await, &path),
+            Err(_) => return buffered((&mut call).await, &path, expose_detail),
         },
-        result = &mut call => return buffered(result, &path),
+        result = &mut call => return buffered(result, &path, expose_detail),
     };
 
     // Accumulated response control state. Text control messages on the response
@@ -546,7 +553,7 @@ async fn respond(
                 Ok(Ok(value)) if value.is_null() => Race::Streamed,
                 // Buffered response or a failed call: returning stops the
                 // (idle) reader task.
-                other => return buffered(other, &path),
+                other => return buffered(other, &path, expose_detail),
             }
         }
     };

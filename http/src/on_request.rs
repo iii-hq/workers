@@ -285,7 +285,7 @@ impl DeliverHook for RouteHooks {
 
         // Global middleware (config-driven, sorted by priority at load time),
         // then the route's own, in list order.
-        let (timeout_ms, global) = {
+        let (timeout_ms, expose_detail, global) = {
             let config = self.config.read().await;
             let global: Vec<String> = config
                 .middleware
@@ -293,7 +293,7 @@ impl DeliverHook for RouteHooks {
                 .filter(|mw| mw.phase == "preHandler")
                 .map(|mw| mw.function_id.clone())
                 .collect();
-            (config.default_timeout, global)
+            (config.default_timeout, config.expose_error_detail, global)
         };
         let middleware_input = middleware::build_middleware_input(
             &path_params,
@@ -307,6 +307,7 @@ impl DeliverHook for RouteHooks {
                 mw_fn_id,
                 middleware_input.clone(),
                 timeout_ms,
+                expose_detail,
             )
             .await
             {

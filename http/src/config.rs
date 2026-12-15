@@ -68,6 +68,14 @@ pub struct RestApiConfig {
     #[schemars(range(min = 1))]
     pub concurrency_request_limit: usize,
 
+    /// Whether a `500` body carries the failed handler's own error code and
+    /// message. Off by default: the body is a generic `INTERNAL_ERROR` with an
+    /// `error_id`, and the detail (which can hold paths, stack text or
+    /// secrets) stays in the worker's log line with the same `error_id`. Turn
+    /// it on in local development to see the error in the response.
+    #[serde(default)]
+    pub expose_error_detail: bool,
+
     /// Global middleware run on every route before the handler, in ascending
     /// `priority` order. A route adds its own in its observer args
     /// (`middleware_function_ids`).
@@ -165,6 +173,7 @@ impl Default for RestApiConfig {
             default_timeout: default_timeout(),
             cors: None,
             concurrency_request_limit: default_concurrency_request_limit(),
+            expose_error_detail: false,
             middleware: Vec::new(),
         }
     }
@@ -311,6 +320,7 @@ mod tests {
                 allowed_methods: vec!["GET".to_string()],
             }),
             concurrency_request_limit: 256,
+            expose_error_detail: false,
             middleware: Vec::new(),
         };
         let json_str = serde_json::to_string(&config).unwrap();

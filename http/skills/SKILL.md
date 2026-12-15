@@ -129,11 +129,17 @@ port: 3111
 host: 0.0.0.0
 default_timeout: 30000
 concurrency_request_limit: 1024
+expose_error_detail: false # true: a 500 body carries the handler's error text (local dev)
 cors:
   allowed_origins: []
   allowed_methods: []
 middleware: []
 ```
+
+A failed handler is a `500` with a generic body and an `error_id` that matches
+the worker's log line; `expose_error_detail: true` puts the handler's code and
+message in the body. A route at its observer's `max_in_flight` (default 64) is
+a `503` with `Retry-After: 1` and code `OVERFLOW`.
 
 Global `middleware` runs on every route in ascending `priority` order. Per-route
 `middleware_function_ids` run after global middleware and before the handler.
