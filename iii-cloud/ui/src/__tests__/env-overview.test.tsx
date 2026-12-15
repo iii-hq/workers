@@ -223,12 +223,12 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(n.detail).toContain("Nothing to do: you can leave this screen, this page tells you when it's live.")
   })
 
-  it('a deployment iii cloud holds for approval needs you: Review it, on the Deploy place', () => {
+  it('a deployment iii cloud holds for approval needs you: Review it, on Review plan', () => {
     const n = next(dev({ deploys: [held7, ...devDeploys] }))
     expect(n).toMatchObject({
       state: 'held',
       wait: true,
-      action: { label: 'Review it', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
+      action: { label: 'Review it', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7', review: true } },
     })
   })
 

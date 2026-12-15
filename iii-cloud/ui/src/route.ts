@@ -38,8 +38,11 @@ export type Route =
       path?: string
       cp?: string
     }
-  /** The check and the deploy of an environment, one screen driven by state; `deploy` follows that deployment. */
-  | { at: 'deploy'; env: string; deploy?: string; cancel?: boolean }
+  /**
+   * The check and the deploy of an environment, one screen driven by state; `deploy` follows that deployment.
+   * `review`: the held deployment `deploy` opens as Review plan (its plan, what approving creates, Approve and deploy).
+   */
+  | { at: 'deploy'; env: string; deploy?: string; cancel?: boolean; review?: boolean }
   /** An environment; `deploy` opens that deployment's record. `note`: a line shown on arrival, never in a context. `newEnv`: the sidebar's New environment dialog is open (a string: the name already typed). */
   | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string; propose?: Proposed }
   /** The environment's secrets and variables. */
@@ -137,6 +140,7 @@ export function routeFromContext(ctx: unknown): Route | null {
         env: str(c.env) ?? '',
         deploy: str(c.deploy),
         ...(c.cancel === true ? { cancel: true } : {}),
+        ...(c.review === true && str(c.deploy) ? { review: true } : {}),
       }
     case 'secrets':
       return { at: 'secrets', env: str(c.env) ?? '' }
@@ -245,6 +249,7 @@ export function pathOf(r: Route, s: Status, _narrow = false): PathItem[] {
       return [projects, env(r.env), { label: PLACE_LABEL.deployments }]
     }
     case 'deploy': {
+      if (r.review) return [projects, env(r.env), { label: 'Review plan' }]
       // A failed deployment's page is its record: "Deployment #68", on a phone too.
       const failed = s.deploys.find(
         (d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route' || planHeld(d)),

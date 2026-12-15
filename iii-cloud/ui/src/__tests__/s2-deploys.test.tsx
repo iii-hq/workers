@@ -57,12 +57,13 @@ const deployButton = () =>
 const dep = (over: Partial<Deploy>): Deploy => ({ ...failedDeploy, ...over })
 
 describe('openDeploy (SC-02, UX-06)', () => {
-  it('a held or running deployment opens the Deploy screen; any other opens its record', () => {
+  it('a held deployment opens Review plan, a running one the Deploy screen; any other opens its record', () => {
     const d = dep({ environment_id: 'e1', id: 'd1' })
     expect(openDeploy({ ...d, status: 'needs_action', outcome: 'running' })).toEqual({
       at: 'deploy',
       env: 'e1',
       deploy: 'd1',
+      review: true,
     })
     expect(openDeploy({ ...d, status: 'in_progress', outcome: 'running' })).toMatchObject({ at: 'deploy' })
     expect(openDeploy({ ...d, status: 'ready', outcome: 'ready' })).toEqual({ at: 'env', env: 'e1', deploy: 'd1' })
@@ -270,13 +271,13 @@ describe("Home: another project's held deployment (SC-02, UX-06)", () => {
     )
   })
 
-  it('a held one opens on the Deploy screen after the switch', async () => {
+  it('a held one opens Review plan after the switch', async () => {
     const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
     const h = await mount({ ...b.status, running_deploys: [held] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
     await click(homeOpen('billing', 'dev'))
     for (let i = 0; i < 5; i++) await flush()
     expect(uses(h).length).toBe(1)
-    expect(where()).toContain('/ Check')
+    expect(where()).toContain('/ Review plan')
   })
 })
 

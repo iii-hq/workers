@@ -973,7 +973,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     expect(text()).not.toContain('Nothing is live')
   })
 
-  it('3. held with no passed check of that commit: check it first, no Confirm, approve or cancel in the links', async () => {
+  it('3. held with no passed check of that commit: check it first, no Confirm, Review plan or cancel in the links', async () => {
     const other = {
       ...heldBase,
       check_id: null,
@@ -986,11 +986,12 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     expect(el.querySelector('.iii-cloud-cs-stop .iii-cloud-cs-decide')).toBeTruthy()
     expect(title()).toBe('Deployment #6 waits for your approval')
     expect(text()).toContain(
-      'It was not started from this page, so nothing here has checked aaaaaaa. Check dev first: when a check of aaaaaaa passes, you confirm here.',
+      'It was not started from this page, so nothing here has checked aaaaaaa. Check dev first: when a check of aaaaaaa passes, you confirm here. Or review its plan to approve it without a check.',
     )
     expect(btn('Confirm deploy')).toBeNull()
     expect(primaries()).toEqual(['Check dev here'])
-    expect(links()).toContainEqual(['Approve it in iii cloud', other.console_url])
+    expect(btn('Review plan')).toBeTruthy()
+    expect(links()).toContainEqual(['Open it in iii cloud', other.console_url])
     expect(btn('Cancel deployment #6')).toBeTruthy()
     await click(btn('Check dev here'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
@@ -1156,7 +1157,8 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     expect(text()).not.toContain('needs your action')
     expect(text()).toContain('not started from this page; deploying from the check replaces it')
     expect(text()).toContain('Deployment #6 was not started from this page')
-    expect(text()).toContain('Deploying from the check replaces it.')
+    expect(text()).toContain('or deploy from the check to replace it.')
+    expect(btn('Review plan')).toBeTruthy()
     await click(btn('Go to the check'))
     expect(path()).toBe('Home / registry · dev / Check')
     expect(title()).toMatch(PASSED)

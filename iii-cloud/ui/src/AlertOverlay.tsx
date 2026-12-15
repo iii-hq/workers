@@ -27,7 +27,8 @@ const action = (a: CloudAlert) => (a.kind === 'needs_action' ? 'Review' : 'Open'
 
 /** Where the alert's action goes: the deployment's screen to approve it, its record when it failed, else the environment. */
 export function routeOf(a: CloudAlert): Route {
-  if (a.kind === 'needs_action' && a.deployment) return { at: 'deploy', env: a.environment_id, deploy: a.deployment.id }
+  if (a.kind === 'needs_action' && a.deployment)
+    return { at: 'deploy', env: a.environment_id, deploy: a.deployment.id, review: true }
   if (a.kind === 'failed' && a.deployment) return { at: 'env', env: a.environment_id, deploy: a.deployment.id }
   return { at: 'env', env: a.environment_id }
 }
