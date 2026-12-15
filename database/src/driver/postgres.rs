@@ -20,10 +20,6 @@ pub async fn query(
     let timeout_ms = opts.timeout_ms;
     let mut client = pool.acquire().await?;
     let started = std::time::Instant::now();
-    let bound = bind_params(params);
-    let bound_refs: Vec<&(dyn ToSql + Sync)> =
-        bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-
     // `database::query` is the READ surface a narrowed agent policy grants;
     // a read-only transaction makes the server enforce it (writes fail with
     // 25006 read_only_sql_transaction) — this also catches data-modifying
@@ -39,6 +35,9 @@ pub async fn query(
             .await
             .map_err(map_err)?;
         let stmt = tx.prepare(sql).await.map_err(map_err)?;
+        let bound = bind_params(tx.client(), &stmt, params).await?;
+        let bound_refs: Vec<&(dyn ToSql + Sync)> =
+            bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
         let (rows, truncated) = match opts.max_rows {
             None => (
                 tx.query(&stmt, bound_refs.as_slice())
@@ -88,8 +87,52 @@ pub async fn query(
     })
 }
 
-fn bind_params(params: &[JsonParam]) -> Vec<PgBind> {
-    params.iter().map(PgBind::from_param).collect()
+async fn bind_params(
+    client: &Client,
+    stmt: &Statement,
+    params: &[JsonParam],
+) -> Result<Vec<PgBind>, DbError> {
+    // With array_nulls off, PostgreSQL reads an unquoted NULL as the string
+    // "NULL". Check only arrays that emit that token, on this session after
+    // any SET LOCAL in earlier transaction steps. Leave the setting alone.
+    if params
+        .iter()
+        .zip(stmt.params())
+        .any(|(param, ty)| needs_array_nulls(param, ty))
+    {
+        let row = client
+            .query_one("SHOW array_nulls", &[])
+            .await
+            .map_err(map_err)?;
+        if row.try_get::<_, &str>(0).map_err(map_err)? != "on" {
+            return Err(DbError::DriverError {
+                driver: "postgres".into(),
+                code: None,
+                message: "array parameters with null elements require array_nulls=on".into(),
+                failed_index: None,
+            });
+        }
+    }
+    Ok(params.iter().map(PgBind::from_param).collect())
+}
+
+fn is_catalog_vector(ty: &Type) -> bool {
+    matches!(*base_type(ty), Type::INT2_VECTOR | Type::OID_VECTOR)
+}
+
+fn needs_array_nulls(param: &JsonParam, ty: &Type) -> bool {
+    matches!(param, JsonParam::Json(value @ JsonValue::Array(_))
+        if matches!(base_type(ty).kind(), postgres_types::Kind::Array(_))
+            && !is_catalog_vector(ty)
+            && has_null_element(value))
+}
+
+fn has_null_element(value: &JsonValue) -> bool {
+    match value {
+        JsonValue::Array(items) => items.iter().any(has_null_element),
+        JsonValue::Null => true,
+        _ => false,
+    }
 }
 
 #[derive(Debug)]
@@ -139,9 +182,7 @@ impl ToSql for PgBind {
             PgBind::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
             PgBind::Float(f) => out.extend_from_slice(f.to_string().as_bytes()),
             PgBind::Text(s) => put_text(ty, s, out)?,
-            PgBind::Json(JsonValue::Array(items))
-                if matches!(*base_type(ty), Type::INT2_VECTOR | Type::OID_VECTOR) =>
-            {
+            PgBind::Json(JsonValue::Array(items)) if is_catalog_vector(ty) => {
                 // Catalog vectors have an array kind but take space-separated integers.
                 let mut values = Vec::with_capacity(items.len());
                 for item in items {
@@ -415,7 +456,7 @@ async fn run_write(
     sql: &str,
     params: &[JsonParam],
 ) -> Result<ExecuteResult, DbError> {
-    let bound = bind_params(params);
+    let bound = bind_params(client, stmt, params).await?;
     let bound_refs: Vec<&(dyn ToSql + Sync)> =
         bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
 
@@ -617,10 +658,10 @@ pub async fn run_prepared(
     sql: &str,
     params: &[JsonParam],
 ) -> Result<QueryResult, DbError> {
-    let bound = bind_params(params);
+    let stmt = client.prepare(sql).await.map_err(map_err)?;
+    let bound = bind_params(client, &stmt, params).await?;
     let bound_refs: Vec<&(dyn ToSql + Sync)> =
         bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-    let stmt = client.prepare(sql).await.map_err(map_err)?;
     let rows = client
         .query(&stmt, bound_refs.as_slice())
         .await
@@ -893,6 +934,78 @@ mod tests {
         }
         assert_eq!(cells[5].to_json(), params[5]);
         assert_eq!(cells[6].to_json(), params[6]);
+    }
+
+    #[test]
+    fn pg_array_nulls_only_applies_to_array_text() {
+        let param = JsonParam::Json(serde_json::json!([null]));
+        assert!(needs_array_nulls(&param, &Type::TEXT_ARRAY));
+        for ty in [Type::INT2_VECTOR, Type::OID_VECTOR, Type::JSONB] {
+            assert!(!needs_array_nulls(&param, &ty));
+        }
+        let literal = JsonParam::Json(serde_json::json!(["NULL"]));
+        assert!(!needs_array_nulls(&literal, &Type::TEXT_ARRAY));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_array_nulls_checks_the_binding_session() {
+        let Some(mut u) = url() else { return };
+        u.push(if u.contains('?') { '&' } else { '?' });
+        u.push_str("options=-carray_nulls%3Doff");
+        let tls = crate::config::TlsConfig {
+            mode: crate::config::TlsMode::Disable,
+            ..Default::default()
+        };
+        let pool = PostgresPool::new(&u, &PoolConfig::default(), &tls)
+            .await
+            .unwrap();
+        let sql = "SELECT $1::text[]";
+        let params = [JsonParam::Json(serde_json::json!([null, "NULL"]))];
+        let opts = crate::driver::ReadOptions {
+            timeout_ms: 30_000,
+            max_rows: Some(1),
+            ..Default::default()
+        };
+        let rejected = |err: DbError| {
+            assert!(
+                matches!(
+                    err, DbError::DriverError { ref message, .. } if message.contains("array_nulls")
+                ),
+                "{err}"
+            )
+        };
+        rejected(query(&pool, sql, &params, opts).await.unwrap_err());
+        rejected(execute(&pool, sql, &params, &[]).await.unwrap_err());
+
+        let mut client = pool.acquire().await.unwrap();
+        tx_begin(&mut client, None).await.unwrap();
+        client
+            .batch_execute("SET LOCAL array_nulls = on")
+            .await
+            .unwrap();
+        let result = run_prepared(&mut client, sql, &params).await.unwrap();
+        assert_eq!(
+            result.rows[0].0[0].to_json(),
+            serde_json::json!([null, "NULL"])
+        );
+        client
+            .batch_execute("SET LOCAL array_nulls = off")
+            .await
+            .unwrap();
+        let nested = [JsonParam::Json(serde_json::json!([["x"], [null]]))];
+        rejected(run_prepared(&mut client, sql, &nested).await.unwrap_err());
+        // A quoted string and a JSON null do not need the array parser's NULL token.
+        let result = run_prepared(&mut client,
+            "SELECT ($1::text[])[1] = 'NULL', $2::jsonb = '[null]'::jsonb, current_setting('array_nulls') = 'off'",
+            &[JsonParam::Json(serde_json::json!(["NULL"])), JsonParam::Json(serde_json::json!([null]))],
+        ).await.unwrap();
+        assert!(
+            result.rows[0]
+                .0
+                .iter()
+                .all(|cell| matches!(cell, RowValue::Bool(true)))
+        );
+        tx_rollback(&mut client).await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
