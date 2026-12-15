@@ -1991,7 +1991,7 @@ function PaneScreens({
           return (
             <div
               key={entry.id}
-              data-workspace-pane-id={entry.id}
+              data-pane-tab-id={entry.id}
               data-pane-tab-shown={shown || undefined}
               inert={!shown || undefined}
               aria-hidden={!shown || undefined}

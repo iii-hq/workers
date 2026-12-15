@@ -74,108 +74,105 @@ export function MobileWorkspaceMenu({
               Search pages, chats and workers
             </Pressable>
 
-            <ul
-              aria-label="Workspaces"
-              className="shrink-0 divide-y divide-border overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
-            >
-              {workspace.tabs.map((tab) => {
-                const active = tab.id === workspace.activeTabId
-                const name = tabLabel(tab, extPageTitles)
-                const panels = Array.from(
-                  { length: tabColumns(tab) },
-                  (_, column) => tab.screens[column] ?? null,
-                ).map((screen, column) =>
-                  screen
-                    ? screenLabel(screen as TabScreen, extPageTitles)
-                    : `empty panel ${column + 1}`,
-                )
-                // The panels line says something only when it adds to the
-                // name: a one-panel "chat" workspace is just "chat".
-                const detail =
-                  panels.length > 1 || panels[0] !== name
-                    ? panels.join(' · ')
-                    : null
+            <div className="shrink-0 divide-y divide-border overflow-hidden rounded-xl bg-card ring-1 ring-card-edge">
+              <ul aria-label="Workspaces" className="divide-y divide-border">
+                {workspace.tabs.map((tab) => {
+                  const active = tab.id === workspace.activeTabId
+                  const name = tabLabel(tab, extPageTitles)
+                  const panels = Array.from(
+                    { length: tabColumns(tab) },
+                    (_, column) => tab.screens[column] ?? null,
+                  ).map((screen, column) =>
+                    screen
+                      ? screenLabel(screen as TabScreen, extPageTitles)
+                      : `empty panel ${column + 1}`,
+                  )
+                  // The panels line says something only when it adds to the
+                  // name: a one-panel "chat" workspace is just "chat".
+                  const detail =
+                    panels.length > 1 || panels[0] !== name
+                      ? panels.join(' · ')
+                      : null
 
-                return (
-                  <li key={tab.id} className="flex min-h-14 items-center">
-                    <Pressable
-                      aria-current={active ? 'true' : undefined}
-                      onClick={() => {
-                        onActivate(tab.id)
-                        onOpenChange(false)
-                      }}
-                      className="flex min-h-14 min-w-0 flex-1 items-center gap-3 self-stretch pr-2 pl-3 text-left transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
-                    >
-                      <span
-                        aria-hidden
-                        className={cn(
-                          'flex size-8 shrink-0 items-center justify-center rounded-md',
-                          active
-                            ? 'bg-surface-selected text-ink'
-                            : 'bg-muted text-ink-faint',
-                        )}
+                  return (
+                    <li key={tab.id} className="flex min-h-14 items-center">
+                      <Pressable
+                        aria-current={active ? 'true' : undefined}
+                        onClick={() => {
+                          onActivate(tab.id)
+                          onOpenChange(false)
+                        }}
+                        className="flex min-h-14 min-w-0 flex-1 items-center gap-3 self-stretch pr-2 pl-3 text-left transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
                       >
-                        <PanelsTopLeft className="size-4" />
-                      </span>
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="truncate font-sans text-base font-medium text-ink">
-                          {name}
-                        </span>
-                        {detail ? (
-                          <span className="truncate font-sans text-sm text-ink-faint">
-                            {detail}
-                          </span>
-                        ) : null}
-                      </span>
-                      {active ? (
-                        <Check
-                          className="size-4.5 shrink-0 text-ink"
+                        <span
                           aria-hidden
-                        />
+                          className={cn(
+                            'flex size-8 shrink-0 items-center justify-center rounded-md',
+                            active
+                              ? 'bg-surface-selected text-ink'
+                              : 'bg-muted text-ink-faint',
+                          )}
+                        >
+                          <PanelsTopLeft className="size-4" />
+                        </span>
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate font-sans text-base font-medium text-ink">
+                            {name}
+                          </span>
+                          {detail ? (
+                            <span className="truncate font-sans text-sm text-ink-faint">
+                              {detail}
+                            </span>
+                          ) : null}
+                        </span>
+                        {active ? (
+                          <Check
+                            className="size-4.5 shrink-0 text-ink"
+                            aria-hidden
+                          />
+                        ) : null}
+                      </Pressable>
+                      {closable ? (
+                        <IconButton
+                          size="touch"
+                          variant="quiet"
+                          tooltip={false}
+                          onClick={() => onCloseTab(tab.id)}
+                          label={`Close ${name}`}
+                          className="mr-1 shrink-0"
+                        >
+                          <X className="size-4" aria-hidden />
+                        </IconButton>
                       ) : null}
-                    </Pressable>
-                    {closable ? (
-                      <IconButton
-                        size="touch"
-                        variant="quiet"
-                        tooltip={false}
-                        onClick={() => onCloseTab(tab.id)}
-                        label={`Close ${name}`}
-                        className="mr-1 shrink-0"
-                      >
-                        <X className="size-4" aria-hidden />
-                      </IconButton>
-                    ) : null}
-                  </li>
-                )
-              })}
-              <li>
-                <Pressable
-                  onClick={() => {
-                    workspace.createTab({ columns: 1 })
-                    onOpenChange(false)
-                  }}
-                  aria-disabled={!workspace.canCreateTab || undefined}
-                  disabled={!workspace.canCreateTab}
-                  title={
-                    workspace.canCreateTab
-                      ? undefined
-                      : tabLimitReachedTitle(workspace.tabLimit)
-                  }
-                  className="flex min-h-14 w-full items-center gap-3 px-3 text-left font-sans text-base text-ink-faint transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50"
+                    </li>
+                  )
+                })}
+              </ul>
+              <Pressable
+                onClick={() => {
+                  workspace.createTab({ columns: 1 })
+                  onOpenChange(false)
+                }}
+                aria-disabled={!workspace.canCreateTab || undefined}
+                disabled={!workspace.canCreateTab}
+                title={
+                  workspace.canCreateTab
+                    ? undefined
+                    : tabLimitReachedTitle(workspace.tabLimit)
+                }
+                className="flex min-h-14 w-full items-center gap-3 px-3 text-left font-sans text-base text-ink-faint transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50"
+              >
+                <span
+                  aria-hidden
+                  className="flex size-8 shrink-0 items-center justify-center rounded-md border border-dashed border-border"
                 >
-                  <span
-                    aria-hidden
-                    className="flex size-8 shrink-0 items-center justify-center rounded-md border border-dashed border-border"
-                  >
-                    <Plus className="size-4" />
-                  </span>
-                  {workspace.canCreateTab
-                    ? 'New workspace'
-                    : `New workspace · limit of ${workspace.tabLimit} reached`}
-                </Pressable>
-              </li>
-            </ul>
+                  <Plus className="size-4" />
+                </span>
+                {workspace.canCreateTab
+                  ? 'New workspace'
+                  : `New workspace · limit of ${workspace.tabLimit} reached`}
+              </Pressable>
+            </div>
           </div>
 
           {/* Which engine this runs on, and the way to Settings. */}

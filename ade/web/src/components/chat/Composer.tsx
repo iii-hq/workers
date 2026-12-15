@@ -1317,7 +1317,10 @@ export function Composer({
   useEffect(() => {
     const node = shell.current
     if (!node) return
-    const scope = node.closest<HTMLElement>('[data-workspace-pane-id]') ?? node
+    const scope =
+      node.closest<HTMLElement>(
+        '[data-pane-tab-id], [data-workspace-pane-id]',
+      ) ?? node
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.target instanceof Node) || !scope.contains(event.target))
         return
