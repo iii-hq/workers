@@ -52,6 +52,7 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     ] {
         for id in [
             "secrets::resolve",
+            "secrets::backend-references",
             "secrets::set",
             "secrets::compare-and-set",
             "secrets::delete",

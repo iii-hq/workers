@@ -70,6 +70,7 @@ rules:
   # makes those calls on the person's behalf. list/get/status/detect return
   # metadata only (masked hints, fingerprints) and stay at the default.
   - '!secrets::resolve'
+  - '!secrets::backend-references'
   - '!secrets::set'
   # compare-and-set is the atomic twin of set; deny it too.
   - '!secrets::compare-and-set'

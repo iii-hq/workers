@@ -1051,6 +1051,58 @@ impl Store {
         Ok(state.vault()?.secrets.get(name).map(SecretRecord::meta))
     }
 
+    /// Authorize and read under one lock so a reload cannot switch the
+    /// backend or the index between them. Never create a missing index here.
+    pub(crate) async fn backend_references(
+        &self,
+        caller: Option<&str>,
+    ) -> Result<Vec<String>, SecretsError> {
+        let state = self.state.lock().await;
+        let Some(worker) = caller.filter(|name| {
+            state
+                .backend
+                .as_ref()
+                .is_some_and(|target| target.worker == *name)
+        }) else {
+            return Err(SecretsError::new(
+                codes::SECRET_FORBIDDEN,
+                "only the configured backend may list its references",
+            ));
+        };
+        let invalid = || SecretsError::vault("could not verify the backend index");
+        let disk = Vault::load(&state.paths.vault_path())
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+        // A stale or incomplete file must not make a live item look unused.
+        if let Some(live) = &state.vault
+            && (live.vault_id != disk.vault_id
+                || live.secrets.len() != disk.secrets.len()
+                || live.secrets.iter().any(|(name, record)| {
+                    disk.secrets
+                        .get(name)
+                        .is_none_or(|other| other.backend != record.backend)
+                }))
+        {
+            return Err(invalid());
+        }
+        let mut references = Vec::new();
+        for record in disk.secrets.into_values() {
+            if let Some(remote) = record.backend {
+                if remote.reference.trim().is_empty() || remote.worker.trim().is_empty() {
+                    return Err(invalid());
+                }
+                if remote.worker == worker {
+                    references.push(remote.reference);
+                }
+            } else if record.nonce.is_empty() || record.ciphertext.is_empty() {
+                return Err(invalid());
+            }
+        }
+        // Do not disclose the alphabetical order of the secret names.
+        references.sort_unstable();
+        Ok(references)
+    }
+
     pub async fn list(&self) -> Result<Vec<SecretMeta>, SecretsError> {
         let mut state = self.state.lock().await;
         Ok(state
@@ -2622,6 +2674,103 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, saved).unwrap();
         result
+    }
+
+    #[tokio::test]
+    async fn only_the_configured_backend_gets_its_current_references() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        let backend = Some("vault-keeper");
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let first = reference_of(&store, "A").await;
+        assert_eq!(
+            store.backend_references(backend).await.unwrap(),
+            std::slice::from_ref(&first)
+        );
+        for caller in [
+            None,
+            Some("harness"),
+            Some("iii-cli:call"),
+            Some("vault-keeper-copy"),
+        ] {
+            assert_eq!(
+                store.backend_references(caller).await.unwrap_err().code,
+                codes::SECRET_FORBIDDEN
+            );
+        }
+        store.set("A", &"rotated".into(), None, None).await.unwrap();
+        let second = reference_of(&store, "A").await;
+        assert_ne!(first, second);
+        assert_eq!(store.backend_references(backend).await.unwrap(), [second]);
+        store.set_backend(Some(keeper("other"))).await;
+        assert!(
+            store
+                .backend_references(Some("other"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store.backend_references(backend).await.unwrap_err().code,
+            codes::SECRET_FORBIDDEN
+        );
+        store.set_backend(None).await;
+        assert_eq!(
+            store.backend_references(None).await.unwrap_err().code,
+            codes::SECRET_FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_callers_references_are_listed_in_a_mixed_vault() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        store.set_backend(None).await;
+        store.set("Local", &VALUE.into(), None, None).await.unwrap();
+        store.set_backend(Some(keeper("other"))).await;
+        store.set("B", &VALUE.into(), None, None).await.unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        store.set("C", &VALUE.into(), None, None).await.unwrap();
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let mut expected = [
+            reference_of(&store, "C").await,
+            reference_of(&store, "A").await,
+        ];
+        expected.sort_unstable();
+        assert_eq!(
+            store
+                .backend_references(Some("vault-keeper"))
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_or_stale_index_never_answers_with_a_list() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        let read = || store.backend_references(Some("vault-keeper"));
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let path = fx.paths.vault_path();
+        let mut disk = Vault::load(&path).unwrap().unwrap();
+        disk.secrets
+            .get_mut("A")
+            .unwrap()
+            .backend
+            .as_mut()
+            .unwrap()
+            .reference = "stale".into();
+        disk.save(&path).unwrap();
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        disk.secrets.clear();
+        disk.save(&path).unwrap();
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        Vault::new().save(&path).unwrap();
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        std::fs::write(path, b"{").unwrap();
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
     }
 
     #[tokio::test]
