@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, Skeleton } from '@iii-dev/console-ui'
-import { Box, Database, FolderOpen, HardDrive, Layers, ListOrdered, Plus } from 'lucide-react'
+import { Box, ChevronRight, Database, FolderOpen, HardDrive, Layers, ListOrdered, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
@@ -437,7 +437,7 @@ export function DataList({ host, status, envId }: { host: Host; status: Status; 
     )
   if (!r?.resources.length) return null
   return (
-    <cl.Panel title="Data" end="made by iii cloud" flush aria-label="Data" role="region">
+    <cl.Panel title="Data · made by iii cloud" flush aria-label="Data" role="region">
       <ul className="cl-ov-rows">
         {r.resources.map((x) => {
           const [kind, Icon] = KIND[x.kind] ?? [cap(x.kind), Box]
@@ -483,6 +483,7 @@ export function FolderPanel({ host, status, envId }: { host: Host; status: Statu
       foot={
         ide ? (
           <Button
+            className="cl-xs"
             variant="ghost"
             size="sm"
             onClick={() => openInIde(host, { type: 'source-control', cwd: project.path })}
@@ -550,8 +551,9 @@ export function OtherEnvironments({
   return (
     <cl.Panel
       title="Other environments"
-      end={
+      foot={
         <Button
+          className="cl-xs cl-ov-footend"
           variant="ghost"
           size="sm"
           disabled={!!why}
@@ -574,8 +576,14 @@ export function OtherEnvironments({
               <span className="cl-ov-strong cl-ov-mono">{e.name}</span>
               <span className="cl-ov-sub">{[e.branch, lines[e.id]?.text].filter(Boolean).join(' · ')}</span>
             </span>
-            <Button className="cl-xs" variant="secondary" size="sm" onClick={() => go({ at: 'env', env: e.id })}>
-              Open
+            <Button
+              className="cl-xs cl-ov-open"
+              variant="secondary"
+              size="sm"
+              onClick={() => go({ at: 'env', env: e.id })}
+            >
+              <span className="cl-ov-open-label">Open</span>
+              <ChevronRight aria-hidden />
             </Button>
           </li>
         ))}

@@ -15,7 +15,7 @@
 }
 [data-iii-ui='iii-cloud'] .cl-ov-cols {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
   align-items: start;
   gap: 24px;
 }
@@ -28,10 +28,18 @@
 
 /* The page head: the eyebrow and the address line as written, in mono. */
 [data-iii-ui='iii-cloud'] .cl-ov-written {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 400;
   letter-spacing: 0;
   text-transform: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-written > svg {
+  width: 12px;
+  height: 12px;
 }
 [data-iii-ui='iii-cloud'] .cl-ov .cl-pagehead-sub {
   display: flex;
@@ -50,16 +58,16 @@
   text-underline-offset: 3px;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-address > svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
 }
 
 /* KPIs: the environment's cells read at 14, the health's numbers at 20; a sub line stays on one line. */
 [data-iii-ui='iii-cloud'] .cl-ov .cl-kpis[aria-label='Environment'] .cl-kpi-value {
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 550;
-  line-height: 20px;
+  line-height: 22.4px;
 }
 [data-iii-ui='iii-cloud'] .cl-ov .cl-kpi-value {
   min-width: 0;
@@ -81,10 +89,6 @@
   border-width: 1px;
   border-color: var(--color-edge);
 }
-/* Its secondary buttons are hairline like every other: no ink border. */
-[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next .iii-cloud-onit {
-  border-color: var(--color-edge);
-}
 [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-head {
   min-height: 44px;
   padding: 0 16px;
@@ -95,13 +99,26 @@
   align-self: flex-start;
   margin-top: 5px;
 }
-[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-text > .iii-cloud-desc {
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
 [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-bar,
 [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-more {
-  margin-left: 40px;
+  margin-left: 36px;
+  margin-right: 16px;
+}
+/* The agent's button (first of the actions) is a ghost beside the primary (canvas b03). */
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions[data-auto] > button:first-child {
+  border-color: transparent;
+  background: transparent;
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions[data-auto] > button:first-child:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-head > .iii-cloud-desc {
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 /* Health: its title row with the range, then the strip and the chart. */
@@ -184,15 +201,15 @@
 }
 [data-iii-ui='iii-cloud'] .cl-ov-group {
   color: var(--color-ink);
-  font-family: var(--font-mono);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 550;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-mono {
   font-family: var(--font-mono);
   font-size: 12px;
 }
-[data-iii-ui='iii-cloud'] .cl-ov-machine {
+[data-iii-ui='iii-cloud'] .cl-ov-table td.cl-ov-machine,
+[data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] thead th:last-child {
   text-align: right;
   white-space: nowrap;
 }
@@ -210,7 +227,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 13px;
+  font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-state > :not(.cl-ov-clip) {
   flex-shrink: 0;
@@ -251,16 +268,20 @@
 [data-iii-ui='iii-cloud'] .cl-ov-strong {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 550;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-strong.cl-ov-mono {
+  font-size: 12.5px;
+  font-weight: 400;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-title {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-sub {
   margin: 0;
   color: var(--color-ink-faint);
-  font-size: 12px;
+  font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-when {
   flex-shrink: 0;
@@ -270,15 +291,25 @@
 }
 [data-iii-ui='iii-cloud'] .cl-ov-act {
   align-items: flex-start;
+  gap: 14px;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-stamp {
   flex-shrink: 0;
-  min-width: 76px;
+  width: 72px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-stamp .cl-stamp {
+  box-sizing: border-box;
+  width: 100%;
+  justify-content: center;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-icon {
   display: inline-flex;
   flex-shrink: 0;
   color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-icon > svg {
+  width: 16px;
+  height: 16px;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-skel-sub {
   width: 36%;
@@ -286,8 +317,8 @@
 }
 [data-iii-ui='iii-cloud'] .cl-ov-skel-stamp {
   flex-shrink: 0;
-  width: 76px;
-  height: 22px;
+  width: 72px;
+  height: 20px;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-skel-chart {
   width: 100%;
@@ -300,7 +331,13 @@
   border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .cl-ov-folder {
-  padding: 12px 16px;
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-open > svg {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-footend {
+  margin-left: auto;
 }
 [data-iii-ui='iii-cloud'] .cl-ov-legend {
   display: inline-flex;
@@ -403,6 +440,39 @@
   [data-iii-ui='iii-cloud'] .cl-kpis > .cl-kpi:last-child:nth-child(odd) {
     grid-column: 1 / -1;
   }
+  /* The environment's four cells two by two (canvas b11): the engine is in Workers' foot. */
+  [data-iii-ui='iii-cloud'] .cl-ov .cl-kpis[aria-label='Environment'] > .cl-kpi:nth-child(4) {
+    display: none;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov .cl-kpis[aria-label='Environment'] > .cl-kpi:last-child:nth-child(odd) {
+    grid-column: auto;
+  }
+  /* Other environments: the whole row opens it; the button is a chevron at its end. */
+  [data-iii-ui='iii-cloud'] .cl-ov-row:has(> .cl-ov-open) {
+    position: relative;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-open {
+    width: 16px;
+    min-width: 0;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-open::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-open > .cl-ov-open-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-open > svg {
+    display: block;
+  }
   [data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] thead {
     display: none;
   }
@@ -418,7 +488,7 @@
     padding: 0;
     border: 0;
   }
-  [data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] .cl-ov-machine {
+  [data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] td.cl-ov-machine {
     text-align: left;
   }
   [data-iii-ui='iii-cloud'] .cl-ov-act {
@@ -426,6 +496,6 @@
   }
   [data-iii-ui='iii-cloud'] .cl-ov-act > .cl-ov-when {
     flex: 1 0 100%;
-    padding-left: 88px;
+    padding-left: 86px;
   }
 }

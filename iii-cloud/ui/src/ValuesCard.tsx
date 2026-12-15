@@ -143,12 +143,7 @@ export function ValuesCard({
   return (
     <cl.Panel
       title="Secrets & variables"
-      count={v && !unreadable ? (count ?? plan.required.length + plan.asked.length) : undefined}
-      end={
-        <Button variant="ghost" size="sm" onClick={onAll}>
-          All names
-        </Button>
-      }
+      end={v && !unreadable ? <cl.Count>{count ?? plan.required.length + plan.asked.length}</cl.Count> : undefined}
       flush
       aria-label="Secrets & variables"
       role="region"
@@ -290,34 +285,39 @@ export function ValuesCard({
               ) : null}
               {noWrite ? <p className="iii-cloud-cs-sub">{noWrite}</p> : null}
             </div>
-            {toSet.length ? (
-              <div className="iii-cloud-cs-acts">
-                {settable.length ? (
-                  <Button
-                    variant="secondary"
-                    disabled={!!noWrite || busy}
-                    onClick={() => onSet(toSet.map((i) => i.name))}
-                  >
-                    Set values
-                  </Button>
-                ) : null}
-                {skippable.length ? (
-                  <Button
-                    variant="secondary"
-                    // A skip only writes the worker's own store: an API key or a role may do it.
-                    disabled={busy}
-                    onClick={() =>
-                      void skip(
-                        skippable.map((i) => i.name),
-                        true,
-                      )
-                    }
-                  >
-                    Skip for now
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
+            <div className="iii-cloud-cs-acts">
+              {toSet.length ? (
+                <>
+                  {settable.length ? (
+                    <Button
+                      variant="secondary"
+                      disabled={!!noWrite || busy}
+                      onClick={() => onSet(toSet.map((i) => i.name))}
+                    >
+                      Set values
+                    </Button>
+                  ) : null}
+                  {skippable.length ? (
+                    <Button
+                      variant="secondary"
+                      // A skip only writes the worker's own store: an API key or a role may do it.
+                      disabled={busy}
+                      onClick={() =>
+                        void skip(
+                          skippable.map((i) => i.name),
+                          true,
+                        )
+                      }
+                    >
+                      Skip for now
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+              <Button variant="ghost" size="sm" onClick={onAll}>
+                All names
+              </Button>
+            </div>
           </>
         )}
       </div>
