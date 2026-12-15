@@ -19,7 +19,8 @@ class NamespaceReference(unittest.TestCase):
     def test_results_need_a_matching_record_profile_and_complete_maps(self):
         with tempfile.TemporaryDirectory() as tmp:
             proof = Path(tmp) / 'record'
-            for base, profile in [(70, 'expected'), (80, 'different'), (90, 'unreadable'), (100, 'inactive')]:
+            for base, profile in [(70, 'expected'), (80, 'different'), (90, 'unreadable'), (100, 'inactive'),
+                                  (110, 'expected-component'), (120, 'bare-unconfined')]:
                 for stage, phase in enumerate(PHASES):
                     code = base + stage
                     proof.write_bytes(f'R7N1:{code}'.encode('ascii'))
@@ -101,7 +102,27 @@ static int verify(unsigned long uid, unsigned long gid) {
     assert(calls == 4 && uid == 17001 && gid == 18001);
     return calls++ != fail;
 }
+static void labels(void) {
+    const struct { const char *label; int base; } cases[] = {
+        {PROFILE, 70}, {PROFILE " (unconfined)\n", 70}, {PROFILE " (enforce)", 70},
+        {"unconfined\n", 120}, {"unconfined (complain)", 80}, {":ns:unconfined", 80},
+        {":test:" PROFILE " (unconfined)", 110}, {PROFILE "//&other (mixed)", 110},
+        {"other//&" PROFILE, 110}, {"other//&:ns:" PROFILE "//&third (enforce)", 110},
+        {PROFILE "-sibling", 80}, {"prefix-" PROFILE, 80}, {PROFILE "//hat", 80},
+        {":" PROFILE ":other", 80}, {"other//&:ns:" PROFILE "-suffix", 80},
+        {"::" PROFILE, 80}, {"//&" PROFILE, 80}, {PROFILE "//&", 80},
+        {PROFILE " (complain)", 80}, {":ns:" PROFILE " (unknown)", 80},
+        {"other\n//&" PROFILE, 80}, {"", 80}
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        char buf[512];
+        assert(strlen(cases[i].label) < sizeof(buf));
+        strcpy(buf, cases[i].label);
+        assert(classify_profile(buf) == cases[i].base);
+    }
+}
 int main(void) {
+    labels();
     for (fail = 0; fail <= 5; ++fail) {
         calls = 0; assert(measure(17001,18001,create,store,verify) == fail);
         assert(calls == (fail < 5 ? fail + 1 : 5));

@@ -68,16 +68,53 @@ static int identity_ok(void) {
         && no_caps("\nCapInh:", status) && no_caps("\nCapAmb:", status);
 }
 
+/* Interpret only the bounded rendering already read by this reference. The
+ * exact comparison is the existing gate; all other matches are diagnostics.
+ * The kernel prints :namespace:name components joined by //&, with one mode
+ * suffix on the complete label (security/apparmor/label.c:aa_label_snxprint).
+ */
+static int classify_profile(char *buf) {
+    size_t n = strlen(buf);
+    if (n && buf[n-1] == '\n') buf[n-1] = 0;
+    if (strcmp(buf, PROFILE) == 0 || strcmp(buf, PROFILE " (unconfined)") == 0
+        || strcmp(buf, PROFILE " (enforce)") == 0) return 70;
+    if (strcmp(buf, "unconfined") == 0) return 120;
+    if (strpbrk(buf, "\r\n")) return 80;
+
+    char *suffix = strrchr(buf, ' ');
+    if (suffix && suffix[1] == '(') {
+        const char *const modes[] = {" (enforce)", " (complain)", " (kill)",
+                                     " (unconfined)", " (user)", " (mixed)"};
+        size_t i = 0;
+        while (i < sizeof(modes)/sizeof(modes[0]) && strcmp(suffix, modes[i])) ++i;
+        if (i == sizeof(modes)/sizeof(modes[0])) return 80;
+        *suffix = 0;
+    }
+    int component = 0;
+    const int stacked = strstr(buf, "//&") != NULL;
+    for (char *part = buf; ; ) {
+        char *next = strstr(part, "//&");
+        if (next) *next = 0;
+        int qualified = (*part == ':');
+        if (qualified) {
+            char *colon = strchr(part + 1, ':');
+            if (!colon || colon == part + 1) return 80;
+            part = colon + 1;
+        }
+        if (!*part) return 80;
+        if ((qualified || stacked) && strcmp(part, PROFILE) == 0) component = 1;
+        if (!next) break;
+        part = next + 3;
+    }
+    return component ? 110 : 80;
+}
+
 static int profile_base(const char *aa) {
     if (strcmp(aa, "inactive") == 0) return 100;
     char buf[512];
     if (read_record("/proc/self/attr/apparmor/current", buf, sizeof(buf)) < 0
         && read_record("/proc/self/attr/current", buf, sizeof(buf)) < 0) return 90;
-    size_t n = strlen(buf);
-    if (n && buf[n-1] == '\n') buf[n-1] = 0;
-    if (strcmp(buf, PROFILE) == 0 || strcmp(buf, PROFILE " (unconfined)") == 0
-        || strcmp(buf, PROFILE " (enforce)") == 0) return 70;
-    return 80;
+    return classify_profile(buf);
 }
 
 /* proc mapping files require the complete record in one write. */

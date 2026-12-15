@@ -61,6 +61,7 @@ r7_reference_result() {
   case $status in
     7[0-5]) profile=expected;; 8[0-5]) profile=different;;
     9[0-5]) profile=unreadable;; 10[0-5]) profile=inactive;;
+    11[0-5]) profile=expected-component;; 12[0-5]) profile=bare-unconfined;;
   esac
   if [[ $profile != unknown ]] && { [[ ! -f $proof || -L $proof ]] || ! cmp -s -- "$proof" <(printf 'R7N1:%s' "$status"); }; then
     profile=unknown
