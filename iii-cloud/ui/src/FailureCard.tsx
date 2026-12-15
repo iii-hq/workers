@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Skeleton } from '@iii-dev/console-ui'
-import { Braces, Check, FileCode, RotateCw, Terminal, X } from 'lucide-react'
+import { ArrowLeft, Bot, Braces, Check, FileCode, RotateCw, Terminal, X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
@@ -176,6 +176,7 @@ export function FixButton({
   size,
   disabled = false,
   label = 'Fix with your agent',
+  icon,
   note = true,
 }: {
   host: Host
@@ -191,6 +192,8 @@ export function FixButton({
   size?: 'sm'
   disabled?: boolean
   label?: string
+  /** Before the label (the peek's and the notice's buttons carry one). */
+  icon?: ReactNode
   /** Say why the button is off when this console has no agent chat (the card that gives its own reason passes false). */
   note?: boolean
 }) {
@@ -215,6 +218,7 @@ export function FixButton({
           })
         }}
       >
+        {icon}
         {sendLabel(status, 'deploy_fix', label)}
       </Button>
       {note && !host.chat?.compose ? <span className="iii-cloud-desc">{NO_CHAT}</span> : null}
@@ -302,6 +306,7 @@ export function FailedActions({
       note={false}
       variant={isSet ? 'secondary' : lead}
       size={size}
+      icon={peek ? <Bot size={16} aria-hidden /> : undefined}
       label={agentLabel}
     />
   )
@@ -327,6 +332,7 @@ export function FailedActions({
         size={size}
         onClick={() => go?.({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}
       >
+        {peek ? <Terminal size={16} aria-hidden /> : null}
         {logsLabel ?? `Read #${deploy.number}'s logs`}
       </Button>
       {retry('ghost')}
@@ -499,6 +505,16 @@ export function FailureCard({
   const project = status.project?.cloud_project?.name ?? status.project?.repository ?? 'Project'
   return (
     <div className="iii-cloud-failure iii-cloud-cs" data-place="" data-narrow={narrow ? '' : undefined}>
+      {go ? (
+        <button
+          type="button"
+          className="iii-cloud-linkbtn iii-cloud-small iii-cloud-cs-back"
+          onClick={() => go({ at: 'deployments', env: deploy.environment_id })}
+        >
+          <ArrowLeft aria-hidden />
+          Deployments
+        </button>
+      ) : null}
       <cl.PageHead
         eyebrow={`${project} · ${env}`}
         title={`#${deploy.number}`}
@@ -691,7 +707,6 @@ export function FailurePeek({
           ) : (
             <p className="iii-cloud-desc">No lines were kept.</p>
           )}
-          <TextLink href={deploy.console_url}>Full log in iii cloud</TextLink>
         </cl.PeekColumn>
       </cl.PeekColumns>
       <cl.PeekActions>

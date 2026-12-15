@@ -410,6 +410,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           )
         })}
       </fieldset>
+      <span className="lg-sep" aria-hidden />
       <cl.FilterSelect
         label="Worker"
         value={f.worker ?? ALL}

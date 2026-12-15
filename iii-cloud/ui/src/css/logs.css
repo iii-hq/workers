@@ -4,7 +4,7 @@
 /* The body: the controls start 16 under the tabs, full width. */
 [data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-place[data-page='logs'] {
   gap: 12px;
-  padding: 16px 40px 40px;
+  padding: 16px 20px 24px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-place[data-page='logs'] {
   padding: 12px 12px 12px;
@@ -20,11 +20,11 @@
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   min-width: 0;
   height: 32px;
   box-sizing: border-box;
-  padding: 0 10px;
+  padding: 0 6px 0 10px;
   overflow: hidden;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-field);
@@ -94,6 +94,7 @@
 }
 [data-iii-ui='iii-cloud'] .lg-qkey {
   flex-shrink: 0;
+  height: 20px;
 }
 [data-iii-ui='iii-cloud'] .lg-controls {
   display: flex;
@@ -115,16 +116,17 @@
   color: var(--color-ink);
   font: inherit;
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .lg-follow {
-  padding: 0 14px 0 12px;
-  border-radius: var(--radius-field);
+  padding: 0 12px;
+  border-radius: var(--radius-md);
 }
 [data-iii-ui='iii-cloud'] .lg-tool {
   width: 32px;
   padding: 0;
-  border-radius: var(--radius-field);
+  border-radius: var(--radius-md);
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] :is(.lg-follow, .lg-tool):hover:not(:disabled) {
@@ -147,8 +149,8 @@
 }
 /* The dot pulses (the shared iii-ui-pulse) while the follow is live; it only sits there when it waits or is not live. */
 [data-iii-ui='iii-cloud'] .lg-pulse {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: var(--radius-full);
   background: var(--color-ink-faint);
 }
@@ -188,16 +190,25 @@
   height: 32px;
   box-sizing: border-box;
   padding: 0 12px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-field);
-  background: none;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
   color: var(--color-ink);
   font-family: var(--font-mono);
   font-size: 12px;
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .lg-level:hover {
-  background: var(--color-surface-hover);
+  background: var(--color-surface-selected);
+}
+/* The divider between the level chips and the selects. */
+[data-iii-ui='iii-cloud'] .lg-sep {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 22px;
+  margin-inline: 4px;
+  background: var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .lg-level[aria-pressed='true'] {
   background: var(--color-surface-selected);
@@ -234,6 +245,9 @@
 }
 
 /* ---- the chart ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist .cl-panel-body {
+  padding: 14px 16px 8px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-body {
   display: flex;
   flex-direction: column;
@@ -254,8 +268,8 @@
   position: relative;
   display: flex;
   align-items: flex-end;
-  gap: 3px;
-  height: 88px;
+  gap: 2px;
+  height: 81px;
   border-bottom: 1px solid var(--color-edge);
   cursor: crosshair;
   /* A finger across the bars picks a window; a finger up and down still scrolls the page. */
@@ -288,7 +302,7 @@
   flex-direction: column-reverse;
   min-height: 3px;
   overflow: hidden;
-  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+  border-radius: var(--radius-none);
   background: var(--color-ink-ghost);
 }
 /* Only the error share of a bar is red, at its foot. */
@@ -371,7 +385,7 @@
 /* time, level, who wrote it, the message; a trace adds its offset at the end. Mono 12 on 24. */
 [data-iii-ui='iii-cloud'] .lg-line {
   display: grid;
-  grid-template-columns: 112px 44px 104px minmax(0, 1fr);
+  grid-template-columns: 112px 56px 96px minmax(0, 1fr);
   gap: 0 12px;
   align-items: center;
   min-height: 28px;
@@ -382,7 +396,7 @@
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow[data-trace] .lg-line {
-  grid-template-columns: 112px 44px 104px minmax(0, 1fr) 76px;
+  grid-template-columns: 112px 56px 96px minmax(0, 1fr) 76px;
 }
 [data-iii-ui='iii-cloud'] .lg-line:hover {
   background: var(--color-surface);
@@ -412,6 +426,8 @@
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+  height: 20px;
+  font-size: 11px;
   line-height: 20px;
 }
 [data-iii-ui='iii-cloud'] .lg-msg {
@@ -450,6 +466,16 @@
 /* The opened line: its message in a box, then where it came from, then what to do. */
 [data-iii-ui='iii-cloud'] .lg-peek {
   cursor: auto;
+}
+/* The detail starts under the message column (the canvas's 286 px), its label and value two apart. */
+[data-iii-ui='iii-cloud'] .lg-peek .cl-peek {
+  padding-left: 286px;
+}
+[data-iii-ui='iii-cloud'] .lg-peek .cl-peek-col {
+  gap: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lg-peek .cl-peek {
+  padding-left: 16px;
 }
 [data-iii-ui='iii-cloud'] .lg-peek-msg,
 [data-iii-ui='iii-cloud'] .lg-peek-note {

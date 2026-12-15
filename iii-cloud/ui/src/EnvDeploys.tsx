@@ -9,7 +9,7 @@ import {
   Eyebrow,
   Skeleton,
 } from '@iii-dev/console-ui'
-import { Ellipsis, ExternalLink, RotateCw } from 'lucide-react'
+import { Bot, Ellipsis, ExternalLink, RotateCw } from 'lucide-react'
 import { Fragment, type ReactNode, useState } from 'react'
 import { useCloud } from './api'
 import * as cl from './cloud'
@@ -367,9 +367,11 @@ export function Deployments({
                 go={go}
                 note={false}
                 variant="secondary"
+                size="sm"
+                icon={<Bot size={16} aria-hidden />}
                 label="Ask your agent to fix it"
               />
-              {rollbackTo()}
+              {rollbackTo('sm')}
             </span>
           }
         />
@@ -382,6 +384,7 @@ export function Deployments({
           action={
             <Button
               variant="secondary"
+              size="sm"
               aria-label={`Open deployment #${held.number}`}
               onClick={() => go(reviewOf(held))}
             >
@@ -447,7 +450,7 @@ export function Deployments({
               {locked && onRollback ? <span role="status">{LOCKED_WHY}</span> : null}
               {deploys.length ? (
                 <>
-                  <span className="iii-cloud-grow">{`Showing ${deploys.length} of ${rows.length}`}</span>
+                  <span className="iii-cloud-grow">{`Showing ${deploys.length} of ${rows.length} · iii cloud keeps the last 90 days`}</span>
                   {rest > 0 ? (
                     <Button variant="secondary" size="sm" onClick={() => setShown(shown + 20)}>
                       {`Show ${Math.min(20, rest)} more`}
@@ -493,7 +496,7 @@ export function Deployments({
         ) : (
           <>
             <div className="iii-cloud-dep-row iii-cloud-dephead" aria-hidden="true">
-              {['#', 'Status', 'Commit', 'Source', 'Duration', 'Stages', 'Started', ''].map((h, i) => (
+              {['#', 'Status', 'Commit', 'Source', 'Duration', 'Stages', 'Started', 'Actions'].map((h, i) => (
                 <Eyebrow key={i}>{h}</Eyebrow>
               ))}
             </div>
@@ -563,8 +566,10 @@ export function Deployments({
                                 {title}
                               </span>
                               <span className="iii-cloud-desc">
-                                <Mono>{sha}</Mono>
-                                {c?.commit?.branch ? ` · ${c.commit.branch}` : ''}
+                                <Mono>
+                                  {sha}
+                                  {c?.commit?.branch ? ` · ${c.commit.branch}` : ''}
+                                </Mono>
                               </span>
                               {sub ? <span className="iii-cloud-dep-fail">{sub}</span> : null}
                               {replaced ? <span className="iii-cloud-desc">{replaced}</span> : null}
@@ -590,7 +595,7 @@ export function Deployments({
                             </span>
                             <span className="iii-cloud-dep-who">
                               <span className="iii-cloud-dep-avatar" aria-hidden>
-                                {(i.o.by ?? '·').charAt(0)}
+                                {(i.o.by ?? '·').charAt(0).toUpperCase()}
                               </span>
                               <span>
                                 <span>{i.o.by ?? 'a push'}</span>
@@ -680,10 +685,11 @@ export function Deployments({
                               onRetry={setRetrying}
                               after={
                                 <>
-                                  {rollbackTo()}
+                                  {rollbackTo('sm')}
                                   {url ? (
                                     <Button asChild variant="secondary" size="sm">
                                       <a href={d.console_url} target="_blank" rel="noreferrer">
+                                        <ExternalLink size={16} aria-hidden />
                                         Open in iii cloud
                                         <NewTabHint />
                                       </a>
