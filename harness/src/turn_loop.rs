@@ -1820,6 +1820,14 @@ async fn generate_step(
                     || arguments.as_object().is_some_and(serde_json::Map::is_empty))
         });
     }
+    // A call made under its target's own name ran as an `agent_call`: the
+    // final write below, the hooks, the dispatch and every later read see it
+    // as one. Only here, on the whole reply: whether a call may be recorded
+    // depends on what follows it (a thinking block), so a streamed revision
+    // keeps the calls as the model emitted them.
+    if let Some(content) = policy::recorded_calls(&outcome.message.content, expose) {
+        outcome.message.content = content;
+    }
 
     // Generation consumed: advance the steering watermark (persisted by the
     // advance()/finalize call that ends this step).
