@@ -353,8 +353,20 @@ conversation's rules in four groups (this conversation, this project's
 link to its target, synced; serde_json writes its keys sorted), or marks a
 conversation rule `removing` (from the moment the remove is asked: it is
 never armed again), undoes it with every allow (a mode once) and restarts the
-session at its next idle point (never while the daemon lists it working or
-blocked), keeping it until Claude Code is known not to hold it. Until then
+session at its next idle point (never while Claude Code is busy: see
+"Never while Claude Code is busy" below), keeping it until Claude Code is
+known not to hold it. Claude Code 2.1.348 never restores a session rule on a
+resume, but it does restore the mode the session last ran in: its daemon
+saves a mode changed while it runs as `--permission-mode` among the flags
+it resumes it with, and once the daemon forgot it, the transcript gives it
+back. So after a removed rule that set a mode (accept edits), the next start
+has the daemon forget the session (`claude rm`, as `bg::rm_safely` allows;
+else a copy) and passes `--permission-mode` with the mode the remaining
+rules give, as the rules screen shows it: another conversation rule's mode,
+else the folder's or the account's `defaultMode` (`default` is passed as
+`manual`), else `auto`. Nothing is added beside a `--permission-mode` in
+`harness.claude_args`, a `bypassPermissions` default, or the skip flag
+(Claude Code then runs in bypass, and the rules screen says so). Until then
 the PreToolUse gate every tool call passes (`hook --gate`) answers
 `permissionDecision: "ask"` for a call the removed rule would still allow
 (for a removed "accept edits", every edit and every shell command: the mode
@@ -491,8 +503,9 @@ harness) changes nothing.
 - **The rules screen** (`claude-code::permissions::list`) reports
   `mode: "bypassPermissions"` for a conversation whose Claude Code started
   with the flag. For one started before the setting (nothing recorded), only
-  what its transcript proves counts: its last `permission-mode` entry (the
-  mode it runs in now) reads `bypassPermissions`. The worker reads that
+  what its transcript proves counts: the last mode it names (a prompt's
+  `permissionMode`, or a `permission-mode` entry: the mode it runs in now)
+  reads `bypassPermissions`. The worker reads that
   once, off the async runtime, before the session's next turn or rules
   screen, and saves it on the session (`launch.skip_seen`). Nothing proven,
   nothing claimed, and a turn that wants the setting on restarts such a

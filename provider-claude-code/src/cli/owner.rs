@@ -606,6 +606,7 @@ esac
                 config_dir: Some(work.clone()),
                 skip_permissions: None,
                 skip_seen: None,
+                mode_reset: false,
             });
         });
         let want = crate::cli::sess::Want {
@@ -666,6 +667,7 @@ esac
                 config_dir: None,
                 skip_permissions: None,
                 skip_seen: None,
+                mode_reset: false,
             })
         });
         let want = crate::cli::sess::Want {

@@ -48,9 +48,9 @@
   `source` is free text (the harness sends `unresolved` when it cannot read
   the project's setting): only `on` decides. The rules screen reports
   `mode: "bypassPermissions"` for a conversation started with the flag, and
-  for one started before the setting only when its transcript's last
-  `permission-mode` entry (the mode it runs in now) says so: read once, off
-  the async runtime, and saved as `launch.skip_seen`. A restart held while
+  for one started before the setting only when the last mode its
+  transcript names (the mode it runs in now) says so: read once, off the
+  async runtime, and saved as `launch.skip_seen`. A restart held while
   Claude Code is busy is said once in the Chat ("Claude Code is still
   working in the background; the new settings apply when it finishes.").
 - **A sub-agent's conversation** (chat-harnesses H32): a turn whose payload
@@ -102,6 +102,19 @@
   "Trust folder" (v1 "Trust" still taken).
 
 ### Fixed
+
+- **Removing a conversation rule that set a mode drops the mode too.**
+  Removing "Always allow … all edits in this conversation" restarted Claude
+  Code, but it came back in `acceptEdits`, approving edits and file
+  commands with no card while the rules screen said otherwise: Claude Code
+  2.1.348 resumes a session in the mode it last ran in (its daemon saves a
+  mode changed while it runs among the session's flags, and the transcript
+  gives it back once the daemon forgot it). The start after such a removal
+  now has the daemon forget the session and passes `--permission-mode` with
+  the mode the remaining rules give (`launch.mode_reset`), under the same
+  Claude session id; none beside `harness.claude_args`' mode, a
+  `bypassPermissions` default or the skip flag. A removed tool rule needed
+  nothing: Claude Code never restores a session rule on a resume.
 
 - **A restart never cuts running work, and `claude rm` never deletes a
   worktree.** Claude Code 2.1.347 lists a session that works on a turn as

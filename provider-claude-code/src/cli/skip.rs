@@ -116,10 +116,14 @@ pub fn fits(
 }
 
 /// The permission mode a Claude Code transcript says the session runs in
-/// now: its last `permission-mode` entry (Claude Code writes one as a
-/// session starts, with the mode it starts in, and as the mode changes).
-/// None when it holds none; an error when the file cannot be read. Reads
-/// the whole file: called off the async runtime, once per session.
+/// now: the `permissionMode` of its last line that names one. Claude Code
+/// writes it on each prompt of the person (a `user` entry), with the mode
+/// that prompt ran in, and in `permission-mode` entries; those are not
+/// written again on every start (checked on 2.1.348: one resumed in another
+/// mode, or with `--dangerously-skip-permissions`, kept an older
+/// `permission-mode` entry last, and its prompts' entries named the mode it
+/// ran in). None when it names none; an error when the file cannot be read.
+/// Reads the whole file: called off the async runtime, once per session.
 pub fn last_permission_mode(transcript: &Path) -> std::io::Result<Option<String>> {
     use std::io::BufRead;
     let mut reader = std::io::BufReader::new(std::fs::File::open(transcript)?);
@@ -131,11 +135,10 @@ pub fn last_permission_mode(transcript: &Path) -> std::io::Result<Option<String>
             return Ok(last);
         }
         // Lines are JSON: a cheap look first, a parse only for the few.
-        if !line.windows(17).any(|w| w == b"\"permission-mode\"") {
+        if !line.windows(16).any(|w| w == b"\"permissionMode\"") {
             continue;
         }
         if let Ok(entry) = serde_json::from_slice::<Value>(&line)
-            && entry["type"] == "permission-mode"
             && let Some(mode) = entry["permissionMode"].as_str()
         {
             last = Some(mode.to_string());
@@ -493,6 +496,7 @@ mod tests {
             config_dir: None,
             skip_permissions: skip,
             skip_seen: None,
+            mode_reset: false,
         }
     }
 
@@ -592,9 +596,10 @@ mod tests {
     }
 
     // Prevents: the mode read as the one a session started in (a later
-    // `permission-mode` entry is the one it runs in now), a message that
-    // quotes the entry's name taken for one, and a line that is not UTF-8
-    // ending the read early.
+    // entry is the one it runs in now), an old `permission-mode` entry
+    // taken over the mode a later prompt ran in (2.1.348 does not write one
+    // again on every resume), a message that quotes the key taken for one,
+    // and a line that is not UTF-8 ending the read early.
     #[test]
     fn the_transcript_says_the_mode_the_session_runs_in_now() {
         let dir = tempfile::tempdir().unwrap();
@@ -626,6 +631,21 @@ mod tests {
         );
         std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
         assert_eq!(last_permission_mode(&transcript).unwrap(), None);
+        // Resumed without the flag: the old entry stays last of its kind,
+        // the prompt says the mode it ran in (2.1.348).
+        let prompt = |m: &str| {
+            json!({ "type": "user", "permissionMode": m,
+                "message": { "role": "user", "content": "say \"permissionMode\": \"plan\"" } })
+        };
+        std::fs::write(
+            &transcript,
+            format!("{}\n{}\n", mode("bypassPermissions"), prompt("default")),
+        )
+        .unwrap();
+        assert_eq!(
+            last_permission_mode(&transcript).unwrap().as_deref(),
+            Some("default")
+        );
     }
 
     fn config(root: &Path) -> Config {
@@ -1306,6 +1326,95 @@ esac
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "{}\n").unwrap();
         (w, cwd, out)
+    }
+
+    // Prevents: Claude Code coming back in a removed rule's mode (QA-4): a
+    // plain resume restores it (the daemon's saved `--permission-mode`, else
+    // the transcript, on 2.1.348), so the start after a removed mode rule
+    // has the daemon forget the session and passes the mode the remaining
+    // rules give, under the same id; with the skip setting on, the skip
+    // flag alone (Claude Code runs in bypass, and the rules screen says so).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_mode_rule_restarts_claude_code_in_the_mode_the_rules_give() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = work(&root);
+        let w = fake_worker(&root, &[]);
+        let out = root.join("out");
+        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        std::fs::create_dir_all(cwd.join(".claude")).unwrap();
+        std::fs::write(
+            cwd.join(".claude/settings.local.json"),
+            r#"{"permissions":{"defaultMode":"manual"}}"#,
+        )
+        .unwrap();
+        w.on_turn(turn("t1", &cwd, "first", Some(false))).await;
+        eventually("the first message", || {
+            file(&out.join("typed")).contains("first")
+        })
+        .await;
+        let transcript = root
+            .join("claude-config/projects")
+            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
+            .join(format!("{UUID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        // What the rules restart leaves: the session stopped, the mark set.
+        let removed = |w: &crate::cli::worker::Worker| {
+            std::fs::write(out.join("stopped"), "").unwrap();
+            w.with("c1", |s| s.launch.as_mut().unwrap().mode_reset = true);
+        };
+        removed(&w);
+        w.on_turn(turn("t2", &cwd, "second", Some(false))).await;
+        eventually("the second message", || {
+            file(&out.join("typed")).contains("second")
+        })
+        .await;
+        assert_eq!(
+            lines(&out.join("starts"))[1],
+            format!("--bg --resume {UUID} --settings {settings} --permission-mode manual")
+        );
+        let calls = lines(&out.join("calls"));
+        let at = |what: &str| calls.iter().rposition(|c| c == what);
+        assert!(
+            at("rm 0b1c2d3e").expect("forgotten") < at(&lines(&out.join("starts"))[1]).unwrap(),
+            "{calls:?}"
+        );
+        assert_eq!(
+            w.with("c1", |s| s.launch.as_ref().map(|l| l.mode_reset)),
+            Some(Some(false))
+        );
+        assert_eq!(
+            w.with("c1", |s| s.claude_session_id.clone())
+                .flatten()
+                .as_deref(),
+            Some(UUID)
+        );
+        // Once done, the next turns resume it as it is.
+        w.on_turn(turn("t3", &cwd, "third", Some(false))).await;
+        eventually("the third message", || {
+            file(&out.join("typed")).contains("third")
+        })
+        .await;
+        assert_eq!(started(&out), 2);
+
+        // With the skip setting on: the skip flag, no mode beside it.
+        removed(&w);
+        w.on_turn(turn("t4", &cwd, "fourth", Some(true))).await;
+        eventually("the fourth message", || {
+            file(&out.join("typed")).contains("fourth")
+        })
+        .await;
+        let last = lines(&out.join("starts")).pop().unwrap();
+        assert_eq!(
+            last,
+            format!("--bg --resume {UUID} --settings {settings} {FLAG}")
+        );
+        assert_eq!(
+            w.permissions_list("c1").unwrap()["mode"],
+            "bypassPermissions"
+        );
+        w.stop();
     }
 
     fn started(out: &Path) -> usize {
