@@ -4021,6 +4021,7 @@ async fn launch_chromium(
                 retry_no_sandbox,
                 headless,
                 profile,
+                live_extension,
             )?)
             .await
             .map_err(|e| format!("failed to launch Chromium: {e}"))
