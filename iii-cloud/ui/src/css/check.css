@@ -743,102 +743,106 @@
   flex: 1;
   gap: 24px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-head > .iii-cloud-ovhead-text {
-  min-width: 240px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-head {
-  flex-wrap: wrap;
+/* The head (canvas b04): the verdict sentence and what goes under the title, the actions at the end; a phone puts the
+   actions under the title. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs .cl-pagehead-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-verdict {
-  gap: 8px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-head .iii-cloud-cs-sub {
+  display: block;
   font-size: 13px;
   line-height: 20px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-head .iii-cloud-cs-reason {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs .cl-pagehead-sub .iii-cloud-cs-sub {
+  font-size: 13px;
+  line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs .cl-pagehead-sub .iii-cloud-cs-reason {
   font-size: 12px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-head > .iii-cloud-row {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs .cl-pagehead-actions > .iii-cloud-row {
   flex-wrap: wrap;
   gap: 8px;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .cl-pagehead {
+  flex-direction: column;
+  align-items: stretch;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .cl-pagehead-actions > .iii-cloud-row {
+  align-items: stretch;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .cl-pagehead-actions button {
+  min-height: 44px;
+}
 
-/* The way it ran (Ov9): a card, a step (22 mark, name 14/600 over its mono 12 time), a rule that grows, a step.
-   The rule after a done step is green; a phone stacks the steps and drops the rules. */
+/* The way it ran (canvas b04): one strip under the head, a cell per step with its state icon, its name and its mono
+   time. A phone stacks the cells. */
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 20px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   margin: 0;
-  padding: 16px 24px;
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--color-edge);
-  border-radius: var(--radius-lg);
-  background: var(--color-panel-raised);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
   list-style: none;
   font-size: 12px;
   color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-pipe > li {
-  display: inline-flex;
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe > li + li {
+  border-left: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-pipe {
-  flex-direction: column;
-  align-items: flex-start;
-  padding: 12px 16px;
+  grid-auto-flow: row;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-pipe-rule {
-  display: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-pipe-rule {
-  flex: 1;
-  min-width: 40px;
-  height: 2px;
-  background: var(--color-edge);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-pipe-rule[data-done] {
-  background: var(--color-ok);
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-pipe > li + li {
+  border-top: 1px solid var(--color-edge);
+  border-left: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 12px;
-  padding: 4px 8px;
-  margin: -4px -8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  padding: 14px 20px;
   border: 0;
-  border-radius: var(--radius-sm);
   background: none;
   color: var(--color-ink-faint);
   font: inherit;
   text-align: left;
-  white-space: nowrap;
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step .iii-cloud-mark {
-  width: 22px;
-  height: 22px;
+  width: 16px;
+  height: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-name {
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 550;
   line-height: 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step:hover {
-  background: var(--color-surface-hover);
+  background: var(--color-surface);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step[aria-pressed='true'] {
   background: var(--color-surface-selected);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step:focus-visible {
   outline: 2px solid var(--color-rule-focus);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-time {
   font-family: var(--font-mono);
@@ -847,122 +851,143 @@
 }
 
 /* The cards of the place take the one card skin (shell.css, .iii-cloud-place). */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head > a {
+/* Findings (left) and, beside them, what it checked and the values (right); a phone stacks them. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 400px);
+  gap: 24px;
+  align-items: start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-cols {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-side {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+/* The values card (shared SectionCard) takes the cloud's panel skin here. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-side .iii-cloud-panel {
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-side .iii-cloud-panel-head {
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-side .iii-cloud-panel-head h2 {
+  margin: 0;
   font-size: 13px;
   font-weight: 500;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-count {
-  background: var(--color-surface-selected);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-ftools {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 400;
-}
-/* On a phone the filters take the row and Find the one under it, full width. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-ftools {
-  flex-wrap: wrap;
-  width: 100%;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-ftools .iii-cloud-find-small {
-  flex: 1 1 100%;
-}
 
-/* What it checked: four cells that wrap. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-facts {
+/* What it checked: a label at the left, its value at the right, a hairline between. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-side .cl-facts {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-side .cl-fact {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 16px 24px;
-  margin: 0;
-  padding: 20px;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding: 12px 0;
+  border-top: 1px solid var(--color-edge);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fact {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  font-size: 14px;
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-side .cl-fact:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-side .cl-fact > dd {
+  font-size: 13px;
   line-height: 20px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fact dt {
-  font-size: 12px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fact dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 10px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-fact button {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile .iii-cloud-mono {
+  min-width: 0;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-factfoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin: 4px -16px -16px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-side button {
   min-height: 44px;
 }
 
-/* What the check found: the list (300 to 380 px) beside the detail of the one in evidence; stacked on a phone. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-split {
-  display: grid;
-  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
-  align-items: start;
+/* What the check found: its head is the filter tabs and Find; groups with a mono-caps head; a row, its peek under it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--color-edge);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-split {
-  grid-template-columns: minmax(0, 1fr);
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-ftitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhd .iii-cloud-find-small {
+  width: 240px;
+  max-width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-fhd .iii-cloud-find-small {
+  flex: 1 1 100%;
+  width: auto;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-flist {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-right: 1px solid var(--color-edge);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-flist {
-  border-right: 0;
-  border-bottom: 1px solid var(--color-edge);
-}
-/* The list scrolls past 450 px with its group heads pinned. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fscroll {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 452px;
-  padding: 6px 12px 12px;
-  overflow-y: auto;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  min-width: 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup h3,
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup + .iii-cloud-cs-fgroup,
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-clear + .iii-cloud-cs-fgroup {
+  border-top: 1px solid var(--color-edge);
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   box-sizing: border-box;
   width: 100%;
-  min-height: 32px;
+  min-height: 36px;
   margin: 0;
-  padding: 0 10px;
+  padding: 0 16px;
   border: 0;
-  background: var(--color-panel-raised);
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
   color: var(--color-ink-faint);
   font: inherit;
-  font-size: 12px;
-  font-weight: 500;
   text-align: left;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead {
+[data-iii-ui='iii-cloud'] button.iii-cloud-cs-fhead {
   cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead > span {
-  font-weight: 400;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead > svg {
   width: 14px;
@@ -973,41 +998,47 @@
   transform: rotate(-90deg);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead:focus-visible,
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fmore:focus-visible {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fmore:focus-visible,
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-found:focus-visible {
   outline: 2px solid var(--color-rule-focus);
   outline-offset: -2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup ul {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fitem + .iii-cloud-cs-fitem {
+  border-top: 1px solid var(--color-edge);
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fmore {
-  align-self: flex-start;
-  min-height: 28px;
-  margin-left: 30px;
-  padding: 0 10px;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
   border: 0;
+  border-top: 1px solid var(--color-edge);
   background: none;
   color: var(--color-ink);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
+  text-align: left;
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-found {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  column-gap: 10px;
+  grid-template-columns: 52px minmax(0, 1fr) 16px;
+  column-gap: 12px;
   align-items: start;
   width: 100%;
   min-height: 44px;
   box-sizing: border-box;
-  padding: 7px 10px 7px 12px;
-  border-radius: var(--radius-field);
+  padding: 14px 16px;
+  border: 0;
   background: transparent;
   color: var(--color-ink);
   font: inherit;
@@ -1016,67 +1047,97 @@
   text-align: left;
   cursor: pointer;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-found .iii-cloud-mark {
-  margin-top: 2px;
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-found:hover,
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fitem[data-open] > .iii-cloud-cs-found {
+  background: var(--color-surface);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-found:hover {
-  background: var(--color-surface-hover);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-found[aria-current='true'] {
-  background: var(--color-surface-selected);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-found:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: -2px;
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fstamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fname {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
-  font-weight: 500;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fwhere {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fmeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 400;
+  line-height: 18px;
   color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fwhere[data-mono] {
-  font-family: var(--font-mono);
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fwhere:not([data-mono]) {
+  font-family: var(--font-sans);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fcode::before {
+  content: '· ';
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fchev {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--color-ink-faint);
+  transition: transform var(--motion-duration-fast);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-found[aria-expanded='true'] .iii-cloud-cs-fchev {
+  transform: rotate(180deg);
+}
+/* Nothing locks Deploy: one line in ok. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-clear {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   margin: 0;
-  padding: 10px;
-  border-radius: var(--radius-lg);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-edge);
   background: var(--color-ok-muted);
-  color: var(--color-ink);
+  color: var(--color-ink-faint);
   font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-clear > svg {
+  width: 16px;
+  height: 16px;
+  color: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-clear > b {
+  color: var(--color-ok);
   font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-none {
-  padding: 12px 14px;
+  padding: 12px 16px;
 }
 
-/* The detail pane: the tag, the title, the plain words, where it is; then how to fix it, then what the machine said. */
+/* The peek of a row: the words, the code around it, how to fix it, its actions. It stands under the text column. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-detailpane {
-  position: sticky;
-  top: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
-  padding: 20px;
+  padding: 0 16px 16px 80px;
+  background: var(--color-surface);
   font-size: 13px;
   line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-detailpane {
+  padding-left: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-panel > .cl-panel-body > .iii-cloud-cs-detailpane {
+  padding: 16px;
+  background: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dhead {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dhead h3 {
@@ -1090,7 +1151,6 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dtag {
   font-size: 12px;
-  font-weight: 500;
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-explain {
@@ -1098,16 +1158,29 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt {
   margin: 0;
-  padding: 12px 14px;
+  padding: 12px 16px;
   overflow-x: auto;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-sm);
-  background: var(--color-panel);
+  border-radius: var(--radius-field);
+  background: var(--color-surface-hover);
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt > span {
+  display: block;
+  white-space: pre;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt > span > i {
+  display: inline-block;
+  width: 32px;
+  font-style: normal;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt > span[data-hit] {
+  margin: 0 -8px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--color-warn-muted);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fix {
   display: flex;
@@ -1123,7 +1196,10 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fixask > .iii-cloud-desc {
+  font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fixbody {
   display: flex;
@@ -1143,9 +1219,9 @@
   gap: 8px;
   width: 100%;
   box-sizing: border-box;
-  padding: 4px 4px 4px 10px;
-  border-radius: var(--radius-lg);
-  background: var(--color-panel);
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--radius-field);
+  background: var(--color-surface-hover);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -1163,7 +1239,7 @@
 /* A phone: every target in the panels is 44 px. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-detailpane button,
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-detailpane summary,
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-split [role='region'] button {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-found-panel button {
   min-height: 44px;
 }
 
