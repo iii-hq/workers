@@ -314,7 +314,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { delete_session_tree::run(&d, r).await },
     );
     register_internal(iii, deps, SEND_ID, SEND_DESC, |d, r| async move {
-        send::handle(&d, r).await
+        send::handle_call(&d, r).await
     });
     register_internal(iii, deps, COMPACT_ID, COMPACT_DESC, |d, r| async move {
         compact::handle(&d, r).await

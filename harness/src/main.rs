@@ -216,6 +216,15 @@ async fn main() -> Result<()> {
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
     );
 
+    // Cards of the iii model the person already answered by a message, left
+    // open by a harness that did not settle them then (or a settle a restart
+    // cut short): settled from the transcript, so they leave the Needs-you
+    // index. Non-blocking: transcript reads never delay ready.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::ask_store::heal_answered_at_boot(&deps).await });
+    }
+
     // Background GC of durable bindings orphaned across restarts (their owner
     // session may have been deleted while this harness was down), the replay
     // that re-creates every surviving binding's observer, then the binding

@@ -206,7 +206,8 @@
           "control-plane",
           "kanban",
           "expiry",
-          "notification"
+          "notification",
+          "message"
         ],
         "type": "string"
       },
@@ -716,7 +717,8 @@
           "control-plane",
           "kanban",
           "expiry",
-          "notification"
+          "notification",
+          "message"
         ],
         "type": "string"
       },

@@ -76,6 +76,41 @@
 
 ### Fixed
 
+- An iii agent's `harness::ask` card stayed `open` (and a `question` item of the Needs-you index
+  for every app) after the person answered it the way its tool result says, with their next
+  message: the apps send the card's `Header: answer` lines through `harness::send`, and only
+  `harness::ask::answer`, dismiss, withdraw, expiry and purge closed the entry. A person's message
+  to the session through `harness::send` now settles the session's open cards of the iii model
+  asked before it was sent, just after the send has answered (its result and latency never wait
+  on the ask store): state `answered`, outcome `answered`, `by: {channel: "message"}` (a new
+  channel, set by the harness only: `ask::answer` and `ask::dismiss` refuse it), the message text
+  as `answer_text` (at most 4,096 bytes), and `harness::on-ask-settled` and the Needs-you item as
+  on every settle. Nothing is delivered or appended: the message is the answer. A send is a
+  person's only when it carries an `idempotency_key` (every app, ADE and terminal-client send
+  does), has no session stamp, is no observer's activation, and its engine-stamped caller is not
+  one of the workers that send on their own (`a2ui`, `acp-client`, `code-runner`, `control-plane`,
+  `eval`, `iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`); `/compact`, a message
+  without text, a deduplicated retry and the harness's in-process sends (a side chat's summary
+  prompt) never are. An unkeyed send (the iii CLI, a script) settles nothing. A worker's card
+  (`deliver_to`, or a `permission`, `trust` or `terminal` object) is still answered through
+  `harness::ask::answer` only. A settle that fails is tried again (1 s doubling to 60 s, 10 tries
+  in all, then left to the boot heal); closing one card gives up after 16 compare-and-set tries
+  against writers that keep changing it. A person's send stamps its idempotency record (written
+  on the send path already) with `person: true`; the transcript row itself stays origin-less,
+  because any origin marks a user row as no person's for memory, session search and handoff. The
+  legacy `harness::ask::settle` closes the card's entry too, delivering nothing (`answered` with
+  `by.channel` `chat`, or `dismissed`), tried again the same way when that fails. At boot, in the
+  background, an open card of the iii model closes when the console's `harness::ask::settle`
+  record names it, or when the transcript after the card's result holds a later user message (no
+  origin, not a card's delivered answer, sent after the card was asked) that is stamped a person's
+  in that session or, sent before this harness began stamping, is the card's own formatted answer:
+  one `Header: label` line per question in order, each answer an option label (a multi-select's
+  labels in option order, joined with `, `), never an Other text. The first boot records when
+  stamping began (`harness_ask` key `/person-stamps-since`, written once). Each session's
+  transcript is read once for all its open cards and the first answering message settles a card;
+  a session that cannot be read is logged and tried again on its own (up to 10 tries) while the
+  others settle. Cards stuck by an earlier harness that the person answered through the card leave
+  the Needs-you index without anyone writing again.
 - A worker's relay state set while its card's answer was in delivery left the card
   `answering`: the close now keeps it.
 - The 120 s watch of an `applying` relay could be lost: an older `harness::ask::relay` call
