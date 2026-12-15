@@ -1,0 +1,516 @@
+#![cfg(feature = "test-fixtures")]
+//! An agent's own sign-in against the fake ACP agent: its ways, its ends,
+//! and what it lets out.
+
+mod support;
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use acp_client::config::RawConfig;
+use acp_client::sign_in::{OVER, Phase, Secret, SignInState, SignInTimings};
+use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use support::agent_running;
+use support::{Started, boot_with_options, eventually, fast_run, options, wants_v2};
+
+fn timings() -> SignInTimings {
+    SignInTimings {
+        whole: Duration::from_secs(30),
+        kept: Duration::from_secs(30),
+        status_wait: Duration::from_millis(500),
+    }
+}
+
+/// The fake agent, signed out through `account` (a file not made yet), and
+/// speaking v2 when `v2`.
+struct SignedOut {
+    s: Started,
+    account: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+async fn signed_out(script: Value, v2: bool) -> SignedOut {
+    signed_out_with(script, v2, timings()).await
+}
+
+async fn signed_out_with(mut script: Value, v2: bool, sign_in: SignInTimings) -> SignedOut {
+    let dir = tempfile::tempdir().unwrap();
+    let account = dir.path().join("account");
+    script["account"] = json!(account);
+    if v2 {
+        script["protocol"] = json!(2);
+    }
+    let s = boot_on(script, v2, sign_in).await;
+    assert_eq!(row_state(&s).await, "sign_in");
+    SignedOut {
+        s,
+        account,
+        _dir: dir,
+    }
+}
+
+async fn boot_on(script: Value, v2: bool, sign_in: SignInTimings) -> Started {
+    let mut options = options(fast_run(), None);
+    options.sign_in = sign_in;
+    let entry = if v2 { wants_v2() } else { json!({}) };
+    boot_with_options(script, entry, json!({}), options).await
+}
+
+async fn row_state(s: &Started) -> String {
+    let list = s.manager.list().await;
+    list.agents
+        .iter()
+        .find(|r| r.agent == "fake")
+        .unwrap()
+        .state
+        .clone()
+}
+
+/// Asks `status` until `done` holds, for at most 10 s.
+async fn until(
+    s: &Started,
+    first: SignInState,
+    done: impl Fn(&SignInState) -> bool,
+) -> SignInState {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut state = first;
+    while !done(&state) {
+        assert!(Instant::now() < deadline, "timed out at {state:?}");
+        state = s
+            .manager
+            .sign_in_status(&state.id, state.version)
+            .await
+            .unwrap();
+    }
+    state
+}
+
+fn ended(state: &SignInState) -> bool {
+    matches!(state.state, Phase::Done | Phase::Failed | Phase::Cancelled)
+}
+
+async fn run_to_end(s: &Started) -> SignInState {
+    let started = s.manager.sign_in_start("fake").await.unwrap();
+    until(s, started, ended).await
+}
+
+fn failure(state: &SignInState) -> String {
+    assert_eq!(state.state, Phase::Failed, "{state:?}");
+    let secret = state.secret.as_ref().expect("a failure says why");
+    secret.message.clone().unwrap()
+}
+
+fn logged(s: &Started, method: &str) -> Vec<Value> {
+    s.log()
+        .into_iter()
+        .filter(|f| f["method"] == method)
+        .map(|f| f["params"].clone())
+        .collect()
+}
+
+fn login(v2: bool) -> &'static str {
+    if v2 { "auth/login" } else { "authenticate" }
+}
+
+const LINK: &str = "https://example.com/device";
+const MESSAGE: &str = "Sign in and enter this code: ABCD-EFGH";
+
+fn link_question(url: &str, message: &str) -> Value {
+    json!({"method": "elicitation/create", "params": {"mode": "url", "elicitationId": "e1",
+        "requestId": 2, "url": url, "message": message}})
+}
+
+/// The worker's answer to the agent's request `id`, if it got one.
+fn answer_to(s: &Started, id: &str) -> Option<Value> {
+    s.log()
+        .into_iter()
+        .find(|f| f["id"] == id && f.get("method").is_none())
+}
+
+#[tokio::test]
+async fn one_method_starts_at_once_and_ends_signed_in() {
+    for v2 in [false, true] {
+        let SignedOut { s, account, _dir } = signed_out(json!({}), v2).await;
+        let started = s.manager.sign_in_start("fake").await.unwrap();
+        assert_eq!((started.agent.as_str(), started.version), ("fake", 1));
+        assert_eq!(s.manager.sign_in_count("fake"), 0);
+        let end = until(&s, started, ended).await;
+        assert_eq!(end.state, Phase::Done, "v2 {v2}: {end:?}");
+        assert_eq!(logged(&s, login(v2)), [json!({"methodId": "login"})]);
+        assert!(account.exists());
+        assert_eq!(row_state(&s).await, "ready");
+        assert_eq!(s.manager.sign_in_count("fake"), 1);
+    }
+}
+
+#[tokio::test]
+async fn several_methods_wait_for_a_choice_and_a_link_only_one_comes_first() {
+    let device = json!({"id": "device", "name": "Device code", "description": "Open a page"});
+    let SignedOut { s, _dir, .. } = signed_out(json!({"link_methods": [device]}), false).await;
+    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let choose = until(&s, started, |st| st.state != Phase::Starting).await;
+    assert_eq!(choose.state, Phase::Choose, "{choose:?}");
+    let ids: Vec<&str> = choose.methods.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["device", "login"]);
+    assert_eq!(choose.methods[0].name, "Device code");
+    assert_eq!(choose.methods[0].description, "Open a page");
+
+    let wrong = s.manager.sign_in_choose(&choose.id, "nope").await;
+    assert_eq!(wrong.unwrap_err(), "The agent has no such sign-in method.");
+    let still = s.manager.sign_in_status(&choose.id, 0).await.unwrap();
+    assert_eq!(still, choose);
+
+    let chosen = s
+        .manager
+        .sign_in_choose(&choose.id, "device")
+        .await
+        .unwrap();
+    assert!(chosen.version > choose.version);
+    assert!(chosen.other_ways, "{chosen:?}");
+    let end = until(&s, chosen, ended).await;
+    assert_eq!(end.state, Phase::Done, "{end:?}");
+    assert_eq!(logged(&s, "authenticate"), [json!({"methodId": "device"})]);
+}
+
+#[tokio::test]
+async fn a_link_shows_with_its_message_and_code_and_is_accepted() {
+    for v2 in [false, true] {
+        let script = json!({
+            "ask_before": {login(v2): link_question(LINK, MESSAGE)},
+            "answers": {login(v2): {"hang": true}},
+        });
+        let SignedOut { s, _dir, .. } = signed_out(script, v2).await;
+        let started = s.manager.sign_in_start("fake").await.unwrap();
+        let waiting = until(&s, started, |st| st.secret.is_some()).await;
+        assert_eq!(waiting.state, Phase::Waiting, "v2 {v2}");
+        assert_eq!(
+            waiting.secret,
+            Some(Secret {
+                url: Some(LINK.into()),
+                message: Some(MESSAGE.into()),
+                code: Some("ABCD-EFGH".into()),
+            })
+        );
+        assert!(!waiting.other_ways);
+        eventually("the agent got the answer", || async {
+            answer_to(&s, "perm-1").is_some()
+        })
+        .await;
+        assert_eq!(
+            answer_to(&s, "perm-1").unwrap()["result"],
+            json!({"action": "accept"})
+        );
+        s.manager.sign_in_cancel(&waiting.id).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_second_link_replaces_the_first() {
+    let frame = |id: &str, url: &str, message: &str| {
+        let mut frame = link_question(url, message);
+        frame["jsonrpc"] = json!("2.0");
+        frame["id"] = json!(id);
+        frame
+    };
+    let second = "https://example.com/device?again";
+    let script = json!({
+        "before": {"authenticate": [frame("l1", LINK, MESSAGE), frame("l2", second, "Enter WXYZ-2345 instead")]},
+        "answers": {"authenticate": {"hang": true}},
+    });
+    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let waiting = until(&s, started, |st| {
+        st.secret.as_ref().and_then(|x| x.url.as_deref()) == Some(second)
+    })
+    .await;
+    let secret = waiting.secret.unwrap();
+    assert_eq!(secret.message.as_deref(), Some("Enter WXYZ-2345 instead"));
+    assert_eq!(secret.code.as_deref(), Some("WXYZ-2345"));
+    s.manager.sign_in_cancel(&waiting.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_link_that_is_not_http_fails_the_sign_in() {
+    for url in ["javascript:alert(1)", "file:///etc/passwd"] {
+        let script = json!({"ask_before": {"authenticate": link_question(url, MESSAGE)}});
+        let SignedOut { s, account, _dir } = signed_out(script, false).await;
+        let end = run_to_end(&s).await;
+        assert_eq!(
+            failure(&end),
+            "The agent sent a link that is not a web address."
+        );
+        assert_eq!(end.secret.as_ref().unwrap().url, None);
+        let answer = answer_to(&s, "perm-1");
+        assert_ne!(
+            answer.map(|a| a["result"].clone()),
+            Some(json!({"action": "accept"}))
+        );
+        assert!(!account.exists());
+    }
+}
+
+#[tokio::test]
+async fn success_the_probe_contradicts_is_a_failure() {
+    let script = json!({"answers": {"authenticate": {"result": {}}}});
+    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let end = run_to_end(&s).await;
+    assert_eq!(failure(&end), "The agent still asks for a sign-in.");
+    assert_eq!(row_state(&s).await, "sign_in");
+}
+
+#[tokio::test]
+async fn an_agent_with_nothing_to_offer_says_so() {
+    let methods = json!([
+        {"id": "k", "name": "Key", "_meta": {"api-key": {}}},
+        {"id": "t", "name": "Terminal", "type": "terminal", "args": ["login"]},
+    ]);
+    let SignedOut { s, _dir, .. } = signed_out(json!({"auth_methods": methods}), false).await;
+    let detail = s.manager.cache("fake").await.unwrap().detail.unwrap();
+    let end = run_to_end(&s).await;
+    assert_eq!(
+        failure(&end),
+        format!("This agent has no sign-in that works from here. {detail}")
+    );
+    assert!(logged(&s, "authenticate").is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_that_dies_fails_the_sign_in_at_once() {
+    let script =
+        json!({"stderr": ["token store is locked"], "answers": {"authenticate": {"exit": 3}}});
+    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let at = Instant::now();
+    let end = run_to_end(&s).await;
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+    let why = failure(&end);
+    assert!(why.contains("token store is locked"), "{why}");
+}
+
+#[tokio::test]
+async fn an_agent_that_writes_what_is_not_acp_fails_at_once() {
+    let script = json!({
+        "before": {"authenticate": [format!("Open {LINK} and enter ABCD-EFGH")]},
+        "answers": {"authenticate": {"hang": true}},
+    });
+    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let at = Instant::now();
+    let end = run_to_end(&s).await;
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+    assert_eq!(failure(&end), "The agent wrote output that is not ACP.");
+}
+
+#[tokio::test]
+async fn the_agents_error_is_the_reason() {
+    let error = json!({"error": {"code": -32000, "message": "denied"}});
+    let SignedOut { s, _dir, .. } =
+        signed_out(json!({"answers": {"authenticate": error}}), false).await;
+    assert_eq!(failure(&run_to_end(&s).await), "denied");
+}
+
+fn hanging() -> Value {
+    json!({"answers": {"authenticate": {"hang": true}}})
+}
+
+async fn waiting(s: &Started) -> SignInState {
+    let started = s.manager.sign_in_start("fake").await.unwrap();
+    until(s, started, |st| st.state == Phase::Waiting).await
+}
+
+#[tokio::test]
+async fn cancel_ends_it_and_a_start_after_it_begins_anew() {
+    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let first = waiting(&s).await;
+    let cancelled = s.manager.sign_in_cancel(&first.id).await.unwrap();
+    assert_eq!(cancelled.state, Phase::Cancelled);
+    #[cfg(target_os = "linux")]
+    assert!(!agent_running(&s.agent));
+    let again = s.manager.sign_in_cancel(&first.id).await.unwrap();
+    assert_eq!(again, cancelled);
+    let next = s.manager.sign_in_start("fake").await.unwrap();
+    assert_ne!(next.id, first.id);
+    s.manager.sign_in_cancel(&next.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_start_returns_the_running_one() {
+    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let first = waiting(&s).await;
+    let second = s.manager.sign_in_start("fake").await.unwrap();
+    assert_eq!(second, first);
+    s.manager.sign_in_cancel(&first.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn it_ends_when_its_time_is_up() {
+    let short = SignInTimings {
+        whole: Duration::from_secs(1),
+        ..timings()
+    };
+    let SignedOut { s, _dir, .. } = signed_out_with(hanging(), false, short).await;
+    let end = run_to_end(&s).await;
+    assert_eq!(failure(&end), "The sign-in took longer than 1 second.");
+    #[cfg(target_os = "linux")]
+    assert!(!agent_running(&s.agent));
+}
+
+#[tokio::test]
+async fn an_ended_one_is_gone_after_a_while() {
+    let short = SignInTimings {
+        kept: Duration::from_millis(200),
+        ..timings()
+    };
+    let SignedOut { s, _dir, .. } = signed_out_with(json!({}), false, short).await;
+    let end = run_to_end(&s).await;
+    assert_eq!(s.manager.sign_in_status(&end.id, 0).await.unwrap(), end);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        s.manager.sign_in_status(&end.id, 0).await.unwrap_err(),
+        OVER
+    );
+    assert_eq!(s.manager.sign_in_cancel(&end.id).await.unwrap_err(), OVER);
+}
+
+#[tokio::test]
+async fn status_waits_for_something_new_and_then_answers_the_same() {
+    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let first = waiting(&s).await;
+    let at = Instant::now();
+    let same = s
+        .manager
+        .sign_in_status(&first.id, first.version)
+        .await
+        .unwrap();
+    assert!(
+        at.elapsed() >= Duration::from_millis(450),
+        "{:?}",
+        at.elapsed()
+    );
+    assert_eq!(same, first);
+    let at = Instant::now();
+    let older = s.manager.sign_in_status(&first.id, 0).await.unwrap();
+    assert!(at.elapsed() < Duration::from_millis(200));
+    assert_eq!(older, first);
+    s.manager.sign_in_cancel(&first.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_or_removed_entry_ends_it() {
+    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let first = waiting(&s).await;
+    let mut changed = s.config.clone();
+    changed["agents"]["fake"]["env"]["SOMETHING"] = json!("else");
+    s.manager
+        .apply_config(RawConfig::from_value(&changed))
+        .await;
+    let end = until(&s, first, ended).await;
+    assert_eq!(failure(&end), "The agent's settings changed. Start again.");
+
+    let second = waiting(&s).await;
+    let mut removed = changed.clone();
+    removed["agents"].as_object_mut().unwrap().remove("fake");
+    s.manager
+        .apply_config(RawConfig::from_value(&removed))
+        .await;
+    let end = until(&s, second, ended).await;
+    assert_eq!(failure(&end), "The agent was removed or turned off.");
+    #[cfg(target_os = "linux")]
+    eventually("the agent stopped", || async { !agent_running(&s.agent) }).await;
+}
+
+#[tokio::test]
+async fn shutdown_ends_it() {
+    let SignedOut { s, _dir, .. } = signed_out(hanging(), false).await;
+    let first = waiting(&s).await;
+    s.manager.shutdown().await;
+    let end = s.manager.sign_in_status(&first.id, 0).await.unwrap();
+    assert_eq!(end.state, Phase::Cancelled);
+    #[cfg(target_os = "linux")]
+    assert!(!agent_running(&s.agent));
+    assert!(s.manager.sign_in_start("fake").await.is_err());
+}
+
+#[tokio::test]
+async fn only_the_sign_in_sees_the_display_and_says_it_shows_links() {
+    const BROWSER: &str = "acp-client-sign-in-test-browser";
+    // SAFETY: no other test of this binary reads `BROWSER`, and std's env
+    // lock orders this against the `std::env::var` of the spawns.
+    unsafe { std::env::set_var("BROWSER", BROWSER) };
+    let s = boot_on(json!({}), false, timings()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    run_to_end(&s).await;
+
+    let envs = s.agent.envs();
+    assert_eq!(envs.len(), 3, "the probe, the turn and the sign-in");
+    let browsers: Vec<&Value> = envs.iter().map(|e| &e["BROWSER"]).collect();
+    assert_eq!(browsers, [&Value::Null, &Value::Null, &json!(BROWSER)]);
+    let links: Vec<bool> = s
+        .agent
+        .log()
+        .iter()
+        .filter(|f| f["method"] == "initialize")
+        .map(|f| {
+            f["params"]["clientCapabilities"]["elicitation"]
+                .get("url")
+                .is_some()
+        })
+        .collect();
+    assert_eq!(links, [false, false, true]);
+}
+
+/// Every `tracing` line of this test binary, for the test that reads them.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Lines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The global subscriber, not a scoped one: a callsite another test's
+/// thread reaches first would stay off for a scoped one.
+fn capture() -> Lines {
+    static LINES: std::sync::OnceLock<Lines> = std::sync::OnceLock::new();
+    LINES
+        .get_or_init(|| {
+            let lines = Lines::default();
+            let writer = lines.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            tracing::subscriber::set_global_default(subscriber).unwrap();
+            lines
+        })
+        .clone()
+}
+
+#[tokio::test]
+async fn nothing_secret_is_logged() {
+    let lines = capture();
+    // Words no other test of this binary uses, since they all log here.
+    let (link, message) = (
+        "https://unlogged.example/device",
+        "Unlogged words, code QWER-TYUI",
+    );
+    let methods = json!([{"id": "device-code-only-here", "name": "Device code"}]);
+    let script = json!({"auth_methods": methods, "ask_before": {"authenticate": link_question(link, message)}});
+    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let end = run_to_end(&s).await;
+    assert_eq!(end.state, Phase::Done, "{end:?}");
+
+    let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("device-code-only-here"), "{text}");
+    for secret in ["unlogged.example", "QWER-TYUI", "Unlogged words"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+}

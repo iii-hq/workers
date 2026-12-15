@@ -1,0 +1,625 @@
+//! An agent's own sign-in, run for the app: one at a time per agent, as a
+//! task that publishes its state through a `watch` channel. Its process is
+//! the only one told that links can be shown and given the display.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::timeout;
+
+use crate::builtin::iii_cli_env;
+use crate::config::AgentEntry;
+use crate::elicitation;
+use crate::manager::Manager;
+use crate::permission::single_line;
+use crate::probe::{self, Failure};
+use crate::process::{self, AgentProcess, DISPLAY_ENV, SpawnError, SpawnSpec};
+use crate::rpc::{Inbound, RpcError};
+use crate::wire::{self, Wire};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Starting,
+    Choose,
+    Waiting,
+    Checking,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl Phase {
+    fn ended(self) -> bool {
+        matches!(self, Phase::Done | Phase::Failed | Phase::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Method {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// What the agent wrote, under the key the SDK masks in traces.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+pub struct Secret {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct SignInState {
+    pub id: String,
+    /// The key of the agent's entry.
+    pub agent: String,
+    pub state: Phase,
+    /// 1 at the start, one more per change.
+    pub version: u64,
+    /// Only in `choose`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<Method>,
+    /// Only in `waiting`: a browser page cannot open on the worker's computer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_display: bool,
+    /// Only in `waiting`: the agent offered more than one way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub other_ways: bool,
+    /// In `waiting` and `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+}
+
+pub struct SignInTimings {
+    /// The whole sign-in, from its start.
+    pub whole: Duration,
+    /// How long an ended one stays readable.
+    pub kept: Duration,
+    /// How long `status` waits for something newer.
+    pub status_wait: Duration,
+}
+
+impl Default for SignInTimings {
+    fn default() -> Self {
+        SignInTimings {
+            whole: Duration::from_secs(15 * 60),
+            kept: Duration::from_secs(60),
+            status_wait: Duration::from_secs(25),
+        }
+    }
+}
+
+/// The text of a call that names a sign-in that is gone; the app looks for it.
+pub const OVER: &str = "This sign-in is over. Start a new one.";
+
+const MAX_TEXT_CHARS: usize = 300;
+const NO_METHOD: &str = "The agent has no such sign-in method.";
+const CHANGED: &str = "The agent's settings changed. Start again.";
+const GONE: &str = "The agent was removed or turned off.";
+const NOT_ACP: &str = "The agent wrote output that is not ACP.";
+
+/// How a sign-in ends from outside its work.
+type End = (Phase, Option<&'static str>);
+
+struct Record {
+    agent: String,
+    state: watch::Receiver<SignInState>,
+    end: mpsc::UnboundedSender<End>,
+    /// Taken by the first valid `choose`.
+    choice: Option<oneshot::Sender<String>>,
+}
+
+/// The sign-ins by id, and how many sign-ins each agent saw end in a probe.
+#[derive(Default)]
+pub(crate) struct SignIns {
+    records: Mutex<HashMap<String, Record>>,
+    counts: Mutex<HashMap<String, u64>>,
+}
+
+impl SignIns {
+    fn records(&self) -> std::sync::MutexGuard<'_, HashMap<String, Record>> {
+        self.records.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn raise(&self, key: &str) {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        *counts.entry(key.to_string()).or_default() += 1;
+    }
+
+    fn watch(&self, id: &str) -> Result<watch::Receiver<SignInState>, String> {
+        let records = self.records();
+        records.get(id).map(|r| r.state.clone()).ok_or(OVER.into())
+    }
+
+    /// Ends the running sign-ins of `key`, or of every agent, and gives their states.
+    pub(crate) fn end(&self, key: Option<&str>, end: End) -> Vec<watch::Receiver<SignInState>> {
+        let records = self.records();
+        records
+            .values()
+            .filter(|r| key.is_none_or(|k| r.agent == k) && !r.state.borrow().state.ended())
+            .map(|r| {
+                let _ = r.end.send(end);
+                r.state.clone()
+            })
+            .collect()
+    }
+}
+
+/// The state once it ended; one whose task is gone is as it was left.
+async fn ended(mut state: watch::Receiver<SignInState>) -> SignInState {
+    let _ = state.wait_for(|s| s.state.ended()).await;
+    state.borrow().clone()
+}
+
+/// Moves to `phase` with only the fields `fill` sets.
+fn to(tx: &watch::Sender<SignInState>, phase: Phase, fill: impl FnOnce(&mut SignInState)) {
+    tx.send_modify(|s| {
+        s.state = phase;
+        s.version += 1;
+        s.methods.clear();
+        s.no_display = false;
+        s.other_ways = false;
+        s.secret = None;
+        fill(s);
+    });
+}
+
+impl Manager {
+    /// Starts a sign-in of `key`, or gives the one that runs for it.
+    pub async fn sign_in_start(self: &Arc<Self>, key: &str) -> Result<SignInState, String> {
+        let entry = self.entry(key).await.ok_or_else(|| Manager::unknown(key))?;
+        let mut records = self.sign_ins.records();
+        // Under the lock `shutdown` ends them all with.
+        if self.is_closing() {
+            return Err("acp-client is stopping.".into());
+        }
+        if let Some(running) = records
+            .values()
+            .find(|r| r.agent == key && !r.state.borrow().state.ended())
+        {
+            return Ok(running.state.borrow().clone());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = watch::channel(SignInState {
+            id: id.clone(),
+            agent: key.to_string(),
+            state: Phase::Starting,
+            version: 1,
+            methods: vec![],
+            no_display: false,
+            other_ways: false,
+            secret: None,
+        });
+        let (end, ends) = mpsc::unbounded_channel();
+        let (choice, chosen) = oneshot::channel();
+        let first = rx.borrow().clone();
+        records.insert(
+            id.clone(),
+            Record {
+                agent: key.to_string(),
+                state: rx,
+                end,
+                choice: Some(choice),
+            },
+        );
+        drop(records);
+        tokio::spawn(run(self.clone(), entry, id, tx, ends, chosen));
+        Ok(first)
+    }
+
+    /// Picks the method of a sign-in in `choose`; gives its state after that.
+    pub async fn sign_in_choose(&self, id: &str, method: &str) -> Result<SignInState, String> {
+        let mut state = {
+            let mut records = self.sign_ins.records();
+            let record = records.get_mut(id).ok_or(OVER)?;
+            let current = record.state.borrow().clone();
+            if current.state == Phase::Choose {
+                if !current.methods.iter().any(|m| m.id == method) {
+                    return Err(NO_METHOD.into());
+                }
+                if let Some(choice) = record.choice.take() {
+                    let _ = choice.send(method.to_string());
+                }
+            }
+            record.state.clone()
+        };
+        let _ = state.wait_for(|s| s.state != Phase::Choose).await;
+        let state = state.borrow().clone();
+        Ok(state)
+    }
+
+    /// The state once it is newer than `version`, or after `status_wait`.
+    pub async fn sign_in_status(&self, id: &str, version: u64) -> Result<SignInState, String> {
+        let mut state = self.sign_ins.watch(id)?;
+        let wait = self.options.sign_in.status_wait;
+        let _ = timeout(wait, state.wait_for(|s| s.version > version)).await;
+        let state = state.borrow().clone();
+        Ok(state)
+    }
+
+    /// Ends the sign-in and answers once it ended; one that ended already is given as it is.
+    pub async fn sign_in_cancel(&self, id: &str) -> Result<SignInState, String> {
+        let state = {
+            let records = self.sign_ins.records();
+            let record = records.get(id).ok_or(OVER)?;
+            let _ = record.end.send((Phase::Cancelled, None));
+            record.state.clone()
+        };
+        Ok(ended(state).await)
+    }
+
+    /// How many sign-ins and sign-outs of `key` this worker saw end in a probe.
+    pub fn sign_in_count(&self, key: &str) -> u64 {
+        let counts = self
+            .sign_ins
+            .counts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        counts.get(key).copied().unwrap_or(0)
+    }
+
+    /// Ends the running sign-ins of agents an apply removed or changed.
+    pub(crate) fn end_sign_ins(&self, key: &str, changed: bool) {
+        let why = if changed { CHANGED } else { GONE };
+        self.sign_ins.end(Some(key), (Phase::Failed, Some(why)));
+    }
+
+    /// Ends every sign-in and waits until each stopped its process.
+    pub(crate) async fn end_all_sign_ins(&self) {
+        for state in self.sign_ins.end(None, (Phase::Cancelled, None)) {
+            ended(state).await;
+        }
+    }
+}
+
+/// The sign-in's task: its work, until it ends, a cancel, or the time is up.
+async fn run(
+    manager: Arc<Manager>,
+    entry: AgentEntry,
+    id: String,
+    tx: watch::Sender<SignInState>,
+    mut ends: mpsc::UnboundedReceiver<End>,
+    chosen: oneshot::Receiver<String>,
+) {
+    let timings = &manager.options.sign_in;
+    let mut agent: Option<AgentProcess> = None;
+    let (phase, why) = tokio::select! {
+        done = work(&manager, &entry, &tx, &mut agent, chosen) => match done {
+            Ok(()) => (Phase::Done, None),
+            Err(why) => (Phase::Failed, Some(why)),
+        },
+        Some((phase, why)) = ends.recv() => (phase, why.map(str::to_string)),
+        _ = tokio::time::sleep(timings.whole) => {
+            let took = format!("The sign-in took longer than {}.", span(timings.whole));
+            (Phase::Failed, Some(took))
+        }
+    };
+    if let Some(agent) = agent.take() {
+        agent.stop(manager.options.probe.stop_grace).await;
+    }
+    tracing::info!(agent = %entry.key, outcome = ?phase, "the sign-in ended");
+    to(&tx, phase, |s| {
+        s.secret = why.map(|why| Secret {
+            message: Some(single_line(&why, MAX_TEXT_CHARS)),
+            ..Secret::default()
+        });
+    });
+    drop(tx);
+    let kept = timings.kept;
+    let manager = Arc::downgrade(&manager);
+    tokio::time::sleep(kept).await;
+    if let Some(manager) = manager.upgrade() {
+        manager.sign_ins.records().remove(&id);
+    }
+}
+
+/// `whole` as the failure says it.
+fn span(whole: Duration) -> String {
+    let (n, unit) = match whole.as_secs() {
+        s if s >= 60 && s % 60 == 0 => (s / 60, "minute"),
+        s => (s, "second"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// From the start to the probe's verdict; `agent` holds the process while it runs.
+async fn work(
+    manager: &Arc<Manager>,
+    entry: &AgentEntry,
+    tx: &watch::Sender<SignInState>,
+    agent: &mut Option<AgentProcess>,
+    chosen: oneshot::Receiver<String>,
+) -> Result<(), String> {
+    let key = &entry.key;
+    let grace = manager.options.probe.stop_grace;
+    let tmp =
+        probe::temp_folder().map_err(|e| format!("Could not make a temporary folder: {e}"))?;
+    let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
+    let spec = SpawnSpec {
+        command: &entry.command,
+        args: &entry.args,
+        env: &entry.env,
+        engine_url: engine_url.as_deref(),
+        iii_env: iii_cli_env(manager.options.builtins, entry),
+        session: None,
+        path: path.as_deref(),
+        cwd: tmp.path(),
+        also: DISPLAY_ENV,
+    };
+    let mut offer = wire::offer(entry.protocol, false);
+    let (init, mut inbound) = loop {
+        let (started, inbound) = match process::spawn(&spec) {
+            Ok(started) => started,
+            Err(SpawnError::NotFound(_)) => {
+                return Err(format!(
+                    "`{}` was not found on the worker's PATH.",
+                    entry.command
+                ));
+            }
+            Err(SpawnError::Failed(e)) => return Err(e),
+        };
+        let started = agent.insert(started);
+        started.rpc.take_links();
+        let limit = manager.options.probe.initialize;
+        match probe::call(started, "initialize", wire::sign_in_params(offer), limit).await {
+            Ok(init) => break (init, inbound),
+            Err(_) if started.rpc.refused_v2() && offer == Wire::V2 => {
+                if let Some(old) = agent.take() {
+                    old.stop(grace).await;
+                }
+                offer = Wire::V1;
+            }
+            Err(failure) => {
+                let error = match failure {
+                    Failure::SignIn => "initialize asked for a sign-in".to_string(),
+                    Failure::Other(error) => error,
+                };
+                return Err(probe::with_stderr(started, error, grace).await);
+            }
+        }
+    };
+    let process = agent.as_mut().expect("the process started");
+    let offered = init.get("authMethods").and_then(Value::as_array);
+    let known: Vec<String> = manager
+        .cache(key)
+        .await
+        .map(|c| c.auth_methods.iter().filter_map(method_id).collect())
+        .unwrap_or_default();
+    let methods = usable(offered.map_or(&[][..], Vec::as_slice), &known);
+    let method = match &methods[..] {
+        [] => {
+            let detail = manager.cache(key).await.and_then(|c| c.detail);
+            let text = "This agent has no sign-in that works from here.";
+            return Err(detail.map_or(text.to_string(), |d| format!("{text} {d}")));
+        }
+        [one] => one.id.clone(),
+        _ => {
+            to(tx, Phase::Choose, |s| s.methods = methods.clone());
+            // Its sender lives as long as the record, which outlives this task.
+            chosen.await.map_err(|_| OVER.to_string())?
+        }
+    };
+    tracing::info!(agent = %key, method = %method, "the sign-in asks the agent to sign in");
+    let no_display = cfg!(target_os = "linux") && !has_display(entry);
+    to(tx, Phase::Waiting, |s| {
+        s.no_display = no_display;
+        s.other_ways = methods.len() > 1;
+    });
+    let login = match process.rpc.wire() {
+        Wire::V1 => "authenticate",
+        Wire::V2 => "auth/login",
+    };
+    let dropped = process.rpc.dropped_frames();
+    let rpc = &process.rpc;
+    // In a block: the request borrows the process, which a failure below reads.
+    let answer = {
+        let answer = rpc.request(login, json!({"methodId": method}));
+        tokio::pin!(answer);
+        let mut ticks = tokio::time::interval(Duration::from_millis(200));
+        let mut open = true;
+        loop {
+            tokio::select! {
+                answer = &mut answer => break answer,
+                message = inbound.recv(), if open => match message {
+                    Some(Inbound::Request { id, method, params })
+                        if method == elicitation::METHOD && params["mode"] == "url" =>
+                    {
+                        let url = params["url"].as_str().unwrap_or_default();
+                        if !is_web(url) {
+                            let _ = rpc.respond(id, Ok(elicitation::decline()));
+                            return Err("The agent sent a link that is not a web address.".into());
+                        }
+                        let message = params["message"].as_str().map(|m| single_line(m, MAX_TEXT_CHARS));
+                        to(tx, Phase::Waiting, |s| {
+                            s.no_display = no_display;
+                            s.other_ways = methods.len() > 1;
+                            s.secret = Some(Secret {
+                                url: Some(url.to_string()),
+                                code: message.as_deref().and_then(code),
+                                message,
+                            });
+                        });
+                        // After the state: the agent may wait for this before it listens.
+                        let _ = rpc.respond(id, Ok(json!({"action": "accept"})));
+                    }
+                    Some(other) => probe::refuse(process, other),
+                    None => open = false,
+                },
+                _ = ticks.tick() => {
+                    if rpc.dropped_frames() > dropped {
+                        return Err(NOT_ACP.into());
+                    }
+                }
+            }
+        }
+    };
+    match answer {
+        Ok(_) => {}
+        Err(RpcError::Remote { message, .. }) => return Err(message),
+        Err(RpcError::Closed) => {
+            let error = "The agent exited".to_string();
+            return Err(probe::with_stderr(process, error, grace).await);
+        }
+    }
+
+    to(tx, Phase::Checking, |_| {});
+    if let Some(done) = agent.take() {
+        done.stop(grace).await;
+    }
+    manager.sign_ins.raise(key);
+    // On a task of its own: a cancel here must not lose what the probe found.
+    let probing = manager.clone();
+    let key_owned = key.clone();
+    let row = tokio::spawn(async move { probing.probe(&key_owned).await })
+        .await
+        .map_err(|_| GONE.to_string())?
+        .map_err(|_| GONE.to_string())?;
+    match row.state.as_str() {
+        "ready" => Ok(()),
+        "sign_in" => Err("The agent still asks for a sign-in.".into()),
+        _ => Err(row
+            .detail
+            .unwrap_or_else(|| format!("The agent is {}.", row.state))),
+    }
+}
+
+/// A method's id: `methodId` (v2), else `id`.
+fn method_id(method: &Value) -> Option<String> {
+    let id = method.get("methodId").or_else(|| method.get("id"));
+    id.and_then(Value::as_str).map(str::to_string)
+}
+
+/// The methods a sign-in from here can run: no `type` or `agent`, and no key
+/// asked of us. Those not in `known` (listed only because links can be
+/// shown) first; each group in the agent's order.
+fn usable(offered: &[Value], known: &[String]) -> Vec<Method> {
+    let mut methods: Vec<(bool, Method)> = offered
+        .iter()
+        .filter(|m| m.get("type").is_none_or(|t| t.is_null() || t == "agent"))
+        .filter(|m| m.pointer("/_meta/api-key").is_none())
+        .filter_map(|m| {
+            let id = method_id(m).filter(|id| !id.is_empty())?;
+            let text = |key: &str| m[key].as_str().map(str::to_string);
+            let method = Method {
+                name: text("name").unwrap_or_else(|| id.clone()),
+                description: text("description").unwrap_or_default(),
+                id,
+            };
+            Some((known.contains(&method.id), method))
+        })
+        .collect();
+    // Stable: the agent's order holds within each group.
+    methods.sort_by_key(|(known, _)| *known);
+    methods.into_iter().map(|(_, m)| m).collect()
+}
+
+fn is_web(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// Whether the sign-in's process gets a display from the worker or its entry.
+fn has_display(entry: &AgentEntry) -> bool {
+    let parent = |k: &str| std::env::var(k).ok();
+    let env = process::child_env(&parent, &entry.env, None, &[], None, DISPLAY_ENV);
+    env.iter()
+        .any(|(k, v)| (k == "DISPLAY" || k == "WAYLAND_DISPLAY") && !v.is_empty())
+}
+
+/// The one word of `message` shaped like a code (`ABCD-EFGH`): two or more
+/// groups of at least three ASCII upper-case letters or digits joined by `-`.
+fn code(message: &str) -> Option<String> {
+    let shaped = |word: &&str| {
+        let groups: Vec<&str> = word.split('-').collect();
+        groups.len() >= 2
+            && groups.iter().all(|g| {
+                g.len() >= 3
+                    && g.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            })
+    };
+    let mut codes = message
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation()))
+        .filter(shaped);
+    match (codes.next(), codes.next()) {
+        (Some(one), None) => Some(one.to_string()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_is_the_one_word_shaped_like_one() {
+        assert_eq!(code("code ABCD-EFGH."), Some("ABCD-EFGH".into()));
+        assert_eq!(code("(ABC-123-XYZ9)"), Some("ABC-123-XYZ9".into()));
+        for none in [
+            "one-time code",
+            "AB-CD",
+            "ABCD-EFGH or WXYZ-2345",
+            "2026-12-15",
+            "no code here",
+            "",
+        ] {
+            assert_eq!(code(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn methods_drop_what_cannot_run_and_put_new_ones_first() {
+        let offered = [
+            json!({"id": "login", "name": "Log in"}),
+            json!({"id": "k", "name": "Key", "_meta": {"api-key": {}}}),
+            json!({"id": "t", "name": "Terminal", "type": "terminal"}),
+            json!({"methodId": "device", "name": "Device", "type": "agent", "description": "d"}),
+            json!({"id": "other", "type": "env_var"}),
+        ];
+        let methods = usable(&offered, &["login".to_string()]);
+        let ids: Vec<&str> = methods.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["device", "login"]);
+        assert_eq!(methods[0].description, "d");
+    }
+
+    #[test]
+    fn an_entry_can_give_the_display() {
+        let entry = |env: Value| {
+            crate::config::check_agent("x", &json!({"command": "x", "env": env})).unwrap()
+        };
+        assert!(has_display(&entry(json!({"DISPLAY": ":0"}))));
+        assert!(has_display(&entry(json!({"WAYLAND_DISPLAY": "wayland-0"}))));
+    }
+
+    #[test]
+    fn the_state_leaves_out_what_its_phase_does_not_have() {
+        let state = SignInState {
+            id: "i".into(),
+            agent: "a".into(),
+            state: Phase::Starting,
+            version: 1,
+            methods: vec![],
+            no_display: false,
+            other_ways: false,
+            secret: Some(Secret {
+                message: Some("m".into()),
+                ..Secret::default()
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&state).unwrap(),
+            json!({"id": "i", "agent": "a", "state": "starting", "version": 1, "secret": {"message": "m"}})
+        );
+    }
+}

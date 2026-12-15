@@ -24,6 +24,7 @@ use crate::host::{Host, state_get, state_set};
 use crate::probe::{ProbeTimings, probe};
 use crate::reconcile::Registry;
 use crate::runtime::{RunTimings, Runs};
+use crate::sign_in::{SignInTimings, SignIns};
 
 /// How long an apply waits for the built-ins' detection, which stats files
 /// and can hang on a stale network mount.
@@ -80,6 +81,7 @@ pub struct ManagerOptions {
     /// The cache folder the files of a person's message are written under
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
+    pub sign_in: SignInTimings,
     /// Run at the start of each detection, on its blocking thread, so a test
     /// can hold a detection the way a dead mount would.
     #[cfg(feature = "test-fixtures")]
@@ -157,6 +159,7 @@ pub struct Manager {
     rechecks: Mutex<Option<JoinHandle<()>>>,
     /// Set first by `shutdown`: no apply, probe or timer runs after it.
     closing: AtomicBool,
+    pub(crate) sign_ins: SignIns,
 }
 
 impl Manager {
@@ -181,6 +184,7 @@ impl Manager {
             rechecking: tokio::sync::Mutex::new(()),
             rechecks: Mutex::new(None),
             closing: AtomicBool::new(false),
+            sign_ins: SignIns::default(),
         })
     }
 
@@ -311,6 +315,12 @@ impl Manager {
             let shell = self.claim_shell_read(&mut inner);
             (fresh, gone, shell)
         };
+        for (key, _) in &gone {
+            self.end_sign_ins(key, false);
+        }
+        for entry in &fresh {
+            self.end_sign_ins(&entry.key, true);
+        }
         // In the background: a login shell runs the person's startup files.
         if let Some(shell) = shell {
             let manager = self.clone();
@@ -656,7 +666,7 @@ impl Manager {
         }
     }
 
-    fn unknown(key: &str) -> String {
+    pub(crate) fn unknown(key: &str) -> String {
         format!("No agent `{key}` is configured, or it is disabled.")
     }
 
@@ -874,6 +884,7 @@ impl Manager {
             task.abort();
             let _ = task.await;
         }
+        self.end_all_sign_ins().await;
         self.stop_all().await;
         self.registry.clear().await;
     }

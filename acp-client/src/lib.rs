@@ -21,6 +21,7 @@ pub mod report;
 pub mod rpc;
 pub mod runtime;
 pub mod sessions;
+pub mod sign_in;
 pub mod subagents;
 pub mod task;
 pub mod transcript;
