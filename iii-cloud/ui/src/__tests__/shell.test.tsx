@@ -604,7 +604,7 @@ describe('the hand-over between places, end to end', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-2',
     })
-    expect(path()).toBe('Home / registry · dev / Deployment #2')
+    expect(path()).toBe('Home / registry · dev / #2')
   })
 
   it('chat cards open routes that exist: the check, the secrets page, a deployment followed, a deployment recorded', async () => {

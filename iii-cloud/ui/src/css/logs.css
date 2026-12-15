@@ -4,7 +4,7 @@
 /* The body: the controls start 16 under the tabs, full width. */
 [data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-place[data-page='logs'] {
   gap: 12px;
-  padding: 16px 36px 36px;
+  padding: 16px 40px 40px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-place[data-page='logs'] {
   padding: 12px 12px 12px;
@@ -119,7 +119,7 @@
 }
 [data-iii-ui='iii-cloud'] .lg-follow {
   padding: 0 14px 0 12px;
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-field);
 }
 [data-iii-ui='iii-cloud'] .lg-tool {
   width: 32px;
@@ -189,7 +189,7 @@
   box-sizing: border-box;
   padding: 0 12px;
   border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-field);
   background: none;
   color: var(--color-ink);
   font-family: var(--font-mono);
@@ -282,14 +282,19 @@
   outline: 2px solid var(--color-rule-focus);
   outline-offset: -2px;
 }
-/* A bar: neutral, red where its bucket has errors, to the size of the busiest. */
+/* A bar: neutral, its errors red at the foot, to the size of the busiest. */
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-col {
-  display: block;
+  display: flex;
+  flex-direction: column-reverse;
   min-height: 3px;
+  overflow: hidden;
   border-radius: var(--radius-xs) var(--radius-xs) 0 0;
   background: var(--color-ink-ghost);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-hist-col[data-level='error'] {
+/* Only the error share of a bar is red, at its foot. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-err {
+  display: block;
+  flex: none;
   background: var(--color-alert);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-zero {
@@ -572,7 +577,7 @@
   padding: 6px 14px 12px;
 }
 
-/* ---- a phone: the query bar full width, the rows of chips scroll sideways, a line wraps under its time ---- */
+/* ---- a phone: the query bar full width, the rows of chips and controls wrap, a line wraps under its time ---- */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lg-bar {
   flex-direction: column;
   align-items: stretch;
@@ -588,14 +593,10 @@
   display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.lg-controls, .lg-filters) {
-  flex-wrap: nowrap;
-  margin-right: -12px;
-  padding-right: 12px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.lg-controls, .lg-filters) > * {
-  flex-shrink: 0;
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lg-levels {
+  flex-wrap: wrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.lg-follow, .lg-tool, .lg-level) {
   height: 44px;
@@ -672,4 +673,18 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-btn.iii-cloud-lrow-btn,
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-hist-bar.iii-cloud-hist-bar {
   min-height: 0;
+}
+
+/* The lines while they are read: a row of the list's height per line (cross-screen C10). */
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-skel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-skel-line {
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-skel-line:nth-child(odd) {
+  width: 85%;
 }

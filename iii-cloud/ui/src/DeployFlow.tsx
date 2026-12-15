@@ -197,6 +197,8 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else if (shown && asked && isFailedDeploy(asked)) {
+    // The record is a place of its own: the cloud's page head, no back link (the Deployments tab is the way back).
+    checkPlace = true
     body = (
       <>
         {/* An agent's card proposed canceling it: it failed, so there is nothing to cancel. */}

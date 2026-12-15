@@ -592,7 +592,7 @@ describe('the deployment', () => {
     await board('deploy-follow-failed', {}, cloudList())
     expect(title()).toBe('The search worker ran out of memory while starting')
     // The record's path names it; what serves comes from iii cloud's list.
-    expect(path()).toBe('Home / registry · dev / Deployment #6')
+    expect(path()).toBe('Home / registry · dev / #6')
     expect(text()).toContain('dev still serves #5. Nothing changed for your users.')
     const cause = region('Workers, open')
     expect(cause?.textContent).toContain('Machines in the jobs group on dev have 512 MB')

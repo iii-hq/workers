@@ -14,7 +14,7 @@ export const kindsOf = (level: Level) =>
   KINDS.filter((k) => LOG_LEVELS.indexOf(k) >= LOG_LEVELS.indexOf(level ?? 'debug'))
 
 /**
- * The lines of the page's filters over time: a neutral bar per bucket, red where the bucket has errors. The
+ * The lines of the page's filters over time: a neutral bar per bucket, red only for the error share of a bucket. The
  * time is picked on the bars themselves: a drag across them reads that window, a bar alone reads its own span (a
  * touch or a key does the same; Shift and the arrows span). The page reads the new window when `onRange` says it.
  */
@@ -178,11 +178,11 @@ export function LogsChart({
                 }}
               >
                 {n ? (
-                  <span
-                    className="iii-cloud-hist-col"
-                    data-level={kinds.includes('error') && x.error ? 'error' : undefined}
-                    style={{ height: `${Math.max(4, (n / top) * 100)}%` }}
-                  />
+                  <span className="iii-cloud-hist-col" style={{ height: `${Math.max(4, (n / top) * 100)}%` }}>
+                    {kinds.includes('error') && x.error ? (
+                      <span className="iii-cloud-hist-err" style={{ height: `${(x.error / n) * 100}%` }} />
+                    ) : null}
+                  </span>
                 ) : (
                   <span className="iii-cloud-hist-zero" />
                 )}
@@ -220,7 +220,7 @@ export function LogsChart({
         <p className="iii-cloud-hist-help">
           {narrow
             ? `Each bar is ${per}. Tap one to read it.`
-            : `Each bar is ${per}, red where it has errors. Drag across the bars to read that window.`}
+            : `Each bar is ${per}, the red part is its errors. Drag across the bars to read that window.`}
         </p>
       </>
     )
