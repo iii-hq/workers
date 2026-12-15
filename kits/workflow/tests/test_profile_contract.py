@@ -1593,7 +1593,8 @@ class ProfileContractTests(unittest.TestCase):
             "from your next reply it stands in place of Alone, Review, Runs, Turns and the module lines above.",
             # 0.2.1: a dispatched ticket that is no run ticket, and a change under finish=pr, have modules of their own.
             # 0.2.6: so does a ticket the goal names, without board=on; only new tickets, rounds or a plan load it.
-            "Load it when the message carries `resume=`, `board=on` or `board=one`, or `project=` with no ticket key; "
+            "Load it when the args (a profile's defaults too) carry `resume=`, `board=on` or `board=one`, or `project=` "
+            "with no ticket key; "
             "when the person asks for new tickets, rounds or a plan to approve; before your first write, when a run "
             "will start under `approve=on`, `design=on`, "
             "`critic=on`, `votes=` or `judges=on`; for a change under `finish=pr-merge`; and on any notification or message "
@@ -2036,8 +2037,9 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn(" board=auto ", self.annex)
         # 0.2.0: the lean core names `board=on` and `board=one` only as args that load the program.
         self.assertEqual(self.core.count("board=one"), 1)
-        self.assertIn("Load it when the message carries `resume=`, `board=on` or `board=one`, or `project=` with no ticket "
-                      "key;", self.core)
+        # A profile's own `board=on` counts: a session set it aside because the message did not carry it.
+        self.assertIn("Load it when the args (a profile's defaults too) carry `resume=`, `board=on` or `board=one`, or "
+                      "`project=` with no ticket key;", self.core)
         section = self.annex.split("\n## Board off\n", 1)[1].split("\n## Runs\n", 1)[0]
         # With no run ticket: results whole in the chat, finish=pr by the outcome item 4 would give, no resume line.
         self.assertHasAll(section, [
@@ -2286,9 +2288,10 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(nobody, [
             "when your session's prompt says it is automated or unattended, or when the first message came from another "
             "session, a schedule or a board dispatch and not from a person",
-            "Then never offer a run and never ask a card.",
-            # 0.2.6: only a run waits for the person; the check sub-agent of Runs starts with nobody to answer too.
-            "A run starts only under `runs=on` (Runs).",
+            "Then offer no run and ask no card.",
+            # 0.2.6: only a run waits for the person. Two unattended sessions read the line before this one as a ban on the
+            # check sub-agent too, and one of them shipped a defect in 13 of 40 modules.
+            "A run starts only under `runs=on`; the check sub-agent (Runs) is no run and still starts.",
             # 0.2.1: nobody to answer changes no load: a dispatched ticket loads its module, a `resume=` the program.
             "Each line of Modules still applies."])
         self.assertNotIn("work alone and say so on the Review line", nobody)
@@ -2335,7 +2338,7 @@ class ProfileContractTests(unittest.TestCase):
         # line; a session with nobody to answer still offers no run and asks no card.
         self.assertIn("<runs=off, no time left, a refusal, no verdict, or judged not needed>", self.section(self.core, "Review"))
         self.assertNotIn("nobody to answer>", self.section(self.core, "Review"))
-        self.assertIn("Then never offer a run and never ask a card.", self.core)
+        self.assertIn("Then offer no run and ask no card.", self.core)
         # The release note says what the agent decides, why 0.2.4 is reversed, its cost and how to turn it off.
         section = changelog.split("\n## 0.2.6\n", 1)[1].split("\n## 0.2.5\n", 1)[0]
         self.assertHasAll(section, [
@@ -2375,7 +2378,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(stakes, [
             # 0.2.2: what the report says of a `fail` is said once, in the `independent:` Review line.
             "It runs once per delivery: after a `fail`, fix what it names yourself and run your own check again. "
-            "A second one runs only when the person asks. Start it as Runs says."])
+            "A second only when the person asks."])
         self.assertIn("- `independent: <n> checks, <n> passed`, then what a `fail` found and what you fixed", review)
         self.assertIn("- **self**: your own diff and the narrow check. Only for a change of at most five files that "
                       "touches none of the stakes below.", review)
@@ -2397,7 +2400,7 @@ class ProfileContractTests(unittest.TestCase):
                                    "choice between designs, never under `runs=off`.")
         self.assertNotIn("Load the program", review)
         # 0.2.6: the check is a run only on the person's words; otherwise Runs starts it as a sub-agent.
-        self.assertIn("Runs decides whether and how the last two start.", review)
+        self.assertIn("Runs says how the last two start.", review)
         self.assertNotIn("The last two are workflow runs", review)
         self.assertIn("- `none`", review)
         self.assertIn("- **Review:**", self.section(self.core, "Alone"))
@@ -2601,8 +2604,8 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.1: the dispatcher sends `<KEY>\nargs: [resume=<KEY>] project=<id> [rule args]`; `resume=` marks a run ticket.
         modules = self.section(self.core, "Modules")
         # 0.2.6: a ticket the goal names is worked alone too, unless `board=on` asks for the program.
-        self.assertIn("- `workflow-ticket`, a board ticket you work alone: on a kanban ticket key, with no `resume=` "
-                      "and no `board=on`.", modules.splitlines())
+        self.assertIn("- `workflow-ticket`, a board ticket you work alone: on a kanban ticket key, when no arg is "
+                      "`resume=` or `board=on`.", modules.splitlines())
         program = next(line for line in modules.splitlines() if line.startswith("- The program, "))
         # The program keeps `board=on`, `project=` with any other goal and a run ticket, not a ticket named in chat.
         self.assertIn("`resume=`, `board=on` or `board=one`, or `project=` with no ticket key;", program)
