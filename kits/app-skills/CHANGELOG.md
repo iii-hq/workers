@@ -3,9 +3,12 @@
 ## 0.2.1
 
 - **`iii base`**: a tool, product or service the user names for the work (a design app, a platform, a provider) is
-  part of the deliverable. A new section, "A tool the user names", has the agent look for real access first (a
-  function or installable worker, a ready harness that checks and reports, a web app driven in an interactive
-  browser session with the person signing in) and, when no path works or one needs the person, ask with
+  part of the deliverable. A new section, "A tool the user names", has the agent delegate first: a ready external
+  harness (Claude Code and the like) runs with the person's own tools, integrations and signed-in accounts, so it
+  gets the whole job (reach the tool, do the work there, or stop and report without making a substitute), and the
+  agent opens no browser, installs nothing and asks nothing before that child has tried. Only without such a
+  harness does it look for access itself (a function or installable worker, a web app in an interactive browser
+  session with the person signing in), and when no path works or the only one needs the person, it asks with
   `harness::ask` before doing anything else. 0.2.0's plan B ("if it is not reachable, say so and do Y") let the
   agent decide alone that a named tool was out of reach after one empty function search, build a substitute, record
   the swap as an assumption and tell the child it had no access nobody had tested. The plan B no longer replaces a
