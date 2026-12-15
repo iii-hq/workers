@@ -157,15 +157,18 @@ async fn drive(exact: bool) -> Result<()> {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-    // Keep the manager's last 4 KiB of stderr, so its own failure reason can
-    // reach this test's error (see `manager_failure`).
+    // Copy the manager's stderr to this test's stderr (the job log), and keep
+    // its last 4 KiB, so its own failure reason can reach this test's error
+    // (see `manager_failure`).
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let reader = manager.stderr.take().map(|mut pipe| {
         let said = said.clone();
         tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut log = tokio::io::stderr();
             let mut chunk = [0; 1024];
             while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+                let _ = log.write_all(&chunk[..n]).await;
                 let mut said = said
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
