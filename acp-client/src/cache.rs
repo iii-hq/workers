@@ -38,6 +38,9 @@ pub struct AgentCaps {
     /// cache stored before this reads false.
     #[serde(default)]
     pub additional_directories: bool,
+    /// v1 `auth.logout`; v2 has no such marker. A cache stored before this reads false.
+    #[serde(default)]
+    pub logout: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -298,6 +301,12 @@ impl AgentCache {
                     .and_then(|a| a.get("status"))
                     .filter(|v| !v.is_null()),
             ),
+            logout: advertised(
+                agent
+                    .get("auth")
+                    .and_then(|a| a.get("logout"))
+                    .filter(|v| !v.is_null()),
+            ),
         };
     }
 
@@ -314,6 +323,7 @@ impl AgentCache {
             prompt_image: marked("/session/prompt/image"),
             auth_status: marked("/auth/status"),
             additional_directories: marked("/session/additionalDirectories"),
+            logout: false,
         };
     }
 
@@ -558,6 +568,7 @@ mod tests {
                 prompt_image: true,
                 auth_status: false,
                 additional_directories: false,
+                logout: false,
             }
         );
         assert_eq!(
@@ -595,6 +606,7 @@ mod tests {
                 prompt_image: false,
                 auth_status: false,
                 additional_directories: false,
+                logout: false,
             }
         );
 
@@ -641,6 +653,7 @@ mod tests {
                 prompt_image: true,
                 auth_status: true,
                 additional_directories: true,
+                logout: false,
             }
         );
         assert_eq!(cache.auth_methods[0]["methodId"], "chat-gpt");
@@ -699,6 +712,28 @@ mod tests {
             .remove("auth_status");
         let back: AgentCache = serde_json::from_value(stored).unwrap();
         assert!(!back.caps.auth_status);
+    }
+
+    #[test]
+    fn logout_is_read_from_v1_auth_only() {
+        let logout = |answer: Value| {
+            let mut cache = AgentCache::new("fp");
+            cache.absorb_initialize(&answer);
+            cache.caps.logout
+        };
+        let v1 = |auth: Value| json!({"protocolVersion": 1, "agentCapabilities": {"auth": auth}});
+        assert!(logout(v1(json!({"logout": {}}))));
+        assert!(!logout(v1(json!({"logout": null}))));
+        assert!(!logout(v1(json!({"logout": false}))));
+        assert!(!logout(v1(json!({}))));
+        assert!(!logout(
+            json!({"protocolVersion": 2, "capabilities": {"auth": {"logout": {}}}})
+        ));
+
+        let mut stored = serde_json::to_value(AgentCache::new("fp")).unwrap();
+        stored["caps"].as_object_mut().unwrap().remove("logout");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert!(!back.caps.logout);
     }
 
     #[test]
