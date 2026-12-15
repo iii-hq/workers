@@ -56,6 +56,7 @@ describe('the sidebar', () => {
       'Deployments',
       'Logs',
       'Machines',
+      'Resources',
       'Secrets & variables',
       'Activity',
       'Settings',

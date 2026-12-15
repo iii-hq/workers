@@ -42,6 +42,8 @@ export type Route =
   | { at: 'deploy'; env: string; deploy?: string; cancel?: boolean }
   /** An environment; `deploy` opens that deployment's record. `note`: a line shown on arrival, never in a context. `newEnv`: the sidebar's New environment dialog is open (a string: the name already typed). */
   | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string; propose?: Proposed }
+  /** The environment's resources: what iii cloud made for it (Postgres by server, buckets, queues, caches) and how workers read them. */
+  | { at: 'resources'; env: string }
   /** The environment's secrets and variables. */
   | { at: 'secrets'; env: string }
   /** The environment's deployments, newest first; a row opens its record (`env` with `deploy`). */
@@ -146,6 +148,8 @@ export function routeFromContext(ctx: unknown): Route | null {
       return { at: 'deployments', env: str(c.env) ?? '' }
     case 'machines':
       return { at: 'machines', env: str(c.env) ?? '' }
+    case 'resources':
+      return { at: 'resources', env: str(c.env) ?? '' }
     case 'activity':
       return { at: 'activity', env: str(c.env) ?? '' }
     case 'settings':
@@ -217,6 +221,7 @@ export const PLACE_LABEL = {
   deployments: 'Deployments',
   logs: 'Logs',
   machines: 'Machines',
+  resources: 'Resources',
   secrets: 'Secrets & variables',
   activity: 'Activity',
   settings: 'Settings',
@@ -264,6 +269,8 @@ export function pathOf(r: Route, s: Status, _narrow = false): PathItem[] {
       return [projects, env(r.env), { label: PLACE_LABEL.logs }]
     case 'machines':
       return [projects, env(r.env), { label: PLACE_LABEL.machines }]
+    case 'resources':
+      return [projects, env(r.env), { label: PLACE_LABEL.resources }]
     case 'activity':
       return [projects, env(r.env), { label: PLACE_LABEL.activity }]
     case 'settings':

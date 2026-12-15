@@ -149,7 +149,17 @@ function ProjectItem({
 }
 
 /** The tabs of an environment, in the cloud's order: each is a route of the worker (`at`), Overview first. */
-const ENV_TABS = ['env', 'deploy', 'deployments', 'logs', 'machines', 'secrets', 'activity', 'settings'] as const
+const ENV_TABS = [
+  'env',
+  'deploy',
+  'deployments',
+  'logs',
+  'machines',
+  'resources',
+  'secrets',
+  'activity',
+  'settings',
+] as const
 type EnvTab = (typeof ENV_TABS)[number]
 const HOME_LABEL: Record<HomeTab, string> = {
   projects: 'Projects',
