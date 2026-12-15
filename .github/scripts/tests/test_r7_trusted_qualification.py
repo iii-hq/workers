@@ -298,9 +298,11 @@ class GrantEffects(unittest.TestCase):
         self.assertEqual(grant('r7_expected_names reference').stdout, 'iii-jail\n')
         self.assertEqual(grant('r7_expected_names candidate').stdout, 'iii-jail iii-sealed-vmm\n')
         self.assertNotEqual(grant('r7_expected_names other').returncode, 0)
-        # The base product text is the jail constant.
+        # The product's own jail text: this base's format string, or the
+        # literal that a later product pins in its unit test.
         source = (ROOT / 'sandbox-libkrun/crates/iii-init/src/jail/install.rs').read_text()
-        self.assertIn('profile iii-jail {path} flags=(unconfined) {{\\n  userns,\\n\\n  include if exists <local/iii-jail>\\n}}\\n', source)
+        self.assertTrue(JAIL_TEXT in source or 'profile iii-jail {path} flags=(unconfined) {{\\n  userns,\\n\\n'
+                        '  include if exists <local/iii-jail>\\n}}\\n' in source)
 
     def test_expected_s1_adds_exactly_the_reviewed_files_and_profiles(self):
         import hashlib
