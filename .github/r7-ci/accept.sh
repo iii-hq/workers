@@ -3,6 +3,7 @@ set -euo pipefail
 phase=60
 trap 'rc=$?; if (( rc != 0 )); then exit "$phase"; fi' EXIT
 umask 077
+[[ $# == 4 || ( $# == 6 && $5 == reference && ( $6 == active || $6 == inactive ) ) ]]
 scenario=$1; name=$2; uid=$3; gid=$4
 [[ $(findmnt -no PROPAGATION /) == private ]]
 phase=61
@@ -29,4 +30,9 @@ else
 fi
 phase=63
 cd /
-exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --ambient-caps=-all --inh-caps=-all env -i PATH=/usr/bin:/bin HOME=/run/r7 TMPDIR=/run/r7 XDG_RUNTIME_DIR=/run/r7 SEALED_TEST_ADAPTER=/infra/adapter SEALED_TEST_PEER=/infra/peer /usr/bin/python3 -I /infra/execute.py "$scenario" "$name"
+python=(/usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups --ambient-caps=-all --inh-caps=-all /usr/bin/env -i
+        PATH=/usr/bin:/bin HOME=/run/r7 TMPDIR=/run/r7 XDG_RUNTIME_DIR=/run/r7 SEALED_TEST_ADAPTER=/infra/adapter SEALED_TEST_PEER=/infra/peer /usr/bin/python3 -I)
+if [[ $# == 6 ]]; then
+  exec "${python[@]}" -c 'import os,sys; os.execv("/infra/harness", ["/infra/harness", "harness", *sys.argv[1:]])' "$scenario" "$6"
+fi
+exec "${python[@]}" /infra/execute.py "$scenario" "$name"

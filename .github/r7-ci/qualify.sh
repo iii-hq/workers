@@ -30,7 +30,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
 base=/opt/r7-qualification
 if [[ $0 == "$src/qualify.sh" ]]; then
   mkdir -m 0755 "$base"
-  for f in qualify.sh diagnostics.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c python-requirements.txt; do install -m 0555 "$src/$f" "$base/$f"; done
+  for f in qualify.sh diagnostics.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c ns-reference.c python-requirements.txt; do install -m 0555 "$src/$f" "$base/$f"; done
   exec /bin/bash "$base/qualify.sh" "$@"
 fi
 [[ $0 == "$base/qualify.sh" ]]
@@ -92,7 +92,7 @@ stage=prepare-paths
 install -d -m 0700 -o r7deps -g r7deps "$base/deps"
 install -d -m 0700 -o r7build -g r7build "$base/work" "$base/out"
 mkdir -p "$r"/{work,out,source,infra/site,deps,run/r7,run/systemd/resolve,iii-note-project,iii-note-state,usr/local/libexec/iii,usr/local/lib/python3.12/dist-packages}
-for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c python-requirements.txt; do install -m 0555 "$base/$f" "$r/infra/$f"; done
+for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c ns-reference.c python-requirements.txt; do install -m 0555 "$base/$f" "$r/infra/$f"; done
 find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/fusermount3" -exec chmod a-s {} +
 # Only the host resolver's dedicated NSS socket, not a private-address HTTP
 # exception, the system bus, or the runner's general /run.
@@ -118,37 +118,69 @@ r7_unit peer systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-pee
 stage=peer-retirement
 unit_gone r7-peer
 install -m 0555 "$base/deps/peer" "$r/infra/peer"
+# Capture the trusted, statically built fixture before any other producer runs.
+install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"
 if [[ $2 == live-folder ]]; then
   stage=deps
   r7_unit deps systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-deps /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin /bin/bash /infra/deps.sh live-folder
   stage=deps-retirement
   unit_gone r7-deps
 fi
+stage=device-setup
+accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=180s)
+devices=(/dev/net/tun)
+[[ $1 != x86_64 ]] || devices+=(/dev/kvm)
+if [[ $2 == live-folder ]]; then
+  devices+=(/dev/fuse)
+  accept_props+=(-p "BindReadOnlyPaths=$base/deps/site:/infra/site")
+fi
+for dev in "${devices[@]}"; do
+  [[ -c $dev ]]; setfacl -m u:r7accept:rw "$dev"; accept_props+=(-p "BindPaths=$dev")
+done
+stage=profile-setup
+aa=inactive
+if [[ -e /sys/module/apparmor/parameters/enabled ]]; then
+  setting=$(cat /sys/module/apparmor/parameters/enabled)
+  case $setting in Y) aa=active;; N) :;; *) exit 1;; esac
+fi
+if [[ $aa == active ]]; then
+  for path in /usr/local/libexec/iii/iii-jail /infra/adapter; do
+    printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile r7-%s %s%s flags=(unconfined) {\n userns,\n}\n' "${path##*/}" "$r" "$path" > "$base/profile"; apparmor_parser -a "$base/profile"
+  done
+fi
+accept_command=("${accept_props[@]}" /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$2" "$testname" "$(id -u r7accept)" "$(id -g r7accept)")
+# No candidate build or artifact exists yet. Use the ordinary immutable paths
+# in this fresh image; no alternate attachment, permission or exec override.
+stage=reference-install
+ref_paths=("$r/infra/harness" "$r/infra/adapter")
+[[ $1 != aarch64 ]] || ref_paths+=("$r/usr/local/libexec/iii/iii-jail")
+for dest in "${ref_paths[@]}"; do
+  [[ ! -e $dest && ! -L $dest ]]; install -m 0555 "$base/ns-reference" "$dest"
+done
+proof=$r/infra/ns-reference.result
+[[ ! -e $proof && ! -L $proof ]]; install -o r7accept -g r7accept -m 0200 /dev/null "$proof"
+stage=reference
+reference_status=0
+systemd-run "${accept_command[@]}" reference "$aa" || reference_status=$?
+stage=reference-retirement
+unit_gone r7-accept
+reference_rc=0
+r7_reference_result "$reference_status" "$aa" "$proof" || reference_rc=$?
+rm -- "$proof" "${ref_paths[@]}"
 stage=build
 r7_unit build systemd-run "${common[@]}" "${build[@]}" --unit=r7-build -p RuntimeMaxSec=40min -p User=r7build -p Group=r7build -p "BindReadOnlyPaths=$3/.git:/source" -p "BindPaths=$base/work:/work $base/out:/out" -p 'ReadWritePaths=/work /out' /usr/bin/env -i HOME=/work PATH=/usr/bin:/bin /bin/bash /infra/build.sh "$1" "$4" "$testname"
 stage=build-retirement
 unit_gone r7-build
 stage=artifact-import
 /usr/bin/python3 -IS "$base/transfer.py"
-stage=device-setup
-devices=(/dev/net/tun)
-[[ $1 != x86_64 ]] || devices+=(/dev/kvm)
-if [[ $2 == live-folder ]]; then
-  devices+=(/dev/fuse)
-  common+=(-p "BindReadOnlyPaths=$base/deps/site:/infra/site")
-fi
-for dev in "${devices[@]}"; do
-  [[ -c $dev ]]; setfacl -m u:r7accept:rw "$dev"; common+=(-p "BindPaths=$dev")
-done
-stage=profile-setup
-if [[ $(cat /sys/module/apparmor/parameters/enabled) == Y ]]; then
-  for path in /usr/local/libexec/iii/iii-jail /infra/adapter; do
-    printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile r7-%s %s%s flags=(unconfined) {\n userns,\n}\n' "${path##*/}" "$r" "$path" > "$base/profile"; apparmor_parser -a "$base/profile"
-  done
-fi
 stage=accept
-r7_unit accept systemd-run "${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=180s /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$2" "$testname" "$(id -u r7accept)" "$(id -g r7accept)"
+accept_rc=0
+r7_unit accept systemd-run "${accept_command[@]}" || accept_rc=$?
 stage=accept-retirement
 unit_gone r7-accept
 stage=image-unmount
 umount "$r"
+# The reference never substitutes for the real case; preserve failures from either.
+if (( accept_rc != 0 )); then stage=accept; exit "$accept_rc"; fi
+stage=reference-result
+exit "$reference_rc"
