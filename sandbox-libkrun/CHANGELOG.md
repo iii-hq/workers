@@ -47,6 +47,12 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 - The sandbox folder is removed even when a guest left a folder without write
   permission in it.
+- **No Python for live folders.** The jail's read view and the folder host's
+  notes mount are served by this binary (`__jail-view`,
+  `__folder-publisher`) with the VMM's own virtio-fs request decoder over
+  `/dev/fuse`, in place of the `pyfuse3`/`trio` scripts. `python3`, `pyfuse3`
+  and `trio` are no longer host prerequisites; `fusermount3` still is. The
+  read view now answers `statfs`, which the jail launcher checks.
 
 ## 0.5.3
 

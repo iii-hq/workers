@@ -30,6 +30,31 @@ pub fn drop_inherited_capabilities() {
     sealed::inherited::drop_inherited();
 }
 
+/// The hidden FUSE server execs of this binary: the jail's read view
+/// (`__jail-view`) and the folder host's notes mount (`__folder-publisher`).
+/// fd 0 is the data connection and fd 1 the FUSE device. `None` for any other
+/// exec.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn try_fuse_server_early() -> Option<i32> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut args = std::env::args_os().skip(1);
+    let mode = args.next()?;
+    let serve: fn(OwnedFd, OwnedFd) -> i32 = match mode.to_str()? {
+        cli::sealed_jail::VIEW_MODE => cli::sealed_jail::serve_view,
+        folder_host::PUBLISHER_MODE => folder_host::serve_publisher,
+        _ => return None,
+    };
+    if args.next().is_some() {
+        return Some(2);
+    }
+    // SAFETY: fresh exec, single-threaded; the parent set fd 0 and fd 1 for
+    // this mode and nothing else in this process owns them.
+    Some(serve(unsafe { OwnedFd::from_raw_fd(0) }, unsafe {
+        OwnedFd::from_raw_fd(1)
+    }))
+}
+
 /// Entry point for the dedicated, explicitly provisioned folder-host exec only.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]

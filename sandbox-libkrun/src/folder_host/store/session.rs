@@ -160,13 +160,13 @@ impl Session {
         };
         let (mut rpc, peer) = UnixStream::pair()?;
         rpc.set_read_timeout(Some(LIMIT))?;
-        let mut cmd = command("/usr/bin/python3");
-        cmd.args(["-I", "-B", "-c", include_str!("publisher.py")])
+        let mut cmd = command("/proc/self/exe");
+        cmd.arg(super::publisher::MODE)
             .stdin(Stdio::from(OwnedFd::from(peer)))
             .stdout(Stdio::from(fd));
         let parent = std::process::id() as libc::pid_t;
-        // SAFETY: only prctl/getppid/errno between fork and exec. Python can
-        // consume fd 1 but cannot elevate via another fusermount3 or set-ID tool.
+        // SAFETY: only prctl/getppid/errno between fork and exec. The publisher
+        // can consume fd 1 but cannot elevate via another fusermount3 or set-ID tool.
         unsafe {
             cmd.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0

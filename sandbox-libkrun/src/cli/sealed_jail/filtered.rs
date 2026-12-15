@@ -1,7 +1,10 @@
 //! Serve only the device created by our matching private launcher, using the
 //! connected data lane from FRV1. The helper is outside the guest PID namespace.
+//! It is this binary (`__jail-view`) with the VM's view backend and the
+//! vendored virtio-fs server behind `iii_filesystem::fuse_dev`.
 use super::{drain::Failure, frame, owner::Stop, unsupported};
 use crate::cli::jail_boot;
+use iii_filesystem::{LiveViewFs, fuse_dev};
 use std::{
     fs::File,
     io,
@@ -14,8 +17,45 @@ use std::{
         },
     },
     process::{Child, Command, Stdio},
+    sync::Arc,
     thread::{self, JoinHandle},
 };
+
+/// The hidden mode of this binary that serves the jail view.
+pub(crate) const VIEW_MODE: &str = "__jail-view";
+
+fn fuse_device(file: &File) -> io::Result<()> {
+    let m = file.metadata()?;
+    if !m.file_type().is_char_device() || m.rdev() != libc::makedev(10, 229) {
+        return Err(unsupported("launcher did not supply a FUSE device"));
+    }
+    Ok(())
+}
+
+/// `__jail-view`: fd 0 is the issuer's connected read lane, fd 1 the FUSE
+/// device that launcher A mounted. Exit 0 only when the kernel ends the
+/// connection (ENODEV): `Helper::finish` reads that as the view's end.
+pub(crate) fn serve_view(endpoint: OwnedFd, device: OwnedFd) -> i32 {
+    // SAFETY: credential getters without arguments.
+    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    if uid != euid || uid == 0 {
+        return 2;
+    }
+    let device = File::from(device);
+    let endpoint = File::from(endpoint);
+    let served = fuse_device(&device).and_then(|()| {
+        if !endpoint.metadata()?.file_type().is_socket() {
+            return Err(unsupported("view endpoint is not a socket"));
+        }
+        view(UnixStream::from(OwnedFd::from(endpoint)), &device)
+    });
+    if served.is_ok() { 0 } else { 1 }
+}
+
+/// The VM's admission and backend, served from a host FUSE device.
+fn view(endpoint: UnixStream, device: &impl fuse_dev::Device) -> io::Result<()> {
+    fuse_dev::serve(device, Arc::new(LiveViewFs::connect(endpoint)?))
+}
 
 fn fd(ctl: &UnixStream, tag: &[u8]) -> io::Result<OwnedFd> {
     match jail_boot::recv_ctl(ctl.as_raw_fd())? {
@@ -61,15 +101,12 @@ pub(super) struct Helper {
 impl Helper {
     pub fn start(ctl: &UnixStream, endpoint: UnixStream, stop: &Stop) -> io::Result<Self> {
         let device = File::from(fd(ctl, frame::DEVICE)?);
-        let m = device.metadata()?;
-        if !m.file_type().is_char_device() || m.rdev() != libc::makedev(10, 229) {
-            return Err(unsupported("launcher did not supply a FUSE device"));
-        }
+        fuse_device(&device)?;
         let watch = endpoint.try_clone()?;
-        let mut cmd = Command::new("/usr/bin/python3");
-        cmd.env_clear()
+        let mut cmd = Command::new("/proc/self/exe");
+        cmd.arg(VIEW_MODE)
+            .env_clear()
             .current_dir("/")
-            .args(["-I", "-B", "-c", include_str!("filtered.py")])
             .stdin(Stdio::from(OwnedFd::from(endpoint)))
             .stdout(device)
             .stderr(Stdio::null());
@@ -134,60 +171,58 @@ impl Drop for Helper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn python_reader_uses_existing_live_protocol_on_one_socket() {
-        use iii_filesystem::{FlatRead, serve_flat_read};
-        struct Notes(bool);
-        impl FlatRead for Notes {
-            fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
-                let mut names = vec![(2, b"first".to_vec())];
-                if self.0 {
-                    names.push((3, b"second".to_vec()));
-                }
-                self.0 = true;
-                Ok(names)
-            }
-            fn lookup(&mut self, name: &[u8]) -> io::Result<(u64, u64)> {
-                if name == b"second" && self.0 {
-                    Ok((3, 5))
-                } else {
-                    Err(io::ErrorKind::NotFound.into())
-                }
-            }
-            fn size(&mut self, node: u64) -> io::Result<u64> {
-                assert_eq!(node, 3);
-                Ok(5)
-            }
-            fn bytes(&mut self, node: u64, off: u64, count: u32) -> io::Result<Vec<u8>> {
-                assert_eq!((node, off, count), (3, 1, 2));
-                Ok(b"ew".to_vec())
-            }
+    /// A FUSE connection the kernel already ended.
+    struct Unmounted;
+    impl fuse_dev::Device for Unmounted {
+        fn receive(&self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(libc::ENODEV))
         }
+        fn reply(&self, _: &[u8]) -> io::Result<usize> {
+            unreachable!("no request was read")
+        }
+    }
+    struct Root(u64);
+    impl iii_filesystem::FlatRead for Root {
+        fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
+            Ok(Vec::new())
+        }
+        fn lookup(&mut self, _: &[u8]) -> io::Result<(u64, u64)> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn size(&mut self, node: u64) -> io::Result<u64> {
+            assert_eq!(node, 1);
+            Ok(self.0)
+        }
+        fn bytes(&mut self, _: u64, _: u64, _: u32) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+    }
+    /// The kernel protocol itself is tested in `iii_filesystem::fuse_dev`.
+    #[test]
+    fn view_admits_like_the_vm_and_ends_cleanly_only_on_enodev() {
+        use iii_filesystem::serve_flat_read;
+        use std::io::Write;
         let (host, peer) = UnixStream::pair().unwrap();
-        let serving = thread::spawn(move || serve_flat_read(host, Notes(false)));
-        let script = concat!(
-            "__name__ = 'reader_test'\n",
-            include_str!("filtered.py"),
-            r#"
-r = Reader(socket.socket(fileno=0))
-assert r.entries() == [(2,b'first')]
-for name in (b'.III', b'absent'):
-    try: r.lookup(name)
-    except Status as e: assert e.errno == errno.ENOENT
-    else: raise AssertionError('expected ENOENT')
-assert r.entries() == [(2,b'first'),(3,b'second')]
-assert r.lookup(b'second') == (3,5)
-assert r.size(3) == 5 and r.read(3,1,2) == b'ew'
-"#
-        );
-        let status = Command::new("/usr/bin/python3")
-            .args(["-I", "-B", "-c", script])
-            .env_clear()
-            .stdin(Stdio::from(OwnedFd::from(peer)))
-            .status()
-            .unwrap();
-        serving.join().unwrap().unwrap();
-        assert!(status.success());
+        let issuer = thread::spawn(move || serve_flat_read(host, Root(0)));
+        view(peer, &Unmounted).unwrap();
+        issuer.join().unwrap().unwrap();
+        // A root with content, a closed service or a queued stale reply is refused.
+        let (host, peer) = UnixStream::pair().unwrap();
+        let issuer = thread::spawn(move || serve_flat_read(host, Root(1)));
+        assert!(view(peer, &Unmounted).is_err());
+        issuer.join().unwrap().unwrap();
+        let (host, peer) = UnixStream::pair().unwrap();
+        drop(host);
+        assert!(view(peer, &Unmounted).is_err());
+        let (mut host, peer) = UnixStream::pair().unwrap();
+        host.write_all(b"stale").unwrap();
+        assert!(view(peer, &Unmounted).is_err());
+    }
+    #[test]
+    fn view_mode_refuses_a_device_that_is_not_fuse() {
+        let (endpoint, _issuer) = UnixStream::pair().unwrap();
+        let (device, _other) = UnixStream::pair().unwrap();
+        assert_eq!(serve_view(endpoint.into(), device.into()), 1);
     }
     #[test]
     fn clean_helper_exit_without_exact_unmount_message_is_not_a_drain() {

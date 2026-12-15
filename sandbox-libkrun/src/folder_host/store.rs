@@ -25,6 +25,7 @@ pub(super) use mounted::MountedOwner;
 pub(super) use session::{MTAB, unmount_ready};
 mod pins;
 mod publish;
+pub(super) mod publisher;
 pub(super) use data::Publisher;
 pub(super) use lease::Lease;
 #[cfg(test)]

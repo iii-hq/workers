@@ -12,7 +12,10 @@ use std::{
     fs::File,
     io::{self, Write},
     net::Shutdown,
-    os::{fd::FromRawFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, FromRawFd, RawFd},
+        unix::net::UnixStream,
+    },
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -103,6 +106,36 @@ impl Session {
     }
 }
 
+/// Fixed statfs values for a synthetic tree: block sizes and the name limit,
+/// no host numbers.
+pub fn synthetic_statfs() -> statvfs64 {
+    // SAFETY: statvfs64 consists of integer fields.
+    let mut st: statvfs64 = unsafe { std::mem::zeroed() };
+    st.f_bsize = 4096;
+    st.f_frsize = 4096;
+    st.f_namemax = 255;
+    st
+}
+
+/// The protocol is request/reply. Before the first request neither bytes nor
+/// EOF are valid; a queued stale reply must not satisfy the root probe.
+pub fn require_idle(fd: RawFd) -> io::Result<()> {
+    let mut ready = libc::pollfd {
+        fd,
+        events: libc::POLLIN | libc::POLLRDHUP,
+        revents: 0,
+    };
+    // SAFETY: one live pollfd, inspected without blocking or consuming data.
+    match unsafe { libc::poll(&mut ready, 1, 0) } {
+        0 => Ok(()),
+        -1 => Err(io::Error::last_os_error()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "grant channel is not idle before installation",
+        )),
+    }
+}
+
 /// Virtio-fs backend for a *connected*, private grant. Constructing it does
 /// not admit a directory, authenticate a peer or enable a VM launch path.
 pub struct LiveViewFs(Mutex<Session>);
@@ -114,6 +147,25 @@ impl LiveViewFs {
             handles: HashMap::new(),
             last: 0,
         }))
+    }
+    /// The VM and the jail admit an endpoint the same way: idle, and the
+    /// bounded read protocol answers the root probe with an empty root. A
+    /// closed or revoked service fails here, not at the first worker request.
+    pub fn connect(peer: UnixStream) -> io::Result<Self> {
+        require_idle(peer.as_raw_fd())?;
+        let fs = Self::from_endpoint(peer);
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 0,
+        };
+        if fs.getattr(ctx, ROOT, None)?.0.st_size != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid filtered root",
+            ));
+        }
+        Ok(fs)
     }
     fn session(&self) -> io::Result<MutexGuard<'_, Session>> {
         self.0.lock().map_err(|_| err(libc::EIO))
@@ -297,8 +349,10 @@ impl DynFileSystem for LiveViewFs {
         }
         Ok(())
     }
+    /// The jail launcher checks the mount with fstatfs, so an error here
+    /// fails its install.
     fn statfs(&self, _: Context, _: u64) -> io::Result<statvfs64> {
-        Err(err(libc::EOPNOTSUPP))
+        Ok(synthetic_statfs())
     }
     fn destroy(&self) {
         if let Ok(mut s) = self.session() {

@@ -36,6 +36,8 @@ pub use self::defs::uapi::VIRTIO_ID_FS as TYPE_FS;
 pub use self::device::Fs;
 pub use self::dyn_filesystem::{AddDirEntry, AddDirEntryPlus, DynFileSystem, DynFileSystemAdapter};
 pub use self::filesystem::ExportTable;
+// iii: the request decoder and dispatcher, for a host `/dev/fuse` loop.
+pub use self::server::Server;
 
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 mod defs {
