@@ -278,6 +278,8 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - shell::exec
   - web::fetch
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
+claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
+  skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 ```
 
 ## Anonymous usage reporting
@@ -1318,7 +1320,7 @@ deprecation is logged once per connection), `harness::projects::upsert
 
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,
-autocompact, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
+autocompact, skip_permissions, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
 is unique without regard to case; the colour is one of `blue`, `purple`,
 `teal`, `green`, `amber`, `rose`; a project has 1-20 absolute folders (`~` is
 expanded) and a folder sits in one project only (a folder nested in another
@@ -1331,8 +1333,8 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
@@ -1361,6 +1363,13 @@ Claude Code account its conversations run on (see
 [Claude Code accounts](#claude-code-accounts)). Its `autocompact` is
 `{ mode: "inherit" }` (the default), `{ mode: "off", tokens? }` (the size
 kept, inert) or `{ mode: "tokens", tokens }` (see [Autocompact](#autocompact)).
+Its `skip_permissions` is `{ mode: "inherit" }` (the default: the Chat
+settings' `claude_code.skip_permissions`), `{ mode: "on" }` (Claude Code runs
+with `--dangerously-skip-permissions` in its conversations) or `{ mode: "off" }`
+(it always asks); any other value is `bad_setting` with `field:
+"skip_permissions"`, an `update` without it keeps the stored value, and a
+project stored before it reads as `inherit` (see
+[Skipping Claude Code's permission prompts](#claude-code-accounts)).
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1426,15 +1435,29 @@ wrote since is never replaced.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
-default_model: { model, thinking_level } | null, titles: "harness" }`
+default_model: { model, thinking_level } | null, titles: "harness",
+claude_code: { skip_permissions } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
+
+`claude_code.skip_permissions` (claude-code-skip-permissions) is the global
+default of whether the `claude-code` harness's Claude Code skips its
+permission prompts, `false` until someone turns it on; a project's
+`skip_permissions` overrides it (see
+[Skipping Claude Code's permission prompts](#claude-code-accounts)). The key is
+always in the answer and in `on-changed`: a client hides its controls on a
+harness whose answer has no `claude_code`. `{ "patch": { "claude_code": {
+"skip_permissions": true } } }` turns it on; `false` or `null` turns it off,
+which is not stored. A `claude_code` that is not an object, another key in it,
+or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
+naming it (`claude_code`, `claude_code.<key>` or
+`claude_code.skip_permissions`).
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
@@ -1708,6 +1731,23 @@ carries it. The worker reports a usage limit with `harness::turn::report`
 window?, resets_at_ms?, account?}}`, which `harness::status` answers as the
 turn's `failure`, and writes the same `error` notice as the iii loop, which
 the Chat's limit card reads.
+
+**Skipping Claude Code's permission prompts.** Every turn of the harness
+`claude-code` (provider-claude-code) that reaches its worker resolves, when it
+starts, whether its Claude Code runs with `--dangerously-skip-permissions`
+(claude-code-skip-permissions): the conversation's project, when its
+`skip_permissions` is `{ mode: "on" }` or `{ mode: "off" }`, decides (a
+sub-agent's project is its parent's); otherwise the Chat settings'
+`claude_code.skip_permissions` does. `<namespace>::harness::turn` gets
+`skip_permissions { on, source }`, `source` being `project` or `global`,
+always, `on: false` included, so the worker tells "ask" from a harness without
+this setting (no key). When the conversation's metadata or the projects cannot
+be read, the turn follows the global value and the harness logs a warning; it
+never fails a turn for this. No other harness gets the key. The turn record
+keeps it, and the verbose `harness::status` shows it next to `account`. The
+worker applies it: it starts Claude Code with the flag, never for a
+conversation an iii agent started as its sub-agent, and a running Claude Code
+takes a change at its next idle turn.
 
 **The ledger.** `claude-code` turns have no price, so each model response's
 tokens (`input`, `output`, `cache_read`, `cache_write`) are added to the

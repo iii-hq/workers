@@ -81,6 +81,17 @@
             },
             "description": "The global autocompact setting (chat-projects phase 3): `off` (the default) or `tokens`; `tokens` and `instructions` stay while off."
           },
+          "claude_code": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ClaudeCodeConfig"
+              }
+            ],
+            "default": {
+              "skip_permissions": false
+            },
+            "description": "The claude-code harness's settings (claude-code-skip-permissions §1): `skip_permissions`, false by default. Always in the answer: clients hide its controls on a harness whose answer has no `claude_code` (D8), which reads here as the default."
+          },
           "default_model": {
             "anyOf": [
               {
@@ -109,6 +120,17 @@
           "default_model",
           "descriptions"
         ],
+        "type": "object"
+      },
+      "ClaudeCodeConfig": {
+        "description": "[`ChatEntry::claude_code`]: the Chat's settings for the `claude-code` harness (claude-code-skip-permissions §1). Read leniently: a key a later harness adds is ignored, so its entry never stops this one.",
+        "properties": {
+          "skip_permissions": {
+            "default": false,
+            "description": "Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "DefaultModel": {

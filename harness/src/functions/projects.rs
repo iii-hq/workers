@@ -32,19 +32,25 @@ pub const LIST_ID: &str = "harness::projects::list";
 pub const LIST_DESC: &str = "List the chat projects: named, coloured groups of folders, and the conversations \
      started in them (a conversation's `metadata.project_id`). Always send `{ \"version\": 2 }`; \
      it answers { version, revision, projects: [{ id, name, color, folders, account, autocompact, \
-     created_at_ms, updated_at_ms }] }. Without `version: 2` it answers the old saved-folder \
+     skip_permissions, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: \"inherit\" | \"on\" \
+     | \"off\" }, whether the project's Claude Code conversations skip permission prompts (inherit: the \
+     Chat settings' claude_code.skip_permissions). Without `version: 2` it answers the old saved-folder \
      list, kept for apps released before projects.";
 pub const CREATE_ID: &str = "harness::projects::create";
 pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { name, color, folders, account?, \
-     autocompact?, bring_existing? }; account is { mode: \"global\" } (the default) or { mode: \"pinned\", \
-     account_id } (invalid_account otherwise); autocompact is { mode: \"inherit\" } (the default), \
-     { mode: \"off\" } or { mode: \"tokens\", tokens } with 20,000-2,000,000 tokens (bad_setting, \
-     bad_tokens otherwise); bring_existing stamps the root conversations already in its folders. \
-     Answers { project, moved }.";
+     autocompact?, skip_permissions?, bring_existing? }; account is { mode: \"global\" } (the default) or \
+     { mode: \"pinned\", account_id } (invalid_account otherwise); autocompact is { mode: \"inherit\" } \
+     (the default), { mode: \"off\" } or { mode: \"tokens\", tokens } with 20,000-2,000,000 tokens \
+     (bad_setting, bad_tokens otherwise); skip_permissions is { mode: \"inherit\" } (the default: the \
+     global Chat setting), { mode: \"on\" } (Claude Code runs with --dangerously-skip-permissions in the \
+     project's conversations) or { mode: \"off\" } (it always asks), bad_setting with field \
+     \"skip_permissions\" otherwise; bring_existing stamps the root conversations already in its \
+     folders. Answers { project, moved }.";
 pub const UPDATE_ID: &str = "harness::projects::update";
 pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a patch: only the fields sent change); \
-     autocompact is checked as on create (bad_setting, bad_tokens); bring_existing applies to the \
-     folders added in this call. Answers { project, moved }.";
+     autocompact and skip_permissions are checked as on create (bad_setting, bad_tokens); an update \
+     without skip_permissions keeps it; bring_existing applies to the folders added in this call. \
+     Answers { project, moved }.";
 pub const DELETE_ID: &str = "harness::projects::delete";
 pub const DELETE_DESC: &str = "Internal control-plane: delete a chat project { id }; its conversations go to No project \
      ({ released }). { path } without an id forwards to harness::folders::delete (apps released \
@@ -114,6 +120,13 @@ pub struct ProjectCreateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub autocompact: Option<Value>,
+    /// Whether the project's Claude Code conversations skip permission
+    /// prompts (claude-code-skip-permissions §2): `{mode: "inherit"}` (the
+    /// default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`.
+    /// Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub skip_permissions: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -136,6 +149,12 @@ pub struct ProjectUpdateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub autocompact: Option<Value>,
+    /// Whether the project's Claude Code conversations skip permission
+    /// prompts, checked as on create: `{mode: "inherit" | "on" | "off"}`.
+    /// Left out, the stored value stays.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub skip_permissions: Option<Value>,
     /// Bring the conversations in the folders this call adds.
     #[serde(default)]
     pub bring_existing: Option<bool>,
@@ -273,6 +292,7 @@ pub async fn create(
                 folders: request.folders,
                 account: request.account,
                 autocompact: request.autocompact,
+                skip_permissions: request.skip_permissions,
             },
             home.as_deref(),
         )
@@ -313,6 +333,7 @@ pub async fn update(
                 folders: request.folders,
                 account: request.account,
                 autocompact: request.autocompact,
+                skip_permissions: request.skip_permissions,
             },
             home.as_deref(),
         )
@@ -604,6 +625,7 @@ mod tests {
             folders: folders.iter().map(|f| f.to_string()).collect(),
             account: projects::default_account(),
             autocompact: projects::default_autocompact(),
+            skip_permissions: crate::skip_permissions::default_project_setting(),
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -783,6 +805,7 @@ mod tests {
                 bring_existing: None,
                 account: None,
                 autocompact: None,
+                skip_permissions: None,
             },
         )
         .await
@@ -835,6 +858,7 @@ mod tests {
                 bring_existing: None,
                 account: None,
                 autocompact: None,
+                skip_permissions: None,
             },
         )
         .await
@@ -995,6 +1019,7 @@ mod tests {
                 bring_existing: Some(true),
                 account: None,
                 autocompact: None,
+                skip_permissions: None,
             },
         )
         .await
@@ -1012,6 +1037,7 @@ mod tests {
                 folders: Some(vec!["/w/web".into(), "/w/api".into(), "/w/infra".into()]),
                 account: None,
                 autocompact: None,
+                skip_permissions: None,
                 bring_existing: Some(true),
             },
         )
@@ -1029,6 +1055,7 @@ mod tests {
                 bring_existing: None,
                 account: None,
                 autocompact: None,
+                skip_permissions: None,
             },
         )
         .await
