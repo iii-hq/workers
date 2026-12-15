@@ -26,6 +26,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   why, and continuing a session with its earlier messages replays them
   through `session/resume`. A Codex whose latest notice, after the probe
   asked, says it is signed out is shown as needing sign-in.
+- **`/compact` for agents that have it.** `describe` says `"compact": true`
+  when the agent lists a command named `compact`. The message goes to the
+  agent as it is, and the earlier messages a new agent session is owed wait
+  for the next message, as for any slash command.
 
 ### Removed
 

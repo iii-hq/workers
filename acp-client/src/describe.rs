@@ -52,7 +52,10 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "effort": !efforts(cache).is_empty(),
             "profiles": false,
             "attachments": true,
-            "compact": false,
+            // The command goes to the agent as typed, like any slash command.
+            "compact": cache
+                .and_then(|c| c.available_commands.as_ref())
+                .is_some_and(|commands| commands.iter().any(|c| c["name"] == "compact")),
             "stop": true,
             "switch_from": true,
             "switch_to": true,
@@ -392,6 +395,35 @@ mod tests {
             none["capabilities"],
             json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
         );
+    }
+
+    #[test]
+    fn compact_is_declared_when_the_agent_has_a_compact_command() {
+        let mut cache = probed();
+        assert_eq!(
+            describe(&entry(), Some(&cache))["capabilities"]["compact"],
+            false
+        );
+        for (names, compact) in [
+            (json!(["compacted", "review"]), false),
+            (json!(["review", "/compact"]), true),
+            (json!([]), false),
+        ] {
+            let list: Vec<Value> = names
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| json!({"name": n, "description": ""}))
+                .collect();
+            cache.absorb_update(
+                &json!({"sessionUpdate": "available_commands_update", "availableCommands": list}),
+            );
+            assert_eq!(
+                describe(&entry(), Some(&cache))["capabilities"]["compact"],
+                compact,
+                "{names}"
+            );
+        }
     }
 
     #[test]
