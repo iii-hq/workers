@@ -541,13 +541,17 @@ Chat shows its limit card: continue in another account (the conversation
 moves to that account's folder), or try again once the limit resets
 (`harness::retry`, which tells Claude Code to continue). The account named
 is the one the request went out as: a pinned account the proxy signed it
-for, else the one the folder Claude Code runs in holds (the global account
-for `~/.claude`, else the account whose folder it is), which after a switch
-may not be the turn's yet; when that cannot be told, the failure names no
-account. Claude Code lists a session that shows its limit as a `blocked`
-job, but it waits on nobody: once the proxy saw the limit in the folder it
-runs in (and no request went through since), a session Claude Code lists
-`idle`, with no card open, does not hold the move to another account.
+for, else the one the folder Claude Code runs in holds as tmux lists it
+when the turn ends (the global account for `~/.claude`, else the account
+whose folder it is), which after a switch may not be the turn's yet. When
+that cannot be told, the failure names no account; so does a limit in a
+`harness.config_dir` of its own, which may hold any sign-in. Claude Code
+lists a session that shows its limit as a `blocked` job, but it waits on
+nobody: once the proxy saw the limit in the folder it runs in (and no
+request of the conversation went through since), a session Claude Code
+lists `idle` and waiting on nothing, at its prompt, with no card open and
+no background shell or monitor running, does not hold the move to another
+account.
 
 ## Configuration
 

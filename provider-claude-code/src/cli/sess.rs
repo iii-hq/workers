@@ -218,9 +218,11 @@ pub struct Sess {
     /// saw this conversation's request refused for its account's usage
     /// limit, with nothing let through since: a session there that only
     /// shows the limit does not hold a restart (`accounts.rs`). Unlike
-    /// `failure` it outlives the turn; it ends with a request that goes
-    /// through and with a move to another folder. Not saved: after a
-    /// restart of the worker, the next request refused marks it again.
+    /// `failure` it outlives the turn; it ends with any request of the
+    /// conversation that goes through (a sub-agent's too) and with a move
+    /// to another folder. It is the folder the conversation runs in when the
+    /// answer comes. Not saved: after a restart of the worker, the next
+    /// request refused marks it again.
     pub limit_seen_in: Option<PathBuf>,
     pub partial: Vec<u8>,
     pub busy: bool,

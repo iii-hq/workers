@@ -36,9 +36,13 @@
 //! holds, which is not always the turn's: a session moves to its account's
 //! folder only at a turn that may restart it, so after a switch it still
 //! sends from the old account's folder. The turn's end names it
-//! ([`Worker::name_limit`]): the global account for the slot, else the
-//! account whose own folder it is (`tmux::accounts::list`). When that
-//! cannot be told, the failure names no account, never a wrong one.
+//! ([`Worker::name_limit`]) from a listing of tmux's asked then, never a
+//! kept one (right after a switch that would name the old global account):
+//! the global account for the slot, else the account whose own folder it
+//! is (`tmux::accounts::list`). When that cannot be told, the failure names
+//! no account, never a wrong one. So does a limit in a `harness.config_dir`
+//! of its own, where the global conversations run (`folder.rs`): that
+//! folder may hold any sign-in, which nothing here can name.
 //!
 //! A refusal also marks the folder it came from on the conversation
 //! (`limit_seen_in`), until a request of the conversation goes through or it
@@ -46,8 +50,18 @@
 //! limit as `blocked`, which reads as busy, so the move to another account
 //! the limit card offers would wait for ever while every message went to
 //! the exhausted account again. A session in the marked folder that Claude
-//! Code lists `idle`, with no card of the worker's open, is therefore not
-//! busy for a restart ([`Worker::held_by_usage_limit`], `ensure_claude`).
+//! Code lists `idle` and waiting on nothing (no `waitingFor`), whose screen
+//! is at the prompt, with no card of the worker's open and no background
+//! shell or monitor of it running, is therefore not busy for a restart
+//! ([`Worker::held_by_usage_limit`], `ensure_claude`).
+//!
+//! What the mark accepts: any request of the conversation that goes through
+//! ends it, a sub-agent's too (one that went through while the main thread
+//! was refused costs one more refused message before the move); it is not
+//! saved, so after a restart of the worker the next refused message marks
+//! it again; and the folder is the one the conversation runs in when the
+//! answer comes, not when the request left (they differ only for a request
+//! still out while a move ends its session).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -367,21 +381,20 @@ impl Signer for AccountSigner {
 }
 
 impl Worker {
-    /// The account whose sign-in the Claude Code folder `dir` holds now:
-    /// the global account for the slot (`~/.claude`, which is also the
-    /// worker's own folder with `CLAUDE_CONFIG_DIR` unset), else the account
-    /// whose own folder it is, as tmux lists them. None when tmux cannot
-    /// say, or it is no account's own folder (the global account's, a
-    /// `harness.config_dir` of its own): never a guess.
+    /// The account whose sign-in the Claude Code folder `dir` holds now, as
+    /// a listing of tmux's asked now says: the global account for the slot
+    /// (`~/.claude`, which is also the worker's own folder with
+    /// `CLAUDE_CONFIG_DIR` unset), else the account whose own folder it is.
+    /// None when tmux cannot say, or it is no account's own folder: the
+    /// global account's (its sign-in is the slot's), or a `harness.config_dir`
+    /// of its own, which may hold any sign-in although the conversations on
+    /// the global account run there. Never a guess.
     pub async fn folder_account(&self, dir: &Path) -> Option<String> {
         let slot = crate::cli::folder::is_slot(dir)
             || (self.config.config_dir_env.is_none() && same_folder(dir, &self.config.config_dir));
-        let named = if slot {
-            self.accounts.global().await.map(Some)
-        } else {
-            self.accounts.account_in(dir).await
-        };
-        named
+        self.accounts
+            .account_in((!slot).then_some(dir))
+            .await
             .inspect_err(|error| {
                 tracing::debug!(folder = %dir.display(), %error, "the account of a Claude Code folder could not be named")
             })
@@ -416,13 +429,17 @@ impl Worker {
     }
 
     /// Whether the background session `bg` of the conversation `id`, in
-    /// the folder of `config`, only shows its account's usage limit: the
-    /// proxy saw a request of the conversation from that folder refused for
-    /// it (and none go through since), Claude Code lists it `idle` (not
-    /// working, nor busy in a turn), and no card of the worker's (a hook's
-    /// question or permission, a terminal dialog) waits on the person.
-    /// Claude Code lists it `blocked` then, which waits on nobody: a restart
-    /// may stop it (a move to the account the person picked, say).
+    /// the folder of `config`, only shows its account's usage limit, which
+    /// Claude Code lists as a `blocked` job that waits on nobody: a restart
+    /// may stop it (a move to the account the person picked, say). Only
+    /// when the proxy saw a request of the conversation from that folder
+    /// refused for that limit (and none go through since); no card of the
+    /// worker's (a hook's question or permission, a terminal dialog) is
+    /// open, and no dialog is on the screen without one yet; no background
+    /// shell or monitor of it runs (the stop would end it); the screen of
+    /// its attached terminal, if any, is at the prompt; and Claude Code
+    /// lists it `idle` (not working, nor busy in a turn) and waiting on
+    /// nothing (no `waitingFor`: a dialog open, a permission).
     pub async fn held_by_usage_limit(&self, id: &str, config: &Config, bg: &str) -> bool {
         let limited = self.with(id, |s| {
             s.limit_seen_in
@@ -430,15 +447,28 @@ impl Worker {
                 .is_some_and(|dir| same_folder(dir, &config.config_dir))
                 && s.asks.is_empty()
                 && s.term_card.is_none()
+                && s.dialog_since.is_none()
                 && s.hooks_in_flight == 0
+                && !s.background.busy()
         });
         if limited != Some(true) {
             return false;
         }
-        // Listed again only for a marked session: its status, which the
-        // busy check does not keep.
+        // What the attached terminal shows: drawn already, so read at once.
+        if self
+            .pane(id)
+            .filter(|p| p.id == bg && p.alive())
+            .is_some_and(|p| !crate::cli::pane::idle_screen(&p.screen()))
+        {
+            return false;
+        }
+        // Listed again only for a marked session: its status and what it
+        // waits for, which the busy check does not keep.
         match bg::find(config, bg).await {
-            Ok(Some(row)) if row.status.as_deref() == Some("idle") => {
+            Ok(Some(row))
+                if row.status.as_deref() == Some("idle")
+                    && row.waiting_for.as_deref().is_none_or(str::is_empty) =>
+            {
                 tracing::info!(session = %id, bg, "Claude Code only shows the account's usage limit: the session does not hold a restart");
                 true
             }
@@ -551,6 +581,15 @@ mod tests {
     /// each with its folder under `root/accounts`, and serves a token for
     /// any account: or, `down`, answers nothing.
     fn limit_worker(root: &Path, down: bool) -> Arc<Worker> {
+        limit_worker_with(root, down, Arc::new(std::sync::Mutex::new("personal")))
+    }
+
+    /// [`limit_worker`] with the global account `global` names.
+    fn limit_worker_with(
+        root: &Path,
+        down: bool,
+        global: Arc<std::sync::Mutex<&'static str>>,
+    ) -> Arc<Worker> {
         let accounts = root.join("accounts");
         let engine = FakeEngine::new(move |function_id, payload| {
             if down {
@@ -562,7 +601,7 @@ mod tests {
                         .iter()
                         .map(|id| json!({ "id": id, "dir": accounts.join(id), "signed_in": true }))
                         .collect();
-                    Ok(json!({ "global": "personal", "accounts": rows }))
+                    Ok(json!({ "global": *global.lock().unwrap(), "accounts": rows }))
                 }
                 crate::accounts::CREDENTIAL_FN => Ok(json!({
                     "account": payload["account"], "access_token": "t", "expires_at_ms": in_one_hour()
@@ -669,6 +708,37 @@ mod tests {
             "The Claude Code account personal reached its usage limit."
         );
         assert_eq!(details["account"], "personal");
+    }
+
+    // Prevents: the old global account blamed for a limit in the slot right
+    // after a switch, from the id the accounts keep a while.
+    #[tokio::test]
+    async fn a_global_switch_between_two_limits_names_the_new_global_account() {
+        let root = tempfile::tempdir().unwrap();
+        let global = Arc::new(std::sync::Mutex::new("personal"));
+        let w = limit_worker_with(root.path(), false, global.clone());
+        conversation(&w, ("personal", "global"), None);
+        let signer = AccountSigner::new(w.clone(), w.accounts.clone());
+        signer.answered(&request(), 429, &limit_answer());
+        let (reason, ..) = ended(&w).await;
+        assert_eq!(
+            reason,
+            "The Claude Code account personal reached its usage limit."
+        );
+        // The global id is kept a while for other callers.
+        assert_eq!(w.accounts.global().await.unwrap(), "personal");
+        // A switch: the slot holds team's sign-in now, and Claude Code,
+        // still there, hits team's limit.
+        *global.lock().unwrap() = "team";
+        conversation(&w, ("personal", "global"), None);
+        signer.answered(&request(), 429, &limit_answer());
+        let (reason, details, row) = ended(&w).await;
+        assert_eq!(
+            reason,
+            "The Claude Code account team reached its usage limit."
+        );
+        assert_eq!(details["account"], "team");
+        assert_eq!(row["account"], "team");
     }
 
     // Prevents: a request the proxy signed with the pinned account's token

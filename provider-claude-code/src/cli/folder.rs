@@ -11,7 +11,10 @@
 //!   the global one;
 //! - the worker's own folder otherwise (the global account, a pin to the
 //!   account that is global now, or no account): `harness.config_dir`, else
-//!   `~/.claude` as tmux's panes run on it, with the variable unset.
+//!   `~/.claude` as tmux's panes run on it, with the variable unset. A
+//!   `harness.config_dir` of its own holds whatever sign-in it holds: the
+//!   worker cannot say which account, so a usage limit there names none
+//!   (`accounts.rs`).
 //!
 //! Every `claude` the worker runs for the conversation (`--bg`, `agents`,
 //! `attach`, `stop`, `rm`, the folder-trust run) gets its folder, and so does
@@ -46,11 +49,13 @@
 //! Nor is a session that only shows its account's usage limit, which Claude
 //! Code lists as a `blocked` job: the proxy saw a request of the
 //! conversation from the folder it runs in refused for that limit, nothing
-//! went through since, Claude Code lists it `idle`, and no card of the
-//! worker's waits on the person (`accounts.rs`). Held, the move to the
-//! account the person picked to go on would never happen, and every message
-//! would go to the exhausted account again. The mark ends when a request of
-//! the conversation goes through, and when it moves to another folder.
+//! went through since, Claude Code lists it `idle` and waiting on nothing,
+//! its terminal shows the prompt, no card of the worker's waits on the
+//! person and no background shell or monitor of it runs (`accounts.rs`).
+//! Held, the move to the account the person picked to go on would never
+//! happen, and every message would go to the exhausted account again. The
+//! mark ends when a request of the conversation goes through, and when it
+//! moves to another folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1252,15 +1257,38 @@ mod tests {
         );
     }
 
-    /// Conversation `c1` on the global account, its Claude Code still
-    /// running as `ab12cd34` in `team`'s folder (a switch of the project
-    /// to the global account, before any turn moved it), whose daemon lists
-    /// it as `listing` says; `marked`: the proxy saw that folder's account
-    /// refuse a request of it for its usage limit.
+    /// A `claude` whose daemon lists what `ROOT/listing` holds, whose
+    /// `stop` ends the session, whose `--bg` starts `ef56ab78` (the same
+    /// Claude session `u1`), and whose terminal shows `ROOT/screen`, else
+    /// the prompt.
+    const DAEMON: &str = r#"#!/bin/sh
+echo "${CLAUDE_CONFIG_DIR:--} $*" >> 'ROOT/calls'
+case "$1" in
+agents) cat 'ROOT/listing' ;;
+stop) echo '[]' > 'ROOT/listing' ;;
+--bg) echo '[{"id":"ef56ab78","pid":8,"kind":"background","sessionId":"u1","status":"idle"}]' > 'ROOT/listing'; echo 'backgrounded · ef56ab78' ;;
+attach) if [ -e 'ROOT/screen' ]; then cat 'ROOT/screen'; else printf '\342\235\257 \n'; fi; sleep 5 ;;
+esac
+"#;
+
+    /// Conversation `c1` on the global account, in `root/app`, its Claude
+    /// Code still running as `ab12cd34` in `team`'s folder (a switch of the
+    /// project to the global account, before any turn moved it), whose
+    /// daemon ([`DAEMON`]) lists `listing` for now; `marked`: the proxy saw
+    /// that folder's account refuse a request of it for its usage limit.
     fn limited(root: &Path, listing: &str, marked: bool) -> (Arc<Worker>, PathBuf) {
-        let w = fake_worker(root, listing);
+        let w = fake_worker(root, "[]");
+        let daemon = DAEMON.replace("ROOT", &root.display().to_string());
+        std::fs::write(root.join("claude"), daemon).unwrap();
+        std::fs::write(root.join("listing"), listing).unwrap();
         let team = root.join("accounts/team");
-        let mut s = crate::cli::sess::Sess::new("c1", "/home/dev/app");
+        let cwd = root.join("app").display().to_string();
+        std::fs::create_dir_all(&cwd).unwrap();
+        write(
+            &team.join("projects").join(slug_for(&cwd)).join("u1.jsonl"),
+            "{\"a\":1}\n",
+        );
+        let mut s = crate::cli::sess::Sess::new("c1", &cwd);
         s.bg = Some("ab12cd34".into());
         s.claude_session_id = Some("u1".into());
         s.started = true;
@@ -1279,9 +1307,11 @@ mod tests {
         (w, team)
     }
 
-    /// What the turn's start did: whether it stopped the session (to start
-    /// it in the folder of the turn's account) and whether it typed into it.
+    /// What the turn's start did: whether it stopped the session in `team`'s
+    /// folder (then it started it in the turn's, `Ok(true)`), and whether it
+    /// typed into it as it is (`Ok(false)`).
     async fn start(w: &Arc<Worker>, root: &Path, team: &Path) -> (bool, bool) {
+        crate::cli::worker::tests_support::record_calls(w);
         let started = w
             .ensure_claude("c1", &crate::cli::sess::Want::default())
             .await;
@@ -1289,11 +1319,18 @@ mod tests {
         let calls = calls(root);
         let stopped = calls.contains(&format!("{} stop ab12cd34", team.display()));
         let kept = calls.contains(&format!("{} attach ab12cd34", team.display()));
-        assert_eq!(matches!(started, Ok(false)), !stopped, "{calls:?}");
+        assert_eq!(started.ok(), Some(stopped), "{calls:?}");
         (stopped, kept && !stopped)
     }
 
     const LIMITED: &str = r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle","state":"blocked"}]"#;
+
+    /// `LIMITED` with `field` set to `value`.
+    fn listed(field: &str, value: &str) -> String {
+        let mut rows: serde_json::Value = serde_json::from_str(LIMITED).unwrap();
+        rows[0][field] = serde_json::json!(value);
+        rows.to_string()
+    }
 
     // Prevents: a conversation whose account hit its usage limit kept on
     // that account for ever: Claude Code lists the session `blocked`, so
@@ -1303,61 +1340,149 @@ mod tests {
     #[tokio::test]
     async fn a_session_that_only_shows_its_accounts_limit_does_not_hold_a_move() {
         let root = tempfile::tempdir().unwrap();
-        let (w, team) = limited(root.path(), LIMITED, true);
-        // Stopped in team's folder, to start in the turn's; never typed into.
-        assert_eq!(start(&w, root.path(), &team).await, (true, false));
-        // The move itself fails here (the fake daemon still lists the
-        // session): still team's folder, still marked.
-        assert_eq!(
-            w.with("c1", |s| s.limit_seen_in.clone()).flatten(),
-            Some(team.clone())
+        let root = root.path();
+        let (w, team) = limited(root, LIMITED, true);
+        // Stopped in the team folder, never typed into there.
+        assert_eq!(start(&w, root, &team).await, (true, false));
+        // Gone on in the slot, the turn's folder: the conversation copied
+        // there, the session started there with every flag, attached.
+        let calls = calls(root);
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("- --bg --resume u1 ")
+                    && c.contains("--model claude-opus-5-5")),
+            "{calls:?}"
         );
+        assert!(calls.iter().any(|c| c == "- attach ef56ab78"), "{calls:?}");
+        let (folder, bg, launched_in, mark) = w
+            .with("c1", |s| {
+                (
+                    s.config_dir.clone(),
+                    s.bg.clone(),
+                    s.launch.as_ref().map(|l| l.config_dir.clone()),
+                    s.limit_seen_in.clone(),
+                )
+            })
+            .unwrap();
+        assert_eq!(folder, None);
+        assert_eq!(bg.as_deref(), Some("ef56ab78"));
+        assert_eq!(launched_in, Some(None));
+        // The team folder's limit no longer says anything here.
+        assert_eq!(mark, None);
+        assert!(w.jsonl_path("c1").unwrap().starts_with(root.join("slot")));
     }
 
     #[tokio::test]
-    async fn a_blocked_session_without_a_limit_seen_there_is_still_busy() {
-        // Blocked, and waiting on something too: busy however the listing
-        // is read, as before.
-        let busy = r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle","state":"blocked","waitingFor":"dialog open"}]"#;
-        let root = tempfile::tempdir().unwrap();
-        let (w, team) = limited(root.path(), busy, false);
-        assert_eq!(start(&w, root.path(), &team).await, (false, true));
-        // A limit seen in another folder says nothing of this one.
-        let root = tempfile::tempdir().unwrap();
-        let (w, team) = limited(root.path(), busy, false);
-        let elsewhere = root.path().join("accounts/other");
-        w.with("c1", |s| s.limit_seen_in = Some(elsewhere));
-        assert_eq!(start(&w, root.path(), &team).await, (false, true));
-    }
-
-    #[tokio::test]
-    async fn a_limited_session_that_works_or_waits_on_a_card_is_still_busy() {
-        // Claude Code works in it again (a prompt typed in the terminal).
-        for status in ["working", "busy"] {
+    async fn a_session_that_works_or_waits_on_something_is_busy_limit_or_not() {
+        let dialog = listed("waitingFor", "dialog open");
+        for (listing, marked, why) in [
+            // No limit seen there: busy, as before.
+            (dialog.as_str(), false, "no mark"),
+            // A dialog open, a permission: waiting on the person.
+            (dialog.as_str(), true, "waitingFor"),
+            // Claude Code works in it again (a prompt typed in its terminal).
+            (&listed("status", "working"), true, "working"),
+            (&listed("status", "busy"), true, "busy"),
+        ] {
             let root = tempfile::tempdir().unwrap();
-            let listing = LIMITED.replace("\"idle\"", &format!("\"{status}\""));
-            let (w, team) = limited(root.path(), &listing, true);
-            assert_eq!(
-                start(&w, root.path(), &team).await,
-                (false, true),
-                "{status}"
+            let (w, team) = limited(root.path(), listing, marked);
+            assert_eq!(start(&w, root.path(), &team).await, (false, true), "{why}");
+        }
+        // A background shell or monitor of it runs: the stop would end it.
+        let root = tempfile::tempdir().unwrap();
+        let (w, team) = limited(root.path(), LIMITED, true);
+        w.with("c1", |s| s.background = running_monitor());
+        assert_eq!(start(&w, root.path(), &team).await, (false, true));
+    }
+
+    fn running_monitor() -> crate::cli::background::Tracker {
+        serde_json::from_value(serde_json::json!({ "items": [{
+            "id": "bm1", "kind": "monitor", "n": 1, "tool_call_id": "t1",
+            "transcript_session_id": "u1", "state": "running", "started_at_ms": 1, "rev": 1,
+        }] }))
+        .unwrap()
+    }
+
+    // Prevents: a restart that cuts a dialog, a card, a hook or a background
+    // task because the folder's account once hit its limit.
+    #[tokio::test]
+    async fn only_a_session_that_just_shows_its_limit_is_free_to_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = limited(root, LIMITED, true);
+        let config = w.claude_config("c1");
+        let free = async || w.held_by_usage_limit("c1", &config, "ab12cd34").await;
+        assert!(free().await);
+        // Each of these holds it.
+        type Change = fn(&mut crate::cli::sess::Sess);
+        let holds: [(&str, Change); 7] = [
+            ("no mark", |s| s.limit_seen_in = None),
+            ("another folder's mark", |s| {
+                s.limit_seen_in = Some(PathBuf::from("/elsewhere"))
+            }),
+            ("a card", |s| {
+                s.asks.push((
+                    "q1".into(),
+                    crate::cli::sess::Pending {
+                        request: serde_json::json!({}),
+                        tx: None,
+                    },
+                ))
+            }),
+            ("a terminal card", |s| {
+                s.term_card = Some(("cc_term_1".into(), "dialog".into()))
+            }),
+            ("a dialog not carded yet", |s| {
+                s.dialog_since = Some((1, "dialog".into()))
+            }),
+            ("a hook", |s| s.hooks_in_flight = 1),
+            ("a monitor", |s| s.background = running_monitor()),
+        ];
+        for (why, change) in holds {
+            let (w, _) = limited(root, LIMITED, true);
+            w.with("c1", change);
+            let config = w.claude_config("c1");
+            assert!(
+                !w.held_by_usage_limit("c1", &config, "ab12cd34").await,
+                "{why}"
             );
         }
-        // A card of the worker's waits on the person (Claude Code waits in
-        // its hook, which it lists in `waitingFor`).
-        let root = tempfile::tempdir().unwrap();
-        let waiting = LIMITED.replace(r#""state""#, r#""waitingFor":"permission","state""#);
-        let (w, team) = limited(root.path(), &waiting, true);
-        w.with("c1", |s| {
-            s.asks.push((
-                "q1".into(),
-                crate::cli::sess::Pending {
-                    request: serde_json::json!({}),
-                    tx: None,
-                },
-            ))
-        });
-        assert_eq!(start(&w, root.path(), &team).await, (false, true));
+        for listing in [
+            listed("waitingFor", "dialog open"),
+            listed("status", "working"),
+            listed("status", "busy"),
+            "[]".to_string(),
+        ] {
+            std::fs::write(root.join("listing"), &listing).unwrap();
+            assert!(!free().await, "{listing}");
+        }
+        std::fs::write(root.join("listing"), LIMITED).unwrap();
+        assert!(free().await);
+        // Its terminal, attached: free at the prompt, held by a dialog or
+        // work on the screen.
+        for (screen, at_prompt) in [
+            (None, true),
+            (Some("Do you want to proceed?\n❯ 1. Yes\n  2. No\n"), false),
+            (Some("✻ Working… (esc to interrupt)\n❯ \n"), false),
+        ] {
+            match screen {
+                Some(text) => std::fs::write(root.join("screen"), text).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(root.join("screen"));
+                }
+            }
+            w.set_pane("c1", None);
+            let pane = w.attach("c1", "ab12cd34").await.unwrap();
+            for _ in 0..100 {
+                if pane.screen().contains('❯') {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(free().await, at_prompt, "{screen:?}");
+        }
+        w.stop();
     }
 
     // Prevents: a limit seen in the folder a conversation left held it
@@ -1365,12 +1490,14 @@ mod tests {
     #[tokio::test]
     async fn a_move_to_another_folder_ends_the_limit_mark() {
         let root = tempfile::tempdir().unwrap();
-        let (w, _) = limited(root.path(), "[]", true);
         // Not running: started in the slot, moved there first.
-        let _ = w
+        let (w, _) = limited(root.path(), "[]", true);
+        crate::cli::worker::tests_support::record_calls(&w);
+        let started = w
             .ensure_claude("c1", &crate::cli::sess::Want::default())
             .await;
         w.stop();
+        assert!(matches!(started, Ok(true)), "{started:?}");
         assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
         assert!(w.with("c1", |s| s.limit_seen_in.is_none()).unwrap());
     }

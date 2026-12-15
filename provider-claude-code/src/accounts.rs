@@ -217,13 +217,17 @@ pub trait AccountSource: Send + Sync {
     /// global account moves sign-ins between the slot and the folders).
     /// Another account than the global one must be signed in.
     fn home<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<AccountHome, AccountError>>;
-    /// The account whose sign-in the folder `dir` holds now, asked anew: the
-    /// one whose [`Self::home`] is [`AccountHome::Folder`] `dir`. None when
-    /// it is no account's own folder (the global account's row names a
-    /// folder too, but its sign-in is the slot's), or more than one names it.
+    /// The account whose sign-in a Claude Code folder holds now, asked
+    /// anew (never the id [`Self::global`] keeps a while: right after a
+    /// switch that would be the old global account). `None` is the slot,
+    /// which holds the global account; `Some(dir)` holds the account whose
+    /// [`Self::home`] is [`AccountHome::Folder`] `dir`. None when no account
+    /// is signed in as the global one, when `dir` is no account's own folder
+    /// (the global account's row names a folder too, but its sign-in is the
+    /// slot's), or when more than one names it.
     fn account_in<'a>(
         &'a self,
-        dir: &'a Path,
+        dir: Option<&'a Path>,
     ) -> BoxFuture<'a, Result<Option<String>, AccountError>>;
 }
 
@@ -476,7 +480,7 @@ impl<E: Engine> AccountSource for TmuxAccounts<E> {
 
     fn account_in<'a>(
         &'a self,
-        dir: &'a Path,
+        dir: Option<&'a Path>,
     ) -> BoxFuture<'a, Result<Option<String>, AccountError>> {
         Box::pin(async move {
             let raw = self
@@ -484,10 +488,14 @@ impl<E: Engine> AccountSource for TmuxAccounts<E> {
                 .invoke(ACCOUNTS_LIST_FN, json!({}), LIST_TIMEOUT_MS)
                 .await
                 .map_err(|error| self.unavailable(ACCOUNTS_LIST_FN, error))?;
-            if let Ok(id) = global_id(&raw) {
-                *self.global.lock().expect("global lock") = Some((Instant::now(), id));
+            let global = global_id(&raw).ok();
+            if let Some(id) = &global {
+                *self.global.lock().expect("global lock") = Some((Instant::now(), id.clone()));
             }
-            Ok(folder_owner(&raw, dir))
+            Ok(match dir {
+                None => global,
+                Some(dir) => folder_owner(&raw, dir),
+            })
         })
     }
 }
@@ -1428,36 +1436,37 @@ mod tests {
         let engine = FakeEngine::new(move |_, _| Ok(answered.lock().unwrap().clone()));
         let source = TmuxAccounts::new(engine.clone());
         let folder = |id: &str| PathBuf::from(format!("/accounts/{id}"));
+        let named = async |dir: Option<&Path>| source.account_in(dir).await.unwrap();
         assert_eq!(
-            source
-                .account_in(&folder("personal"))
-                .await
-                .unwrap()
-                .as_deref(),
+            named(Some(&folder("personal"))).await.as_deref(),
             Some("personal")
         );
         assert_eq!(
-            source
-                .account_in(Path::new("/accounts/./personal/"))
+            named(Some(Path::new("/accounts/./personal/")))
                 .await
-                .unwrap()
                 .as_deref(),
             Some("personal")
         );
+        // The slot holds the global account.
+        assert_eq!(named(None).await.as_deref(), Some("work"));
         // The global account's folder: its sign-in is the slot's, so the
         // folder holds no account to name. Signed out, or no account's
         // folder: none either, never a guess.
-        assert_eq!(source.account_in(&folder("work")).await.unwrap(), None);
-        assert_eq!(source.account_in(&folder("old")).await.unwrap(), None);
-        assert_eq!(source.account_in(&folder("nobody")).await.unwrap(), None);
-        // Asked anew: after a switch, the old global one's folder is its own.
+        assert_eq!(named(Some(&folder("work"))).await, None);
+        assert_eq!(named(Some(&folder("old"))).await, None);
+        assert_eq!(named(Some(&folder("nobody"))).await, None);
+        // Asked anew, the slot too, while `global` keeps the old id a
+        // while: after a switch, the slot holds the new global account and
+        // the old global one's folder is its own.
+        assert_eq!(source.global().await.unwrap(), "work");
         *answer.lock().unwrap() = listing("personal", &[("work", true), ("personal", true)]);
-        assert_eq!(
-            source.account_in(&folder("work")).await.unwrap().as_deref(),
-            Some("work")
-        );
-        assert_eq!(source.account_in(&folder("personal")).await.unwrap(), None);
-        assert_eq!(engine.count(ACCOUNTS_LIST_FN), 7);
+        assert_eq!(named(None).await.as_deref(), Some("personal"));
+        assert_eq!(named(Some(&folder("work"))).await.as_deref(), Some("work"));
+        assert_eq!(named(Some(&folder("personal"))).await, None);
+        assert_eq!(engine.count(ACCOUNTS_LIST_FN), 9);
+        // No account signed in as the global one: the slot names none.
+        *answer.lock().unwrap() = json!({ "global": null, "accounts": [] });
+        assert_eq!(named(None).await, None);
         // Two accounts on one folder say nothing of which.
         let twice = json!({ "global": "work", "accounts": [
             { "id": "a", "dir": "/accounts/x", "signed_in": true },
@@ -1465,13 +1474,13 @@ mod tests {
         ] });
         assert_eq!(folder_owner(&twice, Path::new("/accounts/x")), None);
         // tmux not there: an error, which names no account.
-        let engine = FakeEngine::new(|_, _| Err(tmux_error("failed")));
-        assert!(matches!(
-            TmuxAccounts::new(engine)
-                .account_in(&folder("personal"))
-                .await,
-            Err(AccountError::Unavailable(_))
-        ));
+        let source = TmuxAccounts::new(FakeEngine::new(|_, _| Err(tmux_error("failed"))));
+        for dir in [Some(folder("personal")), None] {
+            assert!(matches!(
+                source.account_in(dir.as_deref()).await,
+                Err(AccountError::Unavailable(_))
+            ));
+        }
     }
 
     #[tokio::test]

@@ -75,13 +75,17 @@
   folder's (team), so the Chat's limit card offered to leave the one account
   that was fine. The failure now names the pinned account the proxy signed
   for, else the account the folder Claude Code ran in holds (the global one
-  for the slot, else the account whose own folder it is in
-  `tmux::accounts::list`), and no account when that can't be told. And
-  Claude Code lists a session that shows its limit as `blocked`, which read as
-  busy, so the move to the account the person picked waited for ever while
-  every message hit the exhausted account again: a session whose folder had a
-  request refused for the limit (none through since), listed `idle`, with no
-  card of the worker's open, no longer holds that restart.
+  for the slot, else the account whose own folder it is), read from a
+  `tmux::accounts::list` asked when the turn ends, never a kept one, so a
+  switch just before names the new global account; and no account when that
+  can't be told, or for a `harness.config_dir` of its own. And Claude Code
+  lists a session that shows its limit as `blocked`, which read as busy, so
+  the move to the account the person picked waited for ever while every
+  message hit the exhausted account again: a session whose folder had a
+  request refused for the limit (none through since), listed `idle` with no
+  `waitingFor`, at its prompt, with no card of the worker's open (nor a
+  dialog without one yet) and no background shell or monitor running, no
+  longer holds that restart.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next
