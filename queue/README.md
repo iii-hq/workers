@@ -114,8 +114,8 @@ iii.observe_with(
 - **Delivery is at-least-once.** A message is acked after its target
   succeeds, or after its retry or DLQ copy is published, never before. When
   the worker stops (SIGTERM or Ctrl-C) it stops consuming and lets running
-  jobs finish for up to 20 s (an iii cloud pod gets 30 s from SIGTERM to
-  SIGKILL); a job still running after that goes back to the queue with its
+  jobs finish for up to 8 s (an iii cloud pod gets 30 s in all, and its code containers stop first, up to
+  10 s); a job still running after that goes back to the queue with its
   attempt count and runs again on the next worker. Write targets so a second
   run of the same message is safe.
 - **Timeouts.** The worker calls each target through its observer, and the

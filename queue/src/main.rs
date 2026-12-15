@@ -40,6 +40,9 @@ fn worker_metadata() -> WorkerMetadata {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Registered first: a SIGTERM during boot is held until the wait below.
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     use tracing_subscriber::prelude::*;
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -126,12 +129,9 @@ async fn main() -> Result<()> {
     // SIGTERM is what a pod stop sends; only Ctrl-C was handled, so a stop
     // killed the worker with its jobs in flight.
     #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            r = tokio::signal::ctrl_c() => r?,
-            _ = term.recv() => {}
-        }
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r?,
+        _ = term.recv() => {}
     }
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;

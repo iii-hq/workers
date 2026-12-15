@@ -1037,3 +1037,26 @@ async fn stop_while_a_job_waits_for_its_retry() {
     );
     adapter.shutdown().await;
 }
+
+/// An idle queue adds no wait to a stop.
+#[tokio::test]
+#[serial]
+async fn stop_of_an_idle_queue_is_quick() {
+    let container = docker::start_rabbitmq().await.expect("docker rabbitmq");
+    let adapter = connect(
+        &container,
+        SlowInvoker::new(Duration::ZERO, false),
+        Duration::from_secs(8),
+    )
+    .await;
+    let topic = format!("e2e-rmq-idle-{}", Uuid::new_v4());
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("f"), None)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let t = Instant::now();
+    adapter.shutdown().await;
+    let took = t.elapsed();
+    eprintln!("idle shutdown took {took:?}");
+    assert!(took < Duration::from_millis(500), "idle stop took {took:?}");
+}

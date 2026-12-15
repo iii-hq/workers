@@ -81,8 +81,9 @@ use crate::runtime::RECONNECT_CONNECT_TIMEOUT;
 const CONNECTION_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long a stopping worker lets in-flight topic jobs finish. An iii cloud
-/// group pod gets 30 s from SIGTERM to SIGKILL (`terminationGracePeriodSeconds`).
-const SHUTDOWN_DRAIN: std::time::Duration = std::time::Duration::from_secs(20);
+/// group pod has 30 s in all (`terminationGracePeriodSeconds`), and the code
+/// containers stop first (10 s `preStop`), so the queue gets well under 20 s.
+const SHUTDOWN_DRAIN: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Base retry delay of a subscription that sets none (the README's default).
 const DEFAULT_BACKOFF_MS: u64 = 1_000;
@@ -596,17 +597,17 @@ impl RabbitMQAdapter {
         })
     }
 
-    /// Factory entry point: parses `config` (`{amqp_url, max_attempts,
-    /// prefetch_count, queue_mode, priority_field}`, see
-    /// [`RabbitMQConfig::from_value`]) and connects. Mirrors
-    /// `RedisAdapter::from_config`'s convention for this crate's other
-    /// adapters.
     /// Overrides how long `shutdown` waits for in-flight topic jobs.
     pub fn with_shutdown_drain(mut self, drain: std::time::Duration) -> Self {
         self.shutdown_drain = drain;
         self
     }
 
+    /// Factory entry point: parses `config` (`{amqp_url, max_attempts,
+    /// prefetch_count, queue_mode, priority_field}`, see
+    /// [`RabbitMQConfig::from_value`]) and connects. Mirrors
+    /// `RedisAdapter::from_config`'s convention for this crate's other
+    /// adapters.
     pub async fn from_config(
         config: Option<&Value>,
         invoker: Arc<dyn Invoker>,
@@ -1743,6 +1744,13 @@ impl QueueAdapter for RabbitMQAdapter {
     }
 
     async fn shutdown(&self) {
+        // A dead connection has nothing to wait for: its acks are no-ops.
+        let drain = if self.is_connected() {
+            self.shutdown_drain
+        } else {
+            std::time::Duration::ZERO
+        };
+        let deadline = tokio::time::Instant::now() + drain;
         let subs = self
             .subscriptions
             .write()
@@ -1766,7 +1774,6 @@ impl QueueAdapter for RabbitMQAdapter {
         // below hands it back to the queue with its body, and so its attempt
         // count, untouched (at-least-once). A job is never acked before its
         // retry or DLQ copy is published, so no stop point loses one.
-        let deadline = tokio::time::Instant::now() + self.shutdown_drain;
         for (_, mut task) in subs {
             if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
                 tracing::warn!(
@@ -1803,7 +1810,11 @@ impl QueueAdapter for RabbitMQAdapter {
             tracing::error!(error = %err, "failed to requeue RabbitMQ function queue deliveries during shutdown");
         }
         // Unacked deliveries return to their queues with the connection.
-        let _ = self.connection.close(200, "queue worker stopping").await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.connection.close(200, "queue worker stopping"),
+        )
+        .await;
     }
 }
 

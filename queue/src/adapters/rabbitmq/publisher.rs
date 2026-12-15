@@ -23,6 +23,8 @@ pub type Result<T> = std::result::Result<T, PublisherError>;
 pub enum PublisherError {
     Lapin(lapin::Error),
     Serialization(serde_json::Error),
+    /// The broker did not ack the publish (a nack, e.g. `reject-publish`).
+    Unconfirmed,
 }
 
 impl std::fmt::Display for PublisherError {
@@ -30,6 +32,7 @@ impl std::fmt::Display for PublisherError {
         match self {
             PublisherError::Lapin(e) => write!(f, "RabbitMQ error: {}", e),
             PublisherError::Serialization(e) => write!(f, "Serialization error: {}", e),
+            PublisherError::Unconfirmed => write!(f, "the broker did not confirm the publish"),
         }
     }
 }
@@ -45,6 +48,20 @@ impl From<lapin::Error> for PublisherError {
 impl From<serde_json::Error> for PublisherError {
     fn from(err: serde_json::Error) -> Self {
         PublisherError::Serialization(err)
+    }
+}
+
+trait AckOrErr {
+    fn ack_or_err(self) -> Result<()>;
+}
+
+impl AckOrErr for lapin::publisher_confirm::Confirmation {
+    fn ack_or_err(self) -> Result<()> {
+        if self.is_ack() {
+            Ok(())
+        } else {
+            Err(PublisherError::Unconfirmed)
+        }
     }
 }
 
@@ -146,9 +163,8 @@ impl Publisher {
                 properties,
             )
             .await?
-            .await?;
-
-        Ok(())
+            .await?
+            .ack_or_err()
     }
 
     async fn publish_to_exchange(
@@ -195,9 +211,8 @@ impl Publisher {
                 properties,
             )
             .await?
-            .await?;
-
-        Ok(())
+            .await?
+            .ack_or_err()
     }
 
     fn build_headers(&self, job: &Job) -> FieldTable {
