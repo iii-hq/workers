@@ -44,24 +44,13 @@
 //! of its own, where the global conversations run (`folder.rs`): that
 //! folder may hold any sign-in, which nothing here can name.
 //!
-//! A refusal also marks the folder it came from on the conversation
-//! (`limit_seen_in`), until a request of the conversation goes through or it
-//! moves to another folder. Claude Code lists a session that shows its
-//! limit as `blocked`, which reads as busy, so the move to another account
-//! the limit card offers would wait for ever while every message went to
-//! the exhausted account again. A session in the marked folder that Claude
-//! Code lists `idle` and waiting on nothing (no `waitingFor`), whose screen
-//! is at the prompt, with no card of the worker's open and no background
-//! shell or monitor of it running, is therefore not busy for a restart
-//! ([`Worker::held_by_usage_limit`], `ensure_claude`).
-//!
-//! What the mark accepts: any request of the conversation that goes through
-//! ends it, a sub-agent's too (one that went through while the main thread
-//! was refused costs one more refused message before the move); it is not
-//! saved, so after a restart of the worker the next refused message marks
-//! it again; and the folder is the one the conversation runs in when the
-//! answer comes, not when the request left (they differ only for a request
-//! still out while a move ends its session).
+//! The folder is the one the conversation runs in when the answer comes,
+//! not when the request left: they differ only for a request still out
+//! while a move ends its session. The move away from an account at its
+//! limit needs nothing more: Claude Code lists a session that only shows
+//! the limit as an `idle`, `blocked` job waiting on nothing, which is not
+//! busy ([`crate::cli::bg::AgentRow::busy`]), so the next turn on another
+//! account moves it to that account's folder (`folder.rs`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,8 +62,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounts::{AccountError, AccountSource, same_folder};
-use crate::cli::bg;
-use crate::cli::config::Config;
 use crate::cli::proxy::{Headers, Signer, Signing};
 use crate::cli::worker::Worker;
 
@@ -348,8 +335,6 @@ impl Signer for AccountSigner {
                     tracing::info!(session = %id, folder = %folder.display(), "the Claude Code account of the folder Claude Code runs in reached its usage limit")
                 }
             }
-            self.worker
-                .with(&id, |s| s.limit_seen_in = Some(folder.clone()));
             self.fail(
                 &id,
                 Failure::Limit {
@@ -371,7 +356,6 @@ impl Signer for AccountSigner {
         if (200..300).contains(&status) {
             // A later request went through: no limit stands in the way now.
             self.worker.with(&id, |s| {
-                s.limit_seen_in = None;
                 if matches!(s.failure, Some(Failure::Limit { .. })) {
                     s.failure = None;
                 }
@@ -425,54 +409,6 @@ impl Worker {
             folder: Some(dir),
             window,
             resets_at_ms,
-        }
-    }
-
-    /// Whether the background session `bg` of the conversation `id`, in
-    /// the folder of `config`, only shows its account's usage limit, which
-    /// Claude Code lists as a `blocked` job that waits on nobody: a restart
-    /// may stop it (a move to the account the person picked, say). Only
-    /// when the proxy saw a request of the conversation from that folder
-    /// refused for that limit (and none go through since); no card of the
-    /// worker's (a hook's question or permission, a terminal dialog) is
-    /// open, and no dialog is on the screen without one yet; no background
-    /// shell or monitor of it runs (the stop would end it); the screen of
-    /// its attached terminal, if any, is at the prompt; and Claude Code
-    /// lists it `idle` (not working, nor busy in a turn) and waiting on
-    /// nothing (no `waitingFor`: a dialog open, a permission).
-    pub async fn held_by_usage_limit(&self, id: &str, config: &Config, bg: &str) -> bool {
-        let limited = self.with(id, |s| {
-            s.limit_seen_in
-                .as_deref()
-                .is_some_and(|dir| same_folder(dir, &config.config_dir))
-                && s.asks.is_empty()
-                && s.term_card.is_none()
-                && s.dialog_since.is_none()
-                && s.hooks_in_flight == 0
-                && !s.background.busy()
-        });
-        if limited != Some(true) {
-            return false;
-        }
-        // What the attached terminal shows: drawn already, so read at once.
-        if self
-            .pane(id)
-            .filter(|p| p.id == bg && p.alive())
-            .is_some_and(|p| !crate::cli::pane::idle_screen(&p.screen()))
-        {
-            return false;
-        }
-        // Listed again only for a marked session: its status and what it
-        // waits for, which the busy check does not keep.
-        match bg::find(config, bg).await {
-            Ok(Some(row))
-                if row.status.as_deref() == Some("idle")
-                    && row.waiting_for.as_deref().is_none_or(str::is_empty) =>
-            {
-                tracing::info!(session = %id, bg, "Claude Code only shows the account's usage limit: the session does not hold a restart");
-                true
-            }
-            _ => false,
         }
     }
 }
@@ -686,10 +622,11 @@ mod tests {
         // Not pinned: sent as Claude Code signed it, in team's folder.
         assert_eq!(signer.sign(&request()).await, Signing::AsSent);
         signer.answered(&request(), 429, &limit_answer());
-        assert_eq!(
-            w.with("c1", |s| s.limit_seen_in.clone()).flatten(),
-            Some(team.clone())
-        );
+        // Named at the turn's end, from the folder the session ran in.
+        assert!(matches!(
+            w.with("c1", |s| s.failure.clone()).flatten(),
+            Some(Failure::Limit { account: None, folder: Some(ref dir), .. }) if *dir == team
+        ));
         let (reason, details, row) = ended(&w).await;
         assert_eq!(
             reason,
@@ -752,11 +689,11 @@ mod tests {
         let signer = AccountSigner::new(w.clone(), w.accounts.clone());
         assert_eq!(signer.sign(&request()).await, Signing::Bearer("t".into()));
         signer.answered(&request(), 429, &limit_answer());
-        // The folder is marked all the same: the session there shows a limit.
-        assert_eq!(
-            w.with("c1", |s| s.limit_seen_in.clone()).flatten(),
-            Some(w.config.config_dir.clone())
-        );
+        // Named as it is refused: no folder to ask about.
+        assert!(matches!(
+            w.with("c1", |s| s.failure.clone()).flatten(),
+            Some(Failure::Limit { account: Some(ref account), folder: None, .. }) if account == "team"
+        ));
         let (reason, details, row) = ended(&w).await;
         assert_eq!(
             reason,
@@ -781,25 +718,5 @@ mod tests {
             assert_eq!(details, json!({ "usage_limit": true, "window": "week" }));
             assert!(row.get("account").is_none(), "{row}");
         }
-    }
-
-    // Prevents: a session held for ever by a limit that no longer stands.
-    #[tokio::test]
-    async fn a_request_that_goes_through_ends_the_limit_mark() {
-        let root = tempfile::tempdir().unwrap();
-        let w = limit_worker(root.path(), false);
-        conversation(&w, ("personal", "global"), None);
-        let signer = AccountSigner::new(w.clone(), w.accounts.clone());
-        signer.answered(&request(), 429, &limit_answer());
-        // A new turn starts afresh, but the folder's limit still stands.
-        w.with("c1", |s| s.failure = None);
-        assert!(w.with("c1", |s| s.limit_seen_in.is_some()).unwrap());
-        // A busy 429, or an error, changes nothing.
-        signer.answered(&request(), 429, &HeaderMap::new());
-        signer.answered(&request(), 500, &HeaderMap::new());
-        assert!(w.with("c1", |s| s.limit_seen_in.is_some()).unwrap());
-        signer.answered(&request(), 200, &HeaderMap::new());
-        assert!(w.with("c1", |s| s.limit_seen_in.is_none()).unwrap());
-        assert!(w.with("c1", |s| s.failure.is_none()).unwrap());
     }
 }

@@ -237,16 +237,6 @@ pub struct Sess {
     // Runtime only.
     /// Why the running turn fails, noticed before it ends.
     pub failure: Option<crate::cli::accounts::Failure>,
-    /// The folder (Claude Code's config folder) from which the proxy last
-    /// saw this conversation's request refused for its account's usage
-    /// limit, with nothing let through since: a session there that only
-    /// shows the limit does not hold a restart (`accounts.rs`). Unlike
-    /// `failure` it outlives the turn; it ends with any request of the
-    /// conversation that goes through (a sub-agent's too) and with a move
-    /// to another folder. It is the folder the conversation runs in when the
-    /// answer comes. Not saved: after a restart of the worker, the next
-    /// request refused marks it again.
-    pub limit_seen_in: Option<PathBuf>,
     pub partial: Vec<u8>,
     pub busy: bool,
     pub turn: Option<Turn>,
@@ -377,7 +367,6 @@ impl Sess {
             account: None,
             config_dir: None,
             failure: None,
-            limit_seen_in: None,
             partial: Vec::new(),
             busy: false,
             turn: None,
