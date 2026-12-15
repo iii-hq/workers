@@ -19,6 +19,8 @@ pub struct Cli {
     pub command: Option<Commands>,
 }
 
+// __sealed-boot and __sealed-vmm are exec protocols, not CLI subcommands:
+// even their argument validation must run before creating the normal runtime.
 #[derive(Subcommand, Debug)]
 pub enum Commands {
     /// Internal: boot a libkrun VM (crash-isolated subprocess)

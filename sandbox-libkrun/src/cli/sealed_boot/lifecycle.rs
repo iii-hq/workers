@@ -1,0 +1,69 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use iii_network::seal::{SealJournal, SealRun};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use crate::sealed::{control, runtime::InstalledBackend};
+use crate::wire::SealBoundary;
+
+// The installer is the only injection point: in production it returns an owner only
+// after positive enforcement, never on feature detection, preflight, or process spawn.
+pub(super) async fn supervise<S, F, Fut>(
+    control: S,
+    expected: SealRun,
+    selected: SealBoundary,
+    install: F,
+) -> Result<(), control::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnOnce(Arc<SealJournal>) -> Fut,
+    Fut: Future<Output = Result<Box<dyn InstalledBackend>, control::StartupFailure>>,
+{
+    use control::Error::Installation;
+    let (released, mut owner) =
+        control::install_and_release(control, expected, |journal| async move {
+            let installation = install(journal);
+            let mut installed = match selected {
+                SealBoundary::Vm => super::super::sealed_vm::observe_install(installation).await,
+                SealBoundary::Jail => installation.await.map_err(|failure| match failure {
+                    control::StartupFailure::Unsupported => {
+                        control::StartupFailure::JailUnsupported
+                    }
+                    other => other,
+                }),
+            }?;
+            let boundary = installed.boundary();
+            if boundary != selected {
+                return Err(Installation);
+            }
+            let report = control::Installed {
+                boundary,
+                network_installed: true,
+                mounts_installed: true,
+                boundary_hardened: true,
+            };
+            Ok((report, move || async move {
+                installed
+                    .release()
+                    .await
+                    .map_err(|_| control::StartupFailure::ReleaseUnconfirmed)?;
+                Ok(installed)
+            }))
+        })
+        .await?;
+
+    // No detached forwarding/wait task. The losing future is cancelled and the
+    // backend's stop-and-independent-reap guard drops, including on outer cancellation.
+    tokio::select! {
+        biased;
+        channel = released.forward() => channel,
+        worker = owner.wait() => worker.map_err(|_| Installation),
+    }
+}
+
+#[cfg(test)]
+mod tests;

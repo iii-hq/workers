@@ -1,0 +1,315 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use super::*;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use uuid::Uuid;
+
+const SEALS: &str = ".sealed-write-claims-v1";
+const OLD_SEAL: &str = ".sealed-write-reservation";
+const WRITER: &str = ".active-build-writer-";
+const BYTES: usize = 128 * 1024;
+const RECORD_LIMIT: usize = 128;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Record {
+    version: u8,
+    pub(super) vm: String,
+    generation: Uuid,
+    start: Option<u64>,
+    // An ordinary writer must keep its preexisting authorization on hosts where overlap
+    // cannot be proved. Unknown is an exclusion for seals, never an empty set of writes.
+    scopes: Option<Vec<Witness>>,
+}
+
+impl Record {
+    pub(super) fn new(vm: String, start: Option<u64>, scopes: Option<Vec<Witness>>) -> Self {
+        Self {
+            version: 1,
+            vm,
+            generation: Uuid::new_v4(),
+            start,
+            scopes,
+        }
+    }
+    fn path(&self, base: &Path) -> PathBuf {
+        if self.start.is_some() {
+            base.join(SEALS).join(&self.vm)
+        } else {
+            base.join(format!("{WRITER}{}", self.generation))
+        }
+    }
+    pub(super) fn scopes(self) -> Result<Vec<Witness>, SandboxError> {
+        self.scopes
+            .filter(|s| (self.start.is_some() || !s.is_empty()) && s.len() <= SCOPE_LIMIT)
+            .ok_or_else(|| refused("unproved or oversized writer footprint"))
+    }
+}
+
+fn exists(path: &Path) -> Result<bool, SandboxError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(state_io(e)),
+    }
+}
+
+fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(state_io)?;
+    let m = f.metadata().map_err(state_io)?;
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o077 != 0
+        || m.len() > BYTES as u64
+    {
+        return Err(refused("untrusted mount claim record"));
+    }
+    let mut data = Vec::new();
+    f.take(BYTES as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(state_io)?;
+    if data.len() as u64 != m.len() {
+        return Err(refused("changed mount claim record"));
+    }
+    Ok((m, data))
+}
+
+fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
+    let (_, b) = bytes(path)?;
+    let r: Record = serde_json::from_slice(&b)
+        .map_err(|_| refused("unrecognized or incomplete mount claim"))?;
+    if r.version != 1
+        || r.vm.len() != 32
+        || !r.vm.bytes().all(|c| c.is_ascii_hexdigit())
+        || r.path(base) != path
+    {
+        return Err(refused(
+            "mount claim does not match its generation or location",
+        ));
+    }
+    Ok(r)
+}
+
+pub(super) fn seals(base: &Path) -> Result<Vec<Record>, SandboxError> {
+    if exists(&base.join(OLD_SEAL))? {
+        return Err(refused("legacy sealed reservation requires reconciliation"));
+    }
+    let dir = base.join(SEALS);
+    if !exists(&dir)? {
+        return Ok(vec![]);
+    }
+    let m = std::fs::symlink_metadata(&dir).map_err(state_io)?;
+    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+        return Err(refused("untrusted mount ledger directory"));
+    }
+    let mut records = vec![];
+    for item in std::fs::read_dir(dir).map_err(state_io)? {
+        if records.len() >= RECORD_LIMIT {
+            return Err(refused("too many sealed generations"));
+        }
+        records.push(read(base, &item.map_err(state_io)?.path())?);
+    }
+    Ok(records)
+}
+
+pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
+    let mut records = vec![];
+    for (i, entry) in std::fs::read_dir(base).map_err(state_io)?.enumerate() {
+        if i >= STATE_ENTRY_LIMIT {
+            return Err(refused("mount ledger inventory exceeds limit"));
+        }
+        let entry = entry.map_err(state_io)?;
+        if entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(WRITER.as_bytes())
+        {
+            if records.len() >= RECORD_LIMIT {
+                return Err(refused("too many writer generations"));
+            }
+            records.push(read(base, &entry.path())?);
+        }
+    }
+    Ok(records)
+}
+
+#[derive(Debug)]
+pub(in crate::worker_vm) struct Marker {
+    base: PathBuf,
+    path: PathBuf,
+    file: File,
+    data: Vec<u8>,
+    unlink: AtomicBool,
+    // Prevent inode reuse while preparing or waiting for the exact spawned child.
+    _pins: Vec<std::os::fd::OwnedFd>,
+}
+
+impl Marker {
+    // Called with the base lock, before any actual writer can start. A failed publication
+    // may leave a partial record; no other generation is allowed to discard that evidence.
+    pub(super) fn create(
+        base: &Path,
+        mut record: Record,
+        pins: Vec<std::os::fd::OwnedFd>,
+        allow_unknown: bool,
+    ) -> Result<Self, SandboxError> {
+        let path = record.path(base);
+        let sealed = record.start.is_some();
+        if sealed {
+            match std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(base.join(SEALS))
+            {
+                Ok(()) => File::open(base)
+                    .and_then(|d| d.sync_all())
+                    .map_err(state_io)?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(state_io(e)),
+            }
+        }
+        let mut data =
+            serde_json::to_vec(&record).map_err(|_| refused("invalid mount ledger entry"))?;
+        if data.len() > BYTES {
+            if !allow_unknown {
+                return Err(refused("mount ledger entry exceeds limit"));
+            }
+            record.scopes = None;
+            data = serde_json::to_vec(&record).map_err(|_| refused("invalid writer generation"))?;
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(state_io)?;
+        file.write_all(&data)
+            .and_then(|()| file.sync_all())
+            .map_err(state_io)?;
+        if sealed {
+            File::open(base.join(SEALS))
+                .and_then(|d| d.sync_all())
+                .map_err(state_io)?;
+        } else {
+            sync_dir(base).map_err(state_io)?;
+        }
+        Ok(Self {
+            base: base.into(),
+            path,
+            file,
+            data,
+            unlink: AtomicBool::new(true),
+            _pins: pins,
+        })
+    }
+
+    fn matches(&self) -> Result<(), SandboxError> {
+        let (current, data) = bytes(&self.path)?;
+        let ours = self.file.metadata().map_err(state_io)?;
+        if (current.dev(), current.ino()) != (ours.dev(), ours.ino()) || data != self.data {
+            return Err(refused("refusing to release a different mount generation"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::worker_vm) fn retain(&self) {
+        self.unlink.store(false, Ordering::Release);
+    }
+    pub(in crate::worker_vm) fn release(&self) -> Result<(), SandboxError> {
+        let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
+        if self.path.parent() != Some(self.base.as_path()) && lock.is_none() {
+            return Err(refused("cannot lock sealed generation for release"));
+        }
+        self.matches()?;
+        // Unlink is the commit. A lost unlink after storage failure leaves an exclusion;
+        // it is never safe to retry removal by name after returning from this transaction.
+        std::fs::remove_file(&self.path).map_err(state_io)
+    }
+    pub(in crate::worker_vm) fn spawned(self) -> AwaitingReap {
+        self.unlink.store(false, Ordering::Release);
+        AwaitingReap(self)
+    }
+}
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        if self.unlink.load(Ordering::Acquire)
+            && let Err(e) = self.release()
+        {
+            tracing::error!(error = %e, "mount claim release failed; reconciliation required");
+        }
+    }
+}
+
+/// The request may disappear before a build guest using writable mounts has exited.
+/// Closing the returned sender requests a kill; it is the independent positive wait,
+/// not that request (or death of the waiter), which permits the last Arc to unlink.
+/// Construct the guard outside the task so even cancellation before its first poll is safe.
+struct ChildWrite {
+    marker: Arc<Marker>,
+    reaped: bool,
+}
+impl Drop for ChildWrite {
+    fn drop(&mut self) {
+        if !self.reaped {
+            self.marker.unlink.store(false, Ordering::Release);
+        }
+    }
+}
+
+pub(in crate::worker_vm) fn wait_build_child(
+    mut child: Child,
+    marker: &Arc<Marker>,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<io::Result<std::process::ExitStatus>>,
+) {
+    let mut guard = ChildWrite {
+        marker: marker.clone(),
+        reaped: false,
+    };
+    let (stop, cancelled) = tokio::sync::oneshot::channel();
+    let waiter = tokio::spawn(async move {
+        let status = tokio::select! {
+            result = child.wait() => result,
+            _ = cancelled => { let _ = child.start_kill(); child.wait().await }
+        };
+        guard.reaped = status.is_ok();
+        drop(guard);
+        status
+    });
+    (stop, waiter)
+}
+
+pub(in crate::worker_vm) struct AwaitingReap(Marker);
+impl AwaitingReap {
+    pub(in crate::worker_vm) fn finish(self, status: Option<std::process::ExitStatus>) -> bool {
+        status.is_some() && self.0.release().is_ok()
+    }
+}
+
+/// Under the base lock, an ordinary launch cannot reuse an unresolved sealed key. A
+/// reserved launch must still possess the original generation file, not just its name.
+pub(in crate::worker_vm) fn launch_key(
+    base: &Path,
+    id: &str,
+    marker: Option<&Marker>,
+) -> Result<(), SandboxError> {
+    let path = base.join(SEALS).join(id);
+    match marker {
+        Some(m) if m.path == path => m.matches(),
+        None if !exists(&path)? => Ok(()),
+        _ => Err(refused(
+            "sealed state key is reserved for another generation",
+        )),
+    }
+}
+
+pub(super) fn has_room(records: &[Record]) -> bool {
+    records.len() < RECORD_LIMIT
+}

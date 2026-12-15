@@ -1,0 +1,304 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use super::*;
+#[cfg(target_os = "linux")]
+use crate::sealed::mounts::{MountAuthority, ProjectMountRoot};
+use crate::wire::scoped_auth_token;
+#[cfg(target_os = "linux")]
+use crate::wire::{SealMount, SealMountKind};
+
+fn manager(root: &Path) -> WorkerVms {
+    WorkerVms::new(
+        root.join("control"),
+        Some("project".into()),
+        vec![root.into()],
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn root() -> (tempfile::TempDir, PathBuf) {
+    let t = fixture::area();
+    fixture::directory(t.path().join("control"));
+    let root = t.path().canonicalize().unwrap();
+    (t, root)
+}
+
+#[cfg(target_os = "linux")]
+fn admit(root: &Path, paths: &[PathBuf]) -> PinnedMountSet {
+    let project = ProjectMountRoot::open(root).unwrap();
+    let mounts: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| SealMount {
+            host_path: p.to_str().unwrap().into(),
+            guest_path: format!("/data{i}"),
+            kind: if p.is_file() {
+                SealMountKind::File
+            } else {
+                SealMountKind::Directory
+            },
+            read_only: false,
+        })
+        .collect();
+    PinnedMountSet::admit(&project, &mounts, MountAuthority::Project, &[]).unwrap()
+}
+
+fn build(vms: &WorkerVms, auth: &str, key: &str, path: &Path) -> Result<Arc<Marker>, SandboxError> {
+    vms.claim_build_output(auth, key, path, path.to_str().unwrap(), &[])
+        .map(|(_, m)| m)
+}
+
+#[cfg(target_os = "linux")]
+fn reserve<'a>(
+    vms: &'a WorkerVms,
+    root: &Path,
+    key: &str,
+    path: &Path,
+) -> Result<SealedWriteReservation<'a>, SandboxError> {
+    let labels = [path.to_owned()];
+    vms.reserve_sealed_writes("project", key, &admit(root, &labels), &labels)
+}
+
+#[test]
+fn ordinary_project_and_scoped_build_rules_do_not_depend_on_overlap_support() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let vms = manager(&root);
+    let a = root.join("one");
+    let b = root.join("two");
+    let ka = scoped_auth_token("project", "a");
+    let kb = scoped_auth_token("project", "b");
+    let first = build(&vms, &ka, "a", &a).unwrap();
+    let second = build(&vms, &kb, "b", &b).unwrap();
+    assert!(build(&vms, &kb, "b", &a).is_err());
+    // A project token still overrides either scoped build-dir record, without moving it.
+    let project = build(&vms, "project", "other", &a).unwrap();
+    assert_eq!(read_build_dir(&vms.base, &vm_id("a"), "project"), Some(a));
+    drop((first, second, project));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn independent_process_can_claim_a_disjoint_seal_and_build_but_not_overlap() {
+    // An inert second invocation of this exact test owns a fresh manager, not the first
+    // process's locks, slots, token source, FDs, or Drop guards. Fixtures only.
+    const FIXTURE: &str = "III_TEST_MOUNT_LEDGER_PRIVATE_FIXTURE";
+    if let Some(p) = std::env::var_os(FIXTURE) {
+        // This exact-test subprocess creates the build output itself, like a private manager.
+        nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
+        let root = PathBuf::from(p);
+        let vms = manager(&root);
+        let two = reserve(&vms, &root, "second", &root.join("b")).unwrap();
+        let three = build(&vms, "project", "third", &root.join("c")).unwrap();
+        assert!(build(&vms, "project", "overlap", &root.join("a/absent")).is_err());
+        assert!(!root.join("a/absent").exists());
+        assert!(reserve(&vms, &root, "ancestor", &root.join("b/sub")).is_err());
+        assert!(reserve(&vms, &root, "same-key", &root.join("a")).is_err());
+        drop((three, two));
+        return;
+    }
+    let (_t, root) = root();
+    for dir in ["a", "b/sub", "d"] {
+        fixture::directory(root.join(dir));
+    }
+    let vms = manager(&root);
+    let held = reserve(&vms, &root, "first", &root.join("a")).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "worker_vm::mount_claims::tests::independent_process_can_claim_a_disjoint_seal_and_build_but_not_overlap"])
+        .env(FIXTURE, &root).status().unwrap();
+    assert!(status.success());
+    assert!(root.join("c").is_dir()); // child actually ran
+    assert!(reserve(&manager(&root), &root, "first", &root.join("d")).is_err());
+    drop(held);
+    drop(reserve(&vms, &root, "first", &root.join("d")).unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn persisted_record_and_detached_writer_are_separate_positive_claims() {
+    let (_t, root) = root();
+    let a = manager(&root);
+    let b = manager(&root);
+    let output = root.join("build/out");
+    let moved = root.join("moved");
+    let free = root.join("free");
+    for p in [&free, &output, &moved] {
+        fixture::directory(p);
+    }
+    let auth = scoped_auth_token("project", "builder");
+    let writer = build(&a, &auth, "builder", &output).unwrap();
+    let detached = Arc::clone(&writer);
+    drop(writer); // the request future vanished; the blocking writer owns its clone
+    drop(build(&a, &auth, "builder", &moved).unwrap()); // same key moved its persisted record
+    let disjoint = reserve(&b, &root, "seal", &free).unwrap();
+    fixture::directory(output.join("child"));
+    for p in [&output, &root.join("build"), &output.join("child"), &moved] {
+        assert!(reserve(&b, &root, "other", p).is_err());
+    }
+    drop(detached);
+    let grant = reserve(&b, &root, "other", &output).unwrap();
+    for p in [&output, &root.join("build"), &output.join("child")] {
+        assert!(build(&a, "project", "overlap", p).is_err());
+    }
+    drop((grant, disjoint));
+    assert!(reserve(&b, &root, "other", &moved).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_or_cancelled_start_releases_only_its_pending_batch() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let labels = [root.join("a"), root.join("b")];
+    for p in &labels {
+        fixture::directory(p);
+    }
+    let pins = admit(&root, &labels);
+    let request = || vms.reserve_sealed_writes("project", "key", &pins, &labels);
+    assert!(
+        vms.reserve_sealed_writes(&scoped_auth_token("project", "key"), "key", &pins, &labels)
+            .is_err()
+    );
+    assert!(
+        vms.reserve_sealed_writes(
+            "project",
+            "key",
+            &pins,
+            &[labels[1].clone(), labels[0].clone()]
+        )
+        .is_err()
+    );
+    assert!(
+        vms.reserve_sealed_writes("project", "key", &pins, &labels[..1])
+            .is_err()
+    );
+    let reservation = request().unwrap();
+    if let Some(Slot::Preparing(_, _, cancelled)) = vms.slots().get_mut(&vm_id("key")) {
+        *cancelled = true;
+    }
+    assert!(reservation.launch(Command::new("unused"), vec![]).is_err());
+    drop(request().unwrap()); // cancelled before launch
+    std::fs::rename(&labels[0], root.join("moved")).unwrap();
+    fixture::directory(&labels[0]);
+    assert!(request().is_err());
+    drop(reserve(&vms, &root, "key", &labels[1]).unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ambiguous_or_replaced_reap_never_releases_or_rebinds_the_key() {
+    for outcome in ["reaped", "lost-wait", "cancelled-wait", "replaced"] {
+        let (_t, root) = root();
+        let vms = manager(&root);
+        let next = manager(&root);
+        let a = root.join("a");
+        let b = root.join("b");
+        for p in [&a, &b] {
+            fixture::directory(p);
+        }
+        let SealedWriteReservation { pending, marker } = reserve(&vms, &root, "k", &a).unwrap();
+        let waiter = marker.spawned();
+        drop(pending);
+        if outcome == "replaced" {
+            // Isolated cleanup fault: a recovery tool replaced the file. Even identical
+            // bytes aren't the generation's original inode, and must be left untouched.
+            let path = vms.base.join(".sealed-write-claims-v1").join(vm_id("k"));
+            let tmp = root.join("copy");
+            std::fs::copy(&path, &tmp).unwrap();
+            std::fs::rename(tmp, path).unwrap();
+        }
+        match outcome {
+            "cancelled-wait" => drop(waiter),
+            "lost-wait" => assert!(!waiter.finish(None)),
+            _ => assert_eq!(
+                waiter.finish(Some(std::process::ExitStatus::from_raw(0))),
+                outcome == "reaped"
+            ),
+        }
+        assert_eq!(reserve(&next, &root, "k", &b).is_ok(), outcome == "reaped");
+        assert_eq!(
+            build(&next, "project", "writer", &a).is_ok(),
+            outcome == "reaped"
+        );
+        assert_eq!(
+            launch_key(&next.base, &vm_id("k"), None).is_ok(),
+            outcome == "reaped"
+        );
+        drop(reserve(&next, &root, "independent", &b).unwrap());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cancelled_build_keeps_the_actual_child_claim_until_wait() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let output = root.join("output");
+    fixture::directory(&output);
+    let marker = build(&vms, "project", "builder", &output).unwrap();
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _keep_inert = child.stdin.take().unwrap();
+    let (cancel, waiter) = wait_build_child(child, &marker);
+    drop(marker);
+    assert!(reserve(&vms, &root, "other", &output).is_err());
+    drop(cancel);
+    assert!(!waiter.await.unwrap().unwrap().success());
+    drop(reserve(&vms, &root, "other", &output).unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unknown_topologies_and_records_remain_exclusions() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let a = root.join("a");
+    let b = root.join("b");
+    fixture::directory(&a);
+    fixture::directory(&b);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(reserve(&vms, &root, "shared", &a).is_err());
+    fixture::directory(a.join("private"));
+    assert!(reserve(&vms, &root, "shared-ancestor", &a.join("private")).is_err());
+    std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(a.join("one"), b"fixture").unwrap();
+    std::fs::set_permissions(a.join("one"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    // Admission rejects an already-linked leaf (covered by the mounts suite).
+    // Exercise the independent reservation check when the link count changes
+    // after admission, keeping the same open pin and label throughout.
+    let labels = [a.join("one")];
+    let pins = admit(&root, &labels);
+    std::fs::hard_link(&labels[0], b.join("two")).unwrap();
+    assert!(reserve(&vms, &root, "a", &a).is_err());
+    assert!(matches!(
+        vms.reserve_sealed_writes("project", "file", &pins, &labels),
+        Err(SandboxError::BuildDirRefused(_))
+    ));
+    std::fs::remove_file(b.join("two")).unwrap();
+    drop(
+        vms.reserve_sealed_writes("project", "file", &pins, &labels)
+            .unwrap(),
+    );
+    let old = vms.base.join(".active-build-writer-unknown");
+    std::fs::write(&old, b"").unwrap();
+    assert!(reserve(&vms, &root, "k", &a).is_err());
+    assert!(old.exists());
+    drop(build(&vms, "project", "other", &b).unwrap());
+    std::fs::remove_file(old).unwrap();
+    let bad = vms.base.join(vm_id("legacy")).join(BUILD_DIR_RECORD);
+    std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    std::fs::write(&bad, b"incomplete").unwrap();
+    assert!(reserve(&vms, &root, "k", &a).is_err());
+    assert!(bad.exists());
+    let old = vms.base.join(".sealed-write-reservation");
+    std::fs::write(&old, b"").unwrap();
+    assert!(build(&vms, "project", "writer", &b).is_err());
+    assert!(old.exists());
+}

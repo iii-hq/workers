@@ -1,0 +1,535 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::cli::erofs::build_erofs_from_tar;
+use crate::sealed::boot_plan::Lower;
+use crate::wire::{WorkerBuildRef, WorkerSource};
+use sha2::{Digest, Sha256};
+
+const MANIFEST: &[u8] = b"name: fixture\nscripts:\n  setup: 'echo setup-fixture'\n  install: 'echo install-fixture'\n  start: 'echo run-fixture'\nenv:\n  FIXTURE: manifest\nresources:\n  cpus: 1\n  memory: 256\n";
+const BUNDLE: &[u8] =
+    b"name: fixture\nscripts:\n  install: 'echo install-fixture'\n  start: 'echo bundle-fixture'\n";
+
+#[test]
+fn admission_invariant_snapshot_reads_the_selected_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, run) = dirs(tmp.path());
+    let src = src.canonicalize().unwrap();
+    fs::write(src.join("marker"), b"selected").unwrap();
+    let selected = fixture_pin(&src, &run);
+    fs::rename(&src, tmp.path().join("retained")).unwrap();
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("marker"), b"different").unwrap();
+    let dest = run.join("copy");
+    super::snapshot::copy(selected, &dest, &request().source, false, &false.into()).unwrap();
+    assert_eq!(fs::read(dest.join("marker")).unwrap(), b"selected");
+}
+
+fn fixture_pin(src: &Path, manager: &Path) -> crate::sealed::mounts::PinnedSource {
+    let src = src.canonicalize().unwrap();
+    let roots = [src.parent().unwrap().to_owned()];
+    crate::sealed::mounts::ProjectMountRoot::for_source(&roots, &src, false)
+        .unwrap()
+        .pin_source(&src, &File::open(manager).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn compose_package_snapshot_is_leaf_only_and_keeps_its_object() {
+    use crate::sealed::mounts::ProjectMountRoot;
+    let t = tempfile::tempdir().unwrap();
+    let tmp = t.path().canonicalize().unwrap();
+    let project = tmp.join("project");
+    let manager = tmp.join("manager");
+    fs::create_dir(&manager).unwrap();
+    let iii = project.join(".iii");
+    let workers = iii.join("workers");
+    let pkg = workers.join("test-worker");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("marker"), b"original").unwrap();
+    fs::create_dir(pkg.join(".iii")).unwrap();
+    fs::write(pkg.join(".iii/private"), b"exclude").unwrap();
+    let manager = File::open(manager).unwrap();
+    let roots = [project.clone()];
+    let no_grants = ProjectMountRoot::for_source(&roots, &pkg, false).unwrap();
+    for forbidden in [&iii, &workers, &iii.join("other"), &pkg.join(".iii")] {
+        assert!(no_grants.pin_source(forbidden, &manager).is_err());
+    }
+    let alias = project.join("shortcut");
+    std::os::unix::fs::symlink(&pkg, &alias).unwrap();
+    assert!(no_grants.pin_source(&alias, &manager).is_err());
+    assert!(
+        ProjectMountRoot::for_source(&roots, &pkg, true)
+            .unwrap()
+            .pin_source(&pkg, &manager)
+            .is_err()
+    );
+    let admitted = no_grants.pin_source(&pkg, &manager).unwrap();
+    fs::rename(&pkg, workers.join("retained")).unwrap();
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("marker"), b"replacement").unwrap();
+    let dest = tmp.join("snapshot");
+    super::snapshot::copy(admitted, &dest, &request().source, false, &false.into()).unwrap();
+    assert_eq!(fs::read(dest.join("marker")).unwrap(), b"original");
+    assert!(!dest.join(".iii").exists());
+}
+
+#[test]
+fn snapshot_rejects_reserved_directory_identity_from_a_non_selected_root() {
+    use crate::sealed::mounts::ProjectMountRoot;
+    let t = tempfile::tempdir().unwrap();
+    let tmp = t.path().canonicalize().unwrap();
+    let a = tmp.join("a");
+    let b = tmp.join("b");
+    let source = a.join("source");
+    let ns = b.join(".iii/compose/fixture");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&ns).unwrap();
+    fs::write(ns.join("marker"), b"synthetic reserved").unwrap();
+    let manager = tmp.join("manager");
+    fs::create_dir(&manager).unwrap();
+    let roots = ProjectMountRoot::for_source(&[a, b], &source, false).unwrap();
+    let selected = roots
+        .pin_source(&source, &File::open(manager).unwrap())
+        .unwrap();
+    drop(roots);
+    fs::rename(ns, source.join("foreign")).unwrap();
+    let dest = tmp.join("snapshot");
+    let result = super::snapshot::copy(selected, &dest, &request().source, false, &false.into());
+    assert!(matches!(result, Err(SandboxError::SourceRejected(_))));
+    assert!(!dest.join("foreign/marker").exists());
+}
+
+fn request() -> WorkerStartSealedRequest {
+    let wire: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/worker_seal.json")).unwrap();
+    let mut req: WorkerStartSealedRequest = serde_json::from_value(wire["start"].clone()).unwrap();
+    req.source = WorkerSource::Local {
+        host_path: "/not-an-input".into(),
+        run_override: None,
+    };
+    req.env = [
+        ("FIXTURE".into(), "override".into()),
+        ("III_BUILD_EXPORT".into(), "not-for-init".into()),
+        ("III_ENGINE_URL".into(), "not-the-route".into()),
+    ]
+    .into();
+    req
+}
+
+fn image(base: &Path, files: &[(&str, &[u8], u32)]) -> (PathBuf, WorkerBuildRef) {
+    let tar_file = base.join("fixture.tar");
+    let mut tar = tar::Builder::new(File::create(&tar_file).unwrap());
+    let mut add = |name: &str, data: &[u8], mode, kind| {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(kind);
+        h.set_size(data.len() as u64);
+        h.set_mode(mode);
+        h.set_gid(0);
+        h.set_uid(0);
+        h.set_mtime(0);
+        tar.append_data(&mut h, name, data).unwrap();
+    };
+    for dir in ["./", "workspace", "workspace/vendor"] {
+        add(dir, b"", 0o755, tar::EntryType::Directory);
+    }
+    add(
+        "workspace/vendor/fixture",
+        b"installed",
+        0o644,
+        tar::EntryType::Regular,
+    );
+    add(
+        ".oci-config.json",
+        br#"{"config":{"Env":["PATH=/image/bin","HOME=/root","III_ENGINE_URL=ignore"]}}"#,
+        0o644,
+        tar::EntryType::Regular,
+    );
+    for (name, data, mode) in files {
+        add(name, data, *mode, tar::EntryType::Regular);
+    }
+    tar.finish().unwrap();
+    let out = base.join("image.erofs");
+    build_erofs_from_tar(
+        File::open(tar_file).unwrap(),
+        &out,
+        &base.join("spool"),
+        &[],
+        &|| false,
+    )
+    .unwrap();
+    let build_id = format!(
+        "sha256:{}",
+        hex::encode(Sha256::digest(fs::read(&out).unwrap()))
+    );
+    (
+        out,
+        WorkerBuildRef {
+            build_id,
+            build_dir: "/not-an-input".into(),
+        },
+    )
+}
+
+fn dirs(t: &Path) -> (PathBuf, PathBuf) {
+    let (src, run) = (t.join("src"), t.join("run"));
+    for dir in [&src, &run] {
+        super::linux::directory(dir).unwrap();
+    }
+    (src, run)
+}
+
+// Execute the generated argv as the test user. Translate only the guest's
+// fixed paths to a temporary layout; no mount, namespace, or image code runs.
+fn exercise_source_copy(w: &Workload, root: &Path) {
+    let guest = root.join("guest");
+    let ws = guest.join("workspace");
+    let temp = guest.join("tmp");
+    fs::create_dir_all(ws.join("installed")).unwrap();
+    fs::create_dir(&temp).unwrap();
+    fs::write(ws.join("installed/dep"), b"built").unwrap();
+    let snap = w.workspace.as_ref().unwrap();
+    let mountinfo = guest.join("mountinfo");
+    let script = w
+        .argv
+        .last()
+        .unwrap()
+        .replace("/proc/self/mountinfo", mountinfo.to_str().unwrap())
+        .replace("/var/lib/iii", guest.join("state").to_str().unwrap())
+        .replace("/tmp/iii-copy", temp.join("iii-copy").to_str().unwrap())
+        .replace("/workspace\n", &format!("{}\n", ws.display()))
+        .replace("/mnt/host-src", snap.to_str().unwrap());
+    let run = || {
+        std::process::Command::new(&w.argv[0])
+            .args(&w.argv[1..w.argv.len() - 1])
+            .arg(&script)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &ws)
+            .env("TMPDIR", &temp)
+            .output()
+            .unwrap()
+    };
+    fs::write(&mountinfo, "").unwrap();
+    assert!(!run().status.success());
+    assert!(!ws.join("iii.worker.yaml").exists());
+    fs::write(
+        &mountinfo,
+        format!(
+            "7 1 0:5 / {} ro,nosuid,nodev,noexec - virtiofs workspace ro\n",
+            snap.display()
+        ),
+    )
+    .unwrap();
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest = fs::read(snap.join("iii.worker.yaml")).unwrap();
+    assert_eq!(fs::read(ws.join("iii.worker.yaml")).unwrap(), manifest);
+    fs::write(ws.join("iii.worker.yaml"), b"edited private copy").unwrap();
+    assert_eq!(fs::read(snap.join("iii.worker.yaml")).unwrap(), manifest);
+    assert_eq!(fs::read(ws.join("installed/dep")).unwrap(), b"built");
+    assert_eq!(fs::read_dir(temp).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn local_build_keeps_current_source_private_and_the_installed_lower_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (src, run) = dirs(t);
+    fs::write(src.join("iii.worker.yaml"), MANIFEST).unwrap();
+    fs::write(src.join("app"), b"snapshot").unwrap();
+    for path in [
+        ".iii/compose",
+        "nested/.III",
+        "node_modules",
+        "vendor",
+        "build",
+    ] {
+        fs::create_dir_all(src.join(path)).unwrap();
+        fs::write(src.join(path).join("private"), b"not copied").unwrap();
+    }
+    fs::write(src.join(".env"), b"private").unwrap();
+    let (artifact, build) = image(t, &[]);
+    let mut req = request();
+    req.build = Some(build);
+    let w = prepare(
+        &req,
+        fixture_pin(&src, &run),
+        Some(&artifact),
+        &run,
+        SealBoundary::Vm,
+    )
+    .await
+    .unwrap();
+    fs::write(src.join("app"), b"later").unwrap();
+    let snap = w.workspace.as_ref().unwrap();
+    assert!(snap.starts_with(&run));
+    assert_eq!(w.env["HOME"], "/workspace");
+    assert_eq!(w.env["TMPDIR"], "/tmp");
+    exercise_source_copy(&w, t);
+    assert_eq!(fs::read(snap.join("app")).unwrap(), b"snapshot");
+    for path in [
+        ".iii",
+        "nested/.III",
+        "node_modules",
+        "vendor",
+        "build",
+        ".env",
+    ] {
+        assert!(!snap.join(path).exists());
+    }
+    assert_eq!(w.env["FIXTURE"], "override");
+    assert_eq!(w.env["III_ENGINE_URL"], "ws://100.96.0.1:49134");
+    assert_eq!(w.env["III_URL"], w.env["III_ENGINE_URL"]);
+    assert_eq!(w.env["PATH"], "/image/bin");
+    assert!(!w.env.contains_key("III_BUILD_EXPORT"));
+    assert_eq!((w.vcpus, w.memory_mib), (1, 256));
+    let cmd = w.argv.join(" ");
+    assert!(cmd.contains("/mnt/host-src"));
+    assert!(cmd.contains("build.manifest"));
+    assert!(cmd.contains("run-fixture"));
+    assert!(!cmd.contains("setup-fixture"));
+    assert!(!cmd.contains("install-fixture"));
+    assert!(!serde_json::to_string(&w).unwrap().contains(&req.auth));
+    let Lower::Erofs(lower) = w.lower else {
+        panic!("wrong lower")
+    };
+    assert!(lower.starts_with(&run));
+    let bytes = fs::read(&artifact).unwrap();
+    fs::remove_file(artifact).unwrap();
+    assert_eq!(fs::read(lower).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn built_binary_materializes_only_the_verified_image_for_jail() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (src, run) = dirs(t);
+    fs::write(src.join("tool"), b"benign package fixture").unwrap();
+    fs::set_permissions(src.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (artifact, build) = image(t, &[("workspace/tool", b"benign built fixture", 0o755)]);
+    let mut req = request();
+    req.source = WorkerSource::Binary {
+        package: "fixture".into(),
+        executable: "tool".into(),
+        host_path: "/not-an-input".into(),
+    };
+    req.build = Some(build);
+    let w = prepare(
+        &req,
+        fixture_pin(&src, &run),
+        Some(&artifact),
+        &run,
+        SealBoundary::Jail,
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.argv, ["/workspace/tool"]);
+    assert_eq!(w.env["HOME"], "/workspace");
+    assert_eq!(w.env["TMPDIR"], "/tmp");
+    assert_eq!(w.workdir, "/workspace");
+    assert!(w.workspace.is_none());
+    let Lower::Directory(lower) = w.lower else {
+        panic!("wrong lower")
+    };
+    assert!(lower.starts_with(run));
+    assert_eq!(
+        fs::read(lower.join("workspace/tool")).unwrap(),
+        b"benign built fixture"
+    );
+}
+
+#[tokio::test]
+async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (src, run) = dirs(t);
+    let (artifact, build) = image(t, &[("workspace/iii.worker.yaml", BUNDLE, 0o644)]);
+    let mut req = request();
+    req.build = Some(build.clone());
+    fs::write(
+        src.join("iii.worker.yaml"),
+        "name: unknown\nruntime: {kind: unsupported-fixture}\nscripts: {start: echo}\n",
+    )
+    .unwrap();
+    let err = prepare(
+        &req,
+        fixture_pin(&src, &run),
+        Some(&artifact),
+        &run,
+        SealBoundary::Vm,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(matches!(err, SandboxError::SourceRejected(_)));
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
+    fs::write(src.join("iii.worker.yaml"), BUNDLE).unwrap();
+    req.source = WorkerSource::Bundle {
+        package: "fixture".into(),
+        host_path: "ignored".into(),
+    };
+    fs::write(
+        src.join("iii.worker.yaml"),
+        [BUNDLE, b"description: different\n"].concat(),
+    )
+    .unwrap();
+    assert!(matches!(
+        prepare(
+            &req,
+            fixture_pin(&src, &run),
+            Some(&artifact),
+            &run,
+            SealBoundary::Vm
+        )
+        .await,
+        Err(SandboxError::SourceRejected(_))
+    ));
+    fs::write(src.join("iii.worker.yaml"), BUNDLE).unwrap();
+    req.build.as_mut().unwrap().build_id = format!("sha256:{}", "0".repeat(64));
+    for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
+        assert!(matches!(
+            prepare(
+                &req,
+                fixture_pin(&src, &run),
+                Some(&artifact),
+                &run,
+                boundary
+            )
+            .await,
+            Err(SandboxError::BuildMismatch(_))
+        ));
+    }
+    assert!(matches!(
+        prepare(&req, fixture_pin(&src, &run), None, &run, SealBoundary::Vm).await,
+        Err(SandboxError::BuildMismatch(_))
+    ));
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
+    req.build = Some(build);
+    req.env
+        .insert("HOME".into(), "/workspace/configured".into());
+    let w = prepare(
+        &req,
+        fixture_pin(&src, &run),
+        Some(&artifact),
+        &run,
+        SealBoundary::Vm,
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.env["HOME"], "/workspace/configured");
+    assert!(w.workspace.is_none());
+    assert!(!w.argv.join(" ").contains("install-fixture"));
+}
+
+#[test]
+fn a_cancelled_copy_returns_before_writing_the_next_chunk() {
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let mut output = Vec::new();
+    assert!(super::snapshot::transfer(io::Cursor::new(b"fixture"), &mut output, 7, &stop).is_err());
+    assert!(output.is_empty());
+}
+
+#[tokio::test]
+async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
+    // Do not change HOME or depend on the runner's cache, umask, or other tests.
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("service-home");
+    super::linux::directory(&home).unwrap();
+    let (src, run) = dirs(&home);
+    let unbuilt = async |req: &WorkerStartSealedRequest, run: &Path| {
+        let home = home.clone();
+        super::linux::prepare(
+            req,
+            fixture_pin(&src, run),
+            None,
+            run,
+            SealBoundary::Vm,
+            move || Some(home),
+        )
+        .await
+    };
+    let reference = "docker.io/library/fixture:local";
+    let yaml = format!(
+        "{}runtime:\n  base_image: {}\n",
+        std::str::from_utf8(MANIFEST).unwrap(),
+        reference
+    );
+    fs::write(src.join("iii.worker.yaml"), yaml).unwrap();
+    fs::create_dir(src.join("vendor")).unwrap();
+    fs::write(src.join("vendor/content"), b"vendored source").unwrap();
+    let req = request();
+    assert!(matches!(
+        unbuilt(&req, &run).await,
+        Err(SandboxError::BoundaryUnavailable(_))
+    ));
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
+    let cache = home.join(".iii/cache");
+    let slug = crate::cli::worker_manager::oci::rootfs_slug_for_image(reference);
+    for dir in [home.join(".iii"), cache.clone(), cache.join(&slug)] {
+        super::linux::directory(&dir).unwrap();
+    }
+    let sidecar = cache.join(format!("{slug}.digest"));
+    let digest = format!("sha256:{}\n", "a".repeat(64));
+    super::snapshot::private_file(&sidecar)
+        .unwrap()
+        .write_all(digest.as_bytes())
+        .unwrap();
+    let (file, build) = image(&home, &[]);
+    fs::rename(file, cache.join(format!("{slug}.erofs"))).unwrap();
+
+    // Even a complete warm cache is not trusted with a group-writable witness.
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o660)).unwrap();
+    assert!(matches!(
+        unbuilt(&req, &run).await,
+        Err(SandboxError::BoundaryUnavailable(_))
+    ));
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600)).unwrap();
+    let workload = unbuilt(&req, &run).await.unwrap();
+    let Lower::Erofs(lower) = &workload.lower else {
+        panic!("wrong lower")
+    };
+    assert!(lower.starts_with(&run));
+    assert_eq!(
+        format!(
+            "sha256:{}",
+            hex::encode(Sha256::digest(fs::read(lower).unwrap()))
+        ),
+        build.build_id
+    );
+    assert_eq!(
+        fs::read(workload.workspace.unwrap().join("vendor/content")).unwrap(),
+        b"vendored source"
+    );
+    fs::write(
+        src.join("iii.worker.yaml"),
+        [
+            BUNDLE,
+            format!("runtime:\n  base_image: {reference}\n").as_bytes(),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let mut bundle = req;
+    bundle.source = WorkerSource::Bundle {
+        package: "fixture".into(),
+        host_path: "ignored".into(),
+    };
+    let bundle_run = home.join("bundle-run");
+    super::linux::directory(&bundle_run).unwrap();
+    let bundle = unbuilt(&bundle, &bundle_run).await.unwrap();
+    exercise_source_copy(&bundle, &home);
+    let command = workload.argv.join(" ");
+    assert!(command.contains("setup-fixture") && command.contains("install-fixture"));
+}

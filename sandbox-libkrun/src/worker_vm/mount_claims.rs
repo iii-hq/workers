@@ -1,0 +1,416 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+//! A per-generation write ledger for managers sharing a trusted state base and host mount
+//! view. Transactions take the existing directory flock; live grants do not hold it. This
+//! indexes *writes*, not read permissions. It never authorizes a backend to open a label.
+//! Unsupported topology may coexist with ordinary builds, but never with a sealed write.
+
+use super::*;
+use crate::sealed::mounts::{PinnedMount, PinnedMountSet};
+use iii_filesystem::GrantMode;
+use std::cell::Cell;
+use std::os::fd::AsFd;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) mod fixture;
+mod index;
+mod ledger;
+use index::Witness;
+use ledger::Record;
+pub(super) use ledger::{Marker, launch_key, wait_build_child};
+
+pub(super) enum ReservationPins<'a> {
+    Direct(&'a PinnedMountSet),
+    #[cfg(target_os = "linux")]
+    Eligible(&'a crate::sealed::mounts::mediated::EligibleFiles),
+}
+impl ReservationPins<'_> {
+    fn mounts(&self) -> &[PinnedMount] {
+        match self {
+            Self::Direct(p) => p.mounts(),
+            #[cfg(target_os = "linux")]
+            Self::Eligible(e) => e.pins().mounts(),
+        }
+    }
+}
+pub(super) const STATE_ENTRY_LIMIT: usize = 4096;
+const SCOPE_LIMIT: usize = 64;
+fn refused(reason: &str) -> SandboxError {
+    SandboxError::BuildDirRefused(reason.to_owned())
+}
+fn state_io(e: io::Error) -> SandboxError {
+    SandboxError::FsIo(format!("cannot verify mount reservation state: {e}"))
+}
+
+pub(super) struct Exclusions {
+    held: Vec<Witness>,
+    remaining: Cell<usize>,
+}
+
+impl Exclusions {
+    fn new() -> Self {
+        Self {
+            held: vec![],
+            remaining: Cell::new(index::NODE_LIMIT),
+        }
+    }
+    fn audit(&self, vms: &WorkerVms, w: &Witness) -> Result<(), SandboxError> {
+        let mut n = self.remaining.get();
+        w.validate(vms, &mut n)?;
+        self.remaining.set(n);
+        Ok(())
+    }
+    fn compare(&self, w: &Witness, missing: bool) -> Result<(), SandboxError> {
+        for held in &self.held {
+            held.exclude(w, missing)?;
+        }
+        Ok(())
+    }
+    pub(super) fn check(
+        &self,
+        vms: &WorkerVms,
+        path: &Path,
+        may_create: bool,
+    ) -> Result<(), SandboxError> {
+        if self.held.is_empty() {
+            return Ok(());
+        }
+        let mut existing = path;
+        if may_create {
+            loop {
+                match std::fs::symlink_metadata(existing) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        existing = existing
+                            .parent()
+                            .ok_or_else(|| refused("cannot index planned output"))?
+                    }
+                    Err(e) => return Err(state_io(e)),
+                    Ok(_) => break,
+                }
+            }
+        }
+        if vms.admit(existing)? != existing {
+            return Err(refused("noncanonical build label"));
+        }
+        let (w, _) = Witness::locate(existing)?;
+        self.compare(&w, existing != path)?;
+        if path == existing {
+            self.audit(vms, &w)?;
+        }
+        Ok(())
+    }
+}
+
+struct Pending<'a> {
+    owner: &'a WorkerVms,
+    key: String,
+    vm: String,
+    start: u64,
+    instance: std::num::NonZeroU64,
+}
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        drop(Unreserve(self.owner, &self.vm, self.start));
+    }
+}
+
+#[must_use]
+pub(crate) struct SealedWriteReservation<'a> {
+    // Release ledger evidence before waking a stop that waited on Preparing.
+    marker: Marker,
+    pending: Pending<'a>,
+}
+impl SealedWriteReservation<'_> {
+    pub(super) fn instance(&self) -> std::num::NonZeroU64 {
+        self.pending.instance
+    }
+
+    pub(super) fn marker(&self) -> &Marker {
+        &self.marker
+    }
+
+    /// Consume, rather than look up, the slot and its write-generation evidence.
+    pub(super) fn spawn_sealed(
+        &self,
+        cmd: Command,
+        process: Arc<sealed_start::Process>,
+    ) -> Result<SpawnedVm, SandboxError> {
+        let Self { pending, marker } = self;
+        pending.owner.spawn_instance(
+            &pending.key,
+            cmd,
+            Some(pending.start),
+            Some(marker),
+            Some(process),
+        )
+    }
+    pub(super) fn into_marker(self) -> Marker {
+        self.marker
+    }
+
+    /// Consume the *same* state's attempt; callers cannot substitute a key or generation.
+    /// Only use a command constructed by trusted boot code from the original mount FDs.
+    /// The response means spawn, NOT sealed readiness. The independent waiter owns release.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn launch(
+        self,
+        cmd: Command,
+        env_stdin: Vec<u8>,
+    ) -> Result<WorkerStartResponse, SandboxError> {
+        let Self { pending, marker } = self;
+        pending.owner.launch_inner(
+            &pending.key,
+            cmd,
+            env_stdin,
+            Some(pending.start),
+            Some(marker),
+        )
+    }
+}
+
+impl WorkerVms {
+    pub(super) fn build_exclusions(
+        &self,
+        lock: Option<&File>,
+        key: &str,
+    ) -> Result<Exclusions, SandboxError> {
+        self.build_exclusions_for(lock, key, None)
+    }
+
+    pub(super) fn build_exclusions_for(
+        &self,
+        lock: Option<&File>,
+        key: &str,
+        own: Option<&Marker>,
+    ) -> Result<Exclusions, SandboxError> {
+        if let Some(m) = own {
+            launch_key(&self.base, &vm_id(key), Some(m))?;
+        }
+        let mut seals = Exclusions::new();
+        for record in ledger::seals(&self.base)? {
+            if lock.is_none() {
+                return Err(refused("cross-process exclusion unavailable"));
+            }
+            if record.vm == vm_id(key) && own.is_none() {
+                return Err(refused("state key is reserved by a sealed generation"));
+            }
+            for w in record.scopes()? {
+                seals.audit(self, &w)?;
+                seals.held.push(w);
+            }
+        }
+        Ok(seals)
+    }
+
+    /// One transaction covers checking a planned output, creating it, the normal scoped
+    /// build-dir rule, and publishing this writer before a sweep, spawn or detached write.
+    pub(super) fn claim_build_output(
+        &self,
+        auth: &str,
+        key: &str,
+        planned: &Path,
+        create: &str,
+        mounts: &[WorkerMount],
+    ) -> Result<(PathBuf, Arc<Marker>), SandboxError> {
+        self.authorize(auth, Some(key))?;
+        let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
+        let seals = self.build_exclusions(lock.as_ref(), key)?;
+        if !seals.held.is_empty() && !ledger::has_room(&ledger::writers(&self.base)?) {
+            return Err(refused(
+                "too many concurrent writer generations for sealed coexistence",
+            ));
+        }
+        let writes = || {
+            mounts
+                .iter()
+                .filter(|m| !m.read_only)
+                .map(|m| Path::new(&m.host_path))
+        };
+        seals.check(self, planned, true)?;
+        for path in writes() {
+            seals.check(self, path, false)?;
+        }
+        let dir =
+            self.claim_build_dir_locked(auth, key, planned, "output_dir", Some(create), &seals)?;
+        // On hosts without any seals, an exotic or unindexable but otherwise authorized
+        // build keeps its old rights. A later seal must refuse that particular unknown.
+        let scopes = (|| {
+            let mut scopes = vec![];
+            for path in std::iter::once(dir.as_path()).chain(writes()) {
+                if scopes.len() == SCOPE_LIMIT {
+                    return Err(refused("too many writable scopes"));
+                }
+                scopes.push(Witness::directory(path)?);
+            }
+            Ok(scopes)
+        })();
+        let scopes = if seals.held.is_empty() {
+            scopes.ok()
+        } else {
+            Some(scopes?)
+        };
+        let marker = Marker::create(
+            &self.base,
+            Record::new(vm_id(key), None, scopes),
+            vec![],
+            seals.held.is_empty(),
+        )?;
+        Ok((dir, Arc::new(marker)))
+    }
+
+    /// Host-only handoff after authentication and mount admission. Supply the complete
+    /// `PinnedMountSet` and one absolute canonical label per mount, in the admission order.
+    /// Labels are metadata-index hints; every writable label must match its already-proved
+    /// FD, including mount view. The key is the authenticated request's state key, not a
+    /// vm_id or PID. Read-only batches reserve the key, not a write footprint.
+    #[allow(dead_code)]
+    pub(crate) fn reserve_sealed_writes(
+        &self,
+        auth: &str,
+        state_key: &str,
+        mounts: &PinnedMountSet,
+        labels: &[PathBuf],
+    ) -> Result<SealedWriteReservation<'_>, SandboxError> {
+        self.reserve_sealed_generation(
+            auth,
+            state_key,
+            ReservationPins::Direct(mounts),
+            labels,
+            None,
+        )
+    }
+    pub(super) fn reserve_sealed_generation(
+        &self,
+        auth: &str,
+        state_key: &str,
+        mounts: ReservationPins<'_>,
+        labels: &[PathBuf],
+        process: Option<Arc<sealed_start::Process>>,
+    ) -> Result<SealedWriteReservation<'_>, SandboxError> {
+        self.authorize(auth, Some(state_key))?;
+        let writes = mounts
+            .mounts()
+            .iter()
+            .any(|p| p.mode != GrantMode::ReadOnly);
+        if writes {
+            self.authorize(auth, None)?;
+        }
+        if mounts.mounts().len() != labels.len() || labels.len() > SCOPE_LIMIT {
+            return Err(refused("missing or excessive sealed mount evidence"));
+        }
+        let vm = vm_id(state_key);
+        let mut slots = self.slots();
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(refused("manager is shutting down"));
+        }
+        refuse_busy(&vm, slots.get(&vm))?;
+        let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = lock_build_dirs(&self.base)
+            .map_err(SandboxError::FsIo)?
+            .ok_or_else(|| refused("sealed writes require cross-process directory locks"))?;
+        if self.builds().contains(&vm) {
+            return Err(SandboxError::BuildInProgress(vm));
+        }
+        let start = self.starts.fetch_add(1, Ordering::SeqCst);
+        let records = ledger::seals(&self.base)?;
+        if !ledger::has_room(&records) {
+            return Err(refused("too many active sealed generations"));
+        }
+        let mut batch = Exclusions::new();
+        let mut pins = Vec::new();
+        let control = if writes {
+            Some(Witness::directory(
+                &self.base.canonicalize().map_err(state_io)?,
+            )?)
+        } else {
+            None
+        };
+        for (pin, path) in mounts.mounts().iter().zip(labels) {
+            if pin.mode == GrantMode::ReadOnly {
+                continue;
+            }
+            if self.admit(path)? != *path {
+                return Err(refused("noncanonical writable label"));
+            }
+            let scope = Witness::pinned(path, pin)?;
+            if let Some(control) = &control {
+                match &mounts {
+                    #[cfg(target_os = "linux")]
+                    ReservationPins::Eligible(_) => control.exclude_eligible_leaf(&scope)?,
+                    ReservationPins::Direct(_) => control.exclude(&scope, false)?,
+                }
+            }
+            batch.compare(&scope, false)?;
+            batch.audit(self, &scope)?;
+            pins.push(pin.as_fd().try_clone_to_owned().map_err(state_io)?);
+            batch.held.push(scope);
+        }
+        for record in records.into_iter().chain(ledger::writers(&self.base)?) {
+            if record.vm == vm {
+                return Err(refused("state key already has a write generation"));
+            }
+            if !writes {
+                continue;
+            }
+            for w in record.scopes()? {
+                batch.compare(&w, false)?;
+                batch.audit(self, &w)?;
+            }
+        }
+        if writes {
+            for (_, dir) in recorded_build_dirs(&self.base, auth, true)? {
+                let w = Witness::directory(&dir)?;
+                batch.compare(&w, false)?;
+                batch.audit(self, &w)?;
+            }
+        }
+        // One durable high-water mark outside prunable VM state: even a destroy plus
+        // daemon restart cannot re-bind a replayed seal_id to an earlier run tuple.
+        let counter = self.base.join(".sealed-instances-v1");
+        std::fs::create_dir_all(&counter).map_err(state_io)?;
+        let next = stored_instance(&counter)?
+            .checked_add(1)
+            .ok_or_else(|| refused("sealed instance exhausted"))?
+            .max(self.next_instance(&vm)?);
+        let instance =
+            std::num::NonZeroU64::new(next).ok_or_else(|| refused("invalid sealed instance"))?;
+        store_instance(&counter, next)
+            .and_then(|()| sync_dir(&counter))
+            .and_then(|()| sync_dir(&self.base))
+            .map_err(state_io)?;
+        // A scoped stop must authorize the Preparing slot before spawn writes its
+        // control files. No write generation exists yet on these fallible operations.
+        let dir = self.base.join(&vm);
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| store_state_key(&dir, state_key))
+            .map_err(state_io)?;
+        let marker = Marker::create(
+            &self.base,
+            Record::new(vm.clone(), Some(start), Some(batch.held)),
+            pins,
+            false,
+        )?;
+        if let Some(process) = process {
+            self.preparations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(vm.clone(), (instance.get(), process));
+        }
+        slots.insert(vm.clone(), Slot::Preparing(instance.get(), start, false));
+        Ok(SealedWriteReservation {
+            pending: Pending {
+                owner: self,
+                key: state_key.into(),
+                vm,
+                start,
+                instance,
+            },
+            marker,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

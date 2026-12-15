@@ -174,6 +174,25 @@ impl PassthroughFs {
         }
         let root_fd = unsafe { File::from_raw_fd(root_fd_raw) };
 
+        Self::with_root(cfg, root_fd, true)
+    }
+
+    /// Serve the directory held by `root` without reopening its path or injecting init.
+    /// The serving process owns the raw directory. `mode` controls guest writes;
+    /// it does not hide `.iii` or reserved identities. Do not use this constructor
+    /// to give a sealed VMM a raw project directory, even in read-only mode.
+    pub fn from_directory(root: File, mode: crate::GrantMode) -> io::Result<Self> {
+        if !root.metadata()?.is_dir() {
+            return Err(platform::enotdir());
+        }
+        let cfg = PassthroughConfig {
+            read_only: mode == crate::GrantMode::ReadOnly,
+            ..Default::default()
+        };
+        Self::with_root(cfg, root, false)
+    }
+
+    fn with_root(cfg: PassthroughConfig, root_fd: File, virtual_init: bool) -> io::Result<Self> {
         // Create the init binary file.
         let init_file = init_binary::create_init_file()?;
 
@@ -192,7 +211,7 @@ impl PassthroughFs {
             unsafe { File::from_raw_fd(fd) }
         };
 
-        let (start_inode, start_handle) = if init_binary::has_init() {
+        let (start_inode, start_handle) = if virtual_init && init_binary::has_init() {
             (3u64, 1u64)
         } else {
             (2u64, 0u64)
@@ -201,7 +220,7 @@ impl PassthroughFs {
         Ok(Self {
             cfg,
             root_fd,
-            virtual_init: true,
+            virtual_init,
             inodes: RwLock::new(MultikeyBTreeMap::new()),
             next_inode: AtomicU64::new(start_inode),
             handles: DashMap::new(),

@@ -35,11 +35,35 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for ResilientStderr {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Single-threaded here: no thread or child keeps an inheritable or
+    // ambient capability that a sealed entry check refuses.
+    #[cfg(target_os = "linux")]
+    sandbox_libkrun::drop_inherited_capabilities();
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__folder-host")) {
+        anyhow::ensure!(
+            std::env::args_os().nth(2).is_none(),
+            "unexpected folder-host arguments"
+        );
+        return Ok(sandbox_libkrun::run_inherited_folder_host()?);
+    }
+
     // FIRST, before the tokio runtime spawns worker threads: capture (and
     // scrub from the env) any inherited lifeline facts. The capture mutates
     // the process environment, which is only sound while single-threaded —
     // see daemon_exit::capture_early.
     sandbox_libkrun::daemon_exit::capture_early();
+
+    #[cfg(target_os = "linux")]
+    if let Some(code) = sandbox_libkrun::cli::try_vmm_early() {
+        // This is the dedicated VMM exec, never the adapter process.
+        std::process::exit(code);
+    }
+    // SAFETY: fresh exec, before starting any threads or opening app sockets.
+    // The only adopted descriptor so far is the independently typed lifeline pipe.
+    if let Some(result) = unsafe { sandbox_libkrun::cli::try_sealed_boot_early() } {
+        return Ok(result?);
+    }
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

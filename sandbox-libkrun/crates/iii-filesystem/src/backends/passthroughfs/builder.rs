@@ -7,22 +7,10 @@
 //!     .build()?
 //! ```
 
-use std::{
-    fs::File,
-    io,
-    os::fd::FromRawFd,
-    path::PathBuf,
-    sync::{
-        RwLock,
-        atomic::{AtomicBool, AtomicU64},
-    },
-    time::Duration,
-};
-
-use dashmap::DashMap;
+use std::{fs::File, io, os::fd::FromRawFd, path::PathBuf, time::Duration};
 
 use super::{CachePolicy, PassthroughFs};
-use crate::backends::shared::{init_binary, inode_table::MultikeyBTreeMap, no_symlinks, platform};
+use crate::backends::shared::{no_symlinks, platform};
 
 //--------------------------------------------------------------------------------------------------
 // Types
@@ -145,24 +133,6 @@ impl PassthroughFsBuilder {
             unsafe { File::from_raw_fd(root_fd_raw) }
         };
 
-        // Create the init binary file.
-        let init_file = init_binary::create_init_file()?;
-
-        // Probe openat2 / RESOLVE_BENEATH availability (Linux 5.6+).
-        #[cfg(target_os = "linux")]
-        let has_openat2 = AtomicBool::new(platform::probe_openat2());
-
-        // Open /proc/self/fd on Linux for efficient path resolution.
-        #[cfg(target_os = "linux")]
-        let proc_self_fd = {
-            let path = std::ffi::CString::new("/proc/self/fd").unwrap();
-            let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-            if fd < 0 {
-                return Err(platform::linux_error(io::Error::last_os_error()));
-            }
-            unsafe { File::from_raw_fd(fd) }
-        };
-
         let cfg = super::PassthroughConfig {
             root_dir,
             entry_timeout: self.entry_timeout,
@@ -172,31 +142,7 @@ impl PassthroughFsBuilder {
             read_only: self.read_only,
         };
 
-        // When init is embedded: inode 2 = init, handle 0 = init handle.
-        // When init is NOT embedded: inode 2 and handle 0 are available for real files.
-        let (start_inode, start_handle) = if init_binary::has_init() && self.virtual_init {
-            (3u64, 1u64) // 1=root, 2=init (reserved)
-        } else {
-            (2u64, 0u64) // 1=root, no reserved init inode
-        };
-
-        Ok(PassthroughFs {
-            cfg,
-            root_fd,
-            virtual_init: self.virtual_init,
-            inodes: RwLock::new(MultikeyBTreeMap::new()),
-            next_inode: AtomicU64::new(start_inode),
-            handles: DashMap::new(),
-            next_handle: AtomicU64::new(start_handle),
-            writeback: AtomicBool::new(false),
-            init_file,
-            #[cfg(target_os = "macos")]
-            dir_snapshots: DashMap::new(),
-            #[cfg(target_os = "linux")]
-            has_openat2,
-            #[cfg(target_os = "linux")]
-            proc_self_fd,
-        })
+        PassthroughFs::with_root(cfg, root_fd, self.virtual_init)
     }
 }
 

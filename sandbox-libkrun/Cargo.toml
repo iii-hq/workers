@@ -1,5 +1,10 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["vendor/msb_krun_devices-0.1.45"]
+
+[patch.crates-io]
+# Optional sequential access to the existing virtio-fs request cursor.
+msb_krun_devices = { path = "vendor/msb_krun_devices-0.1.45" }
 
 [package]
 name = "sandbox-libkrun"

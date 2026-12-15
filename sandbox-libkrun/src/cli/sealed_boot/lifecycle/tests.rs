@@ -1,0 +1,207 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use super::*;
+use std::io;
+use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::process::{ChildStdin, Command};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+fn run() -> SealRun {
+    SealRun {
+        vm_id: "inert".into(),
+        instance: 1,
+        seal_id: "a".repeat(32),
+    }
+}
+
+// The inert child waits only on an empty pipe. The independent waiter owns and
+// reaps that exact Child even if the boot owner is dropped mid-handshake.
+struct Inert {
+    gate_ack: bool,
+    opened: Arc<AtomicBool>,
+    _stop_on_drop: oneshot::Sender<()>,
+    done: oneshot::Receiver<bool>,
+}
+
+#[async_trait::async_trait]
+impl InstalledBackend for Inert {
+    fn boundary(&self) -> SealBoundary {
+        SealBoundary::Jail
+    }
+    async fn release(&mut self) -> io::Result<()> {
+        self.opened.store(true, Ordering::SeqCst);
+        if self.gate_ack {
+            Ok(())
+        } else {
+            Err(io::Error::other("unacknowledged"))
+        }
+    }
+    async fn wait(&mut self) -> io::Result<()> {
+        match (&mut self.done).await {
+            Ok(true) => Ok(()),
+            _ => Err(io::Error::other("child failed")),
+        }
+    }
+}
+
+struct Fixture {
+    boot: JoinHandle<Result<(), control::Error>>,
+    control: tokio::io::DuplexStream,
+    opened: Arc<AtomicBool>,
+    input: ChildStdin,
+    reaped: JoinHandle<ExitStatus>,
+}
+
+fn fixture(gate_ack: bool, selected: SealBoundary) -> Fixture {
+    let mut child = Command::new("cat")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let (done, exit) = oneshot::channel();
+    let reaped = tokio::spawn(async move {
+        let status = tokio::select! {
+            _ = stopped => { child.start_kill().unwrap(); child.wait().await.unwrap() },
+            status = child.wait() => status.unwrap(),
+        };
+        let _ = done.send(status.success());
+        status
+    });
+    let opened = Arc::new(AtomicBool::new(false));
+    let backend = Inert {
+        gate_ack,
+        opened: opened.clone(),
+        _stop_on_drop: stop,
+        done: exit,
+    };
+    let (control, io) = tokio::io::duplex(4096);
+    let boot = tokio::spawn(supervise(io, run(), selected, |journal| async move {
+        journal.record_refusal("example.test", 443);
+        Ok(Box::new(backend) as Box<dyn InstalledBackend>)
+    }));
+    Fixture {
+        boot,
+        control,
+        opened,
+        input,
+        reaped,
+    }
+}
+
+async fn status(reaped: JoinHandle<ExitStatus>) -> ExitStatus {
+    tokio::time::timeout(Duration::from_secs(5), reaped)
+        .await
+        .expect("child teardown deadline")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn released_owner_forwards_its_journal_and_stops_on_either_terminal_event() {
+    for worker_finishes in [true, false] {
+        let f = fixture(true, SealBoundary::Jail);
+        let pending = control::await_install(f.control, run()).await.unwrap();
+        assert!(!f.opened.load(Ordering::SeqCst));
+        let parent = pending.release().await.unwrap();
+        assert!(f.opened.load(Ordering::SeqCst));
+        let (parent, page) = parent.next_page().await.unwrap();
+        assert_eq!((page.run, page.next, page.events.len()), (run(), 1, 1));
+        if worker_finishes {
+            drop(f.input);
+            assert_eq!(f.boot.await.unwrap(), Ok(()));
+            assert!(status(f.reaped).await.success());
+            assert!(parent.next_page().await.is_err());
+        } else {
+            drop(parent);
+            assert_eq!(f.boot.await.unwrap(), Err(control::Error::Disconnected));
+            assert!(!status(f.reaped).await.success());
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_gate_ack_after_install_is_not_a_receipt_and_reaps_owner() {
+    let f = fixture(false, SealBoundary::Jail);
+    let pending = control::await_install(f.control, run()).await.unwrap();
+    assert_eq!(pending.boundary(), SealBoundary::Jail);
+    let reason = control::StartupFailure::ReleaseUnconfirmed;
+    assert!(matches!(pending.release().await, Err(control::Error::Startup(r)) if r == reason));
+    assert!(f.opened.load(Ordering::SeqCst));
+    assert_eq!(f.boot.await.unwrap(), Err(reason.into()));
+    assert!(!status(f.reaped).await.success());
+}
+
+#[tokio::test]
+async fn wrong_backend_is_dropped_without_sending_installed() {
+    let f = fixture(true, SealBoundary::Vm);
+    assert!(control::await_install(f.control, run()).await.is_err());
+    assert!(!f.opened.load(Ordering::SeqCst));
+    assert_eq!(f.boot.await.unwrap(), Err(control::Error::Installation));
+    assert!(!status(f.reaped).await.success());
+}
+
+#[tokio::test]
+async fn cancellation_reaps_suspended_and_released_owners() {
+    for release in [false, true] {
+        let f = fixture(true, SealBoundary::Jail);
+        let pending = control::await_install(f.control, run()).await.unwrap();
+        if release {
+            let _parent = pending.release().await.unwrap();
+            f.boot.abort();
+            assert!(f.boot.await.unwrap_err().is_cancelled());
+        } else {
+            f.boot.abort();
+            assert!(f.boot.await.unwrap_err().is_cancelled());
+            drop(pending);
+        }
+        assert!(!status(f.reaped).await.success());
+    }
+}
+
+#[tokio::test]
+async fn installer_errors_are_redacted_and_propagated_without_a_receipt() {
+    use control::StartupFailure::*;
+    for (kind, expected) in [
+        (io::ErrorKind::Unsupported, Unsupported),
+        (io::ErrorKind::HostUnreachable, Network),
+        (io::ErrorKind::InvalidData, Preparation),
+    ] {
+        let (parent, boot) = tokio::io::duplex(64);
+        let boot = supervise(boot, run(), SealBoundary::Vm, |_| async {
+            Err(super::super::backend_failure(io::Error::new(
+                kind,
+                "private resolver/path/auth detail",
+            )))
+        });
+        let (reply, exit) = tokio::join!(control::await_install(parent, run()), boot);
+        assert!(matches!(reply, Err(control::Error::Startup(r)) if r == expected));
+        assert_eq!(exit, Err(expected.into()));
+    }
+}
+
+#[tokio::test]
+async fn the_jail_refusal_of_exact_files_stays_typed() {
+    use control::StartupFailure::ExactFilesNeedVm;
+    let (parent, boot) = tokio::io::duplex(64);
+    // An Unsupported error, but not the generic JailUnsupported.
+    let boot = supervise(boot, run(), SealBoundary::Jail, |_| async {
+        Err(super::super::backend_failure(io::Error::new(
+            io::ErrorKind::Unsupported,
+            ExactFilesNeedVm,
+        )))
+    });
+    let (reply, exit) = tokio::join!(control::await_install(parent, run()), boot);
+    assert!(matches!(
+        reply,
+        Err(control::Error::Startup(ExactFilesNeedVm))
+    ));
+    assert_eq!(exit, Err(ExactFilesNeedVm.into()));
+}

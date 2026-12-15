@@ -391,6 +391,27 @@ pub(crate) fn worker_share(
     })
 }
 
+/// The sealed VMM supplies a directory reopened *inside* its own read-only
+/// bind mount of the pinned private snapshot. Never open a host path here.
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(super) fn sealed_snapshot(
+    dir: std::fs::File,
+    hidden: &[(u64, u64)],
+) -> io::Result<Box<dyn DynFileSystem + Send + Sync>> {
+    use std::os::unix::fs::MetadataExt;
+    let st = dir.metadata()?;
+    if hidden.contains(&(st.dev(), st.ino())) {
+        return Err(io::Error::other("reserved sealed snapshot root"));
+    }
+    let fs =
+        iii_filesystem::PassthroughFs::from_directory(dir, iii_filesystem::GrantMode::ReadOnly)?;
+    Ok(Box::new(ReadOnlyShareFs(fs, Hidden(Arc::from(hidden)))))
+}
+
 /// A read-only share (the source, or a read-only mount): the read-only
 /// PassthroughFs without Compose's state, and without the virtual `init.krun` it
 /// lists at every share root, which dev-run.sh's `tar -cf - .` would copy into

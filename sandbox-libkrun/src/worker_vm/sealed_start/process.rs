@@ -1,0 +1,567 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use super::*;
+use crate::sealed::supervisor::StopAndReap;
+use tokio::sync::oneshot;
+
+#[cfg(target_os = "linux")]
+mod start_hint;
+
+/// How long a stopped boot owner may take to end before the manager kills it.
+/// On every Linux lane the owner first waits for its backend (the VMM, or the
+/// jail's PID 1 and launcher), then retires the cgroup leaf for up to
+/// `RETIRE_DEADLINE`. A kill during that wait leaves the leaf and fails the
+/// stop, so the grace covers both.
+#[cfg(target_os = "linux")]
+const BOOT_STOP_GRACE: Duration =
+    crate::sealed::cgroup::RETIRE_DEADLINE.saturating_add(BACKEND_EXIT);
+/// The owner's budget for its backend to exit after the stop.
+#[cfg(target_os = "linux")]
+const BACKEND_EXIT: Duration = Duration::from_secs(5);
+#[cfg(target_os = "linux")]
+const _: () =
+    assert!(BOOT_STOP_GRACE.as_millis() > crate::sealed::cgroup::RETIRE_DEADLINE.as_millis());
+#[cfg(not(target_os = "linux"))]
+const BOOT_STOP_GRACE: Duration = DRAIN_GRACE;
+
+enum Phase {
+    Starting,
+    Ready(Arc<Supervisor>),
+    Closed,
+}
+
+// The private FHR1 manager runs before tracing is configured. Carry only static
+// teardown stages back through its existing stop error, never backend messages.
+pub(super) type Completion = Option<Result<(), &'static str>>;
+
+pub(crate) struct Process {
+    #[cfg(target_os = "linux")]
+    start_hint: std::sync::atomic::AtomicU8,
+    #[cfg(target_os = "linux")]
+    provider: std::sync::OnceLock<std::sync::Weak<folder::Health>>,
+    #[cfg(target_os = "linux")]
+    exact_owner: std::sync::OnceLock<std::sync::Weak<crate::sealed::exact_file::Owner>>,
+    #[cfg(target_os = "linux")]
+    exact_failure: std::sync::OnceLock<watch::Receiver<bool>>,
+    #[cfg(test)]
+    pub(super) staging_gate: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    undrained: Mutex<Option<LaunchGrants>>,
+    ended_at: std::sync::OnceLock<u64>,
+    phase: Mutex<Phase>,
+    stop: watch::Sender<bool>,
+    external_stop: watch::Sender<bool>,
+    finished: watch::Receiver<Completion>,
+}
+
+pub(super) struct Waiter {
+    #[cfg(target_os = "linux")]
+    leaf: Option<crate::cli::sealed_jail::drain::LeafDrain>,
+    #[cfg(target_os = "linux")]
+    jail_drain: Option<crate::cli::sealed_jail::drain::FilteredDrain>,
+    stop: watch::Receiver<bool>,
+    pub(super) finished: watch::Sender<Completion>,
+}
+
+#[cfg(target_os = "linux")]
+impl Waiter {
+    pub(super) fn arm_filtered_jail(
+        &mut self,
+        boundary: SealBoundary,
+        filtered: bool,
+        scratch: &Path,
+        run: &SealRun,
+    ) -> Result<(), SandboxError> {
+        self.leaf = Some(
+            crate::cli::sealed_jail::drain::LeafDrain::arm(scratch, run, boundary)
+                .map_err(|_| boot_error("sealed-stop/cgroup-witness"))?,
+        );
+        if filtered && boundary == SealBoundary::Jail {
+            self.jail_drain = Some(
+                crate::cli::sealed_jail::drain::FilteredDrain::arm(scratch, run)
+                    .map_err(boot_error)?,
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Process {
+    pub(super) fn new() -> (Arc<Self>, Waiter) {
+        let (stop, receiver) = watch::channel(false);
+        let (done, finished) = watch::channel(None);
+        (
+            Arc::new(Self {
+                #[cfg(target_os = "linux")]
+                start_hint: std::sync::atomic::AtomicU8::new(
+                    crate::sealed::start_failure::StartCode::Unclassified as u8,
+                ),
+                #[cfg(target_os = "linux")]
+                exact_owner: Default::default(),
+                #[cfg(target_os = "linux")]
+                exact_failure: Default::default(),
+                #[cfg(test)]
+                staging_gate: Mutex::new(None),
+                undrained: Mutex::new(None),
+                ended_at: Default::default(),
+                phase: Mutex::new(Phase::Starting),
+                #[cfg(target_os = "linux")]
+                provider: Default::default(),
+                external_stop: watch::channel(false).0,
+                stop,
+                finished,
+            }),
+            Waiter {
+                #[cfg(target_os = "linux")]
+                leaf: None,
+                #[cfg(target_os = "linux")]
+                jail_drain: None,
+                stop: receiver,
+                finished: done,
+            },
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn watch_folder(&self, health: &Arc<folder::Health>) -> Result<(), SandboxError> {
+        if !health.live() {
+            return Err(closed());
+        }
+        self.provider
+            .set(Arc::downgrade(health))
+            .map_err(|_| closed())
+    }
+    pub(super) fn interrupted_start(&self) -> SandboxError {
+        #[cfg(target_os = "linux")]
+        self.mark_start(if self.provider_live() {
+            crate::sealed::start_failure::StartCode::Unclassified
+        } else {
+            crate::sealed::start_failure::StartCode::LifelineLoss
+        });
+        closed()
+    }
+    pub(super) fn check_start(&self) -> Result<(), SandboxError> {
+        if *self.stop.borrow() || !self.provider_live() {
+            return Err(self.interrupted_start());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn watch_exact(
+        &self,
+        owner: &Arc<crate::sealed::exact_file::Owner>,
+    ) -> Result<(), SandboxError> {
+        self.exact_owner
+            .set(Arc::downgrade(owner))
+            .map_err(|_| closed())?;
+        self.exact_failure
+            .set(owner.failure_signal())
+            .map_err(|_| closed())?;
+        self.check_start()
+    }
+    pub(super) fn provider_live(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(s) = self.exact_failure.get() {
+            return !*s.borrow();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(p) = self.provider.get() {
+            return p.upgrade().is_some_and(|p| p.live());
+        }
+        true
+    }
+    async fn provider_lost(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(s) = self.exact_failure.get() {
+            if s.clone().wait_for(|failed| *failed).await.is_ok() {
+                return;
+            }
+            std::future::pending::<()>().await;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(p) = self.provider.get() {
+            if let Some(p) = p.upgrade() {
+                p.lost().await;
+            }
+            return;
+        }
+        std::future::pending().await
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stop_on_session_loss(&self) -> impl Drop + '_ {
+        struct Session<'a>(&'a Process);
+        impl Drop for Session<'_> {
+            fn drop(&mut self) {
+                self.0.stop();
+            }
+        }
+        Session(self)
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn invalidated(&self) {
+        let _ = self.stop.subscribe().wait_for(|closed| *closed).await;
+    }
+    pub(super) fn publish(&self, supervisor: Supervisor) -> Result<(), SandboxError> {
+        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
+        if !matches!(*phase, Phase::Starting) || !self.provider_live() {
+            return Err(self.interrupted_start());
+        }
+        *phase = Phase::Ready(Arc::new(supervisor));
+        Ok(())
+    }
+
+    pub(super) fn live(&self) -> Result<Arc<Supervisor>, SandboxError> {
+        match &*self.phase.lock().unwrap_or_else(PoisonError::into_inner) {
+            Phase::Ready(s) if self.provider_live() => Ok(s.clone()),
+            _ => Err(closed()),
+        }
+    }
+
+    pub(super) async fn cancelled(&self) {
+        let _ = self
+            .external_stop
+            .subscribe()
+            .wait_for(|stopped| *stopped)
+            .await;
+    }
+
+    pub(super) fn retain(&self, grants: LaunchGrants) {
+        *self
+            .undrained
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(grants);
+    }
+    pub(crate) fn terminal_time(&self) -> u64 {
+        *self.ended_at.get_or_init(now_ms)
+    }
+    pub(crate) async fn wait(&self) -> Result<(), SandboxError> {
+        let mut finished = self.finished.clone();
+        let result = finished
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| boot_error("sealed-stop/waiter-lost"))?;
+        result.expect("waited for completion").map_err(boot_error)
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.provider_live()
+            && matches!(
+                *self.phase.lock().unwrap_or_else(PoisonError::into_inner),
+                Phase::Ready(_)
+            )
+    }
+
+    pub(crate) fn stop(&self) {
+        self.teardown();
+        self.external_stop.send_replace(true);
+    }
+
+    // A boot refusal closes the run just like an explicit stop, but it must
+    // not cancel the waiter about to receive the trusted, redacted reason.
+    fn teardown(&self) {
+        *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Closed;
+        #[cfg(target_os = "linux")]
+        if let Some(owner) = self.exact_owner.get().and_then(std::sync::Weak::upgrade) {
+            let _ = owner.revoke();
+        }
+        self.stop.send_replace(true);
+    }
+}
+
+/// No signal by numeric PID. Only the waiter owns the tokio Child, including its kill
+/// path; the supervisor can neither reap it early nor release resources by being dropped.
+pub(super) fn supervise_child(
+    spawned: SpawnedVm,
+    marker: Marker,
+    waiter: Waiter,
+    mut grants: LaunchGrants,
+    mut scratch: RemoveOnDrop,
+) -> (Option<tokio::process::ChildStdin>, StopAndReap) {
+    let SpawnedVm {
+        vm,
+        mut child,
+        lifeline,
+        pumps,
+    } = spawned;
+    let process = vm
+        .sealed
+        .as_ref()
+        .expect("sealed spawn owns a process controller");
+    let shutdown = Arc::downgrade(process);
+    let stdin = child.stdin.take();
+    let marker = marker.spawned();
+    // On runtime shutdown or an ambiguous wait, retain on-disk state for reconciliation.
+    // No live descriptors, leaked allocations or detached cleanup futures are needed.
+    let staging = std::mem::take(&mut scratch.0);
+    let (reaped, reap) = oneshot::channel();
+    let Waiter {
+        mut stop,
+        finished,
+        #[cfg(target_os = "linux")]
+        leaf,
+        #[cfg(target_os = "linux")]
+        jail_drain,
+    } = waiter;
+    tokio::spawn(async move {
+        let process = vm.sealed.as_ref().expect("sealed child");
+        let exited = tokio::select! {
+            biased;
+            _ = process.provider_lost() => { process.stop(); None },
+            _ = stop.changed() => None,
+            status = child.wait() => Some(status),
+        };
+        let provider_failed = !process.provider_live();
+        process.teardown();
+        // The manager has already closed admission. For a healthy filtered jail,
+        // signal the boot owner first: its Guard cancels PID 1 and its independent
+        // blocking waiter needs a served mount until the launcher proves removal.
+        // Provider loss and non-jail backends retain immediate revocation.
+        #[cfg(target_os = "linux")]
+        let ordered = jail_drain.is_some() && !provider_failed;
+        #[cfg(not(target_os = "linux"))]
+        let ordered = false;
+        // Even a confirmed wait after escalation does not replace the mount witness.
+        let (status, escalated) = reap_boot(
+            &mut child,
+            lifeline,
+            exited,
+            BOOT_STOP_GRACE,
+            ordered,
+            || {
+                #[cfg(target_os = "linux")]
+                if let Some(exact) = &grants.exact {
+                    let _ = exact.revoke();
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(folder) = &grants.folder {
+                    let _ = folder.invalidate();
+                }
+            },
+        )
+        .await;
+        // A descendant retaining stdout must not keep a pump or its console FD alive
+        // beyond the generation. Logs remain readable by pathname after the writer closes.
+        let end = Instant::now() + DRAIN_GRACE;
+        futures::future::join_all(pumps.map(|mut pump| async move {
+            if timeout_at(end, &mut pump).await.is_err() {
+                pump.abort();
+                let _ = pump.await;
+            }
+        }))
+        .await;
+        vm.console
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .file
+            .take();
+        let issuer_failed = !grants.drain().await;
+        let Ok(status) = status else {
+            process.retain(grants);
+            finished.send_replace(Some(Err("sealed-stop/child-wait")));
+            return;
+        };
+        vm.reaped.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "linux")]
+        {
+            // Always drive issuer drain, including after an ambiguous jail exit.
+            let missing = jail_drain.and_then(|w| w.confirm().err());
+
+            let failure = match (missing, issuer_failed, escalated) {
+                (Some(_), true, _) => Some("sealed-stop/filtered-witness-and-issuer"),
+                (Some(_), false, true) => Some("sealed-stop/filtered-witness-after-escalation"),
+                (code @ Some(_), false, false) => code,
+                (None, true, _) => Some("sealed-stop/issuer-drain"),
+                (None, false, _) => None,
+            };
+            let leaf_result = leaf
+                .ok_or("sealed-stop/cgroup-witness")
+                .and_then(|ticket| ticket.confirm());
+            if let Some(code) = failure.or(leaf_result.err()) {
+                process.retain(grants);
+                finished.send_replace(Some(Err(code)));
+                return;
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (escalated, issuer_failed); // No Linux issuer or resource witness on this target.
+        drop(grants);
+        if remove_entry(&staging).is_err() {
+            finished.send_replace(Some(Err("sealed-stop/staging-retire")));
+            return;
+        }
+        if !marker.finish(Some(status)) {
+            finished.send_replace(Some(Err("sealed-stop/generation-release")));
+            return;
+        }
+        let _ = reaped.send(());
+        vm.publish_exit(Some(status));
+        finished.send_replace(Some(if provider_failed {
+            Err("sealed-stop/provider-lost")
+        } else {
+            Ok(())
+        }));
+    });
+    let teardown = StopAndReap::new(
+        move || {
+            if let Some(p) = shutdown.upgrade() {
+                p.teardown();
+            }
+        },
+        reap,
+    );
+    (stdin, teardown)
+}
+
+async fn reap_boot(
+    child: &mut tokio::process::Child,
+    lifeline: Lifeline,
+    exited: Option<io::Result<std::process::ExitStatus>>,
+    grace: Duration,
+    ordered: bool,
+    invalidate: impl FnOnce(),
+) -> (io::Result<std::process::ExitStatus>, bool) {
+    let deferred = if ordered {
+        Some(invalidate)
+    } else {
+        invalidate();
+        None
+    };
+    drop(lifeline);
+    let result = match exited {
+        Some(status) => (status, false),
+        None => match tokio::time::timeout(grace, child.wait()).await {
+            Ok(status) => (status, false),
+            Err(_) => {
+                let _ = child.start_kill();
+                (child.wait().await, true)
+            }
+        },
+    };
+    if let Some(invalidate) = deferred {
+        invalidate();
+    }
+    result
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::{net::Shutdown, os::fd::OwnedFd, os::unix::net::UnixStream, process::Stdio};
+
+    #[tokio::test]
+    async fn manager_control_exact_owner_failure_invalidates_generation() {
+        for unexpected in [true, false] {
+            let (process, _waiter) = Process::new();
+            let (owner, channels) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            let owner = Arc::new(owner);
+            process.watch_exact(&owner).unwrap();
+            if unexpected {
+                drop(channels);
+                tokio::time::timeout(Duration::from_secs(3), process.provider_lost())
+                    .await
+                    .unwrap();
+                assert!(process.check_start().is_err());
+            } else {
+                process.stop();
+                drop(channels);
+            }
+            tokio::task::spawn_blocking(move || owner.drain())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(process.provider_live(), !unexpected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_boot_owner_still_retiring_its_leaf_is_not_killed() {
+        // The owner's exit path after a stop: lifeline EOF, then a retire that
+        // takes longer than the 1 s pump grace. Every lane gets the same grace.
+        let retire = DRAIN_GRACE + Duration::from_millis(500);
+        assert!(BOOT_STOP_GRACE >= crate::sealed::cgroup::RETIRE_DEADLINE + retire);
+        for ordered in [true, false] {
+            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
+            cmd.env_clear().args([
+                "-I",
+                "-B",
+                "-c",
+                r#"
+import os, sys, time
+assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
+time.sleep(float(sys.argv[2]))
+"#,
+                crate::daemon_exit::LIFELINE_FD_ENV,
+                &retire.as_secs_f64().to_string(),
+            ]);
+            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+            let mut child = cmd.spawn().unwrap();
+            drop(cmd);
+            let (status, forced) =
+                reap_boot(&mut child, life, None, BOOT_STOP_GRACE, ordered, || ()).await;
+            assert!(!forced);
+            assert!(status.unwrap().success());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_boot_owner_that_ignores_the_stop_is_killed_after_the_grace() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut cmd = tokio::process::Command::new("/usr/bin/python3");
+        cmd.env_clear()
+            .args(["-I", "-B", "-c", "import time; time.sleep(60)"]);
+        let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        let (status, forced) = reap_boot(
+            &mut child,
+            life,
+            None,
+            Duration::from_millis(200),
+            false,
+            || (),
+        )
+        .await;
+        assert!(forced);
+        assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
+    }
+
+    #[tokio::test]
+    async fn idle_boot_can_finish_using_its_lane_after_lifeline_eof() {
+        for ordered in [true, false] {
+            let (lane, peer) = UnixStream::pair().unwrap();
+            // After actual lifeline EOF the inert boot emits one final byte on
+            // the borrowed lane. Early shutdown deterministically prevents it.
+            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
+            cmd.env_clear()
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    r#"
+import os, sys
+assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
+try: os.write(0, b'U')
+except BrokenPipeError: sys.exit(1)
+"#,
+                    crate::daemon_exit::LIFELINE_FD_ENV,
+                ])
+                .stdin(Stdio::from(OwnedFd::from(peer)));
+            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+            let mut child = cmd.spawn().unwrap();
+            drop(cmd);
+            let (status, forced) = reap_boot(
+                &mut child,
+                life,
+                None,
+                Duration::from_secs(5),
+                ordered,
+                || {
+                    lane.shutdown(Shutdown::Both).unwrap();
+                },
+            )
+            .await;
+            assert!(!forced);
+            assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
+        }
+    }
+}

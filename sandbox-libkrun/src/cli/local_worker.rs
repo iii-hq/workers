@@ -99,6 +99,18 @@ static INSTALL_COPY: LazyLock<String> =
 static BUILD_COPY: LazyLock<String> =
     LazyLock::new(|| copy_in_script(&BUILD_SOURCE_EXCLUDES, BUILD_MANIFEST));
 
+/// Guest-only fragment for copying a private local snapshot into the image's
+/// writable workspace. The caller sets SRC, WS and IIISTATE; no live share,
+/// watcher or mount privilege is required by this fragment.
+#[cfg(target_os = "linux")]
+pub(crate) fn sealed_local_copy(built: bool) -> (&'static str, &'static str) {
+    if built {
+        (&RUN_CLEANUP, &RUN_COPY)
+    } else {
+        (&INSTALL_CLEANUP, &INSTALL_COPY)
+    }
+}
+
 /// Re-sync deletions: tar -x only adds and overwrites, and `/workspace` keeps
 /// what earlier copies left (on the data disk, or in the build's image). Before
 /// the copy, remove the entries of the last copies' manifests (the build's and
@@ -1209,7 +1221,7 @@ pub(crate) fn validate_binary(
 }
 
 /// `s` as one single-quoted shell word.
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 

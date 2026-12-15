@@ -177,6 +177,37 @@ impl SmoltcpNetwork {
         crate::tap::spawn(tap, self.shared.clone())
     }
 
+    /// Create the VMM's connected fd and the trusted owner's relay. No path,
+    /// listener, inherited host network backend or mutable configuration.
+    #[cfg(target_os = "linux")]
+    pub fn sealed_packet_pair(
+        &mut self,
+    ) -> std::io::Result<(
+        std::os::fd::OwnedFd,
+        impl Future<Output = std::io::Result<()>> + Send + use<>,
+    )> {
+        if !self.shared.seal().is_some_and(SealedNetwork::is_healthy) {
+            return Err(std::io::Error::other(
+                "private packet bridge requires a healthy sealed network",
+            ));
+        }
+        self.backend
+            .take()
+            .ok_or_else(|| std::io::Error::other("backend already taken"))?;
+        if self.poll_handle.is_some() {
+            return Err(std::io::Error::other("sealed packet stack already started"));
+        }
+        let cfg = PollLoopConfig {
+            gateway_mac: self.gateway_mac,
+            guest_mac: self.guest_mac,
+            guest_ipv4: self.guest_ipv4,
+            gateway_ipv4: self.gateway_ipv4,
+            mtu: self.mtu.into(),
+        };
+        let (fd, relay) = crate::packet_stream::PacketStream::pair(self.shared.clone(), self.mtu)?;
+        Ok((fd, relay.serve(cfg)))
+    }
+
     /// The MTU of the guest's interface.
     pub fn mtu(&self) -> u16 {
         self.mtu

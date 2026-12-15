@@ -1,0 +1,127 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use super::*;
+use serde_json::Value;
+use std::os::{fd::FromRawFd, unix::fs::MetadataExt};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Prepare {
+    v: u8,
+    stage: String,
+    scenario: String,
+    pub state_key: String,
+    pub seal_id: String,
+    pub allow_port: u16,
+    pub deny_port: u16,
+    pub label: String,
+}
+pub(super) fn hex_label(value: &str, prefix: &str, n: usize) -> bool {
+    value.strip_prefix(prefix).is_some_and(|s| {
+        s.len() == n
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+impl Prepare {
+    pub(super) fn validate(&self, exact: bool) -> Result<()> {
+        ensure!(
+            self.v == 1
+                && self.stage == "prepare"
+                && self.scenario == (if exact { "exact-files" } else { "live-folder" })
+        );
+        ensure!(
+            hex_label(&self.label, "sealed-canary-", 24)
+                && hex_label(&self.state_key, "r7-", 32)
+                && hex_label(&self.seal_id, "", 32)
+        );
+        ensure!(self.allow_port != 0 && self.deny_port != 0 && self.allow_port != self.deny_port);
+        Ok(())
+    }
+}
+fn number(name: &str) -> Result<i32> {
+    let n = std::env::var(name)?.parse()?;
+    ensure!(n > 2);
+    Ok(n)
+}
+// The base passes sole ownership of these distinct descriptors to this single-test process.
+fn adopt(n: i32) -> Result<OwnedFd> {
+    // SAFETY: fcntl validates the inherited number before ownership is constructed.
+    ensure!(
+        unsafe { libc::fcntl(n, libc::F_SETFD, libc::FD_CLOEXEC) } == 0,
+        "invalid inherited descriptor"
+    );
+    Ok(unsafe { OwnedFd::from_raw_fd(n) })
+}
+pub(super) fn asynchronous(s: UnixStream) -> Result<AsyncStream> {
+    s.set_nonblocking(true)?;
+    Ok(AsyncStream::from_std(s)?)
+}
+pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, PathBuf, Option<File>)> {
+    let n = number("R7_EVIDENCE_FD")?;
+    let ctrl = UnixStream::from(adopt(n)?);
+    let (root, pin) = if exact {
+        let p = number("R7_EXACT_PROJECT_FD")?;
+        ensure!(p != n);
+        let file = File::from(adopt(p)?);
+        let root = PathBuf::from(std::env::var("R7_EXACT_PROJECT_ROOT")?);
+        ensure!(root.parent() == Some(Path::new("/dev/shm")) && root.canonicalize()? == root);
+        let a = file.metadata()?;
+        let b = fs::symlink_metadata(&root)?;
+        ensure!(
+            a.is_dir()
+                && a.mode() & 0o7777 == 0o700
+                && a.uid() == unsafe { libc::geteuid() }
+                && (a.dev(), a.ino()) == (b.dev(), b.ino())
+                && a.dev() != fs::metadata("/iii-note-state")?.dev()
+        );
+        (root, Some(file))
+    } else {
+        ensure!(
+            std::env::var_os("R7_EXACT_PROJECT_ROOT").is_none()
+                && std::env::var_os("R7_EXACT_PROJECT_FD").is_none()
+        );
+        (PathBuf::from("/iii-note-project"), None)
+    };
+    ensure!(ctrl.local_addr()?.is_unnamed() && ctrl.peer_addr()?.is_unnamed());
+    let mut kind = 0i32;
+    let mut len = std::mem::size_of_val(&kind) as libc::socklen_t;
+    ensure!(
+        unsafe {
+            libc::getsockopt(
+                ctrl.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_TYPE,
+                (&mut kind as *mut i32).cast(),
+                &mut len,
+            )
+        } == 0
+            && kind == libc::SOCK_STREAM
+    );
+    Ok((asynchronous(ctrl)?, root, pin))
+}
+pub(super) async fn receive<T: serde::de::DeserializeOwned>(s: &mut AsyncStream) -> Result<T> {
+    let n = s.read_u32().await? as usize;
+    ensure!((1..=4096).contains(&n));
+    let mut body = vec![0; n];
+    s.read_exact(&mut body).await?;
+    Ok(serde_json::from_slice(&body)?)
+}
+pub(super) async fn transmit(s: &mut AsyncStream, v: Value) -> Result<()> {
+    let b = serde_json::to_vec(&v)?;
+    ensure!((1..=4096).contains(&b.len()));
+    s.write_u32(b.len() as u32).await?;
+    s.write_all(&b).await?;
+    Ok(())
+}
+pub(super) async fn expect(s: &mut AsyncStream, v: Value) -> Result<()> {
+    ensure!(receive::<Value>(s).await? == v, "unexpected verifier stage");
+    Ok(())
+}
+#[tokio::test]
+async fn rejects_oversize_without_reading_body() {
+    let (mut a, mut b) = AsyncStream::pair().unwrap();
+    a.write_u32(4097).await.unwrap();
+    assert!(receive::<Prepare>(&mut b).await.is_err());
+}

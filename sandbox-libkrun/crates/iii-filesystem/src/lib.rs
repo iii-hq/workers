@@ -5,6 +5,11 @@
 
 pub mod backends;
 pub mod init;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // No production namespace authority or transport yet.
+pub(crate) mod live_read;
+#[cfg(target_os = "linux")]
+pub use live_read::{FlatRead, serve_flat_read};
 
 // Re-export DynFileSystem types from msb_krun (per D-08)
 pub use msb_krun::backends::fs::{
@@ -17,3 +22,15 @@ pub use msb_krun::backends::fs::{
 pub use backends::passthroughfs::{
     CachePolicy, PassthroughConfig, PassthroughFs, PassthroughFsBuilder,
 };
+
+/// Host-authorized access to a pinned object; never selected by a guest request.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum GrantMode {
+    ReadOnly,
+    ReadWrite,
+}
+
+pub use backends::exact_file::ExactFileFs;
+
+#[cfg(target_os = "linux")]
+pub use backends::live_view::LiveViewFs;

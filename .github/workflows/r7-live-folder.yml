@@ -1,0 +1,21 @@
+name: R7 sealed worker acceptance
+
+on:
+  pull_request:
+    branches: [feat/effects]
+    paths:
+      - 'sandbox-libkrun/**'
+      - '.github/workflows/r7-live-folder.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r7-live-folder-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    if: github.repository == 'iii-hq/workers' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/fx-seal-lifecycle'
+    # Reviewed provisioner through workers#2282 (one disposable VM per job). Never run privileged setup from this PR.
+    uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@03eaa35255bc4d3c617ffb534ab374c08905fc89

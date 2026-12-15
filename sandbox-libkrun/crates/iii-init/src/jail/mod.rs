@@ -15,9 +15,11 @@
 //! cgroup limit (`memory_mb` caps only the tmpfs mounts).
 
 pub mod install;
+mod managed;
 pub mod net;
 pub mod root;
 pub mod sys;
+pub mod vmm_ns;
 
 use std::os::fd::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
@@ -85,10 +87,32 @@ const USAGE: &str = "usage: iii-jail run --ctl-fd N --shell-fd N --rootfs DIR --
                      iii-jail probe --dir DIR\n       \
                      sudo iii-jail install | uninstall";
 
+/// The root step's VMM copy runs only the VMM step, and no other copy runs
+/// it: each AppArmor profile then grants one use.
+fn mode_allowed(exe: Option<&Path>, mode: Option<&str>) -> bool {
+    (exe == Some(Path::new(install::VMM_INSTALLED))) == (mode == Some(vmm_ns::MODE))
+}
+
 /// The `iii-jail` command; `args` as from `std::env::args`.
 pub fn main(args: Vec<String>) -> i32 {
     let rest = args.get(2..).unwrap_or_default();
-    match args.get(1).map(String::as_str) {
+    let mode = args.get(1).map(String::as_str);
+    if !mode_allowed(std::fs::read_link("/proc/self/exe").ok().as_deref(), mode) {
+        return usage_error(&if mode == Some(vmm_ns::MODE) {
+            format!("{} runs only from {}", vmm_ns::MODE, install::VMM_INSTALLED)
+        } else {
+            format!("{} runs only {}", install::VMM_INSTALLED, vmm_ns::MODE)
+        });
+    }
+    match mode {
+        Some(vmm_ns::MODE) => vmm_ns::main(rest),
+        Some("__managed-v1") => match managed::launch(rest) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("iii-jail: managed launcher: {e}");
+                111
+            }
+        },
         Some("run") => match RunArgs::parse(rest) {
             Ok(run_args) => run(&run_args),
             Err(e) => usage_error(&e),
@@ -488,6 +512,29 @@ mod tests {
             &["--ctl-fd"],
         ] {
             assert!(RunArgs::parse(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_vmm_copy_runs_the_vmm_step() {
+        let vmm = Some(Path::new(install::VMM_INSTALLED));
+        let jail = Some(Path::new(install::INSTALLED));
+        let memfd = Some(Path::new("/memfd:iii-jail (deleted)"));
+        assert!(mode_allowed(vmm, Some(vmm_ns::MODE)));
+        for mode in [
+            None,
+            Some("run"),
+            Some("probe"),
+            Some("install"),
+            Some("__managed-v1"),
+        ] {
+            assert!(!mode_allowed(vmm, mode), "{mode:?}");
+            assert!(mode_allowed(jail, mode), "{mode:?}");
+            assert!(mode_allowed(memfd, mode), "{mode:?}");
+            assert!(mode_allowed(None, mode), "{mode:?}");
+        }
+        for exe in [jail, memfd, None] {
+            assert!(!mode_allowed(exe, Some(vmm_ns::MODE)), "{exe:?}");
         }
     }
 

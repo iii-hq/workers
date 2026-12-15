@@ -272,7 +272,7 @@ fn watch_lifeline() {
     }
 }
 
-fn seqpacket_pair() -> Result<(OwnedFd, OwnedFd), String> {
+pub(super) fn seqpacket_pair() -> Result<(OwnedFd, OwnedFd), String> {
     let mut fds = [0; 2];
     // SAFETY: `fds` has room for two.
     let ret = unsafe {
@@ -305,7 +305,7 @@ fn dup_high(fd: RawFd) -> Result<OwnedFd, String> {
 }
 
 /// One ctl message and the fd it carries, if any; `None` at EOF.
-fn recv_ctl(sock: RawFd) -> std::io::Result<Option<(Vec<u8>, Option<OwnedFd>)>> {
+pub(super) fn recv_ctl(sock: RawFd) -> std::io::Result<Option<(Vec<u8>, Option<OwnedFd>)>> {
     use std::mem::{size_of, zeroed};
     let mut data = [0u8; 64];
     let mut iov = libc::iovec {

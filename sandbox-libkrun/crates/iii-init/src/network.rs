@@ -46,8 +46,21 @@ pub fn write_resolv_conf() -> Result<(), InitError> {
 /// `127.0.0.1` falls through to the default route, reaching the host via
 /// the smoltcp TCP proxy.
 pub fn configure_network() -> Result<(), InitError> {
+    configure_interface(false)
+}
+
+pub(crate) fn configure_sealed_network() -> Result<(), InitError> {
+    configure_interface(true)
+}
+
+fn configure_interface(strict: bool) -> Result<(), InitError> {
     let ip_str = match std::env::var("III_INIT_IP") {
         Ok(v) => v,
+        Err(std::env::VarError::NotUnicode(_)) if strict => {
+            return Err(InitError::Sealed(std::io::Error::other(
+                "invalid interface address",
+            )));
+        }
         Err(_) => return Ok(()),
     };
     // See `write_resolv_conf` doc-comment for why `10.0.2.2` is a stale
@@ -98,8 +111,16 @@ pub fn configure_network() -> Result<(), InitError> {
     // both network writes behave consistently. Swallow errors — we're
     // in best-effort territory and the subsequent write warning is the
     // real diagnostic.
-    let _ = std::fs::create_dir_all("/etc");
+    if !strict {
+        let _ = std::fs::create_dir_all("/etc");
+    }
     if let Err(e) = std::fs::write("/etc/hosts", format!("{gw}\tlocalhost\n")) {
+        if strict {
+            return Err(InitError::WriteFile {
+                path: "/etc/hosts".into(),
+                source: e,
+            });
+        }
         eprintln!("iii-init: warning: failed to write /etc/hosts: {e}");
     }
 

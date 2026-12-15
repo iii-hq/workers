@@ -6,6 +6,10 @@
 
 //! `sandbox-libkrun::worker::*`: worker VMs that Compose or `iii sandbox run` supervises.
 
+mod mount_claims;
+mod sealed_start;
+use mount_claims::Marker;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::future::Future;
@@ -107,6 +111,22 @@ const BUILD_COMMITTED: u8 = 2;
 
 /// The worker VMs of one project, behind its token and host roots.
 pub struct WorkerVms {
+    state: Arc<WorkerVmState>,
+    shutdown_on_drop: bool,
+}
+impl std::ops::Deref for WorkerVms {
+    type Target = WorkerVmState;
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+impl std::ops::DerefMut for WorkerVms {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::get_mut(&mut self.state).expect("deployment configuration is immutable during launch")
+    }
+}
+#[doc(hidden)]
+pub struct WorkerVmState {
     /// Per-VM state lives in `<base>/<vm_id>/`: the control files, and the VM's
     /// writable share `root/`, which a uid-0 guest controls.
     base: PathBuf,
@@ -114,7 +134,9 @@ pub struct WorkerVms {
     roots: Vec<PathBuf>,
     /// Keyed by `vm_id`. An exited VM stays, so `status` can report it.
     slots: Mutex<HashMap<String, Slot>>,
+    preparations: Mutex<HashMap<String, (u64, Arc<sealed_start::Process>)>>,
     /// Names each `start` call in its `Slot::Preparing` reservation.
+    shutting_down: AtomicBool,
     starts: AtomicU64,
     /// Notified as each `start` drops its reservation, for a `stop` that
     /// waits out the build it cancelled.
@@ -132,6 +154,11 @@ pub struct WorkerVms {
     /// Held while a scoped token claims a build directory, so two VMs never
     /// claim the same one.
     claims: Mutex<()>,
+    #[cfg(target_os = "linux")]
+    project_placement: Option<File>,
+    #[cfg(target_os = "linux")]
+    folder_provider: Option<crate::folder_host::client::Enrollment>,
+    seal_notices: tokio::sync::broadcast::Sender<crate::wire::WorkerSealBreach>,
     /// How long a VM a scoped `start` booted may go without a log follower before
     /// it is stopped. A field so tests can shorten it.
     pub lease_grace: Duration,
@@ -164,6 +191,15 @@ struct Vm {
     followers: watch::Sender<usize>,
     /// Booted by a scoped `start`: stopped when nothing follows it (see `lease`).
     leased: AtomicBool,
+    /// Present only for an internal sealed boot; ordinary spawns cannot publish a seal.
+    sealed: Option<Arc<sealed_start::Process>>,
+}
+
+struct SpawnedVm {
+    vm: Arc<Vm>,
+    child: Child,
+    lifeline: Lifeline,
+    pumps: [tokio::task::JoinHandle<()>; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -181,17 +217,27 @@ struct StateFile {
 impl WorkerVms {
     pub fn new(base: PathBuf, token: Option<String>, roots: Vec<PathBuf>) -> Self {
         Self {
-            base,
-            token,
-            roots,
-            slots: Mutex::default(),
-            starts: AtomicU64::new(0),
-            unreserved: tokio::sync::Notify::new(),
-            destroyed: Mutex::default(),
-            builds: Mutex::default(),
-            build_seq: AtomicU64::new(0),
-            claims: Mutex::default(),
-            lease_grace: LEASE_GRACE,
+            shutdown_on_drop: true,
+            state: Arc::new(WorkerVmState {
+                base,
+                token,
+                roots,
+                slots: Mutex::default(),
+                preparations: Mutex::default(),
+                shutting_down: AtomicBool::new(false),
+                starts: AtomicU64::new(0),
+                unreserved: tokio::sync::Notify::new(),
+                destroyed: Mutex::default(),
+                builds: Mutex::default(),
+                build_seq: AtomicU64::new(0),
+                claims: Mutex::default(),
+                #[cfg(target_os = "linux")]
+                project_placement: None,
+                #[cfg(target_os = "linux")]
+                folder_provider: None,
+                seal_notices: tokio::sync::broadcast::channel(64).0,
+                lease_grace: LEASE_GRACE,
+            }),
         }
     }
 
@@ -356,8 +402,18 @@ impl WorkerVms {
         state_key: &str,
         build: &WorkerBuildRef,
     ) -> Result<PathBuf, SandboxError> {
+        self.admit_build_for(auth, state_key, build, None)
+    }
+
+    fn admit_build_for(
+        &self,
+        auth: &str,
+        state_key: &str,
+        build: &WorkerBuildRef,
+        reservation: Option<&Marker>,
+    ) -> Result<PathBuf, SandboxError> {
         let dir = self.admit(&build.build_dir)?;
-        self.claim_build_dir(auth, state_key, &dir, "build_dir", None)?;
+        self.claim_build_dir_for(auth, state_key, &dir, "build_dir", None, reservation)?;
         let wanted = build.build_id.trim();
         match read_image_id(&dir) {
             Some(found) if found == wanted => {}
@@ -412,12 +468,12 @@ impl WorkerVms {
         // Under the hold, so no `destroy` removes the claim while this build
         // writes; the claim creates the directory, so a refused token creates
         // nothing and two claims never both create one directory.
-        let out = self.claim_build_dir(
+        let (out, writer_claim) = self.claim_build_output(
             &req.auth,
             &req.state_key,
             &planned,
-            "output_dir",
-            Some(&req.output_dir),
+            &req.output_dir,
+            &mounts,
         )?;
         // A base image in the request stands in for the manifest's.
         source.validate(&dir, base_image.is_none())?;
@@ -439,6 +495,7 @@ impl WorkerVms {
         let done = Mutex::new(BuildDone::default());
         let compose_state = self.compose_state_roots();
         let job = BuildJob {
+            writer_claim: &writer_claim,
             worker_name: &req.worker_name,
             dir: &dir,
             source,
@@ -500,9 +557,11 @@ impl WorkerVms {
                 instance: *instance,
             });
         }
-        if !self.builds().insert(vm_id.to_string()) {
+        let mut builds = self.builds();
+        if builds.contains(vm_id) {
             return Err(SandboxError::BuildInProgress(vm_id.to_string()));
         }
+        builds.insert(vm_id.to_string());
         Ok(BuildHold(self, vm_id.to_string()))
     }
 
@@ -627,12 +686,10 @@ impl WorkerVms {
     /// spelling of a recorded directory that did not exist yet is still S505,
     /// before anything is written there. Returns the claimed directory.
     ///
-    /// The check, the create and the write hold the claims mutex and an flock
-    /// on `<base>`, so two claims of one directory, from two threads or two
-    /// adapter processes, never both succeed; on a filesystem that cannot lock
-    /// a directory, only the mutex, within this adapter process. The project
-    /// token passes and records nothing. `field` names the request field in
-    /// errors.
+    /// The claims mutex and (where supported) base directory flock cover the
+    /// check, creation, and record update. Every token respects a sealed write
+    /// reservation. The project token otherwise passes and records nothing.
+    #[cfg(test)]
     fn claim_build_dir(
         &self,
         auth: &str,
@@ -641,8 +698,40 @@ impl WorkerVms {
         field: &str,
         create: Option<&str>,
     ) -> Result<PathBuf, SandboxError> {
+        self.claim_build_dir_for(auth, state_key, dir, field, create, None)
+    }
+
+    fn claim_build_dir_for(
+        &self,
+        auth: &str,
+        state_key: &str,
+        dir: &Path,
+        field: &str,
+        create: Option<&str>,
+        reservation: Option<&Marker>,
+    ) -> Result<PathBuf, SandboxError> {
+        let _claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
+        let seals = self.build_exclusions_for(lock.as_ref(), state_key, reservation)?;
+        seals.check(self, dir, create.is_some())?;
+        self.claim_build_dir_locked(auth, state_key, dir, field, create, &seals)
+    }
+
+    fn claim_build_dir_locked(
+        &self,
+        auth: &str,
+        state_key: &str,
+        dir: &Path,
+        field: &str,
+        create: Option<&str>,
+        seals: &mount_claims::Exclusions,
+    ) -> Result<PathBuf, SandboxError> {
         let made = || match create {
-            Some(output_dir) => self.create_output(dir, output_dir),
+            Some(output_dir) => {
+                let out = self.create_output(dir, output_dir)?;
+                seals.check(self, &out, false)?;
+                Ok(out)
+            }
             None => Ok(dir.to_path_buf()),
         };
         if self.is_project_token(auth) {
@@ -651,8 +740,6 @@ impl WorkerVms {
         // A scoped token that got here derives from a non-empty project token.
         let token = self.token.as_deref().unwrap_or("");
         let id = vm_id(state_key);
-        let _claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
-        let _lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
         let mut own = self.recorded_owner(token, &id, dir, field)?;
         let dir = made()?;
         if create.is_some() {
@@ -679,7 +766,7 @@ impl WorkerVms {
     ) -> Result<Option<PathBuf>, SandboxError> {
         let here = dir_identity(dir);
         let mut own = None;
-        for (vm, recorded) in recorded_build_dirs(&self.base, token) {
+        for (vm, recorded) in recorded_build_dirs(&self.base, token, false)? {
             if recorded != dir && (here.is_none() || dir_identity(&recorded) != here) {
                 continue;
             }
@@ -706,6 +793,57 @@ impl WorkerVms {
         env_stdin: Vec<u8>,
         start: Option<u64>,
     ) -> Result<WorkerStartResponse, SandboxError> {
+        self.launch_inner(state_key, cmd, env_stdin, start, None)
+    }
+
+    fn launch_inner(
+        &self,
+        state_key: &str,
+        cmd: Command,
+        env_stdin: Vec<u8>,
+        start: Option<u64>,
+        writable: Option<Marker>,
+    ) -> Result<WorkerStartResponse, SandboxError> {
+        let SpawnedVm {
+            vm,
+            mut child,
+            lifeline,
+            pumps,
+        } = self.spawn_instance(state_key, cmd, start, writable.as_ref(), None)?;
+        let writable = writable.map(Marker::spawned);
+        let stdin = child.stdin.take();
+        tokio::spawn(async move {
+            if let Err(e) =
+                crate::cli::worker_manager::libkrun::feed_env_stdin(stdin, &env_stdin).await
+            {
+                tracing::warn!(error = %e, "cannot send the worker environment to the VM");
+            }
+        });
+        let instance = vm.instance;
+        tokio::spawn(async move {
+            let status = child.wait().await.ok();
+            vm.reaped.store(true, Ordering::SeqCst);
+            if writable.is_some_and(|held| !held.finish(status)) {
+                tracing::error!("sealed worker wait failed; reconciliation required");
+                return;
+            }
+            drop(lifeline);
+            vm.record_exit(status, pumps).await;
+        });
+        Ok(WorkerStartResponse {
+            vm_id: vm_id(state_key),
+            instance,
+        })
+    }
+
+    fn spawn_instance(
+        &self,
+        state_key: &str,
+        cmd: Command,
+        start: Option<u64>,
+        writable: Option<&Marker>,
+        sealed: Option<Arc<sealed_start::Process>>,
+    ) -> Result<SpawnedVm, SandboxError> {
         let id = vm_id(state_key);
         let dir = self.base.join(&id);
         // Held to the insert, so two launches of one key cannot both spawn.
@@ -720,14 +858,27 @@ impl WorkerVms {
                 ));
             }
         }
-        let instance = self.next_instance(&id)?;
+        // Serialize the key check with sealed admission across manager processes. A failed
+        // close leaves the key reserved, even after this adapter restarts.
+        let generation_lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
+        if writable.is_some() && generation_lock.is_none() {
+            return Err(SandboxError::BootFailed(
+                "sealed generation lock unavailable".into(),
+            ));
+        }
+        mount_claims::launch_key(&self.base, &id, writable)?;
+        let instance = match (writable, slots.get(&id)) {
+            (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
+            _ => self.next_instance(&id)?,
+        };
         let (console, lifeline, mut child) =
             spawn(&dir, state_key, instance, cmd).map_err(|e| {
                 SandboxError::BootFailed(format!("cannot launch VM in {}: {e}", dir.display()))
             })?;
+        drop(generation_lock);
         let console = Arc::new(Mutex::new(Console {
             dir,
-            file: console,
+            file: Some(console),
             len: 0,
             base: 0,
         }));
@@ -741,16 +892,7 @@ impl WorkerVms {
             console: console.clone(),
             followers: watch::Sender::new(0),
             leased: AtomicBool::new(false),
-        });
-        let stdin = child.stdin.take();
-        tokio::spawn(async move {
-            // On failure the VM gets a truncated frame and exits by itself,
-            // with the reason in its console.log.
-            if let Err(e) =
-                crate::cli::worker_manager::libkrun::feed_env_stdin(stdin, &env_stdin).await
-            {
-                tracing::warn!(error = %e, "cannot send the worker environment to the VM");
-            }
+            sealed,
         });
         let pumps = [
             tokio::spawn(pump(
@@ -764,23 +906,16 @@ impl WorkerVms {
                 console,
             )),
         ];
-        let waited = vm.clone();
-        tokio::spawn(async move {
-            let status = child.wait().await.ok();
-            waited.reaped.store(true, Ordering::SeqCst);
-            drop(lifeline);
-            // So an exited VM's log is complete.
-            let _ = tokio::time::timeout(DRAIN_GRACE, futures::future::join_all(pumps)).await;
-            waited.ended.send_replace(Some(Ended {
-                exit_code: status.and_then(|s| s.code()),
-                signal: status.and_then(|s| s.signal()),
-                at_ms: now_ms(),
-            }));
-        });
-        slots.insert(id.clone(), Slot::Booted(vm));
-        Ok(WorkerStartResponse {
-            vm_id: id,
-            instance,
+        self.preparations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        slots.insert(id, Slot::Booted(vm.clone()));
+        Ok(SpawnedVm {
+            vm,
+            child,
+            lifeline,
+            pumps,
         })
     }
 
@@ -798,13 +933,38 @@ impl WorkerVms {
         // A boot still preparing is cancelled: its `start` never launches, and
         // this returns once that build has ended, so neither the start retried
         // after it nor a `destroy` writes the VM's state alongside it.
-        let cancelled = match self.slots().get_mut(&req.vm_id) {
-            Some(Slot::Preparing(i, start, cancelled)) if *i == req.instance => {
-                *cancelled = true;
-                Some(*start)
-            }
-            _ => None,
+        let (cancelled, preparation) = {
+            let mut slots = self.slots();
+            let (start, consult) = match slots.get_mut(&req.vm_id) {
+                Some(Slot::Preparing(i, start, cancelled)) if *i == req.instance => {
+                    *cancelled = true;
+                    (Some(*start), true)
+                }
+                None => (None, true),
+                _ => (None, false),
+            };
+            let process = self
+                .preparations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&req.vm_id)
+                .filter(|(i, _)| consult && *i == req.instance)
+                .map(|(_, p)| p.clone());
+            (start, process)
         };
+        if let Some(process) = preparation {
+            process.stop();
+            process.wait().await?;
+            return Ok(WorkerStatus {
+                vm_id: req.vm_id,
+                instance: req.instance,
+                state: State::Stopped,
+                exit_code: None,
+                signal: None,
+                started_at_ms: 0,
+                ended_at_ms: Some(process.terminal_time()),
+            });
+        }
         if let Some(start) = cancelled {
             loop {
                 let unreserved = self.unreserved.notified();
@@ -825,7 +985,7 @@ impl WorkerVms {
             });
         }
         let vm = booted(&req.vm_id, self.lookup(&req.vm_id, req.instance)?)?;
-        vm.stop(Duration::from_millis(req.grace_ms)).await;
+        vm.stop(Duration::from_millis(req.grace_ms)).await?;
         Ok(Slot::Booted(vm).status(&req.vm_id))
     }
 
@@ -944,7 +1104,7 @@ impl WorkerVms {
         let dir = self.base.join(&id);
         // The marker, not the lock, keeps a `start` out of a half-removed dir:
         // a legacy rootfs clone takes seconds to remove.
-        let (prev, last) = {
+        let (prev, last, generation_lock) = {
             let mut slots = self.slots();
             refuse_busy(&id, slots.get(&id))?;
             // The build writes in `<vm_id>/`, so it must end first.
@@ -954,13 +1114,21 @@ impl WorkerVms {
             let instance = slots.get(&id).map_or(0, Slot::instance);
             // A daemon restarted since the last boot knows it only from disk.
             let last = instance.max(stored_instance(&dir).unwrap_or(0));
-            (slots.insert(id.clone(), Slot::Destroying(instance)), last)
+            // A seal owned by another manager also protects its private run state.
+            let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
+            mount_claims::launch_key(&self.base, &id, None)?;
+            (
+                slots.insert(id.clone(), Slot::Destroying(instance)),
+                last,
+                lock,
+            )
         };
         let removed = if req.prune {
             std::fs::remove_dir_all(&dir).map(|()| (true, Vec::new()))
         } else {
             remove_runtime_state(&dir, &id)
         };
+        drop(generation_lock);
         let mut slots = self.slots();
         slots.remove(&id);
         // Even on failure: the removal may have reached `state.json` already.
@@ -1000,7 +1168,10 @@ impl WorkerVms {
     /// The instance the next boot of `vm_id` gets. Call it holding `slots`.
     fn next_instance(&self, vm_id: &str) -> Result<u64, SandboxError> {
         let floor = self.destroyed().get(vm_id).copied().unwrap_or(0);
-        Ok(stored_instance(&self.base.join(vm_id))?.max(floor) + 1)
+        stored_instance(&self.base.join(vm_id))?
+            .max(floor)
+            .checked_add(1)
+            .ok_or_else(|| SandboxError::BootFailed("worker instance exhausted".into()))
     }
 
     /// Taken only while `slots` is held, so the two locks cannot deadlock.
@@ -1349,6 +1520,7 @@ impl Drop for BuildHold<'_> {
 
 /// One `worker::build`, from its build VM to the renamed image.
 struct BuildJob<'a> {
+    writer_claim: &'a Arc<Marker>,
     worker_name: &'a str,
     dir: &'a Path,
     source: Source<'a>,
@@ -1411,7 +1583,7 @@ impl BuildJob<'_> {
         });
         log.note(format!("iii: build VM on {}", vm.reference))
             .await?;
-        let status = run_build_vm(vm.command, log).await?;
+        let status = run_build_vm(vm.command, log, self.writer_claim).await?;
         if !status.success() {
             let how = match (status.code(), status.signal()) {
                 (Some(code), _) => format!("exited {code}"),
@@ -1429,6 +1601,7 @@ impl BuildJob<'_> {
             SandboxError::BuildFailed(format!("the build VM left no image root: {e}"))
         })?;
         let image = ImageWrite {
+            _writer_claim: Some(self.writer_claim.clone()),
             export,
             out: self.out.to_path_buf(),
             spool: self.scratch.join("image.spool"),
@@ -1542,6 +1715,7 @@ fn pid_seq(tag: &str) -> Option<&str> {
 async fn run_build_vm(
     vm: crate::cli::worker_manager::libkrun::VmCommand,
     log: &mut BuildLog<'_>,
+    writer_claim: &Arc<Marker>,
 ) -> Result<std::process::ExitStatus, SandboxError> {
     let mut cmd = vm.command;
     cmd.stdin(Stdio::piped())
@@ -1571,12 +1745,12 @@ async fn run_build_vm(
         LogStream::Stderr,
         lines,
     ));
+    let (_cancel_on_drop, mut waiter) = mount_claims::wait_build_child(child, writer_claim);
     let status = loop {
         tokio::select! {
             Some((stream, line)) = received.recv() => log.record(stream, line).await?,
-            status = child.wait() => break status.map_err(|e| {
-                SandboxError::BuildFailed(format!("cannot wait for the build VM: {e}"))
-            })?,
+            status = &mut waiter => break status.map_err(|e| SandboxError::BuildFailed(format!("build waiter lost: {e}")))?
+                .map_err(|e| SandboxError::BuildFailed(format!("cannot wait for the build VM: {e}")))?,
         }
     };
     // What the VM printed last, unless a grandchild holds the pipes open.
@@ -1664,6 +1838,8 @@ impl<'a> BuildLog<'a> {
 
 /// The blocking part of a build: the exported root into an image in `out`.
 struct ImageWrite {
+    // A detached blocking writer still excludes sealed exports after cancellation.
+    _writer_claim: Option<Arc<Marker>>,
     /// The tar the build VM exported.
     export: File,
     out: PathBuf,
@@ -2163,7 +2339,9 @@ async fn lease(vm: Arc<Vm>, vm_id: String, grace: Duration) {
         }
     }
     tracing::warn!(%vm_id, instance = vm.instance, ?grace, "no client follows this worker VM; stopping it");
-    vm.stop(LEASE_STOP_GRACE).await;
+    if let Err(e) = vm.stop(LEASE_STOP_GRACE).await {
+        tracing::error!(error = %e, "leased worker stop failed");
+    }
 }
 
 /// Resolves once a frame cannot reach `channel`'s reader. The engine closes a writer's
@@ -2216,6 +2394,7 @@ impl Slot {
             Slot::Booted(vm) => {
                 let ended = *vm.ended.borrow();
                 let state = match ended {
+                    None if vm.sealed.as_ref().is_some_and(|p| !p.ready()) => State::Preparing,
                     None => State::Running,
                     Some(_) if vm.stopping.load(Ordering::SeqCst) => State::Stopped,
                     Some(_) => State::Exited,
@@ -2236,6 +2415,23 @@ impl Slot {
 }
 
 impl Vm {
+    async fn record_exit(
+        &self,
+        status: Option<std::process::ExitStatus>,
+        pumps: [tokio::task::JoinHandle<()>; 2],
+    ) {
+        let _ = tokio::time::timeout(DRAIN_GRACE, futures::future::join_all(pumps)).await;
+        self.publish_exit(status);
+    }
+
+    fn publish_exit(&self, status: Option<std::process::ExitStatus>) {
+        self.ended.send_replace(Some(Ended {
+            exit_code: status.and_then(|s| s.code()),
+            signal: status.and_then(|s| s.signal()),
+            at_ms: now_ms(),
+        }));
+    }
+
     /// Signal the VM unless it was reaped already, since its pid may name another process by then.
     fn signal(&self, signal: Signal) {
         if !self.reaped.load(Ordering::SeqCst) {
@@ -2245,9 +2441,15 @@ impl Vm {
 
     /// SIGTERM, then SIGKILL after `grace`; a zero `grace` kills at once. Returns once
     /// the exit is recorded. A VM that already exited is left as it is.
-    async fn stop(&self, grace: Duration) {
+    async fn stop(&self, grace: Duration) -> Result<(), SandboxError> {
+        // Exit status is not the operational result of a sealed generation.
+        if let Some(sealed) = &self.sealed {
+            self.stopping.store(true, Ordering::SeqCst);
+            sealed.stop();
+            return sealed.wait().await;
+        }
         if self.ended.borrow().is_some() {
-            return;
+            return Ok(());
         }
         self.stopping.store(true, Ordering::SeqCst);
         let mut ended = self.ended.subscribe();
@@ -2261,6 +2463,7 @@ impl Vm {
             self.signal(Signal::SIGKILL);
             let _ = ended.wait_for(Option::is_some).await;
         }
+        Ok(())
     }
 }
 
@@ -2405,20 +2608,46 @@ fn store_build_dir(
 
 /// Every build directory a VM of `token`'s project recorded under `base`, with
 /// its VM: the records `read_build_dir` accepts.
-fn recorded_build_dirs(base: &Path, token: &str) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(base) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let id = entry.file_name().into_string().ok()?;
-            let dir = read_build_dir(base, &id, token)?;
-            Some((id, dir))
-        })
-        .collect()
+fn recorded_build_dirs(
+    base: &Path,
+    token: &str,
+    require_evidence: bool,
+) -> Result<Vec<(String, PathBuf)>, SandboxError> {
+    let unavailable = || SandboxError::FsIo("cannot verify build directory records".into());
+    let mut dirs = Vec::new();
+    for (index, entry) in std::fs::read_dir(base)
+        .map_err(|_| unavailable())?
+        .enumerate()
+    {
+        if require_evidence && index >= mount_claims::STATE_ENTRY_LIMIT {
+            return Err(unavailable());
+        }
+        let entry = entry.map_err(|_| unavailable())?;
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            continue;
+        };
+        if require_evidence {
+            if !entry.file_type().map_err(|_| unavailable())?.is_dir() {
+                return Err(unavailable());
+            }
+            match std::fs::symlink_metadata(entry.path().join(BUILD_DIR_RECORD)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Ok(m) if m.is_file() && m.len() <= 64 * 1024 => (),
+                _ => return Err(unavailable()),
+            }
+        }
+        match read_build_dir(base, id, token) {
+            Some(dir) => dirs.push((id.to_owned(), dir)),
+            None if require_evidence => return Err(unavailable()),
+            None => (),
+        }
+    }
+    Ok(dirs)
 }
-
 /// A directory's identity, device and inode, when `path` is a directory now
 /// (not through a final symlink): two spellings of one directory share it.
 fn dir_identity(path: &Path) -> Option<(u64, u64)> {
@@ -2492,7 +2721,7 @@ fn spawn(
 /// current file holds the offsets from `base` on, the rotated one those below.
 struct Console {
     dir: PathBuf,
-    file: File,
+    file: Option<File>,
     len: u64,
     base: u64,
 }
@@ -2511,12 +2740,15 @@ impl Console {
             "ts_ms": now_ms(),
         }))?;
         record.push(b'\n');
-        self.file.write_all(&record)?;
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("console writer closed"))?
+            .write_all(&record)?;
         self.len += record.len() as u64;
         if self.len > CONSOLE_LOG_CAP {
             let path = self.dir.join(CONSOLE_LOG);
             std::fs::rename(&path, self.dir.join(CONSOLE_LOG_OLD))?;
-            self.file = open_private(&path, true)?;
+            self.file = Some(open_private(&path, true)?);
             self.base += self.len;
             self.len = 0;
         }
@@ -3475,7 +3707,7 @@ mod tests {
         std::fs::write(dir.join(CONSOLE_LOG), current).unwrap();
         Mutex::new(Console {
             dir: dir.to_path_buf(),
-            file: File::open(dir.join(CONSOLE_LOG)).unwrap(),
+            file: Some(File::open(dir.join(CONSOLE_LOG)).unwrap()),
             len: current.len() as u64,
             base: rotated.len() as u64,
         })
@@ -3511,7 +3743,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let console = Mutex::new(Console {
             dir: t.path().to_path_buf(),
-            file: open_private(&t.path().join(CONSOLE_LOG), true).unwrap(),
+            file: Some(open_private(&t.path().join(CONSOLE_LOG), true).unwrap()),
             len: 0,
             base: 0,
         });
@@ -5609,6 +5841,7 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let state = Arc::new(AtomicU8::new(state));
         let write = ImageWrite {
+            _writer_claim: None,
             export,
             out,
             spool: t.join("spool"),

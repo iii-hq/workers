@@ -11,6 +11,9 @@
 //! tests below repeat the contract's cases of `validate_mounts`. `RouterInfo` is
 //! not copied: only the router answers it.
 
+mod seal;
+pub use seal::*;
+
 use hmac::{Hmac, KeyInit, Mac};
 use iii_sdk::protocol::StreamChannelRef;
 use schemars::JsonSchema;
