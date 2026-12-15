@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.6
+
+- **Each check node loads only the rules of its own mode.** Every check, batch check, refuter, judge, card check, baseline and critic node loaded the whole check profile, 43 KB. Each mode now has a hidden profile that extends `workflow-verifier` and adds its own rules, and the run's templates name it: `workflow-verifier-check` for a ticket check (18 KB), `workflow-verifier-batch` for a batch check (36 KB, the Stack recipe included), `workflow-verifier-refute` for a refuter, the second vote on a hard card's pass and the judge (17 KB), and `workflow-verifier-cards` for the card check (20 KB). The baseline and the critic run on `workflow-verifier` itself (13 KB).
+- **A code card no longer loads the rules of a solo card and a batch.** They moved to `workflow-impl-batch`, which extends `workflow-impl`: a code card loads 15 KB, was 19 KB. A solo card and a batch load the same text as before, and so does a plain work card.
+- **The planner no longer loads the long-run recipe.** It may run no shell command. The work rules it shares with the worker moved to a new hidden profile, `workflow-worker-base`, which the planner and `workflow-worker` extend: a planner session loads 19 KB, was 23 KB.
+- **No rule is reworded.** Every line moved as it was. In a check node, the rules of its mode now come after the long-run recipe, where they came before it. The templates in `agents/workflow-run.md`, `agents/workflow-authoring.md`, `agents/workflow-list.md` and `agents/workflow-patterns.md` change only in the profile names they write.
+- **Update with no run active.** A run in flight keeps the profile names it started with: its later check, batch check, refuter, judge and card-check nodes would load only the shared rules of `workflow-verifier`, and its later solo and batch nodes only those of `workflow-impl`. Update between runs, or stop the run, update, and go on with `resume=<run ticket>`, which starts its new nodes on the new profiles.
+- **A locally edited `agents/workflow-verifier.md` or `agents/workflow-impl.md` must be merged.** If you keep your version on the update, the new profiles extend your whole old file, and their sessions load its rules twice. Merge your edits into the new, shorter file.
+- **A pin on `agents/workflow-worker.md` no longer reaches the planner**, which now extends `workflow-worker-base`: its model is chosen as for a planner with no pin. A pin on `agents/workflow-verifier.md` or `agents/workflow-impl.md` covers the profiles that extend it.
+- The worker floors do not change.
+
 ## 0.2.5
 
 - **A command that hangs is stopped even when the agent did not write its waiting line.** While it waits for a long command, the agent ends each turn with one line that carries the job's quiet count and the size of its log (`waiting on <job>, quiet <n>, …`), and its next look reads both back from that line. In 2 of 9 sessions measured on 0.2.4 the agent wrote a sentence in its place. The recipe then counted every look as the first quiet one, and any log that was not empty as new output. So a command that hung was not killed at the second quiet look: it stopped only by the agent's own judgement, or when a day had passed. A look that finds no waiting line now takes both values from the agent's own last look at that job.

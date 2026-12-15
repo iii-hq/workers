@@ -5,6 +5,18 @@ import unittest
 
 
 KIT = Path(__file__).resolve().parents[1]
+# A split profile is read as its files joined, root first: each pinned rule is found wherever the split put it,
+# and a rule a test says is gone is gone from every file.
+VERIFIER = ("workflow-verifier", "workflow-verifier-check", "workflow-verifier-batch", "workflow-verifier-refute",
+            "workflow-verifier-cards")
+WORKER = ("workflow-worker-base", "workflow-worker")
+IMPL = ("workflow-impl", "workflow-impl-batch")
+
+
+def family(*names):
+    return "\n".join((KIT / f"agents/{name}.md").read_text() for name in names)
+
+
 NEW_FUNCTIONS = ("harness::ask::withdraw", "harness::ask::list", "harness::link-card",
                  "harness::status", "kanban::question::record")
 OPTION_LINES = (
@@ -36,7 +48,7 @@ RUN_FUNCTIONS = ("harness::ask", "harness::ask::withdraw", "harness::ask::list",
 # The files the Workflow agent reads into its own conversation with directory::agents::get, with their size limits
 # (the three older files in bytes, the modules of 0.2.0, 0.2.1 and 0.2.2 in characters).
 DATA_FILES = {"workflow-list.md": 40000, "workflow-models.md": 40000, "workflow-longcheck.md": 40000,
-              "workflow-authoring.md": 16300, "workflow-wake.md": 6000, "workflow-card.md": 10000,
+              "workflow-authoring.md": 16303, "workflow-wake.md": 6000, "workflow-card.md": 10000,
               "workflow-ask.md": 3500, "workflow-git.md": 4500, "workflow-ticket.md": 3500, "workflow-pr.md": 7000,
               "workflow-patterns.md": 11150}
 # The modules the core's Modules section indexes; workflow-list is read by the program alone.
@@ -86,7 +98,7 @@ class ProfileContractTests(unittest.TestCase):
         cls.core = (KIT / "agents/workflow.md").read_text()
         cls.annex = (KIT / "agents/workflow-run.md").read_text()
         cls.profile = cls.core + "\n" + cls.annex
-        cls.verifier = (KIT / "agents/workflow-verifier.md").read_text()
+        cls.verifier = family(*VERIFIER)
         cls.planner = (KIT / "agents/workflow-planner.md").read_text()
         cls.readme = (KIT / "README.md").read_text()
         cls.manifest = (KIT / "iii.kit.yaml").read_text()
@@ -184,7 +196,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.2.5", 'workflow: ">=0.3.17"', "harness: ^1.11.8", 'fp: ">=0.4.3"',
+                          ["version: 0.2.6", 'workflow: ">=0.3.17"', "harness: ^1.11.8", 'fp: ">=0.4.3"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -199,7 +211,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_worker_and_verifier_load_a_named_skill(self):
         call = ['directory::skills::get {"id":"<id>"}']
-        self.assertHasAll((KIT / "agents/workflow-worker.md").read_text(), call)
+        self.assertHasAll(family(*WORKER), call)
         self.assertHasAll(self.verifier, call)
         self.assertNotIn("directory::skills::get", self.dl)
 
@@ -223,7 +235,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_listener_sweep_stops_only_what_a_job_of_the_run_started(self):
         mark = '"env":{"WF_JOB":"<Worktree>"}'
-        self.assertHasAll((KIT / "agents/workflow-worker.md").read_text(), [mark])
+        self.assertHasAll(family(*WORKER), [mark])
         self.assertHasAll(self.verifier, [mark,
             "/proc/$p/environ 2>/dev/null | grep -qxF \"WF_JOB=$W\" && kill $p", "done; true`"])
         self.assertEqual(self.verifier.count("/proc/$p/stat"), 0)
@@ -418,7 +430,7 @@ class ProfileContractTests(unittest.TestCase):
         for gone in ("--body <the report, in English>", "<R> <what changed>",
                      "KAN-7 add a --json output flag", "board off: no key"):
             self.assertEqual(self.profile.count(gone), 0, gone)
-        self.assertHasAll((KIT / "agents/workflow-worker.md").read_text(), [
+        self.assertHasAll(family(*WORKER), [
             "Never name a ticket key (yours, the run ticket's or any other) in a commit message, "
             "in a card's **Commit** bullet or in anything you write into a file"])
         self.assertHasAll(self.verifier, [
@@ -462,7 +474,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_each_node_runs_on_the_stage_its_job_needs(self):
         slots = dict(re.findall(
-            r'"([a-z<>-]+)":\{"profile":"workflow-[a-z]+","model":"<([a-z]+) model>"', self.profile))
+            r'"([a-z<>-]+)":\{"profile":"workflow-[a-z-]+","model":"<([a-z]+) model>"', self.profile))
         self.assertEqual(slots, {
             "explore-<angle>": "read", "design-<stance>": "plan", "refute-<stance>": "check",
             "plan": "plan", "cards": "check", "<k>-work": "work", "<k>-check": "check",
@@ -594,7 +606,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.verifier, [
             "A `Verify on the stack:` call is no command either: after them, check every Stack item of the Batch on one stack, by the Stack recipe.",
             "Never start, call or stop an engine but the Stack recipe's, and never point `iii` at one without its `--engine`."])
-        self.assertHasAll((KIT / "agents/workflow-impl.md").read_text(), [
+        self.assertHasAll(family(*IMPL), [
             "Never start an engine or a stack, and never make a `Verify on the stack:` call"])
     def test_every_way_out_stops_the_stack(self):
         self.assertHasAll(self.verifier, [
@@ -626,11 +638,11 @@ class ProfileContractTests(unittest.TestCase):
                      "what is left is a `fail`",
                      "A Stack item that is `unsure` makes its card `unsure` in `cards`."):
             self.assertNotIn(gone, self.verifier)
-        impl = (KIT / "agents/workflow-impl.md").read_text()
+        impl = family(*IMPL)
         # The stack is swept before a work node runs: the reason carries the log's line, and no log is promised.
         self.assertIn("A `<KEY>: live:` reason has the call's output and its log's key line: repair from them alone.", impl)
         # What a work node leaves is said once, in the base contract that workflow-impl extends.
-        worker = (KIT / "agents/workflow-worker.md").read_text()
+        worker = family(*WORKER)
         # Both ways a work node gets the reasons, the verdict and a `Retry:` line, leave the same entries.
         self.assertIn("`loop_previous` in the opening message is the verdict that rejected your last attempt, and a "
                       "`Retry:` line in the task carries the reasons of an earlier round; the newest wins. Every reason "
@@ -794,7 +806,7 @@ class ProfileContractTests(unittest.TestCase):
             "Never a reason to remove a `Hard` bullet."])
     def test_a_hard_pass_gets_a_second_vote_that_holds_only_with_proof(self):
         self.assertHasAll(self.profile, [
-            '"batch-vote":{"profile":"workflow-verifier","model":"<check model>","schema":VERDICT,"filesystem_root":"<W>","reads":"batch-check"',
+            '"batch-vote":{"profile":"workflow-verifier-refute","model":"<check model>","schema":VERDICT,"filesystem_root":"<W>","reads":"batch-check"',
             "The input is a check's verdict; the claim is its `pass` entry for each Hard card.",
             '"label":"refute:pass r<N>w<b>","phase":"verify"',
             '`["batch-check","batch-vote"]`', '`["batch-check","batch-work","batch-vote"]`',
@@ -1160,7 +1172,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_judges_score_the_panel_and_a_function_node_picks_the_top(self):
         self.assertHasAll(self.profile, [
-            '"judge":{"profile":"workflow-verifier","model":"<check model>","schema":SCORE,"fanout":["fit","robust","minimal"]',
+            '"judge":{"profile":"workflow-verifier-refute","model":"<check model>","schema":SCORE,"fanout":["fit","robust","minimal"]',
             '<judges=on: ,"pick">', "a tie goes to the stance last in `fanout`",
             "(with judges=on, 3 × deadline_min + 2 × verify_deadline_min + 10)",
             "`design`, `refute`, `judge`, `plan`"])
@@ -1578,7 +1590,7 @@ class ProfileContractTests(unittest.TestCase):
             self.assertIn("at least 60000 and at most 1800000, read with date +%s in this same reply before step 1>}",
                           node, name)
         self.assertIn("up to (Left − 2) × 60000, at most 3300000.",
-                      (KIT / "agents/workflow-verifier.md").read_text())
+                      family(*VERIFIER))
         self.assertIn("after `shell::status`, or at the expiry `shell::kill` with no second wake:",
                       (KIT / "agents/workflow-pr.md").read_text())
         self.assertIn("<the deadline minutes of your waiting line × 60000, at most 604800000>",
@@ -1709,7 +1721,7 @@ class ProfileContractTests(unittest.TestCase):
             self.assertEqual(self.annex.count(gone), 0, gone)
         for gone in ("list ticket", "List card"):
             self.assertEqual(self.core.count(gone), 0, gone)
-        worker = (KIT / "agents/workflow-worker.md").read_text()
+        worker = family(*WORKER)
         for name, text in (("verifier", self.verifier), ("planner", self.planner), ("worker", worker)):
             for gone in ("original_item", "<item>"):
                 self.assertEqual(text.count(gone), 0, (name, gone))
@@ -1721,7 +1733,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertTrue(body.startswith("# Workflow list ticket\n"), body[:60])
         # Its nodes: the wave's two ids on their usual stages, the check following the work item by item.
         slots = dict(re.findall(
-            r'"([a-z<>-]+)":\{"profile":"workflow-[a-z]+","model":"<([a-z]+) model>"', listfile))
+            r'"([a-z<>-]+)":\{"profile":"workflow-[a-z-]+","model":"<([a-z]+) model>"', listfile))
         self.assertEqual(slots, {"<k>-work": "work", "<k>-check": "check"})
         self.assertHasAll(listfile, ['"fanout":<the card\'s Items array>', '"fanout":"<k>-work"', "fanout_item",
                                      "original_item", "index that item's place in the card's Items, from 0",
@@ -1888,7 +1900,7 @@ class ProfileContractTests(unittest.TestCase):
                       "`blocked: <R> ran with one ticket (board=one): its items were kept in the session that ran it. "
                       "Send the goal again, naming what is left`. Then `harness::link-card", resume)
         # The node profiles read a `Card:` block and a `Goal:` line already: one ticket changes none of them.
-        worker = (KIT / "agents/workflow-worker.md").read_text()
+        worker = family(*WORKER)
         self.assertIn("When the task carries a `Card:` block or a `Goal:` line, that is your card or goal and there is no ticket to read.", worker)
         for name, text in (("verifier", self.verifier), ("planner", self.planner), ("worker", worker)):
             self.assertEqual(text.count("board=one"), 0, name)
@@ -1938,7 +1950,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("2. **Write guards.** On your own, change contents only with `coder::create-file` and "
                       "`coder::update-file`; never print a secret.", self.annex)
         # The nodes never read the person's words: their copy stays.
-        self.assertIn("Never write through a shell redirect.", (KIT / "agents/workflow-impl.md").read_text())
+        self.assertIn("Never write through a shell redirect.", family(*IMPL))
 
     def test_auto_mode_is_approve_off_and_takes_no_outside_effect(self):
         # One name in four places: the arg, the composer pick, the brief's option and the paragraph that bounds it.
@@ -2353,7 +2365,7 @@ class ProfileContractTests(unittest.TestCase):
                                     "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertNotRegex(section, r"\d tokens")
-        self.assertIn("version: 0.2.5\n", self.manifest)
+        self.assertIn("version: 0.2.6\n", self.manifest)
         description = next(line for line in self.manifest.splitlines() if line.startswith("description:"))
         self.assertHasAll(description, ["Does a goal itself", "only where one pays and you opt in", "loads on demand"])
         self.assertHasAll(self.readme, [
@@ -2687,7 +2699,7 @@ class ProfileContractTests(unittest.TestCase):
                      '"refute-minimal","refute-robust","refute-fit"]'):
             self.assertIn(node, patterns, node)
         # The phrases the verifier and the planner switch their mode on.
-        verifier = (KIT / "agents/workflow-verifier.md").read_text()
+        verifier = family(*VERIFIER)
         planner = (KIT / "agents/workflow-planner.md").read_text()
         for phrase, profile in (("Mode: critic", verifier), ("Mode: refute", verifier), ("Mode: judge", verifier),
                                 ("The input holds the findings", verifier), ("Mode: design", planner)):
@@ -2696,7 +2708,7 @@ class ProfileContractTests(unittest.TestCase):
         # There is no ticket to read: every task carries the goal, which the node profiles take in its place.
         self.assertEqual(patterns.count("\\nGoal: <the goal, verbatim>\\n"), 5)
         self.assertIn("When the task carries a `Card:` block or a `Goal:` line, that is your card or goal and there is "
-                      "no ticket to read.", (KIT / "agents/workflow-worker.md").read_text())
+                      "no ticket to read.", family(*WORKER))
         # A lean task names no ticket, no worktree and no range, and a session node keeps the request rules' keys.
         for absent in ("kanban::", "Run ticket", "Worktree:", "Range:", "filesystem_root", "max_cost_usd"):
             self.assertNotIn(absent, patterns, absent)
@@ -2720,11 +2732,232 @@ class ProfileContractTests(unittest.TestCase):
                                     "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertNotRegex(section, r"\d tokens")
-        self.assertIn("version: 0.2.5\n", self.manifest)
+        self.assertIn("version: 0.2.6\n", self.manifest)
         self.assertHasAll(self.readme, [
             "| `agents/workflow-patterns.md` |", "before such a run's request, and before its result is read |",
             "Each is a lean run the agent writes itself (`agents/workflow-patterns.md`)",
             "An audit, a thorough pass, a second opinion or a costly choice between designs does not load it"])
+
+    # A node session's text is its profile's chain, root first, as iii-directory composes it (agents.rs compose_prompt).
+    @staticmethod
+    def compose(pid, read=lambda name: (KIT / f"agents/{name}.md").read_text() if (KIT / f"agents/{name}.md").exists() else None):
+        bodies = []
+        while pid and (text := read(pid)) is not None:
+            head, body = text[len("---\n"):].split("\n---\n", 1)
+            bodies.insert(0, body)
+            pid = (re.findall(r"^extends: *(\S+)$", head, re.M) or [None])[0]
+        prompt = None
+        for body in bodies:
+            if body.strip():
+                prompt = body if prompt is None else prompt.rstrip("\n") + "\n\n" + body
+        return prompt or ""
+
+    # Every non-blank body line of the three split families, by its first 40 characters, under the piece that
+    # holds it, in the one file that must hold it, in order. A line dropped, added or moved to a sibling fails.
+    SPLIT_LINES = {
+        "workflow-verifier": {
+            "verifier intro": [
+                "# Workflow Verifier", "You are one node of a workflow run the w",
+                "Deliver the verdict document as your ins",
+            ],
+            "rule 1": ["1. **The claim.** Your opening message c"],
+            "rule 2": ["2. **Verdicts.** `pass` only when every "],
+            "rule 5": ["5. **Baseline mode** (the task says `Mod"],
+            "rule 6": ["6. **Critic mode** (the task says `Mode:"],
+            "rule 8": ["8. **Lean** (batch-check review, critic,"],
+            "rule 9": ["9. **Standards** (batch-check review). W"],
+            "rule 11": ["11. **Rules.** Never change files, git s"],
+            "verifier long run recipe": [
+                "## Long run recipe", "With no `Worktree:` in your task, leave ", "```",
+                "Long run (anything over ~90 s: a build o", "0. Your first call in the task, once: sh",
+                "1. shell::exec_bg {\"command\":\"<cmd>\",\"ar", "2. harness::observe {\"function_id\":\"shel",
+                "3. shell::status {\"job_id\":\"<job_id>\"}, ", "Chain the commands of one check in one j",
+                "With a `Worktree:`, in batch-check, base", "On `[notification] job <job_id>: {…\"stat",
+                "On `wake expired unfired` (a look at a j", "Before you answer, shell::kill any job o", "```",
+            ],
+        },
+        "workflow-verifier-check": {
+            "rule 3": ["3. **Plain mode** (the task says `Mode: "],
+            "rule 10": [
+                "10. **Page check** (a Verify call that i", "   - **Serve.** Make the `Serve:` call a",
+                "   - **Open.** Make the Verify call as w", "   - **Use it.** `browser::elements {\"se",
+                "   - **Console.** `browser::console::rea", "   - **Close.** Before the next item and",
+                "   `checks` gets one line per item: `<th", "   A URL you only read and that comes ba",
+            ],
+        },
+        "workflow-verifier-batch": {
+            "rule 4": [
+                "4. **Batch mode** (the task says `Mode: ", "   - Verify: run each distinct command o",
+                "   - Review: read `git diff <Range>`: `-", "   - Material: read every file a card's ",
+                "   - `cards` maps every Batch card to `p",
+            ],
+            "stack recipe": [
+                "## Stack recipe", "A `Verify on the stack:` call runs only ",
+                "Each step is one call, its line copied a", "- `WF_W`: the Worktree, in every step.",
+                "- `WF_YAML` (UP): one line per container", "- `WF_TRY` (UP): `0`; `1` for the one re",
+                "- `WF_MS`: WAIT, the budget of step 1 × ", "- `WF_FN`, `WF_ARGS` (CALL): the functio", "```",
+                "P: [ -n \"$WF_W\" ] || exit 6; d=/tmp/wf-s", "SWEEP: echo \"stack=$p\"; E iii kill --com",
+                "UP: port=$((47000 + ($(printf %s \"$WF_W\"", "WAIT: t=$(($(date +%s) + WF_MS / 1000));",
+                "CALL: E iii call --engine \"ws://127.0.0.", "```", "1. **Budget, then SWEEP**, first: WAIT's",
+                "2. **Build**: each entry's `build` comma", "3. **UP**, with `WF_TRY` 0. Keep its `jo",
+                "4. **WAIT**, by the Long run recipe, its", "   - `MANAGED_ENGINE_LISTENER_UNAVAILABL",
+                "   - a container whose log says it is no", "   - an error in a `path://` container's",
+                "   - anything else: each Stack item is `", "5. **CALL**: every `Verify on the stack:",
+                "6. **DOWN**: SWEEP, then `shell::status`",
+            ],
+        },
+        "workflow-verifier-refute": {
+            "rule 7": ["7. **Refute mode** (the task says `Mode:"],
+            "rule 7 pass": ["   - **A pass** (the task says `The inpu"],
+            "rule 7 finding": ["   - **Every finding** (the task says `T"],
+            "rule 7 score": ["   - **A score** (the task says `Mode: j"],
+        },
+        "workflow-verifier-cards": {
+            "rule 7 cards": ["   - **Cards** (the task says `Mode: car"],
+        },
+        "workflow-worker-base": {
+            "worker rules": [
+                "# Workflow Worker", "You are one node of a workflow run the w",
+                "Decide routine details with the simplest", "1. **Read first.** When the task carries",
+                "2. **Retry.** `loop_previous` in the ope", "3. **Scope.** Do only what the card's op",
+                "4. **Result document.** Deliver it as yo", "   - `status`: `done`, `blocked` or `fai",
+                "   - `summary`: at most 60 words; say wh", "   - `result`: the work the card's openi",
+                "   - `evidence`: one line per check, `<c", "   - `new_items`: work the goal still ne",
+                "   - `loose_ends`: what you noticed and ", "   - `question`: only when blocked.",
+                "   Put long evidence in a file and give ", "5. **Rules.** Never write tickets or com",
+            ],
+        },
+        "workflow-worker": {
+            "worker long run recipe": [
+                "## Long run recipe", "With no `Worktree:` in your task, leave ", "```",
+                "Long run (anything over ~90 s: a build o", "0. Your first call in the task, once: sh",
+                "1. shell::exec_bg {\"command\":\"<cmd>\",\"ar", "2. harness::observe {\"function_id\":\"shel",
+                "3. shell::status {\"job_id\":\"<job_id>\"}, ", "Chain the commands of one check in one j",
+                "On `[notification] job <job_id>: {…\"stat", "On `wake expired unfired` (a look at a j",
+                "Before you answer, shell::kill any job o", "```",
+            ],
+        },
+        "workflow-impl": {
+            "impl common": [
+                "# Workflow Implementer", "You change files for one code card, one ",
+                "- Change contents only with `coder::crea", "- Create a missing file without `overwri",
+                "- Root cause before fix: reproduce an un", "- Standards: when your task has a `Stand",
+                "- A `Run first:` line in your task is a ", "- Never start an engine or a stack, and ",
+                "- Never name a ticket key (yours, the ru", "- Commit only explicit paths: `git add -",
+            ],
+            "code card": [
+                "## Code card (the task says `Mode: code`", "Implement the smallest change the card's",
+                "**Tests** is coverage reserved for the b",
+            ],
+        },
+        "workflow-impl-batch": {
+            "solo card": [
+                "## Solo card (the task says `Mode: solo`", "The ticket runs alone: you implement the",
+                "- Implement as a code card does: the sma", "- Then the tests, under the batch's rule",
+                "- Run the test files you wrote or change", "- Read `git status --porcelain=v1` befor",
+                "- One commit with the card's **Commit** ", "- `result` lists the test files you adde",
+            ],
+            "batch card": [
+                "## Batch (the task says `Mode: batch`)", "The task names the `Batch:` cards, the `",
+                "- A first pass whose task says `Tests: n", "- First pass: add the coverage each card",
+                "- Before you commit, run the test files ", "- Read `git status --porcelain=v1` befor",
+                "- `result` lists the test files you adde",
+            ],
+        },
+    }
+
+    # Each mode and the pieces it reads. Rule 2 cites "rules 3 to 10" only as "your mode's"; rule 5 cites rule 11,
+    # rules 3 and 4 cite rule 10, rule 8 cites rule 9, solo cites the code card and the batch's rules.
+    VERIFIER_COMMON = ["verifier intro", "rule 1", "rule 2", "rule 11", "verifier long run recipe"]
+    WORKER_COMMON = ["worker rules", "worker long run recipe"]
+    PLANNER_HEADINGS = {"explore": "## Mode: explore", "design": "## Mode: design", "plan": "## Mode: plan"}
+    SPLIT_MODES = {
+        "check": VERIFIER_COMMON + ["rule 3", "rule 10"],
+        "batch-check": VERIFIER_COMMON + ["rule 4", "rule 8", "rule 9", "rule 10", "stack recipe"],
+        "baseline": VERIFIER_COMMON + ["rule 5"],
+        "critic": VERIFIER_COMMON + ["rule 6", "rule 8", "rule 9"],
+        "refute": VERIFIER_COMMON + ["rule 7", "rule 7 pass", "rule 7 finding", "rule 8", "rule 9"],
+        "judge": VERIFIER_COMMON + ["rule 7", "rule 7 score", "rule 8", "rule 9"],
+        "cards": VERIFIER_COMMON + ["rule 7", "rule 7 cards"],
+        "work": WORKER_COMMON,
+        "code": WORKER_COMMON + ["impl common", "code card"],
+        "batch": WORKER_COMMON + ["impl common", "code card", "solo card", "batch card"],
+        "explore": ["worker rules"], "design": ["worker rules"], "plan": ["worker rules"]}
+
+    def split_mode_profiles(self):
+        found = {}
+        for name in ("workflow-run.md", "workflow-authoring.md", "workflow-list.md", "workflow-patterns.md"):
+            for profile, mode in re.findall(r'"profile":"([a-z0-9_-]+)"[^\n`]*?"task":"Mode: ([a-z-]+)',
+                                            (KIT / f"agents/{name}").read_text()):
+                found.setdefault(mode, set()).add(profile)
+        return found
+
+    def test_each_mode_profile_holds_every_rule_its_mode_reads(self):
+        # Each line is in exactly its file: the file's lines are the table's, in order, and no other. An anchor
+        # is a line's first 40 characters, so a reword further in is caught only by the test below.
+        self.assertEqual(sorted(self.SPLIT_LINES), sorted(VERIFIER + WORKER + IMPL))
+        # A split file is hidden and adds no tool: every mode keeps the tools of its root.
+        for name in ("workflow-worker-base", "workflow-impl-batch") + VERIFIER[1:]:
+            head = (KIT / f"agents/{name}.md").read_text().split("\n---\n", 1)[0].splitlines()
+            self.assertIn("hidden: true", head, name)
+            if name != "workflow-worker-base":
+                self.assertNotIn("functions:", head, name)
+        for name, pieces in self.SPLIT_LINES.items():
+            body = (KIT / f"agents/{name}.md").read_text().split("\n---\n", 1)[1]
+            self.assertEqual([line[:40] for line in body.splitlines() if line.strip()],
+                             [anchor for anchors in pieces.values() for anchor in anchors], name)
+        anchors = {piece: lines for pieces in self.SPLIT_LINES.values() for piece, lines in pieces.items()}
+        found = self.split_mode_profiles()
+        self.assertEqual(set(found), set(self.SPLIT_MODES))
+        for mode, profiles in found.items():
+            self.assertEqual(len(profiles), 1, (mode, profiles))  # one profile per mode, in every template
+            (profile,) = profiles
+            path = KIT / f"agents/{profile}.md"
+            # A misspelt id fails only when its node runs (D410), so every id a template writes must exist here.
+            self.assertTrue(path.exists(), profile)
+            self.assertIn("hidden: true", path.read_text().split("\n---\n", 1)[0].splitlines(), profile)
+            # The mode's session holds every line of every piece it reads.
+            lines = self.compose(profile).splitlines()
+            need = [anchor for piece in self.SPLIT_MODES[mode] for anchor in anchors[piece]]
+            need += [self.PLANNER_HEADINGS[mode]] if mode in self.PLANNER_HEADINGS else []
+            self.assertEqual([a for a in need if not any(line.startswith(a) for line in lines)], [], mode)
+        # The planner may run no shell command, so it carries no long-run recipe.
+        self.assertNotIn("## Long run recipe", self.compose("workflow-planner"))
+
+    def test_a_split_moves_lines_and_changes_none(self):
+        import os
+        import subprocess
+        from collections import Counter
+
+        base = os.environ.get("KIT_SPLIT_BASE")
+        if not base:
+            self.skipTest("set KIT_SPLIT_BASE to the git ref of the kit before the split")
+
+        def old(name):
+            run = subprocess.run(["git", "-C", str(KIT), "show", f"{base}:./agents/{name}.md"],
+                                 capture_output=True, text=True)
+            return run.stdout if run.returncode == 0 else None
+
+        def nonblank(text):
+            return [line for line in text.splitlines() if line.strip()]
+
+        def body(text):
+            return nonblank(text.split("\n---\n", 1)[1])
+
+        before = {"workflow-verifier": "workflow-verifier", "workflow-verifier-check": "workflow-verifier",
+                  "workflow-verifier-batch": "workflow-verifier", "workflow-verifier-refute": "workflow-verifier",
+                  "workflow-verifier-cards": "workflow-verifier", "workflow-worker": "workflow-worker",
+                  "workflow-impl": "workflow-impl", "workflow-impl-batch": "workflow-impl",
+                  "workflow-planner": "workflow-planner"}
+        for new, was in before.items():
+            then, now = self.compose(was, old), self.compose(new)
+            # Every line a session gets now, it got before; work, solo and batch sessions get the same text.
+            self.assertEqual([line for line in nonblank(now) if line not in set(nonblank(then))], [], new)
+            if new in ("workflow-worker", "workflow-impl-batch"):
+                self.assertEqual(now, then, new)
+        # Each split file's lines, together, are the old file's lines, each once: moved, never reworded.
+        for was, family_ in (("workflow-verifier", VERIFIER), ("workflow-worker", WORKER), ("workflow-impl", IMPL)):
+            self.assertEqual(Counter(line for name in family_ for line in body(family(name))), Counter(body(old(was))), was)
 
 
 if __name__ == "__main__":

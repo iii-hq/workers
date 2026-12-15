@@ -56,9 +56,15 @@ Not in the workflow kit 0.1: deepwork's `judges` (a check per model on every bat
 |---|---|---|
 | `workflow` | the agent you talk to; does goals itself and loads modules and the program when a goal needs them | none: uses the session's |
 | `workflow-worker` | research, reading, analysis | optional |
-| `workflow-impl` | implements a card, implements and tests a card that runs alone, or writes the tests and repairs of a batch | a strong one |
+| `workflow-worker-base` | not a node: the work rules that `workflow-worker` and `workflow-planner` extend (`workflow-impl` extends the worker) | none |
+| `workflow-impl` | implements a card | a strong one. A pin here covers `workflow-impl-batch` |
+| `workflow-impl-batch` | extends `workflow-impl`: implements and tests a card that runs alone, or writes the tests and repairs of a batch | the pin on `workflow-impl` |
 | `workflow-planner` | explores the goal, writes a design proposal, turns the findings or the proposals into the plan. Read-only: its `functions_policy` allows the ticket read, the result submit, skill and contract lookups, the `coder::` reads, `shell::fs::grep`, `ls` and `stat` and `browser::dynamic-fetch`, and the harness refuses every other call, `shell::exec` and every write included | a strong one, or `plan_model=` |
-| `workflow-verifier` | checks a result or a batch, runs the baseline, refutes designs, new cards and review findings, scores the design panel's proposals (`judges=on`), and reviews the branch, starts a private stack for live criteria and casts the second vote on a hard card's pass | none: the run picks it. A pin here runs all of these, the critic and every refuter included, and wins over `check_model` and `work_model` |
+| `workflow-verifier` | runs the baseline and the critic, and holds the rules every check shares. The four profiles below extend it with their mode's rules | none: the run picks it. A pin here runs all of these, the four profiles below included, and wins over `check_model` and `work_model` |
+| `workflow-verifier-check` | checks a result | the pin on `workflow-verifier` |
+| `workflow-verifier-batch` | extends `workflow-verifier-check`: checks a batch, reviews the branch and starts a private stack for live criteria | the pin on `workflow-verifier` |
+| `workflow-verifier-refute` | refutes designs and review findings, scores the design panel's proposals (`judges=on`) and casts the second vote on a hard card's pass | the pin on `workflow-verifier` |
+| `workflow-verifier-cards` | extends `workflow-verifier-refute`: checks the cards before any work | the pin on `workflow-verifier` |
 | `workflow-run` | not an agent: the program (the 0.1.33 core and the run protocol), which the `workflow` agent adds to its own prompt when a goal needs it | none: it never runs |
 
 Every profile except `workflow` is hidden. A node's model is the first of: its profile's pin, the run's `work_model` / `check_model` / `plan_model`, the model listed for its stage in `agents/workflow-models.md`, the model the kit picks for its role, the orchestrator's model.
@@ -145,7 +151,7 @@ iii call directory::download-kit kit=iii/workflow apply=true --timeout-ms 120000
 
 A reply that is a plan instead of an install has warnings or decisions: review and apply it in the ADE under Agents & Skills → Kits, or with `iii call directory::kits::apply plan_id=<plan_id> --timeout-ms 1200000`.
 
-To pin a model, add `model: <provider>::<model>` to `agents/workflow-impl.md` or `agents/workflow-verifier.md` (optional: `agents/workflow-worker.md`). To change the models a run picks by itself, edit the table in `agents/workflow-models.md`. Kit updates keep your edits. A project that edited `agents/workflow.md` must merge its edits on the update to 0.1.29: most of that file's text moved to `agents/workflow-run.md`. It must merge them again on the update to 0.2.0: the 0.1.33 text of `agents/workflow.md` is now at the top of `agents/workflow-run.md`, and `agents/workflow.md` is a new, shorter core.
+To pin a model, add `model: <provider>::<model>` to `agents/workflow-impl.md` or `agents/workflow-verifier.md` (optional: `agents/workflow-worker.md`). A pin on one of these files covers the profiles that extend it. A pin on `agents/workflow-worker.md` does not reach the planner, which extends `workflow-worker-base`. To change the models a run picks by itself, edit the table in `agents/workflow-models.md`. Kit updates keep your edits. A project that edited `agents/workflow.md` must merge its edits on the update to 0.1.29: most of that file's text moved to `agents/workflow-run.md`. It must merge them again on the update to 0.2.0: the 0.1.33 text of `agents/workflow.md` is now at the top of `agents/workflow-run.md`, and `agents/workflow.md` is a new, shorter core.
 
 Update between runs: a session opened before an update keeps the old profile. To go on with a run, start a new session with `args: resume=<run ticket>`.
 
