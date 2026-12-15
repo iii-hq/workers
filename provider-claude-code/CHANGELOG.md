@@ -66,6 +66,17 @@
 
 ### Fixed
 
+- **"Not logged in" after a switch of the global account says where the
+  sign-in went.** When the conversation's account became the global one while
+  the conversation ran on that account's folder, tmux moved the sign-in to
+  `~/.claude` and Claude Code failed the turn with "Not logged in · Please run
+  /login". The turn still fails (`llm.generation_failed`, retryable, no
+  automatic retry), but it now says the account's sign-in moved to `~/.claude`
+  and that the next message continues the conversation there (the worker
+  already moves it at that message); a sign-in that is really gone keeps
+  Claude Code's words. tmux 0.4.0 also waits for a conversation at work on the
+  new account's folder before it switches.
+
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next
   message, but only the person answers a sub-agent's cards, on the card. In a

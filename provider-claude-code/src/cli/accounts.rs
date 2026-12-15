@@ -17,9 +17,10 @@
 //! (`tmux::accounts::credential`), and drops `metadata.user_id`: a safety
 //! net for the moments the folder Claude Code runs in does not hold that
 //! account, which it never makes go out as another one. A switch of the
-//! global account moves sign-ins under a session in a turn (tmux does not
-//! wait for background sessions), and the session moves to its account's
-//! folder only at the next turn; a turn that follows what already runs in
+//! global account may move sign-ins under a session (tmux before 0.4.0 did
+//! not wait for background sessions on the new account's folder; it still
+//! leaves an idle one there, and one that wakes by itself), and the session
+//! moves to its account's folder only at the next turn; a turn that follows what already runs in
 //! Claude Code (a prompt typed in the terminal, a card's answer) starts
 //! nothing, so a new account waits for the next turn that types; and a
 //! `harness.config_dir` of its own may hold any sign-in. When the folder
@@ -40,7 +41,7 @@ use llm_router::types::events::UsageWindow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounts::{AccountError, AccountSource};
+use crate::accounts::{AccountError, AccountHome, AccountSource};
 use crate::cli::proxy::{Headers, Signer, Signing};
 use crate::cli::worker::Worker;
 
@@ -209,6 +210,59 @@ impl Failure {
             Failure::Limit { .. } => {}
         }
         json!({ "custom_type": "error", "data": data })
+    }
+}
+
+/// Whether Claude Code's API error says its folder holds no sign-in ("Not
+/// logged in · Please run /login", error type `authentication_failed`).
+pub fn says_signed_out(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    [
+        "not logged in",
+        "please run /login",
+        "authentication_failed",
+    ]
+    .iter()
+    .any(|words| lower.contains(words))
+}
+
+/// What a conversation's failure says when its account became the global
+/// one while it ran on that account's folder.
+pub fn moved_to_global(account: &str) -> String {
+    format!(
+        "The Claude Code account {account} became the global account while this conversation ran on its own folder, so its sign-in moved to ~/.claude. Nothing needs signing in: your next message continues the conversation there."
+    )
+}
+
+impl Worker {
+    /// Claude Code's "Not logged in" in the conversation `id`, when its
+    /// account became the global one while it ran on that account's folder:
+    /// a switch of the global account moved the sign-in to the slot
+    /// (`~/.claude`), where the conversation goes at its next message
+    /// ([`Worker::account_folder`]). The sentence that says so; `None` for
+    /// anything else (a sign-in that is really gone keeps Claude Code's
+    /// words). Nothing is retried: the person sends the next message.
+    pub async fn signed_in_elsewhere(&self, id: &str, message: &str) -> Option<String> {
+        if !says_signed_out(message) {
+            return None;
+        }
+        let (account, dir) = self.with(id, |s| {
+            (
+                s.account.clone().filter(SessAccount::pinned),
+                s.config_dir.clone(),
+            )
+        })?;
+        let (account, dir) = (account?, dir?);
+        if crate::cli::folder::is_slot(&dir) {
+            return None;
+        }
+        match self.accounts.home(&account.id).await {
+            Ok(AccountHome::Global) => {}
+            _ => return None,
+        }
+        // The slot holds a sign-in tmux can serve for it.
+        self.accounts.token(&account.id).await.ok()?;
+        Some(moved_to_global(&account.id))
     }
 }
 
@@ -413,5 +467,124 @@ mod tests {
         assert!(api.yields_to(&limit));
         assert!(!limit.yields_to(&api));
         assert!(limit.yields_to(&limit.clone()));
+    }
+
+    const NOT_LOGGED_IN: &str = "Not logged in · Please run /login";
+
+    #[test]
+    fn claude_codes_sign_in_errors_are_told_from_others() {
+        assert!(says_signed_out(NOT_LOGGED_IN));
+        assert!(says_signed_out(
+            "Agent terminated early due to an API error: Not logged in · Please run /login (error type authentication_failed)"
+        ));
+        assert!(!says_signed_out("API Error: 500 Internal server error"));
+        assert!(!says_signed_out("Claude AI usage limit reached"));
+    }
+
+    /// A worker whose tmux names `global` the global account (Work and
+    /// Personal signed in, in `dir/accounts`) and serves the global
+    /// account's token from the slot while `slot_signed_in`.
+    fn worker_on(dir: &std::path::Path, global: &'static str, slot_signed_in: bool) -> Arc<Worker> {
+        use crate::accounts::testing::FakeEngine;
+        use crate::accounts::{ACCOUNTS_LIST_FN, CREDENTIAL_FN, TmuxAccounts};
+        let root = dir.join("accounts");
+        let engine = FakeEngine::new(move |function_id, payload| match function_id {
+            ACCOUNTS_LIST_FN => {
+                let accounts: Vec<Value> = ["work", "personal"]
+                    .iter()
+                    .map(|id| json!({ "id": id, "dir": root.join(id), "signed_in": true }))
+                    .collect();
+                Ok(json!({ "global": global, "accounts": accounts }))
+            }
+            CREDENTIAL_FN if slot_signed_in && payload["account"] == global => Ok(json!({
+                "account": global, "access_token": "at-fake", "expires_at_ms": 4_102_444_800_000u64
+            })),
+            CREDENTIAL_FN => Err(iii_sdk::errors::Error::Handler(
+                r#"{"code":"not_signed_in","message":"Personal is not signed in."}"#.into(),
+            )),
+            other => panic!("unexpected call {other}"),
+        });
+        let config = crate::cli::worker::tests_support::worker(dir)
+            .config
+            .clone();
+        Worker::with_accounts(
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            config,
+            Arc::new(TmuxAccounts::new(engine)),
+        )
+    }
+
+    /// The conversation `c1`, pinned to Personal by its project, in a turn
+    /// on Personal's folder (`on_folder`) or on the slot.
+    fn pinned_to_personal(w: &Worker, dir: &std::path::Path, on_folder: bool) {
+        let mut s = crate::cli::sess::Sess::new("c1", "/home/dev/acme-web");
+        s.account = Some(SessAccount {
+            id: "personal".into(),
+            source: "project".into(),
+        });
+        s.config_dir = on_folder.then(|| dir.join("accounts/personal"));
+        s.turn = Some(crate::cli::sess::Turn::new(
+            "t1",
+            crate::cli::util::now_ms(),
+        ));
+        w.world().sessions.insert("c1".into(), s);
+    }
+
+    fn api_error(text: &str) -> Value {
+        json!({ "type": "assistant", "isApiErrorMessage": true,
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] } })
+    }
+
+    fn failure(w: &Worker) -> String {
+        w.with("c1", |s| s.failure.clone())
+            .flatten()
+            .unwrap()
+            .reason()
+    }
+
+    /// The incident of 2026-12-15: Personal became global while a
+    /// conversation pinned to it ran on its folder. Its "Not logged in"
+    /// says the sign-in moved and that the next message continues; the
+    /// failure stays an API error (no retry, no other code).
+    #[tokio::test]
+    async fn not_logged_in_after_the_account_became_global_says_where_it_went() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker_on(dir.path(), "personal", true);
+        pinned_to_personal(&w, dir.path(), true);
+        w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+        let reason = failure(&w);
+        assert_eq!(reason, moved_to_global("personal"));
+        assert!(!reason.contains("/login"), "{reason}");
+        let failure = w.with("c1", |s| s.failure.clone()).flatten().unwrap();
+        assert_eq!(failure.code(), API_ERROR_CODE);
+        assert!(failure.retryable());
+    }
+
+    /// Any other case keeps Claude Code's own words: the account is not the
+    /// global one, the conversation already runs on the slot, the slot is
+    /// not signed in, or the error is another one.
+    #[tokio::test]
+    async fn other_sign_in_errors_keep_claude_codes_words() {
+        let dir = tempfile::tempdir().unwrap();
+        for (global, on_folder, slot_signed_in, text) in [
+            ("work", true, true, NOT_LOGGED_IN),
+            ("personal", false, true, NOT_LOGGED_IN),
+            ("personal", true, false, NOT_LOGGED_IN),
+            (
+                "personal",
+                true,
+                true,
+                "API Error: 500 Internal server error",
+            ),
+        ] {
+            let w = worker_on(dir.path(), global, slot_signed_in);
+            pinned_to_personal(&w, dir.path(), on_folder);
+            w.on_assistant("c1", &api_error(text)).await;
+            assert_eq!(
+                failure(&w),
+                text,
+                "global {global}, on its folder {on_folder}, slot signed in {slot_signed_in}"
+            );
+        }
     }
 }

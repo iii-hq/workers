@@ -302,7 +302,7 @@ pub fn outside_all(cwd: &str, roots: &[String]) -> bool {
 
 /// Whether `dir` is the slot, `~/.claude`: never named in
 /// `CLAUDE_CONFIG_DIR` (Claude Code would keep `.claude.json` inside it).
-fn is_slot(dir: &Path) -> bool {
+pub(crate) fn is_slot(dir: &Path) -> bool {
     home_dir().is_some_and(|home| {
         let slot = home.join(".claude");
         let clean = |p: &Path| p.components().collect::<PathBuf>();

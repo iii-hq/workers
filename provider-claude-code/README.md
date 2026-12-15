@@ -535,6 +535,14 @@ a turn that follows a prompt typed in the terminal, a `harness.config_dir` of
 its own); never another account's token. An account tmux does not know, or
 one signed out, fails the turn before Claude Code starts.
 
+tmux (0.4.0 and later) does not switch the global account to an account
+while one of its conversations works on that account's folder: the switch
+waits for it. One that is idle stays there, and moves to `~/.claude` at its
+next message. Should Claude Code still say "Not logged in" on that folder
+(its sign-in moved to `~/.claude` while it ran: an older tmux, or a session
+that went on by itself), the turn fails saying so and that the next message
+continues the conversation there, instead of asking for `/login`.
+
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the
 Chat shows its limit card: continue in another account (the conversation

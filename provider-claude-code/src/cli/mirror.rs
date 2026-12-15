@@ -18,6 +18,9 @@ use crate::cli::worker::Worker;
 
 /// The last bytes read, compared before each read to notice a rewrite.
 const TAIL_CHECK: u64 = 64;
+/// How long a "Not logged in" waits to be told from a sign-in that moved
+/// to the global slot (two calls to tmux).
+const SIGNED_IN_CHECK: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// Reads `length` bytes of `file` at `position`.
 pub(crate) fn read_at(file: &Path, position: u64, length: u64) -> std::io::Result<Vec<u8>> {
@@ -238,13 +241,33 @@ impl Worker {
             } else {
                 text
             };
-            let failure = crate::cli::accounts::Failure::Api { message };
-            self.with(id, |s| {
-                if s.turn.is_some() && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
-                {
+            let failure = crate::cli::accounts::Failure::Api {
+                message: message.clone(),
+            };
+            let noted = self.with(id, |s| {
+                let noted = s.turn.is_some()
+                    && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure));
+                if noted {
                     s.failure = Some(failure);
                 }
+                noted
             });
+            // "Not logged in" because a switch of the global account moved
+            // the sign-in under the conversation: said so, not "/login".
+            // Asked while the next entry (the turn's end) waits, and only
+            // briefly; Claude Code's words stand otherwise.
+            if noted == Some(true)
+                && let Ok(Some(moved)) =
+                    tokio::time::timeout(SIGNED_IN_CHECK, self.signed_in_elsewhere(id, &message))
+                        .await
+            {
+                self.with(id, |s| {
+                    let same = matches!(&s.failure, Some(crate::cli::accounts::Failure::Api { message: m }) if *m == message);
+                    if s.turn.is_some() && same {
+                        s.failure = Some(crate::cli::accounts::Failure::Api { message: moved });
+                    }
+                });
+            }
             return;
         }
         // Claude Code's own filler (`model: "<synthetic>"`, such as "No response requested." on --resume): not a reply.
