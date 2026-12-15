@@ -439,10 +439,16 @@ impl Worker {
         // Code waits in the hook) and the answer arrives as a turn of its own.
         // Not while a launch waits for Claude Code's prompt (a terminal card
         // for a dialog in the way): the turn still types the Chat's message
-        // once the dialog clears.
+        // once the dialog clears. Nor in an agent's sub-agent: only the
+        // person answers its cards, on the card itself (a message is refused,
+        // `delegated.rs`), so its turn runs until Claude Code ends its work.
+        // Ended here, it would tell the agent the sub-agent finished while it
+        // only waits on the person, and start the agent's next queued
+        // message, which Claude Code must refuse while the card waits.
         if let Some(turn) = &asking_turn
             && self.with(id, |s| s.turn_id()).flatten().as_deref() == Some(turn.as_str())
             && self.with(id, |s| s.ready_wait) == Some(false)
+            && self.with(id, |s| s.delegated) == Some(false)
         {
             self.with(id, |s| {
                 // Only a message typed already is still to show in the
@@ -1488,6 +1494,77 @@ mod tests {
         assert!(calls_to(&w, "harness::ask::answer").is_empty());
         assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
         assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
+    }
+
+    // Prevents: an agent's sub-agent ending its turn when a permission card
+    // opens, as the person's own conversation does for the apps' answer by
+    // message. The harness then told the agent that the sub-agent had
+    // finished while it only waited on the person, and started the agent's
+    // queued message, which the sub-agent refused (only the person answers
+    // its cards), failing that turn for good. The card's answer goes on in
+    // the turn that asked, which Claude Code ends with its work.
+    #[tokio::test]
+    async fn a_card_in_an_agents_sub_agent_keeps_the_turn_that_asked() {
+        for delegated in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let w = worker(root.path());
+            w.with("c1", |s| {
+                s.delegated = delegated;
+                if let Some(turn) = s.turn.as_mut() {
+                    turn.prompt_seen = true;
+                }
+            });
+            let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+            let hook = asked(&w, bash_event(&cwd, "r1")).await;
+            // The card is in the transcript: the asking turn's end, if any,
+            // comes right after.
+            let until = now_ms() + 2_000;
+            while !calls_to(&w, "session::append")
+                .iter()
+                .any(|p| p["entry_id"] == "e_t1_cc_p_r1")
+            {
+                assert!(
+                    now_ms() < until,
+                    "no transcript card (delegated: {delegated})"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let until = now_ms() + 2_000;
+            while !delegated && w.with("c1", |s| s.turn.is_some()) == Some(true) {
+                assert!(now_ms() < until, "the person's turn did not end");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if delegated {
+                assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
+                assert!(tests_support::turn_reports(&w).is_empty());
+            } else {
+                assert_eq!(w.with("c1", |s| s.turn.is_none()), Some(true));
+                assert_eq!(
+                    tests_support::turn_reports(&w),
+                    [("t1".to_string(), "completed".to_string())]
+                );
+                hook.abort();
+                continue;
+            }
+            let answer = w
+                .on_answer(json!({
+                    "session_id": "c1", "question_id": "cc_p_r1",
+                    "answers": [{ "header": "Permission", "choice": crate::cli::permission::ALLOW_ONCE }],
+                    "dismissed": false, "by": { "channel": "chat", "user": "Pixel · 3f2a" },
+                }))
+                .await;
+            assert_eq!(answer, json!({ "delivered": true }));
+            let output = hook.await.unwrap().unwrap();
+            assert_eq!(
+                output["hookSpecificOutput"]["decision"]["behavior"],
+                "allow"
+            );
+            // Claude Code goes on in the turn that asked: none of its own.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
+            assert!(tests_support::turn_reports(&w).is_empty());
+        }
     }
 
     // Prevents: a resumed worker leaving open for good a hook card whose

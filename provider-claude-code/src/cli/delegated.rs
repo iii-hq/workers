@@ -13,7 +13,10 @@
 //! - Its permission questions are Chat cards (hooks or terminal cards), as
 //!   in the person's own conversations, and only the person answers them:
 //!   a turn is never typed as the answer to an open card, and a turn for a
-//!   conversation Claude Code already runs undelegated is refused.
+//!   conversation Claude Code already runs undelegated is refused. The turn
+//!   that asked keeps running while its card waits (`cards.rs`), so the
+//!   agent hears of its sub-agent only once Claude Code ends its work, and
+//!   the agent's messages wait in the harness's queue meanwhile.
 //! - What is typed into its terminal is a message: never one that starts
 //!   with a character Claude Code reads as a command (`!` runs a shell
 //!   command with no permission question), nor a control character, which
