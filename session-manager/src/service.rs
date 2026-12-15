@@ -1157,8 +1157,11 @@ impl SessionService {
             return Ok((DeleteResponse { deleted: false }, vec![]));
         };
 
-        self.store.delete_entries(&req.session_id).await?;
+        // The leaf goes first: the readers do not take the session lock, and
+        // one landing between the two steps then sees no transcript rather
+        // than a leaf whose entries are gone.
         self.store.delete_active_leaf(&req.session_id).await?;
+        self.store.delete_entries(&req.session_id).await?;
         self.store.delete_attachments(&req.session_id).await?;
         self.store.delete_meta(&req.session_id).await?;
 
@@ -2694,6 +2697,43 @@ mod tests {
         inner: Arc<crate::store::FsStore>,
         update: Mutex<Option<(String, SessionEntry)>>,
         clear: Mutex<Option<String>>,
+        /// Runs `session::messages` and `session::messages-tail` once,
+        /// right after the first of the two store steps of a
+        /// `session::delete`, and records what they returned.
+        between_deletes: Mutex<Option<Arc<SessionService>>>,
+        seen_between_deletes: Mutex<Vec<Result<usize, String>>>,
+    }
+
+    impl UpdateBeforeRead {
+        fn new(inner: Arc<crate::store::FsStore>) -> Self {
+            Self {
+                inner,
+                update: Mutex::new(None),
+                clear: Mutex::new(None),
+                between_deletes: Mutex::new(None),
+                seen_between_deletes: Mutex::new(Vec::new()),
+            }
+        }
+
+        async fn read_between_deletes(&self, session_id: &str) {
+            let service = self.between_deletes.lock().unwrap().take();
+            let Some(service) = service else {
+                return;
+            };
+            let request = || serde_json::json!({ "session_id": session_id });
+            let messages = service
+                .messages(serde_json::from_value(request()).unwrap())
+                .await
+                .map(|(page, _)| page.messages.len());
+            let tail = service
+                .messages_tail(serde_json::from_value(request()).unwrap())
+                .await
+                .map(|page| page.messages.len());
+            self.seen_between_deletes.lock().unwrap().extend([
+                messages.map_err(|e| e.to_string()),
+                tail.map_err(|e| e.to_string()),
+            ]);
+        }
     }
 
     #[async_trait::async_trait]
@@ -2761,7 +2801,9 @@ mod tests {
             self.inner.list_entries(s).await
         }
         async fn delete_entries(&self, s: &str) -> Result<(), crate::store::StoreError> {
-            self.inner.delete_entries(s).await
+            self.inner.delete_entries(s).await?;
+            self.read_between_deletes(s).await;
+            Ok(())
         }
         async fn get_active_leaf(
             &self,
@@ -2773,7 +2815,9 @@ mod tests {
             self.inner.set_active_leaf(s, e).await
         }
         async fn delete_active_leaf(&self, s: &str) -> Result<(), crate::store::StoreError> {
-            self.inner.delete_active_leaf(s).await
+            self.inner.delete_active_leaf(s).await?;
+            self.read_between_deletes(s).await;
+            Ok(())
         }
         async fn put_attachment(
             &self,
@@ -2820,11 +2864,7 @@ mod tests {
     async fn readers_choose_their_page_again_when_a_delete_races_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let inner = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
-        let store = Arc::new(UpdateBeforeRead {
-            inner: inner.clone(),
-            update: Mutex::new(None),
-            clear: Mutex::new(None),
-        });
+        let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
         let service = SessionService::new(store.clone(), &WorkerConfig::default());
         let (created, _) = service
             .create(CreateRequest {
@@ -2868,6 +2908,48 @@ mod tests {
         }
     }
 
+    /// `session::delete` takes the active leaf away before the entries, so
+    /// a reader landing between the two sees an empty transcript, never a
+    /// leaf whose entries are gone (a `path references missing entry`
+    /// storage error).
+    #[tokio::test]
+    async fn readers_between_the_steps_of_a_delete_see_an_empty_transcript() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inner = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
+        let service = Arc::new(SessionService::new(store.clone(), &WorkerConfig::default()));
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("race".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let sid = created.session_id;
+        let entry: SessionEntry = serde_json::from_value(serde_json::json!({
+            "kind": "message", "id": "e_u", "parent_id": null, "timestamp": 1,
+            "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "hi" }] }
+        }))
+        .expect("entry");
+        inner.put_entry(&sid, &entry).await.expect("put");
+        inner.set_active_leaf(&sid, "e_u").await.expect("leaf");
+        *store.between_deletes.lock().unwrap() = Some(service.clone());
+
+        let (deleted, _) = service
+            .delete(DeleteRequest {
+                session_id: sid.clone(),
+            })
+            .await
+            .expect("delete");
+        assert!(deleted.deleted);
+        let seen = std::mem::take(&mut *store.seen_between_deletes.lock().unwrap());
+        assert_eq!(seen, vec![Ok(0), Ok(0)], "messages, messages_tail");
+    }
+
     /// An update that takes an assistant message's function calls away
     /// between the summaries and the body read must not leave it collapsed
     /// inside the activity run it no longer belongs to.
@@ -2875,11 +2957,7 @@ mod tests {
     async fn messages_tail_reclassifies_an_entry_updated_while_it_reads() {
         let dir = tempfile::tempdir().expect("tempdir");
         let inner = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
-        let store = Arc::new(UpdateBeforeRead {
-            inner: inner.clone(),
-            update: Mutex::new(None),
-            clear: Mutex::new(None),
-        });
+        let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
         let service = SessionService::new(store.clone(), &WorkerConfig::default());
         let (created, _) = service
             .create(CreateRequest {
