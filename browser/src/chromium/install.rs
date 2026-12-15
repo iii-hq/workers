@@ -151,6 +151,59 @@ pub fn start(emitter: Arc<Emitter>, platform: &'static str, force: bool) -> Star
     Start::Started(job_id)
 }
 
+/// How long a session start waits for the first-use install on iii cloud
+/// before answering "installing, retry after [`RETRY_AFTER_SECS`]".
+const FIRST_USE_WAIT: Duration = Duration::from_secs(45);
+pub const RETRY_AFTER_SECS: u64 = 30;
+
+/// iii cloud only: a session start that finds no Chromium installs one
+/// (the download is kept on the project volume) instead of failing with
+/// `chromium_missing`. Concurrent first calls share one job (`start` hands
+/// back the running one). Holds up to [`FIRST_USE_WAIT`]; past that, or when
+/// the install fails, returns the message the caller reports.
+pub async fn ensure_on_cloud(
+    emitter: Arc<Emitter>,
+    cfg: &crate::config::WorkerConfig,
+) -> Result<super::Resolved, String> {
+    let missing = || super::missing_error(cfg);
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let Some(platform) = super::cft_platform(os, arch) else {
+        return Err(missing());
+    };
+    if !cfg.executable.is_empty() || !super::on_iii_cloud() {
+        return Err(missing());
+    }
+    if let Start::Started(_) = start(emitter, platform, false) {
+        tracing::info!("no Chromium on iii cloud: installing it on first use (about a minute)");
+    }
+    let deadline = Instant::now() + FIRST_USE_WAIT;
+    loop {
+        if let Some(found) = super::resolve_executable(cfg) {
+            return Ok(found);
+        }
+        match latest_job() {
+            Some(job) if job.phase == Phase::Failed => {
+                return Err(format!(
+                    "{}: installing Chromium failed: {}{}",
+                    super::MISSING_CODE,
+                    job.error.unwrap_or_default(),
+                    job.hint.map(|h| format!(" ({h})")).unwrap_or_default()
+                ));
+            }
+            Some(job) if job.phase == Phase::Done => return Err(missing()),
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{}: installing Chromium for this environment's first browser session (about a \
+                 minute); retry after {RETRY_AFTER_SECS} s. Progress: browser::chromium::status",
+                super::INSTALLING_CODE
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// Whether a byte-progress update is worth an event: at least
 /// [`EMIT_INTERVAL`] since the last one, and about 1 % of the total (1 MiB
 /// when the total is unknown) more bytes.

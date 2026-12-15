@@ -2311,7 +2311,7 @@ impl Sessions {
                     None => cfg.headless,
                 };
                 let (browser, handler) =
-                    launch_chromium(&cfg, headless, &self.profile_dir()).await?;
+                    launch_chromium(&cfg, headless, &self.profile_dir(), &self.emitter).await?;
                 (browser, handler, None, headless)
             }
             BrowserEngine::Lightpanda => {
@@ -3491,13 +3491,17 @@ async fn launch_chromium(
     cfg: &WorkerConfig,
     headless: bool,
     profile: &std::path::Path,
+    emitter: &Arc<Emitter>,
 ) -> Result<(Browser, chromiumoxide::Handler), String> {
     // One resolver for the launcher, browser::doctor and
     // browser::chromium::status, so what they report is what launches. A
     // miss is reported with the `chromium_missing` marker and the way out,
     // never as chromiumoxide's bare "Could not auto detect" string.
-    let resolved = crate::chromium::resolve_executable(cfg)
-        .ok_or_else(|| crate::chromium::missing_error(cfg))?;
+    let resolved = match crate::chromium::resolve_executable(cfg) {
+        Some(found) => found,
+        // iii cloud: the first session of an environment installs Chromium.
+        None => crate::chromium::install::ensure_on_cloud(emitter.clone(), cfg).await?,
+    };
     let no_sandbox = crate::chromium::needs_no_sandbox(&resolved);
     if no_sandbox {
         tracing::warn!(

@@ -29,6 +29,8 @@ use crate::config::WorkerConfig;
 /// Stable marker in every "no Chromium on this machine" error, so a UI can
 /// recognise it and offer the install.
 pub const MISSING_CODE: &str = "chromium_missing";
+/// Marker of the error while the first-use install runs (iii cloud).
+pub const INSTALLING_CODE: &str = "chromium_installing";
 /// Prefix of the error `browser::chromium::install` returns on a platform
 /// with no Chrome for Testing build.
 pub const UNSUPPORTED_CODE: &str = "chromium_install_unsupported";
@@ -168,8 +170,29 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The per-user cache base: `$XDG_CACHE_HOME` or `~/.cache` (Windows:
-/// `%LOCALAPPDATA%`).
+/// Where iii cloud mounts the project volume for a registry worker such as
+/// this one; the platform also sets `III_COMPOSE_DIR` to it.
+const CLOUD_PROJECT_DIR: &str = "/project";
+
+/// On iii cloud `HOME` is the pod's own disk, wiped by every deploy, while
+/// `/project/data` is the environment's volume. `Some(<volume>/data/cache)`
+/// when `compose_dir` is that mount and its `data` directory exists.
+fn project_cache_dir(compose_dir: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    project_cache_under(compose_dir, CLOUD_PROJECT_DIR)
+}
+
+fn project_cache_under(compose_dir: Option<&std::ffi::OsStr>, mount: &str) -> Option<PathBuf> {
+    let data = PathBuf::from(compose_dir.filter(|d| *d == mount)?).join("data");
+    data.is_dir().then(|| data.join("cache"))
+}
+
+/// Whether the worker runs in an iii cloud pod (see [`project_cache_dir`]).
+pub fn on_iii_cloud() -> bool {
+    project_cache_dir(non_empty_env("III_COMPOSE_DIR").as_deref()).is_some()
+}
+
+/// The per-user cache base: `$XDG_CACHE_HOME`, else the iii cloud project
+/// volume, else `~/.cache` (Windows: `%LOCALAPPDATA%`).
 fn user_cache_dir() -> Option<PathBuf> {
     if cfg!(windows)
         && let Some(local) = non_empty_env("LOCALAPPDATA")
@@ -179,6 +202,7 @@ fn user_cache_dir() -> Option<PathBuf> {
     non_empty_env("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
+        .or_else(|| project_cache_dir(non_empty_env("III_COMPOSE_DIR").as_deref()))
         .or_else(|| home_dir().map(|h| h.join(".cache")))
 }
 
@@ -618,6 +642,13 @@ pub const NO_SANDBOX_HOW: &str = "install Chromium or Google Chrome from your di
 /// What to do when no Chromium exists: one sentence an agent can relay and
 /// a person can act on.
 pub fn install_advice() -> String {
+    if on_iii_cloud() {
+        return format!(
+            "call browser::chromium::install (about {APPROX_DOWNLOAD_MB} MB, about a minute; it is \
+             kept on the project volume in {}, so deploys keep it) and retry",
+            install_dir().display()
+        );
+    }
     format!(
         "install it from the ADE (Set up the harness → Browser → Download Chromium), call \
          browser::chromium::install (about {APPROX_DOWNLOAD_MB} MB, kept in {}), install \
@@ -867,6 +898,46 @@ mod tests {
         });
         assert!(!configured.contains(MISSING_CODE), "{configured}");
         assert!(configured.contains("/nope/chrome"), "{configured}");
+    }
+
+    #[test]
+    fn iii_cloud_keeps_the_cache_on_the_project_volume() {
+        let tmp = Tmp::new("cloud");
+        // Not the cloud mount: nothing changes.
+        assert_eq!(project_cache_dir(None), None);
+        assert_eq!(project_cache_dir(Some(tmp.0.as_os_str())), None);
+        let mount = tmp.0.to_str().unwrap();
+        assert_eq!(project_cache_under(Some(tmp.0.as_os_str()), mount), None);
+        std::fs::create_dir(tmp.0.join("data")).unwrap();
+        assert_eq!(
+            project_cache_under(Some(tmp.0.as_os_str()), mount),
+            Some(tmp.0.join("data").join("cache"))
+        );
+        assert_eq!(
+            project_cache_under(Some(tmp.0.as_os_str()), "/project"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn first_use_install_is_for_iii_cloud_only() {
+        // Not in an iii cloud pod: the plain missing-Chromium error, no install.
+        struct NullSink;
+        #[async_trait::async_trait]
+        impl crate::events::EventSink for NullSink {
+            fn is_observed(&self, _: crate::events::EventKind, _: &str) -> bool {
+                false
+            }
+            async fn call(&self, _: crate::events::EventKind, _: serde_json::Value) {}
+        }
+        let emitter =
+            std::sync::Arc::new(crate::events::Emitter::new(std::sync::Arc::new(NullSink)));
+        let err = install::ensure_on_cloud(emitter, &WorkerConfig::default())
+            .await
+            .err()
+            .unwrap();
+        assert!(err.starts_with(MISSING_CODE), "{err}");
+        assert!(install::latest_job().is_none());
     }
 
     #[test]
