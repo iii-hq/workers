@@ -540,8 +540,13 @@ while one of its conversations works on that account's folder: the switch
 waits for it. One that is idle stays there, and moves to `~/.claude` at its
 next message. Should Claude Code still say "Not logged in" on that folder
 (its sign-in moved to `~/.claude` while it ran: an older tmux, or a session
-that went on by itself), the turn fails saying so and that the next message
-continues the conversation there, instead of asking for `/login`.
+that went on by itself), and tmux, asked anew, says that account is global
+and signed in on `~/.claude`, the turn fails saying so and that the next
+message continues the conversation there, instead of asking for `/login`.
+tmux is asked off the transcript's reading path, so the turn's next entries
+are not held up; when the turn ends before tmux answers, Claude Code's words
+stand. Other sign-in errors ("Invalid API key", a revoked token) keep
+Claude Code's words.
 
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the

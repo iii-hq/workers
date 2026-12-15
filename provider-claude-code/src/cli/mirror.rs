@@ -18,8 +18,8 @@ use crate::cli::worker::Worker;
 
 /// The last bytes read, compared before each read to notice a rewrite.
 const TAIL_CHECK: u64 = 64;
-/// How long a "Not logged in" waits to be told from a sign-in that moved
-/// to the global slot (two calls to tmux).
+/// How long a "Not logged in" may take to be told from a sign-in that
+/// moved to the global slot (one call to tmux), off the reading path.
 const SIGNED_IN_CHECK: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// Reads `length` bytes of `file` at `position`.
@@ -254,18 +254,27 @@ impl Worker {
             });
             // "Not logged in" because a switch of the global account moved
             // the sign-in under the conversation: said so, not "/login".
-            // Asked while the next entry (the turn's end) waits, and only
-            // briefly; Claude Code's words stand otherwise.
-            if noted == Some(true)
-                && let Ok(Some(moved)) =
-                    tokio::time::timeout(SIGNED_IN_CHECK, self.signed_in_elsewhere(id, &message))
-                        .await
-            {
-                self.with(id, |s| {
-                    let same = matches!(&s.failure, Some(crate::cli::accounts::Failure::Api { message: m }) if *m == message);
-                    if s.turn.is_some() && same {
-                        s.failure = Some(crate::cli::accounts::Failure::Api { message: moved });
-                    }
+            // Asked of tmux off the reading path (the next entries go on),
+            // briefly; the failure takes the new words only while it is
+            // still that same failure (the turn's end reports it as it is
+            // then), and Claude Code's words stand otherwise.
+            if noted == Some(true) && crate::cli::accounts::says_not_logged_in(&message) {
+                let (me, id) = (self.clone(), id.to_string());
+                tokio::spawn(async move {
+                    let Ok(Some(moved)) = tokio::time::timeout(
+                        SIGNED_IN_CHECK,
+                        me.signed_in_elsewhere(&id, &message),
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    me.with(&id, |s| {
+                        let same = matches!(&s.failure, Some(crate::cli::accounts::Failure::Api { message: m }) if *m == message);
+                        if same {
+                            s.failure = Some(crate::cli::accounts::Failure::Api { message: moved });
+                        }
+                    });
                 });
             }
             return;
