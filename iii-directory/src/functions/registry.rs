@@ -1,7 +1,7 @@
 //! `directory::registry::*` — HTTP proxy over
 //! `https://api.workers.iii.dev`.
 //!
-//! Two functions, mirroring the engine's `engine::workers::*` surface
+//! Kit discovery lives in `catalog`. The worker functions mirror the engine's `engine::workers::*` surface
 //! so callers learn one shape:
 //!
 //!   * `directory::registry::workers::list`  — list workers in the
@@ -36,6 +36,8 @@
 //!     (`1.2.3`). The legacy `?tag=` query param is not used.
 //!   * `GET {base}/w/{slug}/skills?version=…` →
 //!     `{ name, version, skills: [{path, content}] }`.
+
+mod catalog;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -325,6 +327,7 @@ pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
 /// Register the registry proxy functions against a shared cache so a
 /// `configuration:updated` reload can clear it (and repoint `registry_url`).
 pub fn register_with_cache(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: RegistryCache) {
+    catalog::register(iii, cfg, cache.clone());
     register_worker_list(iii, cfg, cache.clone());
     register_worker_info(iii, cfg, cache);
 }

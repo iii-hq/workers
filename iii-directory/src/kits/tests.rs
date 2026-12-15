@@ -501,6 +501,96 @@ async fn apply(
 // ───────────────────────── install ───────────────────────────────────
 
 #[tokio::test]
+async fn install_plan_shared_worker_downgrades() {
+    let p = project();
+    p.registry.publish(
+        "1.0.0",
+        &[],
+        &[("github", "^0.5.0", "0.5.2"), ("fp", "^0.3.0", "0.3.1")],
+    );
+    let mut detail = p.registry.build_detail("1.0.0").unwrap();
+    detail.id = "tacoda/ghola".into();
+    let mut lock = KitsLock::default();
+    let workflow: super::lock::LockedKit = serde_json::from_value(json!({
+        "requested": "latest", "version": "1.0.0", "installed_at": "2026-01-01T00:00:00Z",
+        "workers": {"github": ">=0.6.1", "fp": ">=0.4.3"}
+    }))
+    .unwrap();
+    lock.kits.insert("iii/workflow".into(), workflow.clone());
+    lock.kits.insert(detail.id.clone(), workflow);
+    let mut view = super::plan::LocalView::load(&p.env, &lock, true);
+    for (name, version) in [("github", "0.6.1"), ("fp", "0.4.3")] {
+        view.declared.insert(
+            name.into(),
+            super::compose::DeclaredWorker {
+                container: name.into(),
+                package: name.into(),
+                resolved: Some(version.into()),
+                selector: None,
+                path: false,
+            },
+        );
+    }
+    let (plan, _) =
+        super::plan::build_install_plan(&view, &p.registry, &detail, "latest", chrono::Utc::now())
+            .await
+            .unwrap();
+    assert!(plan.blocking.is_empty());
+    assert_eq!(plan.warnings.len(), 2);
+    for (name, target, range) in [("github", "0.5.2", ">=0.6.1"), ("fp", "0.3.1", ">=0.4.3")] {
+        assert!(plan.warnings.iter().any(|issue| {
+            issue.code == "shared_worker_downgrade"
+                && issue.path.is_none()
+                && [name, target, "iii/workflow", range]
+                    .iter()
+                    .all(|s| issue.message.contains(*s))
+        }));
+    }
+}
+
+#[tokio::test]
+async fn install_plan_shared_worker_skips_unconfirmed_conflicts() {
+    let p = project();
+    p.registry
+        .publish("1.0.0", &[], &[("kanban", "^1", "1.5.0")]);
+    let mut detail = p.registry.build_detail("1.0.0").unwrap();
+    compose_declares(&p, "2.0.0", "2.0.0");
+    for (installed, target, range) in [
+        (Some("2.0.0"), Some("1.5.0"), ">=1"),
+        (Some("2.0.0"), Some("1.5.0"), "unknown"),
+        (Some("2.0.0"), None, ">=2"),
+        (Some("2.0.0"), Some("unknown"), ">=2"),
+        (None, Some("1.5.0"), ">=2"),
+        (Some("unknown"), Some("1.5.0"), ">=2"),
+        (Some("1.8.0"), Some("1.5.0"), ">=1.8"),
+        (Some("0.9.0"), Some("1.5.0"), "<1"),
+    ] {
+        let mut lock = KitsLock::default();
+        lock.kits.insert(
+            "other/kit".into(),
+            serde_json::from_value(json!({
+                "requested": "latest", "version": "1.0.0", "installed_at": "2026-01-01T00:00:00Z",
+                "workers": {"kanban": range}
+            }))
+            .unwrap(),
+        );
+        let mut view = super::plan::LocalView::load(&p.env, &lock, true);
+        view.declared.get_mut("kanban").unwrap().resolved = installed.map(String::from);
+        detail.workers[0].resolved = target.map(String::from);
+        let (plan, _) = super::plan::build_install_plan(
+            &view,
+            &p.registry,
+            &detail,
+            "latest",
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        assert!(plan.warnings.is_empty(), "{installed:?} {target:?} {range}");
+    }
+}
+
+#[tokio::test]
 async fn install_plan_classifies_collisions_and_workers() {
     let p = project();
     publish_v1(&p);

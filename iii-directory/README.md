@@ -905,14 +905,16 @@ The native ids:
 | `engine::workers::list` | List workers with an open engine WS connection. For the workers a compose project declares, connected or not, call `compose::status`. |
 | `engine::workers::info` | One worker's detail by `name`. |
 
-### `directory::registry::*` (workers registry HTTP proxy)
+### `directory::registry::*` (worker and kit registry HTTP proxy)
 
 | Function ID | Description |
 |---|---|
+| `directory::registry::kits::list` | Browse published kits with `{ search?, cursor? }`. Returns `{ kits, pagination: { next_cursor, has_more, page_size } }` in registry order, without a total. Keep the search and pass back the opaque cursor for the next page. |
+| `directory::registry::kits::info` | Read `{ kit: "author/name", version? }` (exact version, tag or range; default `latest`). Returns `{ kit, versions }`: selected release metadata including agents, skills and workers, plus engine-filtered release entries. No plan or install. D511 invalid reference, D510 not found, D520 registry failure, D521 incompatible engine. |
 | `directory::registry::workers::list` | Browse / search published workers in `api.workers.iii.dev`. Optional free-text `search` (matched fuzzy by `pg_trgm`) and opaque `cursor` for pagination; page size is server-authored. Response is `{ workers: [...], pagination: { next_cursor, has_more, page_size } }`. Shares the core `name` / `description` / `version` fields with the engine's `engine::workers::list`. |
 | `directory::registry::workers::info` | Pre-install card for one worker. Fans out two parallel registry calls — `GET /w/{slug}` for the worker envelope (publication metadata + readme + functions) and `GET /w/{slug}/skills` for the skills tree — and merges them into `{ worker, api_reference, skills_tree, readme? }`. The card keeps public function names and descriptions only (the event sources the worker hosts included): request/response schemas, metadata, internal and search-excluded functions are dropped (browser's schemas alone ran 65 KB; the contract is `engine::functions::info` after installing), and `readme` (10–25 KB) is included only with `readme: true`. The full record stays cached in-process for `directory::search_functions`. Input still accepts `version:` (semver) or `tag:` (e.g. `latest`); both go on the wire as `?version=…`. |
 
-Both `directory::registry::*` responses are cached in-process for
+Successful `directory::registry::*` responses are cached in-process for
 `registry_cache_ttl_ms` (default 60s).
 
 There is **no** `directory::skills::register` — skills are the files described

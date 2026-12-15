@@ -1852,11 +1852,55 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-[data-iii-ui="iii-directory"] .dir-install-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-block: 16px;
+[data-iii-ui="iii-directory"] .dir-catalog,
+[data-iii-ui="iii-directory"] .dir-result,
+[data-iii-ui="iii-directory"] .dir-kit-jump,
+[data-iii-ui="iii-directory"] .dir-ui-kit-back {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  height: auto;
+}
+[data-iii-ui="iii-directory"] .dir-catalog .dir-ui-kit-scroll > * {
+  flex-shrink: 0;
+}
+[data-iii-ui="iii-directory"] .dir-result-body {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+[data-iii-ui="iii-directory"] .dir-result svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  vertical-align: middle;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-result strong {
+  color: var(--color-accent-ink);
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="iii-directory"] .dir-release-item,
+[data-iii-ui="iii-directory"] .dir-result {
+  padding-block: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+[data-iii-ui="iii-directory"] .dir-kit-doc :is(h2, button, input):focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+[data-iii-ui="iii-directory"] .narrow .dir-kit-doc :is(button, input),
+[data-iii-ui="iii-directory"] .narrow .dir-kit-jump,
+[data-iii-ui="iii-directory"] .narrow .dir-lib-new-button {
+  min-height: 44px;
+  min-width: 44px;
+}
+[data-iii-ui="iii-directory"] .narrow .dir-kit-doc .dir-ui-kit-foot button {
+  white-space: normal;
+  height: auto;
 }
 
 /* ── the configuration form ─────────────────────────────────────────── */

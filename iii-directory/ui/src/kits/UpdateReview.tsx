@@ -44,6 +44,8 @@ export function UpdateReview({
   host,
   record,
   onBack,
+  onLater = onBack,
+  backLabel,
   onDiscard,
   onReplanned,
   onOpenProfile,
@@ -116,7 +118,7 @@ export function UpdateReview({
 
   return (
     <div className="dir-ui-kit-screen">
-      <PlanHeader title={title} plan={plan} onBack={onBack} badges={badges} />
+      <PlanHeader title={title} plan={plan} onBack={onBack} backLabel={backLabel} badges={badges} />
       <div className="dir-ui-kit-scroll dir-ui-kit-scroll-tight">
         {notice ? <p className="dir-ui-kit-notice">{notice}</p> : null}
         {plan.notes ? (
@@ -194,7 +196,7 @@ export function UpdateReview({
             Ignore {plan.to}
           </Button>
         ) : null}
-        <Button variant="ghost" size="sm" onClick={onBack}>
+        <Button variant="ghost" size="sm" onClick={onLater}>
           Later
         </Button>
         <Button variant="ghost" size="sm" onClick={onDiscard}>

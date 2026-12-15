@@ -164,7 +164,7 @@ function render(
     case 'directory::kits::check-updates':
       return <KitUpdatesView input={input} output={output} running={running} host={host} />
     case 'directory::kits::list':
-      return <KitListView input={input} output={output} running={running} />
+      return <KitListView host={host} input={input} output={output} running={running} />
     default:
       return null
   }

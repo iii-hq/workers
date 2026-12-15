@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { ArrowUpCircle, Cpu, FileText } from '@iii-workers/icons'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ago } from '../lib/format'
 import { TokenIcon } from '../page/agent-fields'
 import { errorText, kitsApi, useKitsChange } from './api'
@@ -43,6 +43,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 export function KitDetail({
   host,
   kit,
+  backLabel,
   onBack,
   onReviewUpdate,
   onRemove,
@@ -51,6 +52,7 @@ export function KitDetail({
 }: {
   host: Host
   kit: string
+  backLabel?: string
   onBack: () => void
   onReviewUpdate: (kit: string) => void
   onRemove: (kit: string) => void
@@ -70,6 +72,11 @@ export function KitDetail({
       .catch((e) => setError(errorText(e)))
   }, [host, kit])
   useEffect(load, [load])
+  const heading = useRef<HTMLHeadingElement>(null)
+  const loaded = !!info
+  useEffect(() => {
+    if (backLabel && loaded) heading.current?.focus()
+  }, [backLabel, loaded])
   useKitsChange(host, `detail-${kit}`, (change) => {
     if (!change.kit || change.kit === kit || change.op === 'updates') load()
   })
@@ -78,7 +85,7 @@ export function KitDetail({
     return (
       <div className="dir-ui-kit-screen">
         <div className="dir-ui-kit-scroll">
-          <BackButton onClick={onBack} />
+          <BackButton onClick={onBack} label={backLabel} />
           <StatusPanel variant="alert" headline={`${kit} could not be loaded.`} detail={error} />
         </div>
       </div>
@@ -105,8 +112,8 @@ export function KitDetail({
     <div className="dir-ui-kit-screen">
       <header className="dir-ui-kit-head">
         <div className="dir-ui-kit-head-top">
-          <BackButton onClick={onBack} />
-          <h2 className="dir-ui-kit-title">
+          <BackButton onClick={onBack} label={backLabel} />
+          <h2 ref={heading} tabIndex={-1} className="dir-ui-kit-title">
             {info.kit} <span className="dir-ui-kit-version">{info.version}</span>
           </h2>
           {update ? (
