@@ -148,6 +148,7 @@ if [[ $aa == active ]]; then
     printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile r7-%s %s%s flags=(unconfined) {\n userns,\n}\n' "${path##*/}" "$r" "$path" > "$base/profile"; apparmor_parser -a "$base/profile"
   done
 fi
+r7_reference_inventory "$aa" /sys/kernel/security/apparmor/profiles
 accept_command=("${accept_props[@]}" /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$2" "$testname" "$(id -u r7accept)" "$(id -g r7accept)")
 # No candidate build or artifact exists yet. Use the ordinary immutable paths
 # in this fresh image; no alternate attachment, permission or exec override.
@@ -158,15 +159,19 @@ for dest in "${ref_paths[@]}"; do
   [[ ! -e $dest && ! -L $dest ]]; install -m 0555 "$base/ns-reference" "$dest"
 done
 proof=$r/infra/ns-reference.result
-[[ ! -e $proof && ! -L $proof ]]; install -o r7accept -g r7accept -m 0200 /dev/null "$proof"
+records=("$proof" "$proof.entry" "$proof.boot")
+for record in "${records[@]}"; do
+  [[ ! -e $record && ! -L $record ]]; install -o r7accept -g r7accept -m 0200 /dev/null "$record"
+done
 stage=reference
 reference_status=0
 systemd-run "${accept_command[@]}" reference "$aa" || reference_status=$?
 stage=reference-retirement
 unit_gone r7-accept
+printf 'R7 reference adapter execs: entry=%s; boot=%s\n' "$(r7_reference_exec_label "$proof.entry")" "$(r7_reference_exec_label "$proof.boot")"
 reference_rc=0
 r7_reference_result "$reference_status" "$aa" "$proof" || reference_rc=$?
-rm -- "$proof" "${ref_paths[@]}"
+rm -- "${records[@]}" "${ref_paths[@]}"
 stage=build
 r7_unit build systemd-run "${common[@]}" "${build[@]}" --unit=r7-build -p RuntimeMaxSec=40min -p User=r7build -p Group=r7build -p "BindReadOnlyPaths=$3/.git:/source" -p "BindPaths=$base/work:/work $base/out:/out" -p 'ReadWritePaths=/work /out' /usr/bin/env -i HOME=/work PATH=/usr/bin:/bin /bin/bash /infra/build.sh "$1" "$4" "$testname"
 stage=build-retirement

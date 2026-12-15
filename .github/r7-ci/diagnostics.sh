@@ -54,15 +54,53 @@ r7_unit() {
   fi
 }
 
-# The reference runs before the candidate exists in the image. Its status carries
-# two closed observations. A matching fixed record identifies measured outcomes.
-r7_reference_result() {
-  local status=$1 aa=$2 proof=$3 profile=unknown nnp=unconfirmed phase=unclassified ok=false
-  case $status in
-    7[0-5]) profile=expected;; 8[0-5]) profile=different;;
-    9[0-5]) profile=unreadable;; 10[0-5]) profile=inactive;;
-    11[0-5]) profile=expected-component;; 12[0-5]) profile=bare-unconfined;;
+# Diagnostic-only host inventory. Never copy or print the kernel's profile list.
+r7_reference_inventory() {
+  local aa=$1 profiles=$2 summary
+  if [[ $aa == inactive ]]; then
+    summary='adapter=inactive; jail=inactive'
+  elif ! summary=$(LC_ALL=C awk '
+    function label(name) {
+      if (!count[name]) return "not-listed"
+      if (count[name] > 1) return "ambiguous"
+      return (mode[name] == "(unconfined)" ? "listed-unconfined" : "listed-other-mode")
+    }
+    NF == 2 && ($1 == "r7-adapter" || $1 == "r7-iii-jail") && $2 ~ /^\([^()[:space:]]+\)$/ {
+      count[$1]++; mode[$1] = $2
+    }
+    END { printf "adapter=%s; jail=%s", label("r7-adapter"), label("r7-iii-jail") }
+  ' "$profiles" 2>/dev/null); then
+    summary='adapter=unreadable; jail=unreadable'
+  fi
+  printf 'R7 reference loaded profiles: %s\n' "$summary"
+}
+
+r7_reference_profile_name() {
+  case $1 in
+    7[0-5]) echo expected;; 8[0-5]) echo different;;
+    9[0-5]) echo unreadable;; 10[0-5]) echo inactive;;
+    11[0-5]) echo expected-component;; 12[0-5]) echo bare-unconfined;;
+    *) echo unknown;;
   esac
+}
+
+r7_reference_exec_label() {
+  local path=$1 base
+  if [[ -f $path && ! -L $path ]]; then
+    for base in 70 80 90 100 110 120; do
+      if cmp -s -- "$path" <(printf 'R7L1:%d' "$base"); then
+        r7_reference_profile_name "$base"
+        return
+      fi
+    done
+  fi
+  echo unobserved
+}
+
+# Only the final measurement and matching R7N1 record determine the verdict.
+r7_reference_result() {
+  local status=$1 aa=$2 proof=$3 profile nnp=unconfirmed phase=unclassified ok=false
+  profile=$(r7_reference_profile_name "$status")
   if [[ $profile != unknown ]] && { [[ ! -f $proof || -L $proof ]] || ! cmp -s -- "$proof" <(printf 'R7N1:%s' "$status"); }; then
     profile=unknown
     phase=reference-record-mismatch
