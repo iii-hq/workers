@@ -1636,7 +1636,7 @@ fn warn_shared_worker_downgrades(
                     code: "shared_worker_downgrade".into(),
                     path: None,
                     message: format!(
-                        "Installing this kit would downgrade {name} from {from} to {to}. \
+                        "This plan would downgrade {name} from {from} to {to}. \
                          {kit} requires {name} {range}."
                     ),
                 });
@@ -2521,6 +2521,7 @@ async fn build_update_plan_once(
     sort_files(&mut plan_files);
 
     let workers = plan_workers(view, &kit, detail, Some(&locked.workers));
+    warn_shared_worker_downgrades(view.lock, &workers, &mut warnings);
     let mut blocking = Vec::new();
     if let Some(d) = &detail.deprecation {
         blocking.push(deprecation_blocking(&kit, d));

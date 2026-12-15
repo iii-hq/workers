@@ -129,7 +129,10 @@ async fn info(
         return Ok(data);
     }
     let kit = resolve_version(reg, id, &version).await?;
-    if kit.id != id || kit.version.is_empty() || version.matches(&kit.version) == Some(false) {
+    if kit.id != id
+        || semver::Version::parse(&kit.version).is_err()
+        || version.matches(&kit.version) == Some(false)
+    {
         return Err("D520 registry_error: unexpected kit or release in registry response.".into());
     }
     let versions = reg

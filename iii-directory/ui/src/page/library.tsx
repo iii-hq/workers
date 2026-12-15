@@ -108,13 +108,13 @@ export function Library({
       e.preventDefault()
       onQuery('')
     } else if (e.key === 'Enter') {
-      // The row at the top of the list as drawn (not the adapter's order),
+      if (onRegistry && (rows === null || error)) return
       if (onRegistry && needle && !visible.length) {
         e.preventDefault()
         onRegistry(query.trim())
         return
       }
-      // or the best "did you mean" when nothing matched.
+      // Open the first row as drawn, or the best "did you mean" when nothing matched.
       const first = firstShownRow(groups, { filtering: !!needle, collapsed }) ?? suggestions[0]
       if (!first) return
       e.preventDefault()

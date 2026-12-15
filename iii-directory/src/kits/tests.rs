@@ -549,6 +549,37 @@ async fn install_plan_shared_worker_downgrades() {
 }
 
 #[tokio::test]
+async fn download_of_installed_kit_warns_only_for_incompatible_shared_downgrades() {
+    let p = project();
+    compose_declares(&p, "^2", "2.0.0");
+    let mut lock = KitsLock::default();
+    for (kit, range) in [
+        (KIT, "^2"),
+        ("other/strict", ">=2"),
+        ("other/flexible", ">=1"),
+    ] {
+        lock.kits.insert(
+            kit.into(),
+            serde_json::from_value(json!({
+                "requested": "latest", "version": "1.0.0", "installed_at": "2026-01-01T00:00:00Z",
+                "workers": {"kanban": range}
+            }))
+            .unwrap(),
+        );
+    }
+    lock.write(&p.env.lock_path).unwrap();
+    p.registry
+        .publish("1.1.0", &[], &[("kanban", "^1", "1.5.0")]);
+
+    let plan = plan_download(&p, "acme/team@1.1.0").await.plan.unwrap();
+    assert_eq!(plan.kind, PlanKind::Update);
+    assert!(plan.blocking.is_empty());
+    assert_eq!(plan.warnings.len(), 1);
+    assert_eq!(plan.warnings[0].code, "shared_worker_downgrade");
+    assert!(plan.warnings[0].message.contains("other/strict"));
+}
+
+#[tokio::test]
 async fn install_plan_shared_worker_skips_unconfirmed_conflicts() {
     let p = project();
     p.registry

@@ -1,6 +1,6 @@
 import { Button, Eyebrow, type Host, ShadcnInput, Skeleton } from '@iii-dev/console-ui'
 import { BadgeCheck, ChevronRight, Puzzle } from '@iii-workers/icons'
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { errorText, kitsApi } from './api'
 import type { KitsRoute } from './KitsView'
 import { BackButton } from './parts'
@@ -46,11 +46,12 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
     rows().find(row => row.dataset.result === firstAdded.current)?.focus()
     firstAdded.current = undefined
   }, [page])
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => { alive.current = false }
-  }, [])
+  // Track navigation immediately, even when planning defers showing the new entry.
+  const activeEntry = useRef<KitsRoute | null>(entry)
+  useLayoutEffect(() => {
+    activeEntry.current = entry
+    return () => { activeEntry.current = null }
+  }, [entry])
   const rows = () => Array.from(list.current?.querySelectorAll<HTMLButtonElement>('[data-result]') ?? [])
   useEffect(() => {
     if (!detail) (rows().find(row => row.dataset.result === restore.current) ?? field.current)?.focus()
@@ -79,10 +80,10 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
   }, [host, term, request])
 
   // A new palette/chat action can target an already mounted catalog.
-  const lastEntry = useRef(entry)
+  const shownEntry = useRef(entry)
   useEffect(() => {
-    if (lastEntry.current === entry || busy) return
-    lastEntry.current = entry
+    if (shownEntry.current === entry || busy) return
+    shownEntry.current = entry
     restore.current = undefined
     setDetail(undefined)
     change(initial?.query ?? '')
@@ -97,7 +98,7 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
     field.current?.focus()
   }
   const pending = (id: string, version?: string) => version && listing?.pending.find(
-    p => p.kind === 'install' && p.kit === id && p.to === version,
+    p => p.kind === 'install' && p.kit === id && p.to === version && Date.parse(p.expires_at) > Date.now(),
   )
   const review = async (id: string, version?: string) => {
     if (busy) return
@@ -111,15 +112,16 @@ export function Catalog({ host, listing, initial, entry, refresh, onRoute }: {
     setError(null)
     try {
       const result = await kitsApi(host).download(version ? `${id}@${version}` : id)
-      if (!alive.current) return
+      if (!activeEntry.current) return
       refresh()
+      if (activeEntry.current !== entry) return
       if (result.plan) onRoute({ view: 'plan', planId: result.plan.plan_id, origin })
       else if (result.status === 'up_to_date') onRoute({ view: 'kit', kit: result.kit, origin: { query, page } })
       else setError(result.message)
     } catch (reason) {
-      if (alive.current) setError(`Unable to plan the install: ${errorText(reason)}`)
+      if (activeEntry.current === entry) setError(`Unable to plan the install: ${errorText(reason)}`)
     } finally {
-      if (alive.current) setBusy(false)
+      if (activeEntry.current) setBusy(false)
     }
   }
   const shortcut = () => {

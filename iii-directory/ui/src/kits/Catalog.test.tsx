@@ -37,12 +37,21 @@ const search = vi.fn(async (_: Record<string, string>) => page([id]))
 const plan = { kind: 'install', plan_id: 'p1', kit: id, to: '1.0.0', files: [], workers: [], functions: [],
   capabilities: {}, blocking: [], warnings: ['github', 'fp'].map(worker => ({ code: 'shared_worker_downgrade',
     message: `${worker} below iii/workflow requirement` })) }
-const download = vi.fn(async () => ({ plan }))
+type DownloadResult = { plan: typeof plan } | { status: 'up_to_date'; kit: string }
+const download = vi.fn(async (): Promise<DownloadResult> => ({ plan }))
+const installed = { kit: 'iii/workflow', version: '1', files: {}, workers: {} }
+const day = 24 * 60 * 60 * 1000
+const listKits = vi.fn(async () => ({
+  kits: [installed],
+  pending: download.mock.calls.length ? [{
+    ...plan, counts: {}, warnings: 2, blocking: false, expires_at: new Date(Date.now() + day).toISOString(),
+  }] : [],
+}))
 const call = vi.fn(async (fn: string, payload: Record<string,string>) => {
   switch (fn) {
     case 'directory::kits::get': return {kit: payload.kit, version: '1', files: {}, workers: {}, file_list: [], worker_status: []}
     case 'directory::kits::apply': return {status: 'replanned', plan, message: 'Replanned'}
-    case 'directory::kits::list': return { kits: [{kit: 'iii/workflow', version: '1', files: {}, workers: {}}], pending: download.mock.calls.length ? [{ ...plan, counts: {}, warnings: 2, blocking: false }] : [] }
+    case 'directory::kits::list': return listKits()
     case 'directory::registry::kits::list': return search(payload)
     case 'directory::registry::kits::info': return {
       kit: {...kit(payload.kit), version: payload.version ?? '2.0.0', license: 'MIT',
@@ -144,6 +153,43 @@ it('uses the selected release, shows both warnings once and leaves apply to the 
   expect(document.activeElement?.getAttribute('data-result')).toBe(id)
 })
 
+it('plans again if the pending install expires while the catalog is open', async () => {
+  await start()
+  await type(`${id}@1.0.0`)
+  await key('Enter')
+  await click('Not now')
+  vi.setSystemTime(Date.now() + day)
+  await key('Enter')
+  expect(download).toHaveBeenCalledTimes(2)
+  expect(button('Install')).toBeTruthy()
+  expect(call.mock.calls.some(([fn]) => fn.endsWith('::apply'))).toBe(false)
+})
+
+it.each(['plan', 'up_to_date'])('keeps a newer sidebar search when a late %s arrives', async status => {
+  let resolve!: (result: DownloadResult) => void
+  download.mockReturnValueOnce(new Promise(done => { resolve = done }))
+  await start()
+  await type(`${id}@1.0.0`)
+  await key('Enter')
+  expect(input().readOnly).toBe(true)
+  await type('other', input('Filter installed kits'))
+  await click('Search the registry for “other”')
+  await act(async () => resolve(status === 'plan' ? { plan } : { status: 'up_to_date', kit: id }))
+  expect(listKits).toHaveBeenCalledTimes(2)
+  expect(input().value).toBe('other')
+  expect(input().readOnly).toBe(false)
+  await tick()
+  expect(search).toHaveBeenLastCalledWith({ search: 'other' })
+})
+
+it('opens the installed kit for an up-to-date response without newer navigation', async () => {
+  download.mockResolvedValueOnce({ status: 'up_to_date', kit: installed.kit })
+  await start()
+  await type('iii/workflow@latest')
+  await key('Enter')
+  expect(button('Remove kit')).toBeTruthy()
+})
+
 it('keeps a pasted reference through independent search and planning failures, retries and opens review', async () => {
   search.mockRejectedValueOnce(Error('list unavailable'))
   download.mockRejectedValueOnce(Error('D510 not found'))
@@ -161,6 +207,48 @@ it('keeps a pasted reference through independent search and planning failures, r
   expect(button('Install')).toBeTruthy()
   await click('Install')
   expect(call).toHaveBeenCalledWith('directory::kits::apply', {plan_id:'p1', decisions: {}, remove_workers: []}, expect.anything())
+})
+
+it('waits for installed kits on Enter but leaves explicit discovery available', async () => {
+  let resolve!: (listing: Awaited<ReturnType<typeof listKits>>) => void
+  listKits.mockReturnValueOnce(new Promise(done => { resolve = done }))
+  await start('home')
+  const local = input('Filter installed kits')
+  local.focus()
+  await type('workflow', local)
+  await key('Enter')
+  expect(input()).toBeNull()
+  await click('Install kit')
+  expect(input().value).toBe('')
+  await act(async () => resolve({ kits: [installed], pending: [] }))
+  local.focus()
+  await key('Enter')
+  expect(button('Remove kit')).toBeTruthy()
+})
+
+it('opens discovery on Enter for a confirmed local miss, even with no installed kits', async () => {
+  listKits.mockResolvedValueOnce({ kits: [], pending: [] })
+  await start('home')
+  const local = input('Filter installed kits')
+  local.focus()
+  await type('workflow', local)
+  expect(input()).toBeNull()
+  await key('Enter')
+  expect(input().value).toBe('workflow')
+})
+
+it('does not infer a local miss from a failed refresh of installed kits', async () => {
+  await start()
+  listKits.mockRejectedValueOnce(Error('listing failed'))
+  await type(`${id}@1.0.0`)
+  await key('Enter')
+  expect(document.body.textContent).toContain('listing failed')
+  const local = input('Filter installed kits')
+  local.focus()
+  await type('other', local)
+  await key('Enter')
+  expect(input()).toBeNull()
+  expect(button('Install')).toBeTruthy()
 })
 
 it('rejects late results and keeps the sidebar filter independent', async () => {

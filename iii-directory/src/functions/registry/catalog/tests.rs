@@ -107,7 +107,7 @@ async fn selected_release_changes_contents_and_is_cached_per_version() {
         )
         .mount(&server)
         .await;
-    for (tag, v) in [("latest", "2.0.0"), ("1.0.0", "1.0.0")] {
+    for (tag, v) in [("latest", "2.0.0"), ("stable", "2.0.0"), ("1.0.0", "1.0.0")] {
         Mock::given(path("/k/acme/team")).and(query_param("version",tag)).and(query_param("iii_version","0.28.0")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"kit":{"id":"acme/team","version":v,"agents":[{"id":v}],"skills":[{"title":v}],"workers":[{"range":v}]}}))).expect(1).mount(&server).await;
         for _ in 0..2 {
             let data = info(
@@ -126,6 +126,37 @@ async fn selected_release_changes_contents_and_is_cached_per_version() {
             assert_eq!(data.kit.agents[0].id, v);
             assert_eq!(data.kit.skills[0].title.as_deref(), Some(v));
             assert_eq!(data.kit.workers[0].range, v);
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejects_invalid_releases_before_fetching_versions_or_caching() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let reg = HttpKitRegistry::new(&base, 5000, None);
+    let cache = cache();
+    Mock::given(path("/k/acme/team/versions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"versions": []})))
+        .expect(0)
+        .mount(&server)
+        .await;
+    for (requested, returned) in [("1.0.0", "garbage"), ("latest", "bad"), ("2.0.0", "1.0.0")] {
+        Mock::given(path("/k/acme/team"))
+            .and(query_param("version", requested))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "kit": {"id": "acme/team", "version": returned}
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        for _ in 0..2 {
+            let input = InfoInput {
+                kit: "acme/team".into(),
+                version: Some(requested.into()),
+            };
+            let err = info(&base, &reg, &cache, input).await.unwrap_err();
+            assert!(err.starts_with("D520"), "{err}");
         }
     }
 }

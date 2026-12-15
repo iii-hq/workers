@@ -302,11 +302,14 @@ impl RegistryCache {
             return;
         };
         let mut map = self.inner.write().await;
+        let now = Instant::now();
+        let ttl = Duration::from_millis(self.ttl_ms.load(Ordering::Relaxed));
+        map.retain(|_, entry| now.duration_since(entry.inserted_at) <= ttl);
         map.insert(
             key,
             CacheEntry {
                 value: v,
-                inserted_at: Instant::now(),
+                inserted_at: now,
             },
         );
     }
@@ -1066,6 +1069,25 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(60)).await;
         let v: Option<serde_json::Value> = cache.get("k").await;
         assert!(v.is_none());
+    }
+
+    #[tokio::test]
+    async fn registry_cache_put_reclaims_only_expired_entries() {
+        let cache = RegistryCache::new(Duration::from_secs(60));
+        cache.put("old".into(), &1).await;
+        cache.put("fresh".into(), &2).await;
+        cache
+            .inner
+            .write()
+            .await
+            .get_mut("old")
+            .unwrap()
+            .inserted_at -= Duration::from_secs(61);
+
+        cache.put("new".into(), &3).await;
+        assert!(!cache.inner.read().await.contains_key("old"));
+        assert_eq!(cache.get::<u32>("fresh").await, Some(2));
+        assert_eq!(cache.get::<u32>("new").await, Some(3));
     }
 
     #[tokio::test]
