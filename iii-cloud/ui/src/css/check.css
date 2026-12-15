@@ -371,11 +371,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-bar > .iii-cloud-row > button {
   flex: 1;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-barnote {
-  font-size: 12px;
-  text-align: center;
-  color: var(--color-ink-faint);
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-opts {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -413,14 +408,6 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-choice .iii-cloud-cs-sub {
   font-size: 12px;
-}
-/* A stage that failed says why, under its words. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-sreason {
-  grid-column: 2 / -1;
-  padding-bottom: 8px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--color-ink-faint);
 }
 
 /* The values card: a line per fact (counts, never a list of twenty names), then the person's ways out. */
@@ -489,11 +476,6 @@
 /* The run's log path: a long path with no spaces wraps instead of running past the panel. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-logpath {
   overflow-wrap: anywhere;
-}
-
-/* Under the title: a second line (the pull request, what was not checked here), a warning's dot in the line. */
-[data-iii-ui='iii-cloud'] .iii-cloud-stephead-sub p + p {
-  margin-top: 6px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-warnline {
   display: flex;
@@ -1302,9 +1284,6 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-vals > .iii-cloud-cs-acts {
   flex: 0 0 auto;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-linkbtn.iii-cloud-small.iii-cloud-cs-allnames {
-  font-size: 13px;
 }
 
 /* A disclosure's line: a chevron that turns when it opens, not the browser's marker. */

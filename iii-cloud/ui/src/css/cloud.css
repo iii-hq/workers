@@ -72,6 +72,11 @@
   gap: 8px;
   min-width: 0;
 }
+[data-iii-ui='iii-cloud'] .cl-panel-after {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
 [data-iii-ui='iii-cloud'] .cl-panel-end {
   display: inline-flex;
   align-items: center;
@@ -485,6 +490,8 @@
   padding: 0 16px 16px;
   background: var(--color-surface);
 }
+/* The 28 px action of a row or a peek (C12): console-ui's Button has no xs, so the size is drawn here. */
+[data-iii-ui='iii-cloud'] .cl-xs,
 [data-iii-ui='iii-cloud'] .cl-peek-actions :is(button, a) {
   height: 28px;
   min-height: 28px;
@@ -492,7 +499,69 @@
   font-size: 13px;
 }
 
-/* Code. */
+/* Loading: shapes in the page's final form (C10). */
+[data-iii-ui='iii-cloud'] .cl-skels {
+  display: flex;
+  flex-direction: column;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-line {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-skel-line:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-skel {
+  width: 60%;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-title {
+  width: 96px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-h {
+  width: 280px;
+  max-width: 100%;
+  height: 28px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-sub {
+  width: 46%;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-row {
+  display: grid;
+  grid-template-columns: 280px 96px minmax(0, 1fr) 180px;
+  align-items: center;
+  gap: 16px;
+  height: 48px;
+  padding: 0 20px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-skel-row > * {
+  height: 12px;
+  border-radius: var(--radius-full);
+}
+
+/* Code, with its Copy. */
+[data-iii-ui='iii-cloud'] .cl-codeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-codeline > .cl-code {
+  flex: 1;
+  min-width: 0;
+}
 [data-iii-ui='iii-cloud'] .cl-code {
   display: block;
   overflow-x: auto;
@@ -547,4 +616,9 @@
     font-size: 24px;
     line-height: 28px;
   }
+}
+
+/* A phone's 44 px touch action in a panel head keeps room above and below, so it does not fill the band. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .cl-panel-head {
+  padding-block: 6px;
 }

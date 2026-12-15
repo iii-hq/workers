@@ -56,10 +56,6 @@
   padding: 0 24px 16px;
   font-size: 13px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-skel {
-  height: 160px;
-  margin: 0 24px 16px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-val-area {
   width: 100%;
   font-family: var(--font-code);
@@ -207,8 +203,7 @@
   font-size: 12px;
   color: var(--color-ink);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-note,
-[data-iii-ui='iii-cloud'] .iii-cloud-val-fixed {
+[data-iii-ui='iii-cloud'] .iii-cloud-val-note {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;

@@ -195,7 +195,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-place > * {
   max-width: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-place :is(.iii-cloud-panel, .iii-cloud-home-group) {
+[data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel {
   overflow: hidden;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-lg);
@@ -216,27 +216,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-end {
   font-size: 13px;
   font-weight: 400;
-}
-/* Needs you: the count sits beside its title (the board), 48 tall on a phone. */
-[data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-head.iii-cloud-needs-head {
-  justify-content: flex-start;
-  column-gap: 8px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-needs-head > .iii-cloud-start-badge {
-  margin-left: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-place .iii-cloud-panel-head.iii-cloud-needs-head {
-  min-height: 48px;
-  padding-inline: 16px;
-}
-/* More of the sentence on a desktop (the agent is fixing N problems), never a whole question (up to 1000
-   characters); a phone keeps one ellipsis. */
-[data-iii-ui='iii-cloud'] .iii-cloud-shell:not([data-narrow]) .iii-cloud-start-aside .iii-cloud-listrow-sub {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-  white-space: normal;
 }
 /* A list row (ListRow): the Home's side lists, Add a project's lists, the folder browser. A `.iii-cloud-listrows`
    parent divides its rows by a hairline. */
@@ -329,14 +308,6 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-listrow-sub .iii-cloud-mono {
   font-size: 12px;
-}
-/* What a row ends with (the Home's action word). */
-[data-iii-ui='iii-cloud'] .iii-cloud-listrow-act {
-  flex-shrink: 0;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 17px;
-  color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-chev {
   flex-shrink: 0;
@@ -560,69 +531,6 @@
   text-overflow: ellipsis;
   font-size: 16px;
   font-weight: 600;
-}
-/* A step's header (StepHeader): title and chip, then Back and the forward action on the title's line; the sub and
-   the faint note under the title. A narrow pane: the action full width right under the title. */
-[data-iii-ui='iii-cloud'] .iii-cloud-stephead {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas:
-    'title back fwd'
-    'sub sub sub'
-    'reason reason reason';
-  align-items: center;
-  column-gap: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-stephead-title {
-  grid-area: title;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-stephead-back {
-  grid-area: back;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-stephead-fwd {
-  grid-area: fwd;
-  display: flex;
-  gap: 8px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-stephead-sub {
-  grid-area: sub;
-  margin-top: 4px;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-stephead-sub p {
-  margin: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-stephead-reason {
-  grid-area: reason;
-  margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--color-ink-faint);
-}
-@container iii-cloud (max-width: 640px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-stephead {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      'title back'
-      'fwd fwd'
-      'sub sub'
-      'reason reason';
-  }
-  [data-iii-ui='iii-cloud'] .iii-cloud-stephead-fwd {
-    flex-direction: column;
-    margin-top: 12px;
-  }
-  [data-iii-ui='iii-cloud'] .iii-cloud-stephead-fwd > * {
-    width: 100%;
-  }
 }
 /* Home3: the title at 16/600. */
 [data-iii-ui='iii-cloud'] .iii-cloud-ned .iii-cloud-ned-title {

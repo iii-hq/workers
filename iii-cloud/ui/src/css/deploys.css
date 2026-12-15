@@ -23,21 +23,6 @@
   background: var(--color-surface);
   color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-deptable {
-  overflow: hidden;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-deptable .cl-panel-body,
-[data-iii-ui='iii-cloud'] .iii-cloud-deptable.cl-panel {
-  padding: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-deptable .iii-cloud-depfoot {
-  box-sizing: border-box;
-  min-height: 45px;
-  padding: 8px 16px;
-  border-top: 1px solid var(--color-edge);
-  background: var(--color-surface);
-  font-size: 12px;
-}
 /* A day: its name at the start, how many and how many failed at the end. */
 [data-iii-ui='iii-cloud'] .iii-cloud-dday {
   display: flex;
@@ -519,17 +504,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-diag-todo {
   overflow-wrap: anywhere;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-pill {
-  box-sizing: border-box;
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
-  background: var(--color-panel);
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--color-ink);
-}
 
 /* A failed deployment's ways on, in the record's head or the phone's bottom bar. */
 [data-iii-ui='iii-cloud'] .iii-cloud-fail-actions {
@@ -578,10 +552,4 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-depskel-w {
   width: 60%;
-}
-
-/* A failed deployment's record has the cloud's page head of its own: the path bar with the back link (Manage.tsx draws
-   it before the body) would repeat it; the Deployments tab is the way back. */
-[data-iii-ui='iii-cloud'] :has(> .iii-cloud-body > .iii-cloud-failure[data-place]) > .iii-cloud-placehead {
-  display: none;
 }
