@@ -1,5 +1,7 @@
 """Offline only: never invoke the fixture's entry point, systemd, unshare, mounts or /proc writes."""
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -106,7 +108,8 @@ class ControlVerdicts(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         driver = (INFRA / 'qualify.sh').read_text()
         self.assertIn('control_props=("${common[@]}" --unit=r7-control -p PrivateNetwork=yes -p RuntimeMaxSec=30s '
-                      '-p User=r7accept -p Group=r7accept -p NoNewPrivileges=yes "${device_props[@]}")', driver)
+                      '-p User=r7accept -p Group=r7accept -p NoNewPrivileges=yes -p CapabilityBoundingSet= '
+                      '"${device_props[@]}")', driver)
         self.assertIn('install -m 0555 "$base/deps/ns-reference" "$r$neutral"', driver)
         # F is built by r7deps before any candidate build and copied before import.
         self.assertLess(driver.index('install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"'),
@@ -193,6 +196,98 @@ int main(void) {
         main = source[source.index('int main('):]
         self.assertLess(main.index('int proof = open_result(RESULT);\n    if (proof < 0) return 55;'),
                         main.index('measure(getuid()'))
+
+
+# systemd settings that make context_has_seccomp() true (src/core/exec-invoke.c, v255).
+SECCOMP_SETTINGS = ('LockPersonality', 'MemoryDenyWriteExecute', 'PrivateDevices', 'ProtectClock', 'ProtectHostname',
+                    'ProtectKernelTunables', 'ProtectKernelModules', 'ProtectKernelLogs', 'RestrictAddressFamilies',
+                    'RestrictNamespaces', 'RestrictRealtime', 'RestrictSUIDSGID', 'SystemCallArchitectures',
+                    'SystemCallFilter', 'SystemCallLog')
+CAP_SETPCAP, CAP_SYS_ADMIN = 8, 21
+
+
+def unit_settings(words):
+    """The -p settings of a systemd-run argument list; a later value replaces an earlier one."""
+    return dict(words[i + 1].split('=', 1) for i, w in enumerate(words) if w == '-p')
+
+
+def inheritable_at_exec(settings):
+    """CapInh of a non-root User= service at exec, as systemd 255 sets it.
+
+    With User= and any seccomp setting, exec-invoke.c keeps CAP_SYS_ADMIN and
+    CAP_SETPCAP across the UID change with keep_capability(), which sets the
+    inheritable, permitted and effective bits. After the filter it drops each
+    one only if the bounding set lacks it. Exec as a non-root user clears
+    permitted and effective; inheritable stays.
+    """
+    if settings.get('User', 'root') in ('root', '0'):
+        return 0
+    if not any(settings.get(name, 'no') not in ('no', 'false', '') for name in SECCOMP_SETTINGS):
+        return 0
+    if 'SystemCallFilter' in settings:
+        raise AssertionError('model covers only units without SystemCallFilter=')
+    bset = settings.get('CapabilityBoundingSet')
+    kept = {CAP_SYS_ADMIN, CAP_SETPCAP}
+    if bset is not None:
+        names = {'CAP_SYS_ADMIN': CAP_SYS_ADMIN, 'CAP_SETPCAP': CAP_SETPCAP}
+        listed = {names[n] for n in bset.lstrip('~').split() if n in names}
+        kept = kept - listed if bset.startswith('~') else kept & listed
+    return sum(1 << cap for cap in kept)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'Linux reference ABI')
+class ControlCapabilities(unittest.TestCase):
+    """NC1 failed with 51 (identity-or-invocation) on every leg of run 49568135579."""
+
+    def control_words(self):
+        driver = (INFRA / 'qualify.sh').read_text()
+        common = re.search(r'^common=\((.*)\)$', driver, re.M).group(1)
+        props = re.search(r'^control_props=\((.*)\)$', driver, re.M).group(1)
+        words = shlex.split(props.replace('"${common[@]}"', common))
+        self.assertEqual(words[-1], '${device_props[@]}')
+        return words[:-1]
+
+    def fixture_caps(self, inheritable):
+        """F's own check (no_caps) on a status with this CapInh and nothing else."""
+        status = (f'Name:\tns-reference\nCapInh:\t{inheritable:016x}\nCapPrm:\t{0:016x}\n'
+                  f'CapEff:\t{0:016x}\nCapBnd:\t000001ffffffffff\nCapAmb:\t{0:016x}\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            exe, src = Path(tmp) / 'caps', Path(tmp) / 'caps.c'
+            src.write_text(r'''
+#define main never_run_reference
+#include "ns-reference.c"
+#undef main
+int main(int argc, char **argv) {
+    (void)argc;
+    printf("%d\n", no_caps("\nCapEff:", argv[1]) && no_caps("\nCapPrm:", argv[1])
+                     && no_caps("\nCapInh:", argv[1]) && no_caps("\nCapAmb:", argv[1]));
+    return 0;
+}
+''')
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(INFRA),
+                            str(src), '-o', str(exe)], check=True, timeout=30)
+            return subprocess.run([str(exe), status], check=True, capture_output=True, text=True,
+                                  timeout=5).stdout == '1\n'
+
+    def test_the_merged_control_unit_left_sys_admin_and_setpcap_inheritable(self):
+        # The control unit of 90df1eea: User=, seccomp settings, default bounding set.
+        settings = unit_settings(self.control_words())
+        del settings['CapabilityBoundingSet']
+        inheritable = inheritable_at_exec(settings)
+        self.assertEqual(inheritable, 0x200100)
+        self.assertFalse(self.fixture_caps(inheritable))
+
+    def test_the_control_unit_execs_the_fixture_with_no_capability(self):
+        settings = unit_settings(self.control_words())
+        self.assertEqual(settings['User'], 'r7accept')
+        self.assertEqual(settings['CapabilityBoundingSet'], '')
+        self.assertEqual(inheritable_at_exec(settings), 0)
+        self.assertTrue(self.fixture_caps(0))
+        # The model itself: no User=, no seccomp setting, or the caps outside the bounding set.
+        self.assertEqual(inheritable_at_exec({'ProtectKernelModules': 'yes'}), 0)
+        self.assertEqual(inheritable_at_exec({'User': 'r7accept'}), 0)
+        self.assertEqual(inheritable_at_exec({'User': 'r7accept', 'ProtectKernelModules': 'yes',
+                                              'CapabilityBoundingSet': '~CAP_SYS_ADMIN'}), 1 << CAP_SETPCAP)
 
 
 if __name__ == '__main__':
