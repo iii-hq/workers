@@ -33,6 +33,7 @@ import { AgentControls } from './AgentRow'
 import { withCheck } from './AutoButton'
 import { agentNudge, agentSteps, checkBar, failureBar, isFloating } from './agentView'
 import { FOLDER_NOTE, useChatBeside, useFolderNote, useLaunch } from './asked'
+import { StatePill } from './cloud'
 import { findings, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openChatFor } from './handoff'
 import { useActions, useChecking } from './hub'
@@ -54,7 +55,6 @@ import {
   when,
   workingOnIds,
 } from './model'
-import { StatePill } from './cloud'
 import { StepList, useNow } from './parts'
 import type { Route } from './route'
 import type { AgentFeed, AgentRun, Deploy, FeedAsk, FeedLine, Status } from './types'

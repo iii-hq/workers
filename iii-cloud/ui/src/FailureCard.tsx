@@ -3,12 +3,12 @@ import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
 import { Braces, Check, FileCode, RotateCw, Terminal, X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { AgentBar } from './AgentRow'
-import * as cl from './cloud'
 import { AutoButton } from './AutoButton'
 import { inlineFailureBar } from './agentView'
 import { useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
+import * as cl from './cloud'
 import { handOff } from './handoff'
 import { useLocked } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
@@ -631,7 +631,13 @@ export function FailurePeek({
           {diag ? (
             <>
               <p className="iii-cloud-desc">{diag.cause}</p>
-              <EvidenceChain diag={diag} missing={missing} count={names.data?.variables.length} env={env} secrets={secrets} />
+              <EvidenceChain
+                diag={diag}
+                missing={missing}
+                count={names.data?.variables.length}
+                env={env}
+                secrets={secrets}
+              />
               <p className="iii-cloud-desc">
                 {missing ? `Set ${missing} in ${env}, then deploy #${deploy.number} again.` : diag.nextStep}
               </p>
@@ -659,7 +665,11 @@ export function FailurePeek({
           </ul>
         </cl.PeekColumn>
         <cl.PeekColumn label="The lines from the error">
-          {lines.length ? <LogLines lines={fromFirstError(lines)} /> : <p className="iii-cloud-desc">No lines were kept.</p>}
+          {lines.length ? (
+            <LogLines lines={fromFirstError(lines)} />
+          ) : (
+            <p className="iii-cloud-desc">No lines were kept.</p>
+          )}
           <TextLink href={deploy.console_url}>Full log in iii cloud</TextLink>
         </cl.PeekColumn>
       </cl.PeekColumns>

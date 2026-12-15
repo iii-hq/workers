@@ -140,7 +140,9 @@ describe('the three groups', () => {
     expect(btn('Paste a .env')?.getAttribute('data-variant')).toBe('secondary')
     expect(btn('Add name')?.getAttribute('data-variant')).toBe('primary')
     expect(btn('Add a name')).toBeNull()
-    const tabs = [...el.querySelectorAll('[aria-label="Secrets & variables views"] [role=tab]')].map((t) => t.textContent)
+    const tabs = [...el.querySelectorAll('[aria-label="Secrets & variables views"] [role=tab]')].map(
+      (t) => t.textContent,
+    )
     expect(tabs).toEqual(['Names17', expect.stringMatching(/^History\d+$/)])
   })
 

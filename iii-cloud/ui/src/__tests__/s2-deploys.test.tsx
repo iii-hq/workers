@@ -351,7 +351,7 @@ describe('Deployments rows (UX-11)', () => {
     expect(row?.querySelector('a[aria-label="Open deployment #6 in iii cloud"]')).not.toBeNull()
   })
 
-  it('Roll back is the row\'s action on the previous live one; the stages are dots; the footer counts what shows', async () => {
+  it("Roll back is the row's action on the previous live one; the stages are dots; the footer counts what shows", async () => {
     await mount(envPageStatus, ctx({ at: 'deployments', env: DEV.id }), cloud)
     await settle()
     const row = [...el.querySelectorAll('li.iii-cloud-dep')].find((r) => r.textContent?.startsWith('#5'))

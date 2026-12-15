@@ -63,15 +63,7 @@ export function Destinations({
  * The field a secret is typed in: masked, with Show value; a multi-line secret (a key file) goes in a text area,
  * masked until the person shows it. A paste with line breaks moves there whole. The caller labels it (`id`).
  */
-export function ValueField({
-  id,
-  value,
-  onChange,
-}: {
-  id: string
-  value: string
-  onChange: (value: string) => void
-}) {
+export function ValueField({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
   const [multi, setMulti] = useState(/\n/.test(value))
   const [show, setShow] = useState(false)
   // A paste with line breaks moved the value to the Multi-line field: say so.

@@ -35,9 +35,9 @@ import {
   rollbackTarget,
   servingId,
   servingNumberOf,
+  sha7,
   stageRows,
   stageTone,
-  sha7,
   took,
   when,
 } from './model'
@@ -131,14 +131,18 @@ function sourceOf(o: Origin, type: string, branch: string | undefined, note: str
         : o.from === 'merge'
           ? `Merge of #${o.pr}`
           : 'iii cloud console'
-  return [head, type === 'rollback' ? 'nothing built' : o.checked ? `checked here${note ? `, ${note}` : ''}` : 'not checked here']
+  return [
+    head,
+    type === 'rollback' ? 'nothing built' : o.checked ? `checked here${note ? `, ${note}` : ''}` : 'not checked here',
+  ]
 }
 
 /** A day's heading: "Today · Dec 14", "Wed · Dec 2". */
 function dayLabel(iso: string): string {
   const d = new Date(iso)
   const md = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  const wd = d.toDateString() === new Date().toDateString() ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' })
+  const wd =
+    d.toDateString() === new Date().toDateString() ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' })
   return `${wd} · ${md}`
 }
 
@@ -219,7 +223,7 @@ function Kpis({
             tone={stats.summary.counts.failed ? 'alert' : undefined}
             sub={
               stats.summary.counts.failed
-                ? `${stats.summary.counts.failed} failed${worst && worst[1] ? ` · mostly at ${STAGE_WORD[worst[0]] ?? worst[0]}` : ''}`
+                ? `${stats.summary.counts.failed} failed${worst?.[1] ? ` · mostly at ${STAGE_WORD[worst[0]] ?? worst[0]}` : ''}`
                 : 'none failed'
             }
           />
@@ -320,11 +324,7 @@ export function Deployments({
   )
   const servingNumber = live?.number ?? null
   const rollbackTo = target ? (
-    <Button
-      variant="secondary"
-      disabled={locked}
-      onClick={() => onRollback?.(target)}
-    >
+    <Button variant="secondary" disabled={locked} onClick={() => onRollback?.(target)}>
       <RotateCw size={16} aria-hidden />
       {`Roll back to #${target.number}`}
     </Button>
@@ -347,11 +347,7 @@ export function Deployments({
   const project = status.project?.cloud_project?.name
   return (
     <>
-      <cl.PageHead
-        eyebrow={[project, envName].filter(Boolean).join(' · ')}
-        title="Deployments"
-        actions={inCloud}
-      />
+      <cl.PageHead eyebrow={[project, envName].filter(Boolean).join(' · ')} title="Deployments" actions={inCloud} />
       {head ? (
         <Notice
           className="iii-cloud-dnotice"
@@ -360,7 +356,15 @@ export function Deployments({
           detail={`${failureTitle(head)}${servingNumber ? ` · #${servingNumber} is still live` : ''}`}
           action={
             <span className="iii-cloud-dnotice-acts">
-              <FixButton host={host} status={status} deploy={head} go={go} note={false} variant="secondary" label="Ask your agent to fix it" />
+              <FixButton
+                host={host}
+                status={status}
+                deploy={head}
+                go={go}
+                note={false}
+                variant="secondary"
+                label="Ask your agent to fix it"
+              />
               {rollbackTo}
             </span>
           }
@@ -372,7 +376,11 @@ export function Deployments({
           headline={`#${held.number} waits for you`}
           detail="iii cloud holds it until you confirm it."
           action={
-            <Button variant="secondary" aria-label={`Open deployment #${held.number}`} onClick={() => go(openDeploy(held))}>
+            <Button
+              variant="secondary"
+              aria-label={`Open deployment #${held.number}`}
+              onClick={() => go(openDeploy(held))}
+            >
               Review
             </Button>
           }
@@ -402,10 +410,7 @@ export function Deployments({
               value={source}
               on={source !== 'any'}
               onChange={setSource}
-              options={[
-                { value: 'any', label: 'Any' },
-                ...sources.map((s) => ({ value: s, label: SOURCE_WORD[s] })),
-              ]}
+              options={[{ value: 'any', label: 'Any' }, ...sources.map((s) => ({ value: s, label: SOURCE_WORD[s] }))]}
             />
             <cl.FilterSelect
               label="Started by"
@@ -435,7 +440,11 @@ export function Deployments({
             description="The first one appears in this list as soon as it starts."
           />
         ) : rows.length === 0 ? (
-          <EmptyState compact title="No deployment matches these filters" description="Clear a filter to see the rest." />
+          <EmptyState
+            compact
+            title="No deployment matches these filters"
+            description="Clear a filter to see the rest."
+          />
         ) : (
           <>
             <div className="iii-cloud-dep-row iii-cloud-dephead" aria-hidden="true">
@@ -482,9 +491,9 @@ export function Deployments({
                       const replaced =
                         d?.outcome === 'canceled' && d.replaced_by
                           ? `#${status.deploys.find((x) => x.id === d.replaced_by)?.number ?? sha7(d.replaced_by)} replaced it before approval`
-                          : (cloud?.deployments.find((x) => x.rollback_of === r.id)
-                              ? `live again as #${cloud?.deployments.find((x) => x.rollback_of === r.id)?.number}`
-                              : null)
+                          : cloud?.deployments.find((x) => x.rollback_of === r.id)
+                            ? `live again as #${cloud?.deployments.find((x) => x.rollback_of === r.id)?.number}`
+                            : null
                       return (
                         <li
                           key={r.id}
@@ -530,7 +539,9 @@ export function Deployments({
                               ) : null}
                             </span>
                             <span className="iii-cloud-dep-pips">
-                              {pips.length ? <cl.Pips items={pips} label={`Stages of deployment #${r.number}`} /> : null}
+                              {pips.length ? (
+                                <cl.Pips items={pips} label={`Stages of deployment #${r.number}`} />
+                              ) : null}
                             </span>
                             <span className="iii-cloud-dep-who">
                               <span className="iii-cloud-dep-avatar" aria-hidden>

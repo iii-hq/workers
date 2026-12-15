@@ -67,7 +67,8 @@ export function AddPage({
 }) {
   return (
     <div className="iii-cloud-sheetroot" data-narrow={narrow ? '' : undefined}>
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the scrim is a pointer shortcut; Close is the button. */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the scrim is a pointer shortcut; Close and Escape are the keyboard's. */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: Escape on the sheet closes it (below). */}
       <div className="iii-cloud-sheetscrim" onClick={onClose} />
       <section
         className="iii-cloud-add iii-cloud-sheet"
@@ -75,6 +76,12 @@ export function AddPage({
         aria-modal="true"
         aria-label="Add a project"
         data-narrow={narrow ? '' : undefined}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && onClose && !e.defaultPrevented) {
+            e.preventDefault()
+            onClose()
+          }
+        }}
       >
         <header className="iii-cloud-sheethead">
           <div className="iii-cloud-sheettop">
@@ -141,7 +148,12 @@ export function NumRow({
       </span>
       {action ??
         (onChange ? (
-          <button type="button" className="iii-cloud-linkbtn iii-cloud-small" aria-label={changeLabel} onClick={onChange}>
+          <button
+            type="button"
+            className="iii-cloud-linkbtn iii-cloud-small"
+            aria-label={changeLabel}
+            onClick={onChange}
+          >
             Change
           </button>
         ) : (

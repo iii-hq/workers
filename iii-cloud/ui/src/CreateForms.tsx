@@ -105,21 +105,24 @@ export function NewProjectFields({
               { on: false, name: 'Not production', line: 'Your agent can deploy it after the check.' },
               { on: true, name: 'Production', line: 'Every deploy waits for you.' },
             ].map((o) => (
-              <button
+              <label
                 key={o.name}
-                type="button"
-                role="radio"
-                aria-checked={value.production === o.on}
                 className="iii-cloud-optcard"
                 data-selected={value.production === o.on ? '' : undefined}
-                onClick={() => onChange({ ...value, production: o.on })}
               >
+                <input
+                  type="radio"
+                  name="iii-cloud-env-production"
+                  className="iii-cloud-sr"
+                  checked={value.production === o.on}
+                  onChange={() => onChange({ ...value, production: o.on })}
+                />
                 <span className="iii-cloud-optcard-radio" aria-hidden />
                 <span className="iii-cloud-optcard-text">
                   <span className="iii-cloud-optcard-name">{o.name}</span>
                   <span className="iii-cloud-optcard-line">{o.line}</span>
                 </span>
-              </button>
+              </label>
             ))}
           </div>
           <p id="iii-cloud-np-env-hint" className="iii-cloud-desc iii-cloud-add-hint">

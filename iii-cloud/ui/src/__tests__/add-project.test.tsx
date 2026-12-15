@@ -82,13 +82,7 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     expect(stepOf()).toBe('Add a project, step 2 of 3')
     expect(el.querySelector('.iii-cloud-add h1')?.textContent).toBe('Put registry on iii cloud')
     expect(text()).toContain('iii cloud has no project built from iii-hq/registry yet.')
-    expect(labels()).toEqual([
-      'Folder',
-      'Project',
-      'First environment',
-      'Compose file',
-      'Your agent',
-    ])
+    expect(labels()).toEqual(['Folder', 'Project', 'First environment', 'Compose file', 'Your agent'])
     expect(detail('Folder')).toMatchObject({
       value: '~/workspaces/registry',
       note: 'iii-hq/registry on GitHub · you are on main · 4 uncommitted changes stay in your folder',
@@ -114,17 +108,29 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     expect(go()?.disabled).toBe(false)
   })
 
+  it('Escape closes the sheet, as its Close button does', async () => {
+    // Opened from Projects (`adding`): there is a page to go back to, so the sheet has Close.
+    await board('setup-new', ctx({ at: 'setup', step: 'confirm', adding: true }))
+    const sheet = () => el.querySelector('[role=dialog][aria-label="Add a project"]')
+    expect(sheet()?.querySelector('button[aria-label="Close"]')).toBeTruthy()
+    await act(async () => {
+      sheet()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await flush()
+    expect(sheet()).toBeNull()
+  })
+
   it('the first environment names a production one with the pull request, and a bad name waits with the rule', async () => {
     await board('setup-new')
     // The name turns Production on; turned off again, the hint says the name misleads.
     await type(el.querySelector('#iii-cloud-np-env'), 'prod')
-    expect(el.querySelector('[role=radio][aria-checked=true]')?.textContent).toContain('Production')
+    expect(el.querySelector('.iii-cloud-optcard:has(input:checked)')?.textContent).toContain('Production')
     expect(text()).toContain('Deploys when a pull request into main is merged.')
     expect(text()).toContain('Deploy prod')
     // Capitals and spaces are typed the way iii cloud takes them; a name that stops being production turns it off.
     await type(el.querySelector('#iii-cloud-np-env'), 'My Staging')
     expect((el.querySelector('#iii-cloud-np-env') as HTMLInputElement).value).toBe('my-staging')
-    expect(el.querySelector('[role=radio][aria-checked=true]')?.textContent).toContain('Not production')
+    expect(el.querySelector('.iii-cloud-optcard:has(input:checked)')?.textContent).toContain('Not production')
     expect(go()?.disabled).toBe(false)
     await type(el.querySelector('#iii-cloud-np-env'), 'qa.1')
     expect(text()).toContain('Lowercase letters, digits and hyphens, at most 30.')
@@ -1272,8 +1278,12 @@ describe('the ways out: every refusal or odd state says what to do, and the page
     ui.narrow = true
     await board('setup-new')
     await type(el.querySelector('#iii-cloud-np-env'), 'production')
-    expect(el.querySelector('[role=radio][aria-checked=true]')?.textContent).toContain('Production')
-    await click([...el.querySelectorAll('[role=radio]')].find((r) => r.textContent?.startsWith('Not production')) ?? null)
+    expect(el.querySelector('.iii-cloud-optcard:has(input:checked)')?.textContent).toContain('Production')
+    await click(
+      [...el.querySelectorAll('.iii-cloud-optcard input')].find((r) =>
+        r.closest('label')?.textContent?.startsWith('Not production'),
+      ) ?? null,
+    )
     expect(text()).toContain('Named production but not production: turn Production on, or pick another name.')
     expect(labels()).toContain('Your agent')
   })

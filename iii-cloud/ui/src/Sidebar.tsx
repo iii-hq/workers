@@ -577,7 +577,10 @@ export function ProjectShell({
       ? { secrets: { count: `${waiting} to set`, tone: 'warn' as const } }
       : own
         ? // On the Secrets tab the count is what is typed and not saved (`EnvSettings` says it); elsewhere, the names.
-          { secrets: route.at === 'secrets' ? { count: `${own} unsaved`, tone: 'warn' as const } : { count: String(own) } }
+          {
+            secrets:
+              route.at === 'secrets' ? { count: `${own} unsaved`, tone: 'warn' as const } : { count: String(own) },
+          }
         : {}),
   }
   // The record of a deployment is one of the Deployments place.

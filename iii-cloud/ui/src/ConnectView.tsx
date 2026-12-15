@@ -193,145 +193,145 @@ export function ConnectView({
         Sign in to iii cloud
       </h2>
       <div className="iii-cloud-signin-body">
-      {shown ? <ErrorPanel error={shown} /> : null}
-      {keyless ? (
-        <ErrorPanel
-          error={keyless}
-          variant="warn"
-          action={
-            <Button size="sm" disabled={busy === 'browser'} onClick={browser}>
-              Sign in with your browser
-            </Button>
-          }
-        />
-      ) : null}
-      {blocked ? (
-        <ErrorPanel
-          error={blocked}
-          variant="warn"
-          action={
-            <Button variant="secondary" size="sm" disabled={busy === 'browser'} onClick={browser}>
-              Try again
-            </Button>
-          }
-        />
-      ) : waiting ? (
-        <>
-          {from ? (
-            <p className="iii-cloud-desc">{`You were signed in as ${from}; cancelling leaves you signed out.`}</p>
-          ) : null}
-          <DeviceCode connection={connection} onCancel={cancel} onRenew={browser} renewing={busy === 'browser'} />
-          {error && !viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
-        </>
-      ) : (
-        <>
-          <p className="iii-cloud-setup-lead">
-            You sign in with your iii cloud account in the browser. No account yet? The same page creates one.
-          </p>
-          <div className="iii-cloud-row">
-            <Button variant="primary" disabled={busy === 'browser'} onClick={browser}>
-              Sign in with your browser
-            </Button>
-            {onCancel ? <StepLink onClick={onCancel}>Cancel</StepLink> : null}
-          </div>
-          {error && !viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
-        </>
-      )}
+        {shown ? <ErrorPanel error={shown} /> : null}
+        {keyless ? (
+          <ErrorPanel
+            error={keyless}
+            variant="warn"
+            action={
+              <Button size="sm" disabled={busy === 'browser'} onClick={browser}>
+                Sign in with your browser
+              </Button>
+            }
+          />
+        ) : null}
+        {blocked ? (
+          <ErrorPanel
+            error={blocked}
+            variant="warn"
+            action={
+              <Button variant="secondary" size="sm" disabled={busy === 'browser'} onClick={browser}>
+                Try again
+              </Button>
+            }
+          />
+        ) : waiting ? (
+          <>
+            {from ? (
+              <p className="iii-cloud-desc">{`You were signed in as ${from}; cancelling leaves you signed out.`}</p>
+            ) : null}
+            <DeviceCode connection={connection} onCancel={cancel} onRenew={browser} renewing={busy === 'browser'} />
+            {error && !viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
+          </>
+        ) : (
+          <>
+            <p className="iii-cloud-setup-lead">
+              You sign in with your iii cloud account in the browser. No account yet? The same page creates one.
+            </p>
+            <div className="iii-cloud-row">
+              <Button variant="primary" disabled={busy === 'browser'} onClick={browser}>
+                Sign in with your browser
+              </Button>
+              {onCancel ? <StepLink onClick={onCancel}>Cancel</StepLink> : null}
+            </div>
+            {error && !viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
+          </>
+        )}
       </div>
       <div className="iii-cloud-signin-foot">
-      <p className="iii-cloud-desc">
-        The session stays on this machine. If you ask your agent to help, it deploys with this session but never sees
-        it.
-        {waiting && !expired ? ' After you approve, this page goes on by itself.' : ''}
-      </p>
-      <div className="iii-cloud-signin-key">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="iii-cloud-disclose"
-          aria-expanded={keyOpen}
-          onClick={() => setShowKey(!keyOpen)}
-        >
-          {keyOpen ? <ChevronDown /> : <ChevronRight />}
-          Can't use a browser here? Use an API key
-        </Button>
-        {keyOpen ? (
-          <div className="iii-cloud-signin-form">
-            <p className="iii-cloud-desc">
-              For a project already on iii cloud. Create a key on{' '}
-              <a className="iii-cloud-link" href={connection.cloud_url} target="_blank" rel="noreferrer">
-                iii cloud's website
-                <NewTabHint />
-              </a>
-              , under your team's API keys. A key reaches one environment: it can check and deploy it. It can't create
-              projects or environments{blocked ? '.' : ', so adding a project needs the browser at least once.'}
-            </p>
-            <label className="iii-cloud-lbl" htmlFor="iii-cloud-secret-name">
-              Secret name
-            </label>
-            <Input
-              ref={nameRef}
-              id="iii-cloud-secret-name"
-              className="iii-cloud-mono"
-              value={secret}
-              onChange={(v) => setSecret(v.toUpperCase().replace(/[^A-Z0-9_]/g, ''))}
-            />
-            <span className="iii-cloud-lbl" aria-hidden>
-              API key
-            </span>
-            <Input type="password" aria-label="API key" autoComplete="off" value={typed} onChange={setTyped} />
-            <p className="iii-cloud-desc">The key stays in this machine's secrets, never in the chat.</p>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="iii-cloud-disclose"
-              aria-expanded={showIds}
-              onClick={() => setShowIds(!showIds)}
-            >
-              {showIds ? <ChevronDown /> : <ChevronRight />}
-              Environment ids, for an older iii cloud
-            </Button>
-            {showIds ? (
-              <>
-                <p className="iii-cloud-desc">
-                  Only an older iii cloud needs these. Signing in with the browser works without them.
-                </p>
-                <label className="iii-cloud-lbl" htmlFor="iii-cloud-env-ids">
-                  Environment
-                </label>
-                <Input
-                  id="iii-cloud-env-ids"
-                  className="iii-cloud-mono"
-                  placeholder="<team_id>/<environment_id>"
-                  aria-invalid={!idsOk}
-                  value={ids}
-                  onChange={setIds}
-                />
-              </>
-            ) : null}
-            <div className="iii-cloud-row">
+        <p className="iii-cloud-desc">
+          The session stays on this machine. If you ask your agent to help, it deploys with this session but never sees
+          it.
+          {waiting && !expired ? ' After you approve, this page goes on by itself.' : ''}
+        </p>
+        <div className="iii-cloud-signin-key">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="iii-cloud-disclose"
+            aria-expanded={keyOpen}
+            onClick={() => setShowKey(!keyOpen)}
+          >
+            {keyOpen ? <ChevronDown /> : <ChevronRight />}
+            Can't use a browser here? Use an API key
+          </Button>
+          {keyOpen ? (
+            <div className="iii-cloud-signin-form">
+              <p className="iii-cloud-desc">
+                For a project already on iii cloud. Create a key on{' '}
+                <a className="iii-cloud-link" href={connection.cloud_url} target="_blank" rel="noreferrer">
+                  iii cloud's website
+                  <NewTabHint />
+                </a>
+                , under your team's API keys. A key reaches one environment: it can check and deploy it. It can't create
+                projects or environments{blocked ? '.' : ', so adding a project needs the browser at least once.'}
+              </p>
+              <label className="iii-cloud-lbl" htmlFor="iii-cloud-secret-name">
+                Secret name
+              </label>
+              <Input
+                ref={nameRef}
+                id="iii-cloud-secret-name"
+                className="iii-cloud-mono"
+                value={secret}
+                onChange={(v) => setSecret(v.toUpperCase().replace(/[^A-Z0-9_]/g, ''))}
+              />
+              <span className="iii-cloud-lbl" aria-hidden>
+                API key
+              </span>
+              <Input type="password" aria-label="API key" autoComplete="off" value={typed} onChange={setTyped} />
+              <p className="iii-cloud-desc">The key stays in this machine's secrets, never in the chat.</p>
               <Button
-                variant="secondary"
+                variant="ghost"
                 size="sm"
-                disabled={!typed || !secret || !idsOk || busy === 'key'}
-                onClick={saveKey}
+                className="iii-cloud-disclose"
+                aria-expanded={showIds}
+                onClick={() => setShowIds(!showIds)}
               >
-                Save key
+                {showIds ? <ChevronDown /> : <ChevronRight />}
+                Environment ids, for an older iii cloud
               </Button>
-              {!typed || !secret || !idsOk ? (
-                <span className="iii-cloud-desc">
-                  {!secret
-                    ? 'Name the secret first.'
-                    : !typed
-                      ? 'Paste the key first.'
-                      : 'Fix the environment ids first.'}
-                </span>
+              {showIds ? (
+                <>
+                  <p className="iii-cloud-desc">
+                    Only an older iii cloud needs these. Signing in with the browser works without them.
+                  </p>
+                  <label className="iii-cloud-lbl" htmlFor="iii-cloud-env-ids">
+                    Environment
+                  </label>
+                  <Input
+                    id="iii-cloud-env-ids"
+                    className="iii-cloud-mono"
+                    placeholder="<team_id>/<environment_id>"
+                    aria-invalid={!idsOk}
+                    value={ids}
+                    onChange={setIds}
+                  />
+                </>
               ) : null}
+              <div className="iii-cloud-row">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!typed || !secret || !idsOk || busy === 'key'}
+                  onClick={saveKey}
+                >
+                  Save key
+                </Button>
+                {!typed || !secret || !idsOk ? (
+                  <span className="iii-cloud-desc">
+                    {!secret
+                      ? 'Name the secret first.'
+                      : !typed
+                        ? 'Paste the key first.'
+                        : 'Fix the environment ids first.'}
+                  </span>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ) : null}
-      </div>
-      {error && viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
+          ) : null}
+        </div>
+        {error && viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
       </div>
     </section>
   )

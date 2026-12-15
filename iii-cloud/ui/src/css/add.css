@@ -560,7 +560,7 @@
   background: var(--color-surface);
   box-shadow: 0 0 0 1px var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-optcard:focus-visible {
+[data-iii-ui='iii-cloud'] .iii-cloud-optcard:has(input:focus-visible) {
   outline: 2px solid var(--color-ink);
   outline-offset: 2px;
 }

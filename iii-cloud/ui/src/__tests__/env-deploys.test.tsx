@@ -485,7 +485,7 @@ describe("Deployments in the cloud's look", () => {
   })
 
   it('a failed newest deployment is a red notice with its ways on, and its row is open as a peek', async () => {
-    await mount(status, ctx({ at: 'deployments', env: DEV.id }), answers, )
+    await mount(status, ctx({ at: 'deployments', env: DEV.id }), answers)
     await settle()
     const notice = el.querySelector('[role=alert]')?.textContent ?? ''
     expect(notice).toContain('#7 failed at')
@@ -500,13 +500,19 @@ describe("Deployments in the cloud's look", () => {
     const acts = [...(rowOf(7)?.querySelectorAll('.cl-peek-actions button, .cl-peek-actions a') ?? [])].map((b) =>
       b.textContent?.replace(' (opens in a new tab)', ''),
     )
-    expect(acts).toEqual(['Ask your agent to fix it', 'Logs around it', 'Retry #7', 'Roll back to #5', 'Open in iii cloud'])
+    expect(acts).toEqual([
+      'Ask your agent to fix it',
+      'Logs around it',
+      'Retry #7',
+      'Roll back to #5',
+      'Open in iii cloud',
+    ])
     // Diagnosis closes it.
     await click(btn('Diagnosis of #7'))
     expect(rowOf(7)?.querySelector('.cl-peek')).toBeNull()
   })
 
-  it("Retry opens the dialog from the peek, and Cancel leaves everything as it was", async () => {
+  it('Retry opens the dialog from the peek, and Cancel leaves everything as it was', async () => {
     const h = await mount(status, ctx({ at: 'deployments', env: DEV.id }, 3), answers)
     await settle()
     await click(btn('Retry #7'))
@@ -529,7 +535,8 @@ describe("Deployments in the cloud's look", () => {
     expect(kpis).toContain('p90 2 min 40 s')
     expect(kpis).toContain('Checked here')
     expect(kpis).toContain('#6')
-    const tab = (t: string) => [...el.querySelectorAll('.cl-ftab')].find((b) => b.textContent?.startsWith(t)) as HTMLElement
+    const tab = (t: string) =>
+      [...el.querySelectorAll('.cl-ftab')].find((b) => b.textContent?.startsWith(t)) as HTMLElement
     expect(tab('All').textContent).toBe('All6')
     const bad = devDeploys.filter((d) => d.outcome === 'failed' || d.outcome === 'no_route')
     expect(tab('Failed').textContent).toBe(`Failed${bad.length}`)

@@ -7,8 +7,8 @@ import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react'
 import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'
-import { envPageUrl, plainMessage, plural } from './model'
 import * as cl from './cloud'
+import { envPageUrl, plainMessage, plural } from './model'
 import { Dot, NewTabHint, Notice } from './parts'
 import type { Route } from './route'
 import type { Status } from './types'
@@ -182,7 +182,13 @@ export function ConfigHistory({
   ) : null
 
   return (
-    <cl.Panel title="Configuration history" role="region" aria-label="Configuration history" end={link('In iii cloud')} flush>
+    <cl.Panel
+      title="Configuration history"
+      role="region"
+      aria-label="Configuration history"
+      end={link('In iii cloud')}
+      flush
+    >
       {summary ? <p className="iii-cloud-desc iii-cloud-hist-foot">{summary}</p> : null}
       {body ??
         (narrow ? (

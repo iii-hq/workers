@@ -37,12 +37,12 @@ import {
 import { Fragment, type ReactNode, useId, useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { clock } from './asked'
-import * as cl from './cloud'
 import { ConfigHistory, useConfigVersions } from './ConfigHistory'
+import * as cl from './cloud'
 import { useActions } from './hub'
 import { inWorkspace, OpenInIde } from './ide'
 import { isDatabaseVar, plainMessage, plural, projectName, servingDeploy, when } from './model'
-import { ErrorPanel, Mono, Notice, PlaceTitle, SectionCard, useDraft } from './parts'
+import { ErrorPanel, Mono, Notice, useDraft } from './parts'
 import type { EnvTabProps } from './route'
 import { SecretEntry, ValueField } from './SecretEntry'
 import type { SecretRequest, Status, Values, WorkerError } from './types'
@@ -193,7 +193,13 @@ function secretRows(s: Status, envId: string, values: Values | null, cloud: Clou
 /** The Value column of a set name: a variable's value (never a secret's, that is "stored"). */
 function valueText(r: Row): ReactNode {
   if (r.kind === 'secret') return <span className="iii-cloud-set-stored">•••••••• stored</span>
-  return r.value === '' ? <span className="iii-cloud-desc">Left empty</span> : r.value === null ? 'Set' : <Mono>{r.value}</Mono>
+  return r.value === '' ? (
+    <span className="iii-cloud-desc">Left empty</span>
+  ) : r.value === null ? (
+    'Set'
+  ) : (
+    <Mono>{r.value}</Mono>
+  )
 }
 
 /** When a saved value reaches the running machines. */
@@ -541,7 +547,9 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
       aria-label="Needs a value"
       end={
         <>
-          {narrow ? null : <span className="iii-cloud-desc">{`${c.envName}'s next deploy waits for these; the check asks for them too`}</span>}
+          {narrow ? null : (
+            <span className="iii-cloud-desc">{`${c.envName}'s next deploy waits for these; the check asks for them too`}</span>
+          )}
           <Button size="sm" variant="secondary" disabled={readOnly || !v} onClick={() => setDialog({ paste: false })}>
             {`Set ${plural(nNeeds, 'value')}`}
           </Button>
@@ -641,7 +649,12 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
 
   const optionalFold = optional.length ? (
     <div className="iii-cloud-set-optional">
-      <button type="button" className="iii-cloud-set-fold" aria-expanded={optionalOpen} onClick={() => setFold(!optionalOpen)}>
+      <button
+        type="button"
+        className="iii-cloud-set-fold"
+        aria-expanded={optionalOpen}
+        onClick={() => setFold(!optionalOpen)}
+      >
         {optionalOpen ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
         <Eyebrow>Optional · not set</Eyebrow>
         <cl.Count>{optional.length}</cl.Count>
@@ -769,8 +782,8 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         sub={
           v ? (
             <>
-              <Mono>{v.manifest}</Mono> {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'} in{' '}
-              {c.envName}{' '}
+              <Mono>{v.manifest}</Mono> {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'}{' '}
+              in {c.envName}{' '}
               <OpenInIde
                 host={host}
                 context={{
@@ -807,7 +820,15 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         ]}
       />
       {tab === 'history' ? (
-        <ConfigHistory host={host} status={status} envId={envId} envName={c.envName} narrow={narrow} go={go} list={versions} />
+        <ConfigHistory
+          host={host}
+          status={status}
+          envId={envId}
+          envName={c.envName}
+          narrow={narrow}
+          go={go}
+          list={versions}
+        />
       ) : (
         <>
           {v && readOnly ? <ReadOnly host={host} status={status} values={v} /> : null}
@@ -855,7 +876,12 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             </cl.Panel>
           ) : unanswered ? (
             names.length ? (
-              <cl.Panel title="Names your compose file reads" count={names.length} role="region" aria-label="Names your compose file reads">
+              <cl.Panel
+                title="Names your compose file reads"
+                count={names.length}
+                role="region"
+                aria-label="Names your compose file reads"
+              >
                 <div className="iii-cloud-set-chips">
                   {names.slice(0, 6).map((n) => (
                     <cl.Chip key={n}>
@@ -898,7 +924,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         </>
       )}
       {pending.length ? (
-        <div className="iii-cloud-set-unsaved" role="region" aria-label="Unsaved values">
+        <section className="iii-cloud-set-unsaved" aria-label="Unsaved values">
           <cl.Dot tone="warn" />
           <b>{`${plural(pending.length, 'value')} not saved`}</b>
           <span className="iii-cloud-set-unames">
@@ -913,7 +939,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           <Button variant="primary" disabled={saving} onClick={() => void saveTyped()}>
             {`Save ${plural(pending.length, 'value')}`}
           </Button>
-        </div>
+        </section>
       ) : null}
       {dialog && v ? (
         <ValuesDialog
