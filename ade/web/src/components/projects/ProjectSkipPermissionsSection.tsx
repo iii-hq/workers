@@ -59,13 +59,14 @@ export function ProjectSkipPermissionsSection({
   return (
     <fieldset
       data-project-skip-permissions=""
-      aria-describedby={error ? `${ids}-error` : `${ids}-hint`}
+      aria-describedby={error ? `${ids}-hint ${ids}-error` : `${ids}-hint`}
       className="flex min-w-0 flex-col gap-2"
     >
       <legend className="mb-2 text-sm font-medium text-ink">
         {SECTION_TITLE}
       </legend>
       <ProjectSegments
+        wrap
         name={`${ids}-mode`}
         idPrefix={ids}
         segments={MODES.map((value) => ({

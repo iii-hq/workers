@@ -5,18 +5,22 @@
 ### Added
 
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
-  Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts": on, the
-  Chat's Claude Code conversations run with `--dangerously-skip-permissions`
-  (`harness::chat-settings` `claude_code.skip_permissions`). Turning it on asks first ("Skip
-  permission prompts?", Cancel or Skip prompts); turning it off applies at once; it follows
-  `harness::chat-settings::on-changed`, so another device's change shows live. The project dialog
+  Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
+  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
+  `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
+  Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
+  applies at once; it follows `harness::chat-settings::on-changed`, so another device's change
+  shows live. A refused change puts back that one key (not the other settings) and says why until
+  the value moves on; with quick toggles only the latest change's answer counts. The project dialog
   (new and edit) gains "Permission prompts" beside the Claude Code account: Default (Ask) or Default
   (Skip), naming the global value, Skip or Ask, saved as `skip_permissions: {mode}` with
   `harness::projects::create|update`; choosing Skip asks with the same confirmation scoped to the
   project, and a project stored before the field reads as Default. Both show only where the
   harness reports `claude_code` in its chat settings and the engine has the `claude-code` harness
-  (D8); a `bad_setting` about `skip_permissions` lands under the section. The switch is in
-  settings search.
+  (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
+  Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
+  in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses

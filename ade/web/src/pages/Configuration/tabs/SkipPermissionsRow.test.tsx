@@ -4,7 +4,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
+import {
+  resetChatSettingsForTests,
+  seedChatSettingsForTests,
+} from '@/hooks/use-chat-settings'
 import type { ChatSettings } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
@@ -18,12 +21,19 @@ import {
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 // The engine: `harness::chat-settings::set` answers with what `answer` says
-// (the merged settings, or a rejection); every other call fails, so the
-// seeded stores stand. The `on-changed` handler is kept, to deliver a change
-// made on another device.
+// (the merged settings, or a rejection), or waits for the test when `hold`
+// is on; every other call fails, so the seeded stores stand. The
+// `on-changed` handlers this test's render registered are kept, to deliver a
+// change made on another device.
+interface Held {
+  resolve: (value: unknown) => void
+  reject: (reason: unknown) => void
+}
 const engine = vi.hoisted(() => ({
   calls: [] as [string, unknown][],
   answer: null as ((patch: unknown) => unknown) | null,
+  hold: false,
+  held: [] as Held[],
   onChanged: [] as ((payload: unknown) => void)[],
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -31,8 +41,15 @@ vi.mock('@/lib/iii-client', () => ({
     browserId: 'tab',
     call: async (fn: string, payload?: unknown) => {
       engine.calls.push([fn, payload])
-      if (fn === 'harness::chat-settings::set' && engine.answer) {
-        return engine.answer((payload as { patch: unknown }).patch)
+      if (fn === 'harness::chat-settings::set') {
+        if (engine.hold) {
+          return new Promise((resolve, reject) => {
+            engine.held.push({ resolve, reject })
+          })
+        }
+        if (engine.answer) {
+          return engine.answer((payload as { patch: unknown }).patch)
+        }
       }
       throw new Error('no engine in tests')
     },
@@ -83,7 +100,7 @@ function engineWith({
 let root: Root | null = null
 let host: HTMLElement | null = null
 
-function render() {
+async function render() {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -96,6 +113,9 @@ function render() {
       </TooltipProvider>,
     )
   })
+  // The store starts here: its first read fails (the seed stands) and it
+  // subscribes to on-changed.
+  await flush()
 }
 
 const row = () =>
@@ -114,12 +134,21 @@ const sets = () =>
 
 async function flush() {
   await act(async () => {
-    for (let i = 0; i < 5; i++) await Promise.resolve()
+    for (let i = 0; i < 10; i++) await Promise.resolve()
   })
+}
+
+async function turnOn() {
+  act(() => toggle()?.click())
+  act(() => confirmButton('Skip prompts')?.click())
+  await flush()
 }
 
 beforeEach(() => {
   engine.calls.length = 0
+  engine.hold = false
+  engine.held.length = 0
+  engine.onChanged.length = 0
   engine.answer = (patch) => ({
     settings: { ...settings(), ...(patch as object) },
   })
@@ -131,13 +160,13 @@ afterEach(() => {
   root = null
   setChatCapabilitiesForTests(null)
   setHarnessCatalogForTests(null)
-  seedChatSettingsForTests(null)
+  resetChatSettingsForTests()
 })
 
 describe('Settings › Chat › Skip permission prompts: who sees it (D8)', () => {
-  it('shows on a harness with claude_code and an engine with Claude Code', () => {
+  it('shows on a harness with claude_code and an engine with Claude Code', async () => {
     engineWith()
-    render()
+    await render()
     expect(row()?.textContent).toContain('Skip permission prompts')
     // The contract's subtitle, word for word, the flag in mono.
     expect(row()?.textContent).toContain(
@@ -150,31 +179,31 @@ describe('Settings › Chat › Skip permission prompts: who sees it (D8)', () =
     expect(isOn()).toBe(false)
   })
 
-  it('hides on a harness whose chat settings have no claude_code', () => {
+  it('hides on a harness whose chat settings have no claude_code', async () => {
     engineWith({ claudeCode: null })
-    render()
+    await render()
     expect(row()).toBeNull()
   })
 
-  it('hides on an engine without the claude-code harness', () => {
+  it('hides on an engine without the claude-code harness', async () => {
     engineWith({ harness: false })
-    render()
+    await render()
     expect(row()).toBeNull()
   })
 
-  it('hides on an engine without the chat settings', () => {
+  it('hides on an engine without the chat settings', async () => {
     setChatCapabilitiesForTests({ harnesses: true })
     setHarnessCatalogForTests({
       default: 'iii',
       harnesses: [BUILT_IN_HARNESS, CLAUDE_CODE],
     })
-    render()
+    await render()
     expect(row()).toBeNull()
   })
 
-  it('shows the stored value', () => {
+  it('shows the stored value', async () => {
     engineWith({ claudeCode: { skip_permissions: true } })
-    render()
+    await render()
     expect(isOn()).toBe(true)
   })
 })
@@ -182,7 +211,7 @@ describe('Settings › Chat › Skip permission prompts: who sees it (D8)', () =
 describe('Settings › Chat › Skip permission prompts: turning it on and off', () => {
   it('asks before turning it on, and Cancel leaves it off', async () => {
     engineWith()
-    render()
+    await render()
     act(() => toggle()?.click())
     // The contract's confirmation, word for word.
     expect(confirmDialog()?.textContent).toContain('Skip permission prompts?')
@@ -202,10 +231,9 @@ describe('Settings › Chat › Skip permission prompts: turning it on and off',
 
   it('turns it on once confirmed, with a claude_code patch', async () => {
     engineWith()
-    render()
-    act(() => toggle()?.click())
-    act(() => confirmButton('Skip prompts')?.click())
-    await flush()
+    await render()
+    await turnOn()
+    expect(confirmDialog()).toBeNull()
     expect(sets()).toEqual([
       [
         'harness::chat-settings::set',
@@ -217,7 +245,7 @@ describe('Settings › Chat › Skip permission prompts: turning it on and off',
 
   it('turns it off at once, without asking', async () => {
     engineWith({ claudeCode: { skip_permissions: true } })
-    render()
+    await render()
     act(() => toggle()?.click())
     expect(confirmDialog()).toBeNull()
     await flush()
@@ -235,27 +263,84 @@ describe('Settings › Chat › Skip permission prompts: turning it on and off',
     engine.answer = () => {
       throw new Error('the harness is restarting')
     }
-    render()
+    await render()
     act(() => toggle()?.click())
     await flush()
     expect(isOn()).toBe(true)
     expect(row()?.textContent).toContain('Not saved: the harness is restarting')
   })
 
+  it('clears the refusal once a change is saved, turning off included', async () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    engine.answer = () => {
+      throw new Error('the harness is restarting')
+    }
+    await render()
+    act(() => toggle()?.click())
+    await flush()
+    expect(row()?.textContent).toContain('Not saved')
+    engine.answer = (patch) => ({
+      settings: { ...settings(), ...(patch as object) },
+    })
+    act(() => toggle()?.click())
+    await flush()
+    expect(isOn()).toBe(false)
+    expect(row()?.textContent).not.toContain('Not saved')
+    expect(row()?.textContent).toContain('Projects can override this.')
+  })
+
+  it('clears the refusal once another device changes the value', async () => {
+    engineWith()
+    engine.answer = () => {
+      throw new Error('the harness is restarting')
+    }
+    await render()
+    await turnOn()
+    expect(isOn()).toBe(false)
+    expect(row()?.textContent).toContain('Not saved')
+    act(() =>
+      engine.onChanged[0]?.({
+        settings: settings({ skip_permissions: true }),
+      }),
+    )
+    expect(isOn()).toBe(true)
+    expect(row()?.textContent).not.toContain('Not saved')
+  })
+
+  it('ignores an earlier change that ends after a later one', async () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    engine.hold = true
+    await render()
+    // Off, then on again, before either answer comes.
+    act(() => toggle()?.click())
+    await flush()
+    await turnOn()
+    expect(engine.held).toHaveLength(2)
+    expect(isOn()).toBe(true)
+    // The later (on) is saved; the earlier (off) is refused afterwards.
+    engine.held[1]?.resolve({
+      settings: settings({ skip_permissions: true }),
+    })
+    await flush()
+    engine.held[0]?.reject(new Error('the harness is restarting'))
+    await flush()
+    expect(isOn()).toBe(true)
+    expect(row()?.textContent).not.toContain('Not saved')
+  })
+
   it('follows a change made on another device (on-changed)', async () => {
     engineWith()
-    render()
-    // The store starts observing once the engine has the chat settings.
-    await flush()
-    expect(engine.onChanged.length).toBeGreaterThan(0)
+    await render()
+    // This render's store subscribed, once.
+    expect(engine.onChanged).toHaveLength(1)
     act(() =>
-      engine.onChanged.at(-1)?.({
+      engine.onChanged[0]?.({
         settings: settings({ skip_permissions: true }),
       }),
     )
     expect(isOn()).toBe(true)
     act(() =>
-      engine.onChanged.at(-1)?.({
+      engine.onChanged[0]?.({
         settings: settings({ skip_permissions: false }),
       }),
     )

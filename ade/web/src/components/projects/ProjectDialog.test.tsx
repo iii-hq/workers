@@ -773,7 +773,8 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     })
     expect(confirmDialog()).toBeNull()
     expect(checked()).toBe('on')
-    // Choosing the checked Skip again asks nothing.
+    // A click on the chosen Skip is no new choice (a checked radio fires no
+    // change): it must not ask again, which a click handler would.
     await choose('Skip')
     expect(confirmDialog()).toBeNull()
     await act(async () => {
@@ -889,8 +890,14 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     await act(async () => {
       button('Create project')?.click()
     })
-    expect(section()?.querySelector('[role="alert"]')?.textContent).toBe(
-      'Choose inherit, on or off.',
+    const alert = section()?.querySelector('[role="alert"]')
+    expect(alert?.textContent).toBe('Choose inherit, on or off.')
+    // The group keeps its hint and adds the error.
+    const described = section()?.getAttribute('aria-describedby')?.split(' ')
+    expect(described).toHaveLength(2)
+    expect(described?.[1]).toBe(alert?.id)
+    expect(document.getElementById(described?.[0] ?? '')?.textContent).toBe(
+      "Skip runs Claude Code with --dangerously-skip-permissions in this project's conversations.",
     )
   })
 })

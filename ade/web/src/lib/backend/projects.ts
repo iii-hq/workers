@@ -420,7 +420,12 @@ export function parseProjectError(err: unknown): ProjectError | null {
     }
   }
   const code = errorCode(err)
-  return code ? { code } : null
+  if (!code) return null
+  // Only the code survived; keep the setting it names, if it does.
+  const record =
+    err && typeof err === 'object' ? (err as Record<string, unknown>) : {}
+  const field = str(record.field) ?? str(detailsOf(record).field)
+  return field ? { code, field } : { code }
 }
 
 /** Where a project error belongs in the dialog, with its copy (§1.3.2). */
@@ -499,14 +504,19 @@ export function describeProjectError(
           said ?? 'Follow the global account, or pin to one of the accounts',
       }
     case 'bad_setting':
-      // claude-code-skip-permissions §2: the harness names the field.
+      // The harness names the setting in `field` (every `bad_setting` has
+      // since phase 3): auto-compact's and the Permission prompts' go under
+      // their sections; any other, or none, under the form.
+      if (parsed.field?.startsWith('autocompact')) {
+        return {
+          field: 'autocompact',
+          message: said ?? autocompactRejection(parsed.code),
+        }
+      }
       if (parsed.field?.startsWith('skip_permissions')) {
         return { field: 'skipPermissions', message: said ?? SKIP_REJECTED }
       }
-      return {
-        field: 'autocompact',
-        message: said ?? autocompactRejection(parsed.code),
-      }
+      return { field: 'form', message: said ?? errText(err) }
     case 'bad_tokens':
     case 'bad_instructions':
       return {

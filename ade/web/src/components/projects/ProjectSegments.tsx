@@ -1,4 +1,5 @@
 import type { Ref } from 'react'
+import { cn } from '@/lib/utils'
 
 export interface ProjectSegment<T extends string> {
   value: T
@@ -21,6 +22,7 @@ export function ProjectSegments<T extends string>({
   value,
   onChange,
   choiceRef,
+  wrap = false,
 }: {
   /** The radios' shared `name`. */
   name: string
@@ -31,6 +33,11 @@ export function ProjectSegments<T extends string>({
   onChange: (next: T) => void
   /** The checked radio, for the dialog opened on this section. */
   choiceRef?: Ref<HTMLInputElement>
+  /**
+   * A label too long for its segment wraps onto a second line (the row
+   * grows) instead of being cut: "Default (Skip)" in a phone-wide dialog.
+   */
+  wrap?: boolean
 }) {
   return (
     <div className="grid auto-cols-fr grid-flow-col gap-0.5 rounded-lg bg-muted p-0.5">
@@ -40,7 +47,12 @@ export function ProjectSegments<T extends string>({
           <label
             key={segment.value}
             data-checked={checked || undefined}
-            className="relative flex h-8 cursor-pointer items-center justify-center rounded-md px-2 text-center text-body font-medium text-ink-faint transition-colors duration-(--motion-duration-control) hover:text-ink has-focus-visible:ring-3 has-focus-visible:ring-ring/50 data-checked:bg-background dark:data-checked:bg-input/30 data-checked:text-ink data-checked:shadow-xs data-checked:ring-1 data-checked:ring-border pointer-coarse:h-11"
+            className={cn(
+              'relative flex cursor-pointer items-center justify-center rounded-md px-2 text-center text-body font-medium text-ink-faint transition-colors duration-(--motion-duration-control) hover:text-ink has-focus-visible:ring-3 has-focus-visible:ring-ring/50 data-checked:bg-background dark:data-checked:bg-input/30 data-checked:text-ink data-checked:shadow-xs data-checked:ring-1 data-checked:ring-border',
+              wrap
+                ? 'min-h-8 py-1 pointer-coarse:min-h-11'
+                : 'h-8 pointer-coarse:h-11',
+            )}
           >
             <input
               ref={checked ? choiceRef : undefined}
@@ -52,7 +64,9 @@ export function ProjectSegments<T extends string>({
               onChange={() => onChange(segment.value)}
               className="sr-only"
             />
-            <span className="truncate">{segment.label}</span>
+            <span className={wrap ? 'leading-tight' : 'truncate'}>
+              {segment.label}
+            </span>
           </label>
         )
       })}

@@ -363,31 +363,34 @@ describe('project errors', () => {
   })
 
   // Phase 3's typed rejections (D167) go under the Auto-compact section,
-  // with the harness's words, or ours when it sent only the code.
+  // with the harness's words, or ours when it sent only the code and the
+  // field it names.
   it.each([
-    ['bad_tokens', 'Between 20k and 2M tokens'],
-    ['bad_instructions', 'Up to 1,000 characters'],
+    ['bad_tokens', 'autocompact.tokens', 'Between 20k and 2M tokens'],
+    ['bad_instructions', 'autocompact.instructions', 'Up to 1,000 characters'],
     [
       'bad_setting',
+      'autocompact',
       "Use the global setting, a size, or only the model's limit",
     ],
-  ])('puts %s under the auto-compact section', (code, words) => {
+  ])('puts %s under the auto-compact section', (code, field, words) => {
     const context = { name: 'n', folders: [] }
-    expect(describeProjectError({ code }, context)).toEqual({
+    expect(describeProjectError({ code, field }, context)).toEqual({
       field: 'autocompact',
       message: words,
     })
     expect(
       describeProjectError(
-        wire({ code, message: 'Said by the harness' }),
+        wire({ code, message: 'Said by the harness', field }),
         context,
       ),
     ).toEqual({ field: 'autocompact', message: 'Said by the harness' })
   })
 })
 
-// claude-code-skip-permissions §2: a `bad_setting` naming `skip_permissions`
-// goes under the Permission prompts section; any other stays auto-compact's.
+// claude-code-skip-permissions §2: a `bad_setting` goes where its `field`
+// says: `skip_permissions` under the Permission prompts section,
+// `autocompact` under Auto-compact, anything else (or none) under the form.
 describe('a skip_permissions rejection', () => {
   const wire = (body: Record<string, unknown>) => ({
     code: 'invocation_failed',
@@ -441,5 +444,30 @@ describe('a skip_permissions rejection', () => {
         context,
       ),
     ).toEqual({ field: 'autocompact', message: 'x' })
+    // Only the code and the field survived.
+    expect(
+      describeProjectError(
+        { code: 'bad_setting', field: 'skip_permissions.mode' },
+        context,
+      ),
+    ).toEqual({
+      field: 'skipPermissions',
+      message: 'Choose Default, Skip or Ask',
+    })
+  })
+
+  it('puts one naming another setting, or none, under the form', () => {
+    expect(
+      describeProjectError(
+        wire({ code: 'bad_setting', message: 'y', field: 'color' }),
+        context,
+      ),
+    ).toEqual({ field: 'form', message: 'y' })
+    expect(
+      describeProjectError(
+        wire({ code: 'bad_setting', message: 'z' }),
+        context,
+      ),
+    ).toEqual({ field: 'form', message: 'z' })
   })
 })

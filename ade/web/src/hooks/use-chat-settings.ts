@@ -86,6 +86,54 @@ function stop(): void {
   set(null)
 }
 
+/* ── claude_code.skip_permissions (claude-code-skip-permissions §1) ── */
+
+/** The settings with `claude_code.skip_permissions` set, the rest as they are. */
+function withSkip(settings: ChatSettings, on: boolean): ChatSettings {
+  const claudeCode =
+    settings.claude_code &&
+    typeof settings.claude_code === 'object' &&
+    !Array.isArray(settings.claude_code)
+      ? (settings.claude_code as Record<string, unknown>)
+      : {}
+  return { ...settings, claude_code: { ...claudeCode, skip_permissions: on } }
+}
+
+/** The latest switch change; an earlier one that ends after it is ignored. */
+let skipRequest = 0
+
+/**
+ * Write the switch: shown at once, then the harness's merged answer. Only
+ * the latest change writes its answer or rolls back. A rollback touches
+ * `claude_code.skip_permissions` alone, so a change another device made to
+ * another setting meanwhile stays, and the harness is read again to settle
+ * what an overlapping earlier change may have left.
+ */
+async function setSkipPermissions(on: boolean): Promise<void> {
+  const seq = ++skipRequest
+  const was = parseClaudeCodeSettings(state.settings)?.skipPermissions
+  if (state.settings) set(withSkip(state.settings, on))
+  try {
+    const answer = await setChatSettings(skipPermissionsPatch(on))
+    if (seq === skipRequest) set(answer)
+  } catch (err) {
+    if (seq === skipRequest) {
+      if (state.settings && was !== undefined) {
+        set(withSkip(state.settings, was))
+      }
+      void getChatSettings().then(
+        (settings) => {
+          if (seq === skipRequest) set(settings)
+        },
+        () => {
+          // keep the rolled-back value
+        },
+      )
+    }
+    throw err
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -127,7 +175,7 @@ export interface ChatSettingsApi {
   /**
    * Turn "Skip permission prompts" on or off
    * (`{claude_code: {skip_permissions}}`). A rejection is thrown back with
-   * the shown value restored.
+   * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
 }
@@ -174,25 +222,7 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
         }
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
-      setSkipPermissions: async (on: boolean) => {
-        const before = current.settings
-        if (before) {
-          const claudeCode =
-            before.claude_code && typeof before.claude_code === 'object'
-              ? (before.claude_code as Record<string, unknown>)
-              : {}
-          set({
-            ...before,
-            claude_code: { ...claudeCode, skip_permissions: on },
-          })
-        }
-        try {
-          set(await setChatSettings(skipPermissionsPatch(on)))
-        } catch (err) {
-          set(before)
-          throw err
-        }
-      },
+      setSkipPermissions,
     }),
     [available, current],
   )
@@ -201,4 +231,14 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
 /** Tests and stories. */
 export function seedChatSettingsForTests(settings: ChatSettings | null): void {
   set(settings)
+}
+
+/**
+ * Tests: stop observing and forget everything, so the next view that asks
+ * starts the store (and its `on-changed` subscription) afresh.
+ */
+export function resetChatSettingsForTests(): void {
+  stop()
+  skipRequest = 0
+  set(null)
 }
