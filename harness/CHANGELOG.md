@@ -93,6 +93,12 @@
 
 ### Fixed
 
+- A conversation of an external harness (`claude-code`, an ACP agent) that `harness::send`
+  created, or sent to, never joined the project of its working folder: the external path left
+  before membership on send, so its project's account pin and `skip_permissions` were ignored
+  and the turn followed the global settings. It is now stamped as an iii conversation is
+  (only without a `project_id`, `"none"` kept; the default folder only for a conversation the
+  send creates), before the turn starts.
 - An iii agent's `harness::ask` card stayed `open` (and a `question` item of the Needs-you index
   for every app) after the person answered it the way its tool result says, with their next
   message: the apps send the card's `Header: answer` lines through `harness::send`, and only

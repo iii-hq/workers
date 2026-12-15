@@ -63,6 +63,9 @@ pub(crate) struct Data {
     /// `session::ensure` answer one listed here with its own row.
     pub(crate) own_sessions: bool,
     pub(crate) sessions: BTreeMap<String, Value>,
+    /// `session::patch-meta` merges its `set`/`unset` into the session's row
+    /// in `sessions`, else into `metadata`; unset, it is not registered.
+    pub(crate) patch_meta: bool,
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
@@ -208,6 +211,23 @@ impl Data {
                     self.metadata = p["metadata"].clone();
                 }
                 Ok(json!({"session_id":"s-new"}))
+            }
+            "session::patch-meta" if self.patch_meta => {
+                let metadata = match self.sessions.get_mut(session) {
+                    Some(row) => &mut row["metadata"],
+                    None => &mut self.metadata,
+                };
+                if !metadata.is_object() {
+                    *metadata = json!({});
+                }
+                let map = metadata.as_object_mut().unwrap();
+                for key in p["unset"].as_array().into_iter().flatten() {
+                    map.remove(key.as_str().unwrap_or_default());
+                }
+                for (key, value) in p["set"].as_object().into_iter().flatten() {
+                    map.insert(key.clone(), value.clone());
+                }
+                Ok(json!({"meta":{"session_id":session,"metadata":metadata.clone()}}))
             }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
             "session::messages" if self.fail_messages => Err("store unavailable".into()),
@@ -3951,6 +3971,121 @@ async fn a_sub_agent_chain_follows_its_root_s_project() {
     assert_eq!(
         crate::skip_permissions::resolve(&stack.deps, "s1", None).await,
         crate::skip_permissions::TurnSkipPermissions::unresolved()
+    );
+}
+
+// Prevents (QA-2): a claude-code conversation `harness::send` created, or
+// one it sent to, that never joined the project of its folder, as an iii
+// one does (membership on send, D8): its project's skip_permissions (and
+// pinned account) were ignored, the turn followed the global switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_send_joins_the_project_of_its_folder() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    stack.data.lock().unwrap().patch_meta = true;
+    let asks = project_with(&stack, "acme-web", "off").await;
+
+    // A conversation this send creates, in a folder of the project.
+    let sent = handle(
+        &stack.deps,
+        request(json!({
+            "message": "hello", "harness": "claude-code",
+            "options": { "metadata": { "fs_scope": { "root": "/home/dev/acme-web/app" } } }
+        })),
+    )
+    .await
+    .unwrap();
+
+    let stamps = stack.calls("session::patch-meta");
+    assert_eq!(stamps.len(), 1);
+    assert_eq!(stamps[0]["session_id"], json!(sent.session_id));
+    assert_eq!(stamps[0]["set"], json!({ "project_id": asks }));
+    let turns = stack.calls("claude-code::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(
+        turns[0]["skip_permissions"],
+        json!({ "on": false, "source": "project" })
+    );
+}
+
+// Prevents (QA-2): a claude-code conversation that exists (opened by a send
+// before it had a project) and is sent to again keeps skipping: its stored
+// folder decides, as for an iii conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_to_an_existing_claude_code_conversation_stamps_its_project() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    let asks = project_with(&stack, "acme-web", "off").await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.patch_meta = true;
+        data.sessions.insert(
+            "s1".into(),
+            json!({"session_id":"s1","harness":"claude-code",
+                "metadata":{"fs_scope":{"root":"/home/dev/acme-web"}}}),
+        );
+    }
+
+    let turn = claude_code_turn(&stack).await;
+
+    assert_eq!(
+        stack.data.lock().unwrap().sessions["s1"]["metadata"]["project_id"],
+        json!(asks)
+    );
+    assert_eq!(
+        turn["skip_permissions"],
+        json!({ "on": false, "source": "project" })
+    );
+}
+
+// Prevents: membership on send overriding a choice: a conversation kept out
+// of every project (`"none"`) or already in one is never stamped, and an
+// existing conversation with no folder of its own does not join the project
+// of the default folder (an iii send stamps that one only on a new chat).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn membership_on_a_claude_code_send_keeps_a_choice() {
+    for (metadata, expected) in [
+        (
+            json!({"fs_scope":{"root":"/home/dev/acme-web"},"project_id":"none"}),
+            json!({ "on": true, "source": "global" }),
+        ),
+        (json!({}), json!({ "on": true, "source": "global" })),
+    ] {
+        let (stack, _dir) = claude_code_harness(true).await;
+        project_with(&stack, "acme-web", "off").await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.default_filesystem_root = Some("/home/dev/acme-web".into());
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.patch_meta = true;
+            data.sessions.insert(
+                "s1".into(),
+                json!({"session_id":"s1","harness":"claude-code","metadata":metadata}),
+            );
+        }
+
+        let turn = claude_code_turn(&stack).await;
+
+        assert!(stack.calls("session::patch-meta").is_empty(), "{metadata}");
+        assert_eq!(turn["skip_permissions"], expected, "{metadata}");
+    }
+    // Already in a project: that project decides, no stamp.
+    let (stack, _dir) = claude_code_harness(false).await;
+    project_with(&stack, "acme-web", "off").await;
+    let skips = project_with(&stack, "acme-api", "on").await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.patch_meta = true;
+        data.sessions.insert(
+            "s1".into(),
+            json!({"session_id":"s1","harness":"claude-code",
+                "metadata":{"fs_scope":{"root":"/home/dev/acme-web"},"project_id":skips}}),
+        );
+    }
+    let turn = claude_code_turn(&stack).await;
+    assert!(stack.calls("session::patch-meta").is_empty());
+    assert_eq!(
+        turn["skip_permissions"],
+        json!({ "on": true, "source": "project" })
     );
 }
 

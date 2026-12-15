@@ -1350,7 +1350,10 @@ keeps it out on purpose. `bring_existing` stamps the root conversations whose
 `project_id` from its conversations; `assign` moves each conversation with its
 sub-agents (`parent_session_id`) and side chats (`side_chat_of`).
 `harness::send` stamps `project_id` on a conversation that has none when its
-working folder belongs to a project, and a sub-agent copies its parent's.
+working folder belongs to a project, before its turn starts, whatever harness
+runs it (an iii or a `claude-code` conversation alike; the default folder
+counts only for a conversation the send creates), and a sub-agent copies its
+parent's.
 Every write goes through `session::patch-meta`, with `touch: false`: moving
 a conversation in or out of a project keeps its `updated_at`, so the lists
 sorted by it keep their order. A refusal is one JSON object
