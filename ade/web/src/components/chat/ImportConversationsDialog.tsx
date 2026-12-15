@@ -1297,6 +1297,14 @@ export function ImportConversationsDialog({
   const [step, setStep] = useState<'list' | 'preview'>('list')
   // The preview column, focused when Try again unmounts itself and the list is out of sight.
   const paneRef = useRef<HTMLDivElement>(null)
+  // Below @2xl a step hides the other column and the control that had focus in it: what takes the focus once the step shows.
+  const stepFocus = useRef<'pane' | 'row' | null>(null)
+  const rowButton = (id: string | null) =>
+    id === null
+      ? null
+      : (listRef.current?.querySelector<HTMLButtonElement>(
+          `[data-import-row="${CSS.escape(id)}"] [data-row-button]`,
+        ) ?? null)
   const [preview, setPreview] = useState<ConversationPreview | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -1506,6 +1514,18 @@ export function ImportConversationsDialog({
     previewedId !== null && status[previewedId] === 'done'
   // With nothing previewed (an agent that stops replaying, a search that hides the opened row) the preview step has no way back.
   const layoutStep = listedAgent && previewedId === null ? 'list' : step
+  useEffect(() => {
+    const to = stepFocus.current
+    stepFocus.current = null
+    // Two columns leave the list in sight, and the focus on its row.
+    if (to === 'pane' && listRef.current?.checkVisibility?.() === false)
+      paneRef.current?.focus()
+    else if (to === 'row') rowButton(rowOpenId)?.focus()
+  })
+  const back = () => {
+    stepFocus.current = 'row'
+    setStep('list')
+  }
   const previewedSession =
     sessions?.status === 'ok'
       ? (sessions.sessions.find((s) => s.agent_session_id === previewedId) ??
@@ -1635,11 +1655,7 @@ export function ImportConversationsDialog({
     if (!next) return
     setOpenId(next.id)
     setPreviewOpened(true)
-    listRef.current
-      ?.querySelector<HTMLButtonElement>(
-        `[data-import-row="${CSS.escape(next.id)}"] [data-row-button]`,
-      )
-      ?.focus()
+    rowButton(next.id)?.focus()
   }
 
   async function loadMore() {
@@ -1992,7 +2008,10 @@ export function ImportConversationsDialog({
                         setPreviewOpened(true)
                         // A listed session the agent cannot replay has no preview step: opening it ticks it.
                         if (listedAgent && !previewable) toggle(conversation.id)
-                        else setStep('preview')
+                        else {
+                          stepFocus.current = 'pane'
+                          setStep('preview')
+                        }
                       }}
                       onKeyDown={(event) => rowKeyDown(conversation.id, event)}
                     />
@@ -2105,16 +2124,12 @@ export function ImportConversationsDialog({
                     onToggle={
                       previewedId ? () => toggle(previewedId) : undefined
                     }
-                    onBack={() => setStep('list')}
+                    onBack={back}
                     onRetry={() => {
                       setShownPreview(null)
                       setPreviewRetry((n) => n + 1)
                       // Try again unmounts itself: focus the previewed row, or the pane when the list is hidden (a hidden row takes no focus).
-                      const row = previewedId
-                        ? listRef.current?.querySelector<HTMLButtonElement>(
-                            `[data-import-row="${CSS.escape(previewedId)}"] [data-row-button]`,
-                          )
-                        : null
+                      const row = rowButton(previewedId)
                       row?.focus()
                       if (!row || document.activeElement !== row)
                         paneRef.current?.focus()
@@ -2140,7 +2155,7 @@ export function ImportConversationsDialog({
                     busy={busy}
                     continuing={continuing}
                     onToggle={openId ? () => toggle(openId) : undefined}
-                    onBack={() => setStep('list')}
+                    onBack={back}
                   />
                 )}
               </div>

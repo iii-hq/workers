@@ -1065,6 +1065,44 @@ it('keeps keyboard focus in the dialog after Try again', async () => {
   ).toBe(true)
 })
 
+it('hands keyboard focus to the column a step shows when it hides the other', async () => {
+  // jsdom lays nothing out: answer as the narrow dialog does, where a step hides the other column.
+  const proto = Element.prototype as { checkVisibility?: () => boolean }
+  const real = proto.checkVisibility
+  proto.checkVisibility = () => false
+  try {
+    withAgents(list(), undefined, () => replay('The parser is fixed.'))
+    await openDialog()
+    await pickSource('OpenCode')
+    rowButton('ses_1').focus()
+    await click(rowButton('ses_1'))
+    expect(dataStep()).toBe('preview')
+    const pane = document.querySelectorAll('[data-step]')[1]
+    expect(pane?.querySelector('[aria-label="Preview"]')).not.toBeNull()
+    expect(document.activeElement).toBe(pane)
+    const backButton = document.querySelector<HTMLElement>(
+      '[aria-label="Back to chats"]',
+    )
+    if (!backButton) throw new Error('no Back to chats button')
+    backButton.focus()
+    await click(backButton)
+    expect(dataStep()).toBe('list')
+    expect(document.activeElement).toBe(rowButton('ses_1'))
+  } finally {
+    proto.checkVisibility = real
+  }
+})
+
+it('keeps keyboard focus on the row while the list stays in sight', async () => {
+  withAgents(list(), undefined, () => replay('The parser is fixed.'))
+  await openDialog()
+  await pickSource('OpenCode')
+  rowButton('ses_1').focus()
+  await click(rowButton('ses_1'))
+  expect(dataStep()).toBe('preview')
+  expect(document.activeElement).toBe(rowButton('ses_1'))
+})
+
 it('throws away a replay that answers after the dialog closed', async () => {
   const kit = deferred()
   withAgents(list(), undefined, kit.preview)
