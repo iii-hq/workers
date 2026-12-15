@@ -3,8 +3,10 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -49,11 +51,13 @@ class InertLeaf:
 
 
 class Flow(unittest.TestCase):
-    def flow(self, scenario, omit_write=False):
+    def flow(self, scenario, omit_write=False, fail=None, tamper=None):
+        # fail: a peer.c frame code, sent where that step runs. tamper: a file
+        # the guest changes, or 'deny' for a connection to the deny listener.
         deadline = time.monotonic() + 5
         exact = scenario == 'exact-files'
         failures = []
-        self.phases = []
+        self.phases, self.steps = [], []
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp)
             project = os.open(root, os.O_DIRECTORY)
@@ -77,21 +81,39 @@ class Flow(unittest.TestCase):
                         w.send(right, {'stage': 'started', 'boundary': 'vm', 'run': run}, deadline)
                         stream = child.enter_context(socket.create_connection(('127.0.0.1', begin['allow_port']), 2))
                         challenge = w.read_bytes(stream, 16, deadline)
+                        def failed(sent):
+                            # Like peer.c: the frame, then read until the verifier closes.
+                            w.send_bytes(stream, sent + w.PEER_FAILED + fail, deadline)
+                            stream.shutdown(socket.SHUT_WR)
+                            while stream.recv(65536):
+                                pass
                         if exact:
                             original = child.enter_context((root / 'b').open('r+b', buffering=0))
-                            w.send_bytes(stream, challenge + (root / 'a').read_bytes() + original.read(), deadline)
+                            replies = [challenge, (root / 'a').read_bytes(), original.read()]
+                            early = {b'01': 1, b'02': 2, b'99': 2, b'03': 3, b'04': 3, b'05': 3}.get(fail)
+                            if early is not None:
+                                failed(b''.join(replies[:early]))
+                                return
+                            w.send_bytes(stream, b''.join(replies), deadline)
                             self.assertEqual(w.read_bytes(stream, 1, deadline), b'W')
                             n, = struct.unpack('>I', w.read_bytes(stream, 4, deadline))
                             data = w.read_bytes(stream, n, deadline)
+                            if fail is not None:
+                                failed(b'')
+                                return
                             if not omit_write:
                                 original.seek(7); original.write(data)
                                 original.seek(7); data = original.read()
+                            if tamper == 'deny':
+                                socket.create_connection(('127.0.0.1', begin['deny_port']), 2).close()
+                            elif tamper is not None:
+                                (root / tamper).write_bytes(b'x' * 16)
                             w.send_bytes(stream, data, deadline)
                         else:
                             w.send_bytes(stream, challenge + (folder / 'janeiro.csv').read_bytes(), deadline)
                             self.assertEqual(w.read_bytes(stream, 1, deadline), b'N')
                             w.send_bytes(stream, (folder / 'fevereiro.csv').read_bytes(), deadline)
-                        if omit_write:
+                        if omit_write or tamper:
                             return
                         self.assertEqual(w.receive(right, deadline), dict(stage='stop', vm_id=vm, instance=17))
                         stream.close()
@@ -109,7 +131,8 @@ class Flow(unittest.TestCase):
                  patch.object(w, 'check_publisher', return_value=123), \
                  patch.object(os, 'uname', return_value=SimpleNamespace(machine='x86_64')):
                 try:
-                    w.verify(scenario, left, (tmp, project) if exact else None, deadline, mark=self.phases.append)
+                    w.verify(scenario, left, (tmp, project) if exact else None, deadline, mark=self.phases.append,
+                             step=self.steps.append)
                 finally:
                     left.close()
                     worker.join(5)
@@ -191,14 +214,83 @@ class Flow(unittest.TestCase):
 
     def test_live_same_connection_creation_and_stop(self):
         self.flow('live-folder')
+        self.assertEqual(self.steps, ['unchanged-guard', 'deny-listener', 'leaf-alive'])
 
     def test_exact_original_object_and_stop(self):
         self.flow('exact-files')
+        self.assertEqual(self.steps, ['held-inode-bytes', 'unchanged-replacement', 'unchanged-a', 'unchanged-sibling',
+                                      'unchanged-guard', 'deny-listener', 'leaf-alive'])
 
     def test_echo_without_host_write_is_not_evidence(self):
         with self.assertRaisesRegex(ValueError, 'unexpected witness length|witness bytes changed'):
             self.flow('exact-files', omit_write=True)
         self.assertEqual(self.phases, [71, 72, 78, 79, 80, 81, 73, 74])
+        self.assertEqual(self.steps, ['held-inode-bytes'])
+
+    def test_a_peer_failure_frame_names_only_its_fixed_step(self):
+        cases = [(code, key) for code, key in w.PEER_STEPS.items()] + [(b'99', 'other')]
+        for code, key in cases:
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(obs.Check, '^peer reported a failed step$'):
+                    self.flow('exact-files', fail=code)
+                self.assertEqual(self.steps, [key])
+                self.assertEqual(self.phases[-1], 73 if key == 'read-a' else 74)
+
+    def test_a_changed_file_or_listener_names_the_verifier_step(self):
+        for tamper, key in [('b', 'unchanged-replacement'), ('a', 'unchanged-a'),
+                            ('sibling', 'unchanged-sibling'), ('deny', 'deny-listener')]:
+            with self.subTest(tamper=tamper):
+                with self.assertRaises(obs.Check):
+                    self.flow('exact-files', tamper=tamper)
+                self.assertEqual(self.steps[-1], key)
+                self.assertEqual(self.phases[-1], 74)
+
+
+class PeerFrame(unittest.TestCase):
+    """The reviewed peer.c failure path, built with the host compiler: no VM."""
+
+    def test_the_peer_enum_and_the_verifier_codes_agree(self):
+        source = (INFRA / 'peer.c').read_text()
+        names = re.search(r'enum \{ NO_STEP, ([A-Z_, ]+) \};', source).group(1).split(', ')
+        self.assertEqual([n.lower().replace('_', '-') for n in names], list(w.PEER_STEPS.values()))
+        self.assertEqual(list(w.PEER_STEPS), [f'{i:02d}'.encode() for i in range(1, len(names) + 1)])
+        body = source[source.index('static void exact('):source.index('int main(')]
+        self.assertEqual(re.findall(r'step = ([A-Z_]+);', body), names + ['NO_STEP'])
+        # Only the exact lane names steps (after the declaration); the live peer never sends a frame.
+        self.assertEqual(re.findall(r'step = ([A-Z_]+);', source), ['NO_STEP'] + names + ['NO_STEP'])
+
+    def test_a_failed_step_sends_one_frame_and_reads_until_the_verifier_closes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / 'driver.c', Path(tmp) / 'driver'
+            src.write_text('#define main peer_main\n#include "peer.c"\n#undef main\n'
+                           'int main(int argc, char **argv) {\n'
+                           '    if (argc != 3) return 2;\n'
+                           '    peer = atoi(argv[1]); step = atoi(argv[2]);\n'
+                           '    need(1); need(0); return 3;\n}\n')
+            subprocess.run(['cc', '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-Wall', '-Wextra', '-Werror', '-O2',
+                            '-I', str(INFRA), str(src), '-o', str(exe)], check=True, timeout=30)
+            for code, key in [(0, None)] + [(int(c), k) for c, k in w.PEER_STEPS.items()]:
+                with self.subTest(code=code), ExitStack() as stack:
+                    left, right = socket.socketpair()
+                    stack.enter_context(left)
+                    with right:
+                        proc = subprocess.Popen([str(exe), str(right.fileno()), str(code)], pass_fds=(right.fileno(),))
+                    until = time.monotonic() + 5
+                    steps = []
+                    if key is None:
+                        self.assertEqual(proc.wait(5), 1)
+                        self.assertEqual(left.recv(1), b'')
+                        continue
+                    # The verifier's whole write request: the peer reads it, so no reset hides the frame.
+                    w.send_bytes(left, b'W' + struct.pack('>I', w.LARGE) + bytes(w.LARGE), until)
+                    with self.assertRaisesRegex(obs.Check, '^peer reported a failed step$'):
+                        w.peer_reply(left, w.LARGE, until, steps.append)
+                    self.assertEqual(steps, [key])
+                    self.assertEqual(left.recv(1), b'')  # Nothing after the frame.
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        proc.wait(0.2)  # Still reading until the verifier closes.
+                    left.close()
+                    self.assertEqual(proc.wait(5), 1)
 
 
 if __name__ == '__main__':

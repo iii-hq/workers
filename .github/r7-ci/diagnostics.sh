@@ -51,8 +51,9 @@ r7_accept_checks=(
   new-note-not-observed-on-the-same-connection no-definite-child-exit
   no-live-observation-before-stop no-unique-mount-id original-processes-or-sealed-leaf-survived-stop
   peer-did-not-observe-original-rw-file peer-did-not-observe-the-authorized-original-bytes
-  peer-did-not-read-back-the-write peer-survived-stop publisher-is-not-a-distinct-fuse-mount
-  publisher-listing-changed publisher-was-not-empty publisher-was-not-removed
+  peer-did-not-read-back-the-write peer-reported-a-failed-step peer-survived-stop
+  publisher-is-not-a-distinct-fuse-mount publisher-listing-changed publisher-was-not-empty
+  publisher-was-not-removed
   qualification-needs-an-unused-delegated-parent ready-leaf-has-no-live-processes
   sealed-leaf-disappeared-or-changed sealed-leaf-is-not-live short-february-write
   short-january-write unexpected-acceptance-identity-or-scenario unexpected-cgroup-membership
@@ -67,6 +68,14 @@ r7_accept_checks=(
   exception-typeerror exception-unicodedecodeerror exception-valueerror
 )
 
+# Every step key: none, the verifier's own steps, the peer's frame codes
+# (witness.PEER_STEPS) and other for an unknown code. Kept equal by the same test.
+r7_accept_steps=(
+  none other read-a read-b refuse-write-a hide-sibling write-request held-inode-pwrite
+  held-inode-bytes unchanged-replacement unchanged-a unchanged-sibling unchanged-guard
+  deny-listener leaf-alive
+)
+
 # The verifier's one-line summary of a failed acceptance run (execute.py, on
 # a descriptor that only the verifier holds). Printed only when every byte is
 # printable ASCII, the line has the fixed keys and allow-listed values, and
@@ -76,21 +85,24 @@ r7_accept_checks=(
 # usage: r7_accept_detail <file> <unit status>
 r7_accept_detail() {
   local LC_ALL=C record='' size
-  local re='^phase=([0-9]{2,3}) check=([a-z0-9]+(-[a-z0-9]+)*) harness=(none|running|exit:[0-9]{1,3}|signal:[0-9]{1,2}) transcript=(absent|ok|failed|other) bytes=[0-9]{1,6}$'
+  local re='^phase=([0-9]{2,3}) check=([a-z0-9]+(-[a-z0-9]+)*) step=([a-z0-9]+(-[a-z0-9]+)*) harness=(none|running|exit:[0-9]{1,3}|signal:[0-9]{1,2}) transcript=(absent|ok|failed|other) bytes=[0-9]{1,6}$'
   if [[ -f $1 && ! -L $1 ]]; then
     size=$(stat -c %s -- "$1")
     if (( size > 0 && size <= 160 )) && [[ $(tr -d ' -~\n' < "$1" | wc -c) == 0 ]]; then
       record=$(< "$1")
     fi
   fi
-  local phase='' check='' known=no item
+  local phase='' check='' step='' known=no named=no item
   if [[ $record =~ $re ]]; then
-    phase=${BASH_REMATCH[1]} check=${BASH_REMATCH[2]}
+    phase=${BASH_REMATCH[1]} check=${BASH_REMATCH[2]} step=${BASH_REMATCH[4]}
   fi
   for item in "${r7_accept_checks[@]}"; do
     [[ $item != "$check" ]] || known=yes
   done
-  if [[ $known == yes && $phase == "$2" ]]; then
+  for item in "${r7_accept_steps[@]}"; do
+    [[ $item != "$step" ]] || named=yes
+  done
+  if [[ $known == yes && $named == yes && $phase == "$2" ]]; then
     printf 'R7 accept detail (diagnostic, not evidence): %s\n' "$record"
   else
     printf 'R7 accept detail: unavailable\n'

@@ -269,7 +269,9 @@ class ControllerTests(unittest.TestCase):
         self.assertLess(body.index('apparmor_parser -K -a'), body.index('r7_snapshot "$base/s1.nc9"'))
         self.assertLess(body.index('r7_snapshot "$base/s1.nc9"'), body.index('rmdir -- "$ns"'))
         self.assertLess(body.index('rmdir -- "$ns"'), body.index('r7_snapshot "$base/s1.after-nc9"'))
-        self.assertTrue(body.rstrip().endswith('r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9"'))
+        self.assertLess(body.index('apparmor_parser -K -a'), body.index('if checks=$(r7_nc9_loaded "$ns"); then loaded=yes; fi'))
+        self.assertLess(body.index('r7_nc9_loaded "$ns"'), body.index('r7_snapshot "$base/s1.nc9"'))
+        self.assertTrue(body.rstrip().endswith('r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9" "$loaded"'))
         self.assertNotIn('apparmor_parser -K -a', text.replace(body, ''))
 
     def test_root_step_unit_is_the_product_command_under_fixed_limits(self):
@@ -513,21 +515,57 @@ class GrantEffects(unittest.TestCase):
             seen = grant('r7_effects_check "$@" 2>&1', 'reference', s0, nc9, launcher, raw)
             self.assertEqual(seen.returncode, 1)
             message = seen.stdout.rstrip('\n')
-            r = grant('r7_nc9_verdict "$@"', 1, message, s1, after)
+            r = grant('r7_nc9_verdict "$@"', 1, message, s1, after, 'yes')
             self.assertEqual((r.returncode, r.stdout),
                              (0, 'R7 control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'))
+            nc9_counts = 'namespace=1 profile=1 value=0 tree=0'
             cases = [
-                (0, 'R7 root step effects: exact (reference)', after, 'seen=no; removed=yes'),
-                (1, 'R7 root step effects: differ; namespace=0 profile=1 value=0 tree=0', after, 'seen=no; removed=yes'),
-                (1, 'R7 root step effects: differ; namespace=1 profile=1 value=0 tree=1', after, 'seen=no; removed=yes'),
-                (2, message, after, 'seen=no; removed=yes'),
-                (1, message, nc9, 'seen=yes; removed=no'),
+                (0, 'R7 root step effects: exact (reference)', after, 'yes', 'loaded=yes; seen=no; removed=yes; check=exact'),
+                (1, 'R7 root step effects: differ; namespace=0 profile=1 value=0 tree=0', after, 'yes',
+                 'loaded=yes; seen=no; removed=yes; check=namespace=0 profile=1 value=0 tree=0'),
+                (1, 'R7 root step effects: differ; namespace=1 profile=1 value=0 tree=1', after, 'yes',
+                 'loaded=yes; seen=no; removed=yes; check=namespace=1 profile=1 value=0 tree=1'),
+                (2, message, after, 'yes', f'loaded=yes; seen=no; removed=yes; check={nc9_counts}'),
+                (1, message, nc9, 'yes', f'loaded=yes; seen=yes; removed=no; check={nc9_counts}'),
+                # The counts alone are not enough: the profile must be seen in its namespace.
+                (1, message, after, 'no', f'loaded=no; seen=no; removed=yes; check={nc9_counts}'),
+                # Anything but the fixed forms is never printed.
+                (1, message + '\n/etc/apparmor.d/secret', after, 'yes', 'loaded=yes; seen=no; removed=yes; check=other'),
+                (1, '::error::x', after, 'yes', 'loaded=yes; seen=no; removed=yes; check=other'),
             ]
-            for status, out, state, label in cases:
+            for status, out, state, loaded, label in cases:
                 with self.subTest(label=label, out=out):
-                    r = grant('r7_nc9_verdict "$@"', status, out, s1, state)
+                    r = grant('r7_nc9_verdict "$@"', status, out, s1, state, loaded)
                     self.assertEqual((r.returncode, r.stdout), (1, ''))
                     self.assertEqual(r.stderr, f'R7 control NC9: new namespace profile {label}; passed=false\n')
+
+    def test_nc9_requires_its_profile_in_the_namespace_with_a_bounded_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ns = Path(tmp) / 'r7-nc9'
+            (ns / 'profiles').mkdir(parents=True)
+            stub = 'n=0; sleep() { n=$((n + 1)); printf "sleep %s\\n" "$1" >&2; }; '
+            # Missing: 20 checks, 19 waits of 0.1 s, then a failure.
+            r = grant(stub + 'r7_nc9_loaded "$1"', ns)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (1, '', 'sleep 0.1\n' * 19))
+            # Another name, or a child profile, is not NC9's profile.
+            for name in ('other', 'r7-nc9-dummy//child', 'r7-nc9-dummyx'):
+                with self.subTest(name=name):
+                    d = ns / 'profiles' / 'x.1'
+                    d.mkdir(exist_ok=True)
+                    (d / 'name').write_text(name + '\n')
+                    self.assertEqual(grant(stub + 'r7_nc9_loaded "$1"', ns).returncode, 1)
+            # Visible at once: one check, no wait.
+            (ns / 'profiles' / 'x.1' / 'name').write_text('r7-nc9-dummy\n')
+            r = grant(stub + 'r7_nc9_loaded "$1"', ns)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '1\n', ''))
+            # Visible late: it appears during the first wait.
+            (ns / 'profiles' / 'x.1' / 'name').unlink()
+            r = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; ns=$1; '
+                                'sleep() { install -d "$ns/profiles/r7-nc9-dummy.7"; '
+                                'printf "r7-nc9-dummy\\n" > "$ns/profiles/r7-nc9-dummy.7/name"; }; r7_nc9_loaded "$ns"',
+                                'test', str(GRANT), str(ns)], env={'PATH': os.defpath}, capture_output=True, text=True,
+                               timeout=10)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '2\n', ''))
 
     def test_the_inventory_after_the_last_unit_must_equal_s1(self):
         with tempfile.TemporaryDirectory() as tmp:

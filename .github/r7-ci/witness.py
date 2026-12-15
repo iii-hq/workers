@@ -13,6 +13,12 @@ from observations import Check, LeafWitness, delegated_parent, ready, require, s
 
 LIVE_PROJECT = '/iii-note-project'
 LARGE = 2 * 1024 * 1024 + 37  # deterministic size of disposable test data only
+# peer.c's failure frame: this prefix and two digits, in its enum order. Only
+# the code crosses, as a fixed step key; the candidate carries the bytes, so
+# the key is a diagnostic, never evidence.
+PEER_FAILED = b'r7-peer-failed'
+PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 'hide-sibling',
+              b'05': 'write-request', b'06': 'held-inode-pwrite'}
 
 
 def remaining(until):
@@ -30,6 +36,15 @@ def read_bytes(sock, n, until):
         require(chunk, 'early end of evidence')
         data.extend(chunk)
     return bytes(data)
+
+
+def peer_reply(sock, n, until, step):
+    """One reply of n >= 16 bytes, or the failure frame of the peer's step."""
+    head = read_bytes(sock, 16, until)
+    if head.startswith(PEER_FAILED):
+        step(PEER_STEPS.get(head[len(PEER_FAILED):], 'other'))
+        raise Check('peer reported a failed step')
+    return head + read_bytes(sock, n - 16, until)
 
 
 def send_bytes(sock, value, until):
@@ -126,7 +141,8 @@ def start_and_witness(ctrl, leaf, key, seal, boundary, until, mark):
     return identity
 
 
-def verify(scenario, ctrl, placement, until, *, mark=lambda _: None):
+def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda _: None):
+    # step() names the check in progress (a fixed key), for the failure summary only.
     exact = scenario == 'exact-files'
     require(scenario in ('exact-files', 'live-folder') and exact == (placement is not None), 'wrong scenario')
     arch = os.uname().machine
@@ -173,20 +189,24 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None):
         stack.enter_context(sock)
         challenge = secrets.token_bytes(16)
         send_bytes(sock, challenge, until)
-        require(read_bytes(sock, 16, until) == challenge and read_bytes(sock, 16, until) == first,
+        require(read_bytes(sock, 16, until) == challenge and peer_reply(sock, 16, until, step) == first,
                 'peer did not observe the authorized original bytes')
         mark(74)  # Scenario effects and negative controls.
         if exact:
-            require(read_bytes(sock, 16, until) == second, 'peer did not observe original RW file')
+            require(peer_reply(sock, 16, until, step) == second, 'peer did not observe original RW file')
             os.rename('b', 'held-b', src_dir_fd=project, dst_dir_fd=project)
             substitute = secrets.token_bytes(16)
             replacement = create_file(stack, project, 'b', substitute)
             payload = secrets.token_bytes(LARGE)
             send_bytes(sock, b'W' + struct.pack('>I', len(payload)) + payload, until)
-            require(read_bytes(sock, len(payload), until) == payload, 'peer did not read back the write')
+            require(peer_reply(sock, len(payload), until, step) == payload, 'peer did not read back the write')
+            step('held-inode-bytes')
             confirm_bytes(b, second[:7] + payload)
+            step('unchanged-replacement')
             confirm_bytes(replacement, substitute)
+            step('unchanged-a')
             confirm_bytes(a, first)
+            step('unchanged-sibling')
             confirm_bytes(sibling, guard_value)
         else:
             note = open_at(publisher_files, folder, 'fevereiro.csv', os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -197,7 +217,9 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None):
             confirm_bytes(open_at(publisher_files, folder, 'janeiro.csv', os.O_RDONLY), first)
             confirm_bytes(open_at(publisher_files, folder, 'fevereiro.csv', os.O_RDONLY), second)
             publisher_files.close()  # No verifier fd pins this mount across stop.
+        step('unchanged-guard')
         confirm_bytes(guard, guard_value)
+        step('deny-listener')
         deny.setblocking(False)
         try:
             other, _ = deny.accept()
@@ -206,6 +228,7 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None):
         else:
             other.close()
             raise Check('unlisted listener received traffic')
+        step('leaf-alive')
         leaf.assert_live()
         mark(75)  # Exact-instance stop receipt.
         send(ctrl, dict(stage='stop', vm_id=identity[0], instance=identity[1]), until)
