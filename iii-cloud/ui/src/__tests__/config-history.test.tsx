@@ -120,16 +120,16 @@ describe('the diff', () => {
 })
 
 describe('restore', () => {
-  it('is a link to iii cloud only on a Good version that is not the current one', async () => {
+  it('is a button only on a Good version that is not the current one', async () => {
     await board('config-history-states')
     // v4 is Pending, v3 Failed: no link; v2 is the current Good one; v1 is Good and older.
     expect(rowOf('v4').textContent).not.toContain('Restore')
     expect(rowOf('v3').textContent).not.toContain('Restore')
     expect(rowOf('v2').textContent).not.toContain('Restore')
     expect(rowOf('v2').textContent).toContain('Now in production')
-    const a = byText('a', 'Restore in iii cloud') as HTMLAnchorElement
-    expect(rowOf('v1').contains(a)).toBe(true)
-    expect(a.href).toBe('https://cloud.iii.dev/iii/activity-report/production/config')
+    const b = byText('button', 'Restore') as HTMLButtonElement
+    expect(rowOf('v1').contains(b)).toBe(true)
+    expect(b.getAttribute('aria-label')).toBe('Restore v1')
     expect(links()).toContain('In iii cloud')
     expect(section().textContent).toContain("A failed version can't be restored.")
   })
@@ -169,10 +169,8 @@ describe('on a phone', () => {
     ui.narrow = true
     await board('config-history-phone')
     expect(rowOf('v2').textContent).toMatch(/Now in production.*#53 · You · 19 Nov 14:23 · restarted app.*Against/)
-    expect(rowOf('v1').textContent).toContain('Restore in iii cloud')
-    expect(section().textContent).toContain(
-      "Restoring applies a Good version's values again as a new version, on iii cloud's website.",
-    )
+    expect(rowOf('v1').textContent).toContain('Restore')
+    expect(section().textContent).toContain("Restoring applies a Good version's values again as a new version.")
   })
 })
 

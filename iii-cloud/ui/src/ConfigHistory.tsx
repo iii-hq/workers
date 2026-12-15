@@ -1,17 +1,20 @@
 // Configuration history (Config1, Phone-Config): the versions iii cloud applied to an environment's worker
-// settings, newest first, each opening its diff. Reads only; restoring is a link to iii cloud's website.
+// settings, newest first, each opening its diff. A Good version can be restored here (a new version with its values,
+// asked first, refused while changes wait to be applied); the write is the person's.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Badge, Chip, IconButton, Panel, Select, Skeleton } from '@iii-dev/console-ui'
+import { Badge, Button, Chip, ConfirmDialog, IconButton, Panel, Select, Skeleton } from '@iii-dev/console-ui'
 import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'
 import * as cl from './cloud'
+import { restoreConfigVersion, useConfigDiff } from './cloudData'
 import { envPageUrl, plainMessage, plural } from './model'
 import { Dot, NewTabHint, Notice } from './parts'
 import type { Route } from './route'
 import type { Status } from './types'
+import { diffValue } from './WorkerConfig'
 
 /** cloud-v1.yaml: ConfigVersion and ConfigDiff. */
 export type ConfigVersion = {
@@ -49,7 +52,21 @@ export function ConfigHistory({
   narrow,
   go,
   list,
-}: Ctx & { go: (r: Route) => void; list: ReturnType<typeof useConfigVersions> }) {
+  current: applied,
+  pending,
+  onRestored,
+}: Ctx & {
+  go: (r: Route) => void
+  list: ReturnType<typeof useConfigVersions>
+  /** The version `/config` says is current (what Restore expects); null until it is read. */
+  current: number | null
+  /** Changes wait to be applied on Worker config: Restore waits for them. */
+  pending: boolean
+  /** A restore landed (or found the config moved): read the config and the versions again. */
+  onRestored: () => void
+}) {
+  const [restoring, setRestoring] = useState<number | null>(null)
+  const [said, setSaid] = useState('')
   const deploys = useDeployments(host, status, envId)
   const [opened, setOpened] = useState<number | null | undefined>(undefined)
   const versions = list.data?.versions ?? []
@@ -107,7 +124,21 @@ export function ConfigHistory({
       </Badge>
     )
     const now = v.number === current
-    const restore = v.status === 'good' && !now ? link('Restore in iii cloud') : null
+    const restore =
+      v.status === 'good' && !now ? (
+        <Button
+          variant="secondary"
+          aria-label={`Restore ${prefix}`}
+          disabled={pending || applied === null}
+          title={pending ? 'Apply or discard the changes on Worker config first' : undefined}
+          onClick={() => {
+            setSaid('')
+            setRestoring(v.number)
+          }}
+        >
+          Restore
+        </Button>
+      ) : null
     const toggle = (
       <IconButton
         label={`${isOpen ? 'Hide' : 'Show'} what ${prefix} changed`}
@@ -190,12 +221,31 @@ export function ConfigHistory({
       flush
     >
       {summary ? <p className="iii-cloud-desc iii-cloud-hist-foot">{summary}</p> : null}
+      {said ? (
+        <p className="iii-cloud-desc iii-cloud-hist-foot" role="status">
+          {said}
+        </p>
+      ) : null}
+      {restoring !== null && applied !== null ? (
+        <RestoreDialog
+          c={ctx}
+          version={restoring}
+          current={applied}
+          onClose={() => setRestoring(null)}
+          onDone={(m) => {
+            setSaid(m)
+            onRestored()
+          }}
+        />
+      ) : null}
       {body ??
         (narrow ? (
           <div className="iii-cloud-hist">
             {versions.map(row)}
             <p className="iii-cloud-desc iii-cloud-set-note">
-              Restoring applies a Good version's values again as a new version, on iii cloud's website.
+              {pending
+                ? 'Restore waits until the changes on Worker config are applied or discarded.'
+                : "Restoring applies a Good version's values again as a new version."}
             </p>
           </div>
         ) : (
@@ -211,12 +261,72 @@ export function ConfigHistory({
             </div>
             {versions.map(row)}
             <p className="iii-cloud-desc iii-cloud-hist-foot">
-              Restoring a Good version applies its values again as a new version, on iii cloud's website
-              {production ? `; ${envName} needs an Owner or Admin` : ''}. A failed version can't be restored.
+              {pending
+                ? 'Restore waits until the changes on Worker config are applied or discarded.'
+                : `Restoring a Good version applies its values again as a new version${production ? `; ${envName} needs an Owner or Admin` : ''}.`}{' '}
+              A failed version can't be restored.
             </p>
           </div>
         ))}
     </cl.Panel>
+  )
+}
+
+/**
+ * "Restore v3": what changes against the current values and when it applies, asked before the write. The write
+ * expects the version that was read; a 409 says the config moved, and the dialog stays with that to read again.
+ */
+function RestoreDialog({
+  c,
+  version,
+  current,
+  onClose,
+  onDone,
+}: {
+  c: Ctx
+  version: number
+  current: number
+  onClose: () => void
+  onDone: (said: string) => void
+}) {
+  // The diff of that version against the current one: what restoring changes.
+  const diff = useConfigDiff(c.host, c.status, c.envId, version, current)
+  const changes = diff.data?.changes ?? []
+  const key = useRef(crypto.randomUUID())
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(o) => (o ? undefined : onClose())}
+      title={`Restore v${version} in ${c.envName}`}
+      description={
+        <>
+          Applies the values of v{version} as a new version, v{current + 1}, on top of v{current}. Nothing is deleted
+          from history. It applies on the next deployment.{' '}
+          {diff.error
+            ? `Couldn't read what it changes: ${plainMessage(diff.error)}`
+            : !diff.data
+              ? 'Reading what it changes…'
+              : changes.length === 0
+                ? `v${version} has the same values as v${current}: nothing changes.`
+                : `${plural(changes.length, 'field')} change: ${changes.map((x) => `${x.worker}.${x.key} ${shown(diffValue(x.key, x.before))} → ${shown(diffValue(x.key, x.after))}`).join(' · ')}.`}
+        </>
+      }
+      confirmLabel={`Restore v${version}`}
+      busyLabel="Restoring…"
+      onConfirm={async () => {
+        try {
+          const made = await restoreConfigVersion(c.host, c.status, c.envId, version, current, key.current)
+          onDone(`Restored v${version} as v${made.number}. It applies on the next deployment.`)
+        } catch (err) {
+          if ((err as { status?: number }).status !== 409) throw err
+          key.current = crypto.randomUUID()
+          onDone('')
+          throw new Error(
+            `The config moved: someone applied a new version after v${current}. It was read again; open Restore once more.`,
+          )
+        }
+      }}
+    />
   )
 }
 
@@ -288,7 +398,7 @@ function Diff({
                 <div key={x.key} className="iii-cloud-dline">
                   <span className="iii-cloud-mono">{x.key}</span>
                   <span className="iii-cloud-dval" data-side="before" data-unset={x.before == null || undefined}>
-                    {shown(x.before)}
+                    {shown(diffValue(x.key, x.before))}
                   </span>
                   <span className="iii-cloud-faint" aria-hidden>
                     →
@@ -298,7 +408,7 @@ function Diff({
                     data-side="after"
                     data-unset={x.after == null || undefined}
                   >
-                    {shown(x.after)}
+                    {shown(diffValue(x.key, x.after))}
                   </span>
                 </div>
               ))}

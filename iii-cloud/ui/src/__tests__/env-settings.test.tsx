@@ -143,7 +143,7 @@ describe('the three groups', () => {
     const tabs = [...el.querySelectorAll('[aria-label="Secrets & variables views"] [role=tab]')].map(
       (t) => t.textContent,
     )
-    expect(tabs).toEqual(['Names17', expect.stringMatching(/^History\d+$/)])
+    expect(tabs).toEqual(['Names17', expect.stringMatching(/^Worker config/), expect.stringMatching(/^History\d+$/)])
   })
 
   it('the file reads names, and what is set shows in one line under the title', async () => {
@@ -225,7 +225,11 @@ describe('the three groups', () => {
     const reads = h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
     expect(reads).toContain(apiPath('/variables', DEV.id))
     expect(
-      reads.filter((p) => /resources|config(?!\/versions$)|machines|domains/.test(p) || p.endsWith(DEV.id)),
+      // `/config` is read once for the Worker config tab's count.
+      reads.filter(
+        (p) =>
+          (/resources|config(?!\/versions$)|machines|domains/.test(p) && !p.endsWith('/config')) || p.endsWith(DEV.id),
+      ),
     ).toEqual([])
   })
 })
