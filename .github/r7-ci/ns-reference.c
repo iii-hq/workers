@@ -73,11 +73,14 @@ static int identity_ok(void) {
  * The kernel prints :namespace:name components joined by //&, with one mode
  * suffix on the complete label (security/apparmor/label.c:aa_label_snxprint).
  */
-static int classify_profile(char *buf) {
+static int classify_profile(char *buf, const char *expected) {
     size_t n = strlen(buf);
     if (n && buf[n-1] == '\n') buf[n-1] = 0;
-    if (strcmp(buf, PROFILE) == 0 || strcmp(buf, PROFILE " (unconfined)") == 0
-        || strcmp(buf, PROFILE " (enforce)") == 0) return 70;
+    size_t len = strlen(expected);
+    if (strncmp(buf, expected, len) == 0) {
+        const char *mode = buf + len;
+        if (!*mode || strcmp(mode, " (unconfined)") == 0 || strcmp(mode, " (enforce)") == 0) return 70;
+    }
     if (strcmp(buf, "unconfined") == 0) return 120;
     if (strpbrk(buf, "\r\n")) return 80;
 
@@ -102,19 +105,45 @@ static int classify_profile(char *buf) {
             part = colon + 1;
         }
         if (!*part) return 80;
-        if ((qualified || stacked) && strcmp(part, PROFILE) == 0) component = 1;
+        if ((qualified || stacked) && strcmp(part, expected) == 0) component = 1;
         if (!next) break;
         part = next + 3;
     }
     return component ? 110 : 80;
 }
 
-static int profile_base(const char *aa) {
+static int profile_base(const char *aa, const char *expected) {
     if (strcmp(aa, "inactive") == 0) return 100;
     char buf[512];
     if (read_record("/proc/self/attr/apparmor/current", buf, sizeof(buf)) < 0
         && read_record("/proc/self/attr/current", buf, sizeof(buf)) < 0) return 90;
-    return classify_profile(buf);
+    return classify_profile(buf, expected);
+}
+
+/* All destinations are distinct fixed files installed by the base in /infra.
+ * No FD or profile attribute is carried into a later exec. */
+static int open_result(const char *path) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid()
+        || (st.st_mode & 07777) != 0200 || st.st_size != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void record_label(const char *path, int base) {
+    int fd = open_result(path);
+    if (fd < 0) return;  /* supplemental observation, never a verdict */
+    char record[16];
+    int n = snprintf(record, sizeof(record), "R7L1:%d", base);
+    if (n > 0 && (size_t)n < sizeof(record)) {
+        ssize_t written = write(fd, record, (size_t)n);
+        (void)written;  /* only a complete, exact record is decoded by the controller */
+    }
+    close(fd);
 }
 
 /* proc mapping files require the complete record in one write. */
@@ -165,11 +194,13 @@ int main(int argc, char **argv) {
         return 52;
     }
     if (strcmp(argv[1], "entry") == 0) {
+        record_label("/infra/ns-reference.result.entry", profile_base(argv[3], "r7-adapter"));
         char *const next[] = {ADAPTER, "boot", argv[2], argv[3], NULL};
         execve(ADAPTER, next, empty);
         return 52;
     }
     if (strcmp(argv[1], "boot") == 0) {
+        record_label("/infra/ns-reference.result.boot", profile_base(argv[3], "r7-adapter"));
         char *const next[] = {"r7-reference", "check", argv[2], argv[3], NULL};
 #if defined(__x86_64__)
         const char *scratch = !strcmp(argv[2], "exact-files") ? "/iii-note-state/reference" : "/run/r7/reference";
@@ -192,11 +223,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "check")) return 51;
     if (prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) != 1) return 54;
-    int base = profile_base(argv[3]);
-    int proof = open("/infra/ns-reference.result", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-    struct stat result;
-    if (proof < 0 || fstat(proof, &result) || !S_ISREG(result.st_mode) || result.st_nlink != 1
-        || result.st_uid != geteuid() || (result.st_mode & 07777) != 0200 || result.st_size != 0) return 55;
+    int base = profile_base(argv[3], PROFILE);
+    int proof = open_result("/infra/ns-reference.result");
+    if (proof < 0) return 55;
     int status = base + measure(getuid(), getgid(), unshare, put, readback);
     /* Match the process result to a record from inside this reference. */
     char record[16];
