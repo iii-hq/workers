@@ -56,3 +56,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - A conversation that ran on `acp-claude` is refused by the harness
   (`harness_unavailable`) unless `claude` names another agent. Start a new
   conversation on the `claude-code` harness.
+
+### Fixed
+
+- The README says that listing an agent's sessions records whether the
+  built-in Codex refused ACP version 2.
