@@ -184,10 +184,17 @@ fn put_text(ty: &Type, s: &str, out: &mut bytes::BytesMut) -> Result<(), base64:
         // The worker's wire format for bytea is base64. PostgreSQL accepts
         // hex in text format, including embedded zero bytes.
         let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-        let encoded = compact.trim_end_matches('=');
-        let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
-            .decode(encoded)
-            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded))?;
+        use base64::engine::general_purpose::{
+            STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD,
+        };
+        let (standard, url_safe) = if compact.ends_with('=') {
+            (STANDARD, URL_SAFE)
+        } else {
+            (STANDARD_NO_PAD, URL_SAFE_NO_PAD)
+        };
+        let bytes = standard
+            .decode(&compact)
+            .or_else(|_| url_safe.decode(&compact))?;
         out.extend_from_slice(b"\\x");
         for byte in bytes {
             write!(out, "{byte:02x}").expect("writing to BytesMut");
@@ -198,10 +205,42 @@ fn put_text(ty: &Type, s: &str, out: &mut bytes::BytesMut) -> Result<(), base64:
     Ok(())
 }
 
-// Nested arrays are dimensions. Quote every non-null element, including
-// "NULL" and empty strings. PostgreSQL checks rectangularity and parses
-// each element with its own input routine, just as for a scalar parameter.
+// PostgreSQL 16 can silently parse ragged dimensions as an empty array.
+// Check the entire shape, even when the first branch has an empty dimension.
+fn has_shape(value: &JsonValue, dims: &[usize]) -> bool {
+    match (value, dims.split_first()) {
+        (JsonValue::Array(items), Some((&len, rest))) => {
+            items.len() == len && items.iter().all(|item| has_shape(item, rest))
+        }
+        (JsonValue::Array(_), None) => false,
+        (_, rest) => rest.is_none(),
+    }
+}
+
 fn put_array(
+    member: &Type,
+    value: &JsonValue,
+    out: &mut bytes::BytesMut,
+) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+    let mut dims = Vec::new();
+    let mut first = value;
+    while let JsonValue::Array(items) = first {
+        dims.push(items.len());
+        let Some(item) = items.first() else { break };
+        first = item;
+    }
+    if !has_shape(value, &dims) {
+        return Err("array parameter is not rectangular".into());
+    }
+    if dims.contains(&0) {
+        out.extend_from_slice(b"{}");
+        return Ok(());
+    }
+    put_array_item(member, value, out)
+}
+
+// Quote every non-null element, including "NULL" and empty strings.
+fn put_array_item(
     member: &Type,
     value: &JsonValue,
     out: &mut bytes::BytesMut,
@@ -218,7 +257,7 @@ fn put_array(
                         b','
                     });
                 }
-                put_array(member, item, out)?;
+                put_array_item(member, item, out)?;
             }
             out.put_u8(b'}');
         }
@@ -769,6 +808,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pg_bytea_checks_padding_for_scalars_and_elements() {
+        for invalid in ["=", "====", "AA===", "AA=", "A=A=", "AAAA=", "AA= = ="] {
+            for (bind, ty) in [
+                (PgBind::Text(invalid.into()), Type::BYTEA),
+                (
+                    PgBind::Json(serde_json::json!([invalid])),
+                    Type::BYTEA_ARRAY,
+                ),
+            ] {
+                assert!(
+                    bind.to_sql(&ty, &mut bytes::BytesMut::new()).is_err(),
+                    "{invalid}"
+                );
+            }
+        }
+        for valid in ["+w==", "+w", "-w==", "-w", " +w =\n="] {
+            let mut buf = bytes::BytesMut::new();
+            PgBind::Text(valid.into())
+                .to_sql(&Type::BYTEA, &mut buf)
+                .unwrap();
+            assert_eq!(&buf[..], br"\xfb");
+        }
+    }
+
+    #[test]
+    fn pg_array_checks_all_dimensions_before_writing() {
+        use serde_json::json;
+        for ragged in [
+            json!([[[1]], [2]]),
+            json!([[1], [[2]]]),
+            json!([[], [1]]),
+            json!([[1], []]),
+            json!([[1], [2, 3]]),
+            json!([null, [1]]),
+        ] {
+            let mut buf = bytes::BytesMut::new();
+            assert!(
+                PgBind::Json(ragged)
+                    .to_sql(&Type::INT4_ARRAY, &mut buf)
+                    .is_err()
+            );
+            assert!(buf.is_empty());
+        }
+        for empty in [json!([]), json!([[]]), json!([[], []]), json!([[[]], [[]]])] {
+            let mut buf = bytes::BytesMut::new();
+            PgBind::Json(empty)
+                .to_sql(&Type::TEXT_ARRAY, &mut buf)
+                .unwrap();
+            assert_eq!(&buf[..], b"{}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn pg_parameters_use_the_prepared_type_input_function() {
         let Some(p) = fresh_pool().await else { return };
@@ -806,12 +898,24 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn pg_vectors_booleans_floats_and_arrays_round_trip() {
         let Some(p) = fresh_pool().await else { return };
-        let params = serde_json::json!([[1, 2], ["1", 2], true, 1.25, [], [[1, 2], [3, 4]], true]);
+        let params = serde_json::json!([
+            [1, 2],
+            ["1", 2],
+            true,
+            1.25,
+            [],
+            [[1, 2], [3, 4]],
+            true,
+            [[]],
+            [[], []],
+            [[[1]], [[2]]]
+        ]);
         let r = query(
             &p,
             "SELECT $1::int2vector::text = '1 2', $2::oidvector::text = '1 2',
              $3::text = 'true', $4::numeric = 1.25, cardinality($5::int[]) = 0,
-             $6::int[] = ARRAY[[1,2],[3,4]], $7::boolean",
+             $6::int[] = ARRAY[[1,2],[3,4]], $7::boolean, cardinality($8::int[]) = 0,
+             cardinality($9::text[]) = 0, $10::int[] = ARRAY[[[1]],[[2]]]",
             &JsonParam::from_json_slice(params.as_array().unwrap()).unwrap(),
             crate::driver::ReadOptions {
                 timeout_ms: 30_000,
@@ -820,7 +924,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(r.rows[0].0.len(), 7);
+        assert_eq!(r.rows[0].0.len(), 10);
         assert!(
             r.rows[0]
                 .0
