@@ -6,6 +6,12 @@ src/core/dbus-{execute,service,cgroup,kill}.c. A form that either side refuses
 fails the unit start ("Failed to set unit properties: Invalid argument"), and
 only a live runner would show it. The table below is vendored from the v255
 sources (line numbers are v255); a property or a form outside it fails here.
+
+Scope: the input is the reviewed static -p values of our own scripts, not
+untrusted text. The check covers property names and value forms, plus the
+bounds we have needed; it does not re-implement every v255 parser (for example
+base-0 integers or 64-bit overflow). A value outside this scope still fails
+closed at unit start, with the property named in the error.
 """
 import ipaddress
 import re
