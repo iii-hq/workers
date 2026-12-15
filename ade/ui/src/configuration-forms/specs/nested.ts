@@ -136,7 +136,7 @@ export const nestedWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'session-manager',
     title: 'Session manager',
-    description: 'Storage backend and list pagination limits for durable sessions.',
+    description: 'Storage backend, memory caps and list pagination limits for durable sessions.',
     sections: [
       {
         title: 'Storage',
@@ -146,7 +146,15 @@ export const nestedWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               'fs',
               'Filesystem',
               { name: 'fs', config: {} },
-              [text('config.data_dir', 'Data directory', 'Directory containing one JSONL file per session.')],
+              [
+                text('config.data_dir', 'Data directory', 'Directory containing one JSONL file per session.'),
+                number(
+                  'config.index_cache_mb',
+                  'Index cache (MiB)',
+                  'Heap for where each entry sits in its file and a short summary of it. Message bodies are read from the file per request. Past it the least recently used sessions are read again on next use; unset is 64.',
+                  { min: 0, optional: true, placeholder: '64' },
+                ),
+              ],
               'Store append-only session files locally.',
             ),
             variantOption(
@@ -163,6 +171,23 @@ export const nestedWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         ],
       },
       {
+        title: 'Limits',
+        fields: [
+          number(
+            'search_cache_mb',
+            'Search cache (MiB)',
+            'Heap for the text session search keeps per session. Below the text of all searchable sessions, each search rebuilds the sessions that did not fit and gets much slower; unset is 64.',
+            { min: 0, optional: true, placeholder: '64' },
+          ),
+          number(
+            'max_attachment_bytes',
+            'Largest attachment (bytes)',
+            'Largest attachment an upload may carry, in decoded bytes; unset is 52428800 (50 MiB).',
+            { min: 1, optional: true, placeholder: '52428800' },
+          ),
+        ],
+      },
+      {
         title: 'Pagination',
         fields: [
           number('default_list_limit', 'Default list limit', undefined, { min: 1 }),
@@ -173,8 +198,11 @@ export const nestedWorkerSpecs: readonly WorkerConfigurationSpec[] = [
     expectedFields: [
       'adapter.name',
       'adapter.config.data_dir',
+      'adapter.config.index_cache_mb',
       'adapter.config.url',
       'adapter.config.timeout_ms',
+      'search_cache_mb',
+      'max_attachment_bytes',
       'default_list_limit',
       'max_list_limit',
     ],
