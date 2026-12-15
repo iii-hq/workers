@@ -24,7 +24,7 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::events::{Emitter, EventEnvelope};
 use crate::runtime::AdapterMode;
-use crate::store::{CommitAppendResult, SessionStore};
+use crate::store::{CommitAppendResult, SessionStore, StoredSize};
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
 pub const GET_META: &str = "session::store::get-meta";
@@ -44,6 +44,7 @@ pub const GET_ATTACHMENT: &str = "session::store::get-attachment";
 pub const LIST_ATTACHMENTS: &str = "session::store::list-attachments";
 pub const DELETE_ATTACHMENT: &str = "session::store::delete-attachment";
 pub const DELETE_ATTACHMENTS: &str = "session::store::delete-attachments";
+pub const STORED_SIZES: &str = "session::store::stored-sizes";
 pub const PUBLISH_EVENTS: &str = "session::store::publish-events";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -145,6 +146,17 @@ pub struct ListAttachmentsResponse {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DeletedResponse {
     pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct StoredSizesRequest {
+    pub session_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StoredSizesResponse {
+    /// Every asked id; one the store holds nothing for answers zeros.
+    pub sizes: std::collections::BTreeMap<String, StoredSize>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -511,6 +523,28 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
 
     let st = state.clone();
     iii.register_function(
+        STORED_SIZES,
+        RegisterFunction::new_async(move |req: StoredSizesRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                let sizes = store
+                    .stored_sizes(&req.session_ids)
+                    .await
+                    .map_err(storage_err)?;
+                Ok::<_, Error>(StoredSizesResponse {
+                    sizes: sizes.into_iter().collect(),
+                })
+            }
+        })
+        .description(
+            "Internal store protocol: the disk space each session takes (log length and attachment files, from a stat; never a replay).",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
         PUBLISH_EVENTS,
         RegisterFunction::new_async(move |req: PublishEventsRequest| {
             let st = st.clone();
@@ -527,7 +561,7 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 
-    tracing::info!("session::store::* protocol registered (17 functions)");
+    tracing::info!("session::store::* protocol registered (18 functions)");
 }
 
 #[cfg(test)]

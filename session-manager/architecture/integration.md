@@ -142,19 +142,44 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 { session_id } -> { meta } | null
 
 // session::list — pagination + filters.
-{ limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots? } -> { sessions: SessionMeta[], next_cursor? }
+{ limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
+  archived?, include_size?, include_totals? }
+  -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
+//          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
+//            unarchived last) | "size_desc" (tree size largest first, then id)
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)
 //   kinds: SessionKind[]; omit for every kind, [] matches nothing
 //   harnesses: string[]; a session's harness, else metadata.agent, else "iii"; [] matches nothing
 //   roots: true keeps sessions without a metadata.spawned_by key; omit/false includes sub-agents
-//   all filters apply before ordering and pagination
+//   side_chats: false leaves out sessions with metadata.side_chat_of
+//   archived: "exclude" | "only" | "any" (default); a session counts as archived when it or an
+//             ancestor (parent_session_id, else side_chat_of; cycles end the walk) has
+//             metadata.archived_at
+//   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
+//                 plus attachment files)
+//   include_totals: totals over the whole filtered set (bytes, the union of the trees, only with
+//                   include_size); limit 0 with include_totals returns no rows, only totals
+//   all filters apply before ordering and pagination; a cursor carries its order's keys
 
-// session::set-meta — supplied fields replace; metadata replaces WHOLESALE.
+// session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
+// metadata.archived_at, which keeps its stored value (only archive/unarchive write it).
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
 { session_id, title?, description?, metadata? } -> { meta }
+
+// session::archive / session::unarchive — set or remove a ROOT conversation's
+// metadata.archived_at (epoch ms) under the session's write lock, keeping updated_at.
+// A sub-agent or side chat (spawned_by, parent_session_id or side_chat_of) is
+// session/invalid_request; unknown is session/not_found. Archive keeps the first date.
+// Calls session::on-meta-updated only when changed.
+{ session_id } -> { meta, changed: boolean }
+
+// session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
+// SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
+// stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.
+{ session_ids: string[] } -> { sizes: { [session_id]: SessionSize } }
 
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
 // `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.

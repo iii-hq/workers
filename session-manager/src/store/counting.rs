@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 
-use super::{CommitAppendResult, FsStore, SessionStore, StoreError};
+use super::{CommitAppendResult, FsStore, SessionStore, StoreError, StoredSize};
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
 /// An [`FsStore`] that counts the listings a resync makes.
@@ -110,5 +110,11 @@ impl SessionStore for CountingStore {
     }
     async fn attachment_owners(&self, attachment_id: &str) -> Result<Vec<String>, StoreError> {
         self.inner.attachment_owners(attachment_id).await
+    }
+    async fn stored_sizes(
+        &self,
+        session_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, StoredSize>, StoreError> {
+        self.inner.stored_sizes(session_ids).await
     }
 }

@@ -1,5 +1,6 @@
-//! The 29 `session::*` functions: 25 session operations (among them
-//! `session::read-attachment` and `session::search`) plus the four functions of the two chat
+//! The 32 `session::*` functions: 28 session operations (among them
+//! `session::read-attachment`, `session::search`, `session::archive`,
+//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -12,6 +13,7 @@
 
 pub mod append;
 pub mod append_many;
+pub mod archive;
 pub mod attachment_mention;
 pub mod create;
 pub mod delete;
@@ -36,7 +38,9 @@ pub mod set_draft;
 pub mod set_harness;
 pub mod set_meta;
 pub mod set_status;
+pub mod sizes;
 pub mod store_protocol;
+pub mod unarchive;
 pub mod update_message;
 
 use std::future::Future;
@@ -161,7 +165,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list",
-        "List sessions with pagination, ordering, and status/kinds/roots/metadata filters.",
+        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size) and totals over the whole filtered set (include_totals; limit 0 returns only the totals).",
         false,
         |d, r| async move { list::handle(&d, r).await },
     );
@@ -180,6 +184,26 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Merge a session's title/description and named metadata keys (`set` replaces each key whole, `unset` removes keys, every other key is kept) under the session's write lock; calls session::on-meta-updated once with the merged metadata.",
         true,
         |d, r| async move { patch_meta::handle(&d, r).await },
+    );
+    // Listed (not internal): the apps show their archive controls only when
+    // the engine's function list has session::archive (chat-archive D6).
+    // iii-permissions.yaml denies archive and unarchive to agents, next to
+    // the other metadata writes.
+    register(
+        iii,
+        state,
+        archive::FUNCTION_ID,
+        "Archive a root conversation: set metadata.archived_at (now, epoch ms) under the session's write lock without bumping updated_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { archive::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        unarchive::FUNCTION_ID,
+        "Unarchive a root conversation: remove metadata.archived_at under the session's write lock without bumping updated_at, so it returns to its old place in the list. Not archived: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { unarchive::handle(&d, r).await },
     );
     register(
         iii,
@@ -337,9 +361,17 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         search::FUNCTION_ID,
-        "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds and roots filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
+        "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
         |d, r| async move { search::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        sizes::FUNCTION_ID,
+        "The disk space of each conversation's tree (the session, its sub-agents and side chats): bytes, transcript_bytes (the logs as stored), attachment_bytes and sessions, what deleting the tree frees. At most 500 ids; an unknown id is left out.",
+        false,
+        |d, r| async move { sizes::handle(&d, r).await },
     );
     // The chat mention provider: plumbing for the console's `@session:` menu
     // and pills, so internal (agents read sessions through session::get).

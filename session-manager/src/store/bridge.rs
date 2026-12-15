@@ -16,7 +16,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
-use super::{CommitAppendResult, SessionStore, StoreError};
+use super::{CommitAppendResult, SessionStore, StoreError, StoredSize};
 use crate::functions::store_protocol;
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
@@ -263,6 +263,24 @@ impl SessionStore for BridgeStore {
         )
         .await
         .map(|_| ())
+    }
+
+    /// The main stats its own files: a bridge never guesses a size.
+    async fn stored_sizes(
+        &self,
+        session_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, StoredSize>, StoreError> {
+        let v = self
+            .call(
+                store_protocol::STORED_SIZES,
+                json!({ "session_ids": session_ids }),
+            )
+            .await?;
+        let sizes = v
+            .get("sizes")
+            .cloned()
+            .ok_or_else(|| StoreError("bridge stored_sizes response missing `sizes`".into()))?;
+        Self::parse(store_protocol::STORED_SIZES, sizes)
     }
 }
 

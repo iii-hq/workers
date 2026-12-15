@@ -34,6 +34,27 @@ pub struct CommitAppendResult {
     pub committed: bool,
 }
 
+/// The disk space one session takes as stored, apart from its tree
+/// (`session::sizes` adds its sub-agents and side chats).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+pub struct StoredSize {
+    /// The session log's length as stored, superseded records included.
+    pub transcript_bytes: u64,
+    /// The size of every file in the session's attachment folder (data and
+    /// sidecar).
+    pub attachment_bytes: u64,
+}
+
 /// Storage-level failure; the service maps it to `session/storage`.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -96,6 +117,14 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<bool, StoreError>;
     /// Remove every attachment of the session.
     async fn delete_attachments(&self, session_id: &str) -> Result<(), StoreError>;
+
+    /// What each session takes on disk, read from the file system (never by
+    /// replaying a log). Every asked id is answered; one the store holds
+    /// nothing for answers zeros.
+    async fn stored_sizes(
+        &self,
+        session_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, StoredSize>, StoreError>;
 
     /// Every session holding `attachment_id`, in a stable order; empty when
     /// no session does. Ids are store-generated and unique per upload, but

@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::SessionError;
@@ -39,7 +40,7 @@ use crate::functions::fork::{ForkRequest, ForkResponse};
 use crate::functions::get::{GetRequest, GetResponse};
 use crate::functions::get_attachment::{GetAttachmentRequest, GetAttachmentResponse};
 use crate::functions::get_message::{GetMessageRequest, GetMessageResponse};
-use crate::functions::list::{ListOrder, ListRequest, ListResponse};
+use crate::functions::list::{ListOrder, ListRequest, ListResponse, ListTotals, ListedSession};
 use crate::functions::list_attachments::{ListAttachmentsRequest, ListAttachmentsResponse};
 use crate::functions::messages::{
     ContentProjection, MessageItem, MessagesRequest, MessagesResponse,
@@ -56,13 +57,14 @@ use crate::functions::set_draft::{SetDraftRequest, SetDraftResponse};
 use crate::functions::set_harness::{SetHarnessRequest, SetHarnessResponse};
 use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
+use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, Tier};
 use crate::store::SessionStore;
 use crate::types::{
-    AgentMessage, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry, SessionKind,
-    SessionMeta, SessionStatus, metadata_matches, validate_harness_id,
+    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry,
+    SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches, validate_harness_id,
 };
 
 /// Id generation, injected for deterministic tests.
@@ -364,6 +366,12 @@ impl SessionService {
                     .is_none_or(|metadata| !metadata.contains_key("spawned_by"))
             });
         }
+        // Before any transcript is read: a left-out session costs nothing.
+        retain_archived(
+            &mut metas,
+            &Forest::new(&all),
+            req.archived.unwrap_or_default(),
+        );
 
         let by_id: HashMap<&str, &SessionMeta> =
             all.iter().map(|m| (m.session_id.as_str(), m)).collect();
@@ -467,9 +475,18 @@ impl SessionService {
 
     pub async fn list(&self, req: ListRequest) -> ServiceResult<ListResponse> {
         let order = req.order.unwrap_or_default();
-        let limit = self.clamp_limit(req.limit).await;
+        let include_size = req.include_size == Some(true);
+        let include_totals = req.include_totals == Some(true);
+        // `limit: 0` with totals is the count alone (the Archived chip).
+        let limit = if req.limit == Some(0) && include_totals {
+            0
+        } else {
+            self.clamp_limit(req.limit).await
+        };
 
-        let mut metas = self.store.list_metas().await?;
+        let all = self.store.list_metas().await?;
+        let forest = Forest::new(&all);
+        let mut metas: Vec<&SessionMeta> = all.iter().collect();
         if let Some(status) = req.status {
             metas.retain(|m| m.status == status);
         }
@@ -486,10 +503,46 @@ impl SessionService {
                     .is_none_or(|metadata| !metadata.contains_key("spawned_by"))
             });
         }
+        if req.side_chats == Some(false) {
+            metas.retain(|m| {
+                m.metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("side_chat_of"))
+                    .is_none_or(|parent| parent.is_null() || parent == "")
+            });
+        }
         if let Some(want) = &req.metadata {
             metas.retain(|m| metadata_matches(want, m.metadata.as_ref()));
         }
-        metas.sort_by(|a, b| cmp_in_order(sort_key(a, order), sort_key(b, order), order));
+        retain_archived(&mut metas, &forest, req.archived.unwrap_or_default());
+
+        // Sizes only when something reads them: one stat per tree member.
+        let (sizes, union) = if include_size || order == ListOrder::SizeDesc {
+            let targets: HashSet<&str> = metas.iter().map(|m| m.session_id.as_str()).collect();
+            let (sizes, union) = self.tree_sizes(&forest, &targets).await?;
+            (sizes, Some(union))
+        } else {
+            (HashMap::new(), None)
+        };
+        let size_of = |m: &SessionMeta| {
+            sizes
+                .get(m.session_id.as_str())
+                .copied()
+                .unwrap_or_default()
+        };
+        let bytes_of = |m: &SessionMeta| size_of(m).bytes;
+        metas.sort_by(|a, b| {
+            cmp_in_order(
+                &sort_key(a, order, bytes_of(a)),
+                &sort_key(b, order, bytes_of(b)),
+                order,
+            )
+        });
+
+        let totals = include_totals.then(|| ListTotals {
+            count: metas.len() as u64,
+            bytes: union.filter(|_| include_size).map(|union| union.bytes),
+        });
 
         let start = match &req.cursor {
             None => 0,
@@ -502,24 +555,28 @@ impl SessionService {
                         order_tag(order)
                     )));
                 }
-                let cursor_key = (cursor.k, cursor.id);
+                let cursor_key = SortKey {
+                    k: cursor.k,
+                    u: cursor.u.unwrap_or_default(),
+                    id: cursor.id.as_str(),
+                };
                 metas.partition_point(|m| {
-                    let key = sort_key(m, order);
-                    cmp_in_order((key.0, key.1.to_string()), cursor_key.clone(), order)
+                    cmp_in_order(&sort_key(m, order, bytes_of(m)), &cursor_key, order)
                         != std::cmp::Ordering::Greater
                 })
             }
         };
 
         let end = (start + limit).min(metas.len());
-        let page: Vec<SessionMeta> = metas[start..end].to_vec();
+        let page = &metas[start..end];
         let next_cursor = if end < metas.len() {
             page.last().map(|m| {
-                let key = sort_key(m, order);
+                let key = sort_key(m, order, bytes_of(m));
                 encode_cursor(&SessionsCursor {
                     o: order_tag(order).to_string(),
-                    k: key.0,
-                    id: key.1.to_string(),
+                    k: key.k,
+                    u: (order == ListOrder::ArchivedDesc).then_some(key.u),
+                    id: key.id.to_string(),
                 })
             })
         } else {
@@ -528,11 +585,119 @@ impl SessionService {
 
         Ok((
             ListResponse {
-                sessions: page,
+                sessions: page
+                    .iter()
+                    .map(|m| ListedSession {
+                        meta: (*m).clone(),
+                        size: include_size.then(|| size_of(m)),
+                    })
+                    .collect(),
                 next_cursor,
+                totals,
             },
             vec![],
         ))
+    }
+
+    /// `session::sizes`: each known session's tree size.
+    pub async fn sizes(&self, req: SizesRequest) -> Result<SizesResponse, SessionError> {
+        if req.session_ids.len() > crate::functions::sizes::MAX_IDS {
+            return Err(SessionError::InvalidRequest(format!(
+                "session::sizes takes at most {} session ids, got {}",
+                crate::functions::sizes::MAX_IDS,
+                req.session_ids.len()
+            )));
+        }
+        let all = self.store.list_metas().await?;
+        let forest = Forest::new(&all);
+        let targets: HashSet<&str> = req
+            .session_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| forest.get(id).is_some())
+            .collect();
+        let (sizes, _) = self.tree_sizes(&forest, &targets).await?;
+        Ok(SizesResponse {
+            sizes: sizes
+                .into_iter()
+                .map(|(id, size)| (id.to_string(), size))
+                .collect(),
+        })
+    }
+
+    /// The tree size of each target and of their union, from one store call
+    /// over every session in those trees.
+    async fn tree_sizes<'a>(
+        &self,
+        forest: &Forest<'a>,
+        targets: &HashSet<&str>,
+    ) -> Result<(HashMap<&'a str, SessionSize>, SessionSize), SessionError> {
+        if targets.is_empty() {
+            return Ok((HashMap::new(), SessionSize::default()));
+        }
+        let members = forest.tree_members(targets);
+        let ids: Vec<String> = members.iter().map(|m| m.session_id.to_string()).collect();
+        let stored = self.store.stored_sizes(&ids).await?;
+        Ok(archive::tree_sizes(&members, &stored))
+    }
+
+    /// `session::archive`: mark a root conversation archived.
+    pub async fn archive(&self, session_id: &str) -> ServiceResult<(SessionMeta, bool)> {
+        self.write_archived(session_id, true).await
+    }
+
+    /// `session::unarchive`: remove a root conversation's archive mark.
+    pub async fn unarchive(&self, session_id: &str) -> ServiceResult<(SessionMeta, bool)> {
+        self.write_archived(session_id, false).await
+    }
+
+    /// Set (`archive`) or remove `metadata.archived_at` under the session's
+    /// write lock — the lock `patch-meta` takes — keeping `updated_at`. One
+    /// `session::on-meta-updated` when it changed; nothing written or emitted
+    /// otherwise.
+    async fn write_archived(
+        &self,
+        session_id: &str,
+        archive: bool,
+    ) -> ServiceResult<(SessionMeta, bool)> {
+        let _guard = self.lock_session(session_id).await;
+        let mut meta = self.meta_or_not_found(session_id).await?;
+        if archive::is_child(&meta) {
+            return Err(SessionError::InvalidRequest(format!(
+                "only a root conversation can be {}; {session_id} is a sub-agent or a side chat \
+                 (it counts as archived with its root)",
+                if archive { "archived" } else { "unarchived" }
+            )));
+        }
+        let stored = meta.clone();
+        let now = self.clock.now_ms();
+        let metadata = meta.metadata.get_or_insert_with(Default::default);
+        let changed = if !archive {
+            metadata.remove(ARCHIVED_AT_KEY).is_some()
+        } else if archive::archived_at_in(metadata).is_some() {
+            // Already archived: the first date stays.
+            false
+        } else {
+            metadata.insert(ARCHIVED_AT_KEY.to_string(), serde_json::json!(now));
+            true
+        };
+        if !changed {
+            return Ok(((stored, false), vec![]));
+        }
+        self.store.put_meta(&meta).await?;
+
+        let event = EmittableEvent {
+            event: SessionEvent::MetaUpdated(MetaUpdatedEvent {
+                session_id: meta.session_id.clone(),
+                title: meta.title.clone(),
+                description: meta.description.clone(),
+                metadata: meta.metadata.clone(),
+                harness: meta.harness.clone(),
+                timestamp: now,
+            }),
+            session_metadata: meta.metadata.clone(),
+        };
+        Ok(((meta, true), vec![event]))
     }
 
     pub async fn set_meta(&self, req: SetMetaRequest) -> ServiceResult<SetMetaResponse> {
@@ -549,8 +714,10 @@ impl SessionService {
         if let Some(description) = req.description {
             meta.description = description;
         }
-        if let Some(metadata) = req.metadata {
-            // A supplied metadata object replaces the stored one.
+        if let Some(mut metadata) = req.metadata {
+            // A supplied metadata object replaces the stored one, all but
+            // `archived_at`: only archive/unarchive write it (chat-archive P1).
+            archive::keep_archived_at(meta.metadata.as_ref(), &mut metadata);
             meta.metadata = Some(metadata);
         }
         let now = self.clock.now_ms();
@@ -1837,8 +2004,12 @@ impl SessionService {
             kind: source.kind,
             // A fork continues the same transcript, so the same harness runs it.
             harness: source.harness.clone(),
-            // Tenancy propagates: the fork belongs to the same owner.
-            metadata: source.metadata.clone(),
+            // Tenancy propagates: the fork belongs to the same owner. A fork
+            // is a new conversation, so it never starts archived.
+            metadata: source.metadata.clone().map(|mut metadata| {
+                metadata.remove(ARCHIVED_AT_KEY);
+                metadata
+            }),
             forked_from: Some(req.session_id.clone()),
             // The draft is the SOURCE session's unsent input, not history.
             draft: None,
@@ -2065,6 +2236,11 @@ pub(crate) fn created_event(meta: &SessionMeta) -> EmittableEvent {
 struct SessionsCursor {
     o: String,
     k: i64,
+    /// The second key, for the orders that have one (`archived_desc`:
+    /// `updated_at`); absent otherwise, so other orders' cursors read as
+    /// before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    u: Option<i64>,
     id: String,
 }
 
@@ -2091,28 +2267,63 @@ fn order_tag(order: ListOrder) -> &'static str {
         ListOrder::CreatedAsc => "created_asc",
         ListOrder::CreatedDesc => "created_desc",
         ListOrder::UpdatedDesc => "updated_desc",
+        ListOrder::ArchivedDesc => "archived_desc",
+        ListOrder::SizeDesc => "size_desc",
     }
 }
 
-fn sort_key(meta: &SessionMeta, order: ListOrder) -> (i64, &str) {
-    match order {
-        ListOrder::CreatedAsc | ListOrder::CreatedDesc => (meta.created_at, &meta.session_id),
-        ListOrder::UpdatedDesc => (meta.updated_at, &meta.session_id),
+/// A session's place in a `session::list` order: the main key, a second key
+/// (`archived_desc` only, else 0) and the id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SortKey<'a> {
+    k: i64,
+    u: i64,
+    id: &'a str,
+}
+
+/// `tree_bytes` is the session's tree size, read only by `size_desc`.
+fn sort_key(meta: &SessionMeta, order: ListOrder, tree_bytes: u64) -> SortKey<'_> {
+    let (k, u) = match order {
+        ListOrder::CreatedAsc | ListOrder::CreatedDesc => (meta.created_at, 0),
+        ListOrder::UpdatedDesc => (meta.updated_at, 0),
+        // Newest first puts the unarchived (no date) last.
+        ListOrder::ArchivedDesc => (
+            archive::archived_at(meta).unwrap_or(i64::MIN),
+            meta.updated_at,
+        ),
+        ListOrder::SizeDesc => (i64::try_from(tree_bytes).unwrap_or(i64::MAX), 0),
+    };
+    SortKey {
+        k,
+        u,
+        id: &meta.session_id,
     }
 }
 
-/// Compare two (key, id) pairs in the requested output order. The id
-/// tie-break makes pagination deterministic when timestamps collide.
-fn cmp_in_order<A: AsRef<str>, B: AsRef<str>>(
-    a: (i64, A),
-    b: (i64, B),
-    order: ListOrder,
-) -> std::cmp::Ordering {
-    let natural = a.0.cmp(&b.0).then_with(|| a.1.as_ref().cmp(b.1.as_ref()));
+/// Compare two keys in the requested output order. The id tie-break makes
+/// pagination deterministic when keys collide.
+fn cmp_in_order(a: &SortKey<'_>, b: &SortKey<'_>, order: ListOrder) -> std::cmp::Ordering {
+    let natural =
+        a.k.cmp(&b.k)
+            .then_with(|| a.u.cmp(&b.u))
+            .then_with(|| a.id.cmp(b.id));
     match order {
         ListOrder::CreatedAsc => natural,
-        ListOrder::CreatedDesc | ListOrder::UpdatedDesc => natural.reverse(),
+        ListOrder::CreatedDesc
+        | ListOrder::UpdatedDesc
+        | ListOrder::ArchivedDesc
+        | ListOrder::SizeDesc => natural.reverse(),
     }
+}
+
+/// Keep `metas` by archive state ([`ArchivedFilter`]); `any` reads nothing.
+fn retain_archived(metas: &mut Vec<&SessionMeta>, forest: &Forest<'_>, filter: ArchivedFilter) {
+    if filter == ArchivedFilter::Any {
+        return;
+    }
+    let archived = forest.archived_ids();
+    let want = filter == ArchivedFilter::Only;
+    metas.retain(|m| archived.contains(m.session_id.as_str()) == want);
 }
 
 #[cfg(test)]
@@ -2125,6 +2336,7 @@ mod tests {
         let cursor = SessionsCursor {
             o: "updated_desc".into(),
             k: 42,
+            u: None,
             id: "s_1".into(),
         };
         let encoded = encode_cursor(&cursor);
@@ -2169,6 +2381,7 @@ mod tests {
                 limit: None,
                 kinds: None,
                 roots: None,
+                archived: None,
                 origin: None,
             })
             .await
@@ -2458,6 +2671,7 @@ mod tests {
                 limit: None,
                 kinds: None,
                 roots: None,
+                archived: None,
                 origin: None,
             })
             .await
@@ -2560,6 +2774,7 @@ mod tests {
                 limit,
                 kinds: None,
                 roots: None,
+                archived: None,
                 origin,
             })
             .await
@@ -2744,6 +2959,7 @@ mod tests {
                 limit: None,
                 kinds: None,
                 roots: Some(true),
+                archived: None,
                 origin: None,
             })
             .await
@@ -3002,17 +3218,561 @@ mod tests {
     #[test]
     fn ordering_ties_break_by_id() {
         use std::cmp::Ordering;
+        let key = |k, id| SortKey { k, u: 0, id };
         assert_eq!(
-            cmp_in_order((5, "a"), (5, "b"), ListOrder::CreatedAsc),
+            cmp_in_order(&key(5, "a"), &key(5, "b"), ListOrder::CreatedAsc),
             Ordering::Less
         );
         assert_eq!(
-            cmp_in_order((5, "a"), (5, "b"), ListOrder::CreatedDesc),
+            cmp_in_order(&key(5, "a"), &key(5, "b"), ListOrder::CreatedDesc),
             Ordering::Greater
         );
         assert_eq!(
-            cmp_in_order((4, "z"), (5, "a"), ListOrder::UpdatedDesc),
+            cmp_in_order(&key(4, "z"), &key(5, "a"), ListOrder::UpdatedDesc),
             Ordering::Greater
         );
+        // archived_desc: the date, then updated_at, then the id.
+        let archived = |k, u, id| SortKey { k, u, id };
+        assert_eq!(
+            cmp_in_order(
+                &archived(9, 1, "a"),
+                &archived(9, 2, "b"),
+                ListOrder::ArchivedDesc
+            ),
+            Ordering::Greater
+        );
+        assert_eq!(
+            cmp_in_order(
+                &archived(i64::MIN, 9, "a"),
+                &archived(1, 0, "b"),
+                ListOrder::ArchivedDesc
+            ),
+            Ordering::Greater
+        );
+        assert_eq!(
+            cmp_in_order(&key(10, "a"), &key(3, "b"), ListOrder::SizeDesc),
+            Ordering::Less
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // Archive (chat-archive contract §1–§4)
+    // ---------------------------------------------------------------------
+
+    fn list_req(json: serde_json::Value) -> ListRequest {
+        serde_json::from_value(json).expect("list request")
+    }
+
+    async fn list_ids(service: &SessionService, json: serde_json::Value) -> Vec<String> {
+        let (resp, _) = service.list(list_req(json)).await.expect("list");
+        resp.sessions
+            .into_iter()
+            .map(|s| s.meta.session_id)
+            .collect()
+    }
+
+    async fn put_bytes(service: &SessionService, session_id: &str, len: usize) {
+        service
+            .put_attachment(PutAttachmentRequest {
+                session_id: session_id.into(),
+                name: "blob.bin".into(),
+                mime: "application/octet-stream".into(),
+                data: BASE64.encode(vec![1u8; len]),
+            })
+            .await
+            .expect("put attachment");
+    }
+
+    /// A tree: `root` with a sub-agent, the sub-agent's own sub-agent and a
+    /// side chat; plus an unrelated `other` conversation. Returns
+    /// `(root, sub, subsub, side, other)`.
+    async fn conversation_tree(
+        service: &SessionService,
+    ) -> (String, String, String, String, String) {
+        let root = session_with(service, "root", serde_json::json!({}), &["plan"]).await;
+        let sub = session_with(
+            service,
+            "sub",
+            serde_json::json!({ "parent_session_id": root, "root_session_id": root, "spawned_by": "agent", "depth": 1 }),
+            &["lint"],
+        )
+        .await;
+        let subsub = session_with(
+            service,
+            "subsub",
+            serde_json::json!({ "parent_session_id": sub, "root_session_id": root, "spawned_by": "agent", "depth": 2 }),
+            &["deeper"],
+        )
+        .await;
+        let side = session_with(
+            service,
+            "side",
+            serde_json::json!({ "side_chat_of": root }),
+            &["aside"],
+        )
+        .await;
+        let other = session_with(service, "other", serde_json::json!({}), &["hello"]).await;
+        (root, sub, subsub, side, other)
+    }
+
+    #[tokio::test]
+    async fn archive_marks_the_root_keeps_updated_at_and_emits_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let (root, ..) = conversation_tree(&service).await;
+        let before = service.get_meta(&root).await.unwrap().unwrap();
+
+        let ((meta, changed), events) = service.archive(&root).await.expect("archive");
+        assert!(changed);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            meta.updated_at, before.updated_at,
+            "archive is not activity"
+        );
+        let at = archive::archived_at(&meta).expect("archived_at");
+        let SessionEvent::MetaUpdated(event) = &events[0].event else {
+            panic!("expected a meta update, got {:?}", events[0].event);
+        };
+        assert_eq!(
+            event.metadata.as_ref().and_then(|m| m.get(ARCHIVED_AT_KEY)),
+            Some(&serde_json::json!(at))
+        );
+
+        // Again: the first date stays, nothing is written or emitted.
+        let ((again, changed), events) = service.archive(&root).await.expect("archive");
+        assert!(!changed);
+        assert!(events.is_empty());
+        assert_eq!(archive::archived_at(&again), Some(at));
+
+        let ((back, changed), events) = service.unarchive(&root).await.expect("unarchive");
+        assert!(changed);
+        assert_eq!(events.len(), 1);
+        assert_eq!(archive::archived_at(&back), None);
+        assert_eq!(back.updated_at, before.updated_at);
+        let stored = service.get_meta(&root).await.unwrap().unwrap();
+        assert_eq!(
+            stored.metadata, before.metadata,
+            "unarchive leaves the rest alone"
+        );
+
+        let ((_, changed), events) = service.unarchive(&root).await.expect("unarchive");
+        assert!(!changed);
+        assert!(events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn archive_refuses_children_and_unknown_sessions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let (_, sub, _, side, _) = conversation_tree(&service).await;
+        for child in [&sub, &side] {
+            for result in [service.archive(child).await, service.unarchive(child).await] {
+                let err = result.expect_err("a child is refused");
+                assert!(matches!(err, SessionError::InvalidRequest(_)), "{err}");
+                assert!(
+                    err.to_string().contains("only a root conversation"),
+                    "{err}"
+                );
+            }
+        }
+        let err = service.archive("s_missing").await.expect_err("unknown");
+        assert!(matches!(err, SessionError::NotFound(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_archived_filter_follows_the_tree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let (root, sub, subsub, side, other) = conversation_tree(&service).await;
+        service.archive(&root).await.expect("archive");
+
+        let mut only = list_ids(&service, serde_json::json!({ "archived": "only" })).await;
+        only.sort();
+        let mut tree = vec![root.clone(), sub, subsub, side];
+        tree.sort();
+        assert_eq!(only, tree);
+        assert_eq!(
+            list_ids(&service, serde_json::json!({ "archived": "exclude" })).await,
+            vec![other.clone()]
+        );
+        // `roots: true` reads only spawned_by: the side chat stays a row.
+        let roots_only = list_ids(
+            &service,
+            serde_json::json!({ "archived": "only", "roots": true, "order": "created_asc" }),
+        )
+        .await;
+        assert_eq!(roots_only.len(), 2);
+        assert_eq!(roots_only[0], root);
+        assert_eq!(
+            list_ids(&service, serde_json::json!({})).await.len(),
+            5,
+            "the default is any"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cycle_of_parents_neither_loops_nor_archives() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let a = session_with(&service, "a", serde_json::json!({}), &[]).await;
+        let b = session_with(
+            &service,
+            "b",
+            serde_json::json!({ "parent_session_id": a }),
+            &[],
+        )
+        .await;
+        service
+            .patch_meta(PatchMetaRequest {
+                session_id: a.clone(),
+                title: None,
+                description: None,
+                set: serde_json::json!({ "parent_session_id": b })
+                    .as_object()
+                    .cloned(),
+                unset: None,
+                touch: Some(false),
+            })
+            .await
+            .expect("make a cycle");
+        assert_eq!(
+            list_ids(&service, serde_json::json!({ "archived": "exclude" }))
+                .await
+                .len(),
+            2
+        );
+        assert!(
+            list_ids(&service, serde_json::json!({ "archived": "only" }))
+                .await
+                .is_empty()
+        );
+        let sizes = service
+            .sizes(SizesRequest {
+                session_ids: vec![a.clone()],
+            })
+            .await
+            .expect("sizes");
+        assert_eq!(sizes.sizes[&a].sessions, 2);
+    }
+
+    #[tokio::test]
+    async fn archived_desc_orders_by_date_then_updated_and_pages() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let mut ids = Vec::new();
+        for title in ["a", "b", "c", "d"] {
+            ids.push(session_with(&service, title, serde_json::json!({}), &[]).await);
+        }
+        let active = session_with(&service, "active", serde_json::json!({}), &[]).await;
+        // b and c share a date: the newer updated_at (c) goes first.
+        for (id, at) in [
+            (&ids[0], 100),
+            (&ids[1], 300),
+            (&ids[2], 300),
+            (&ids[3], 200),
+        ] {
+            service
+                .patch_meta(PatchMetaRequest {
+                    session_id: id.clone(),
+                    title: None,
+                    description: None,
+                    set: serde_json::json!({ "archived_at": at })
+                        .as_object()
+                        .cloned(),
+                    unset: None,
+                    touch: Some(false),
+                })
+                .await
+                .expect("seed archived_at");
+        }
+        let expected = vec![
+            ids[2].clone(),
+            ids[1].clone(),
+            ids[3].clone(),
+            ids[0].clone(),
+            active,
+        ];
+        assert_eq!(
+            list_ids(&service, serde_json::json!({ "order": "archived_desc" })).await,
+            expected
+        );
+        let mut paged = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut req = serde_json::json!({ "order": "archived_desc", "limit": 2 });
+            if let Some(c) = &cursor {
+                req["cursor"] = serde_json::json!(c);
+            }
+            let (resp, _) = service.list(list_req(req)).await.expect("page");
+            paged.extend(resp.sessions.into_iter().map(|s| s.meta.session_id));
+            cursor = resp.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(paged, expected);
+    }
+
+    #[tokio::test]
+    async fn size_desc_sizes_and_totals_cover_the_tree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let (root, sub, _, side, other) = conversation_tree(&service).await;
+        put_bytes(&service, &root, 30_000).await;
+        put_bytes(&service, &sub, 20_000).await;
+        put_bytes(&service, &side, 1_000).await;
+        put_bytes(&service, &other, 40_000).await;
+        service.archive(&root).await.expect("archive");
+        service.archive(&other).await.expect("archive");
+
+        let sizes = service
+            .sizes(SizesRequest {
+                session_ids: vec![root.clone(), sub.clone(), "s_missing".into()],
+            })
+            .await
+            .expect("sizes")
+            .sizes;
+        assert_eq!(sizes.len(), 2, "an unknown id is left out");
+        let tree = sizes[&root];
+        assert_eq!(tree.sessions, 4);
+        assert_eq!(tree.bytes, tree.transcript_bytes + tree.attachment_bytes);
+        assert!(tree.attachment_bytes > 51_000, "{tree:?}");
+        assert!(tree.transcript_bytes > 0);
+        assert_eq!(sizes[&sub].sessions, 2);
+
+        // root's tree (51 KB of attachments) outweighs other's 40 KB.
+        let (resp, _) = service
+            .list(list_req(serde_json::json!({
+                "archived": "only", "roots": true, "order": "size_desc",
+                "include_size": true, "include_totals": true, "limit": 1
+            })))
+            .await
+            .expect("list");
+        assert_eq!(resp.sessions.len(), 1);
+        assert_eq!(resp.sessions[0].meta.session_id, root);
+        assert_eq!(resp.sessions[0].size, Some(tree));
+        let other_size = service
+            .sizes(SizesRequest {
+                session_ids: vec![other.clone()],
+            })
+            .await
+            .expect("sizes")
+            .sizes[&other];
+        let totals = resp.totals.expect("totals");
+        assert_eq!(totals.count, 3, "the side chat is a root row too");
+        let (rows, _) = service
+            .list(list_req(serde_json::json!({
+                "archived": "only", "roots": true, "side_chats": false,
+                "limit": 0, "include_totals": true, "include_size": true
+            })))
+            .await
+            .expect("list");
+        assert_eq!(
+            rows.totals,
+            Some(ListTotals {
+                count: 2,
+                bytes: Some(tree.bytes + other_size.bytes),
+            }),
+            "side_chats: false counts rows; the side chat's bytes stay in its root's tree"
+        );
+        assert_eq!(totals.bytes, Some(tree.bytes + other_size.bytes));
+        let wire = serde_json::to_value(&resp.sessions[0]).expect("serialize");
+        assert_eq!(wire["session_id"], serde_json::json!(root), "{wire}");
+        assert_eq!(wire["size"]["sessions"], serde_json::json!(4), "{wire}");
+
+        // The next page keeps the order the first page's sizes set.
+        let (next, _) = service
+            .list(list_req(serde_json::json!({
+                "archived": "only", "roots": true, "order": "size_desc",
+                "limit": 5, "cursor": resp.next_cursor.expect("more")
+            })))
+            .await
+            .expect("next page");
+        let next_ids: Vec<String> = next
+            .sessions
+            .into_iter()
+            .map(|s| s.meta.session_id)
+            .collect();
+        assert_eq!(next_ids, vec![other.clone(), side.clone()]);
+
+        // Without include_size there is no size anywhere.
+        let (bare, _) = service
+            .list(list_req(
+                serde_json::json!({ "order": "size_desc", "include_totals": true }),
+            ))
+            .await
+            .expect("list");
+        assert!(bare.sessions.iter().all(|s| s.size.is_none()));
+        assert_eq!(bare.totals.expect("totals").bytes, None);
+        let wire = serde_json::to_value(&bare.sessions[0]).expect("serialize");
+        assert!(wire.get("size").is_none(), "{wire}");
+    }
+
+    #[tokio::test]
+    async fn limit_zero_with_totals_is_the_count_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let (root, ..) = conversation_tree(&service).await;
+        let lone = session_with(&service, "lone", serde_json::json!({}), &[]).await;
+        service.archive(&root).await.expect("archive");
+        service.archive(&lone).await.expect("archive");
+        let (resp, _) = service
+            .list(list_req(serde_json::json!({
+                "archived": "only", "roots": true, "limit": 0, "include_totals": true
+            })))
+            .await
+            .expect("list");
+        assert!(resp.sessions.is_empty());
+        assert!(resp.next_cursor.is_none());
+        assert_eq!(
+            resp.totals,
+            Some(ListTotals {
+                count: 3,
+                bytes: None
+            })
+        );
+        // Without totals, 0 still clamps to one row, as before.
+        let (resp, _) = service
+            .list(list_req(serde_json::json!({ "limit": 0 })))
+            .await
+            .expect("list");
+        assert_eq!(resp.sessions.len(), 1);
+        assert!(resp.totals.is_none());
+    }
+
+    #[tokio::test]
+    async fn search_filters_hits_by_their_tree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let root = session_with(
+            &service,
+            "root",
+            serde_json::json!({}),
+            &["the walrus plan"],
+        )
+        .await;
+        let sub = session_with(
+            &service,
+            "sub",
+            serde_json::json!({ "parent_session_id": root, "spawned_by": "agent" }),
+            &["walrus details"],
+        )
+        .await;
+        let live = session_with(&service, "live", serde_json::json!({}), &["walrus live"]).await;
+        service.archive(&root).await.expect("archive");
+        let search = |archived: Option<ArchivedFilter>| {
+            let service = &service;
+            async move {
+                let mut ids: Vec<String> = service
+                    .search(SearchRequest {
+                        query: "walrus".into(),
+                        limit: None,
+                        kinds: None,
+                        roots: None,
+                        archived,
+                        origin: None,
+                    })
+                    .await
+                    .expect("search")
+                    .results
+                    .into_iter()
+                    .map(|hit| hit.session_id)
+                    .collect();
+                ids.sort();
+                ids
+            }
+        };
+        assert_eq!(
+            search(Some(ArchivedFilter::Exclude)).await,
+            vec![live.clone()]
+        );
+        let mut archived = vec![root.clone(), sub.clone()];
+        archived.sort();
+        assert_eq!(search(Some(ArchivedFilter::Only)).await, archived);
+        assert_eq!(search(None).await.len(), 3);
+    }
+
+    /// P1: a whole-map write from a client holding an old copy neither
+    /// unarchives nor re-archives.
+    #[tokio::test]
+    async fn set_meta_keeps_the_stored_archive_mark() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({ "model": "a" }), &[]).await;
+        let ((archived, _), _) = service.archive(&id).await.expect("archive");
+        let at = archive::archived_at(&archived).expect("archived");
+        let set = |metadata: serde_json::Value| SetMetaRequest {
+            session_id: id.clone(),
+            title: None,
+            description: None,
+            metadata: metadata.as_object().cloned(),
+        };
+        let (resp, _) = service
+            .set_meta(set(serde_json::json!({ "model": "b" })))
+            .await
+            .expect("set-meta");
+        assert_eq!(archive::archived_at(&resp.meta), Some(at));
+        assert_eq!(resp.meta.metadata.as_ref().unwrap()["model"], "b");
+
+        service.unarchive(&id).await.expect("unarchive");
+        let (resp, _) = service
+            .set_meta(set(serde_json::json!({ "model": "c", "archived_at": at })))
+            .await
+            .expect("set-meta");
+        assert_eq!(archive::archived_at(&resp.meta), None);
+    }
+
+    #[tokio::test]
+    async fn a_fork_of_an_archived_conversation_starts_active() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(
+            &service,
+            "c",
+            serde_json::json!({ "owner": "u_1" }),
+            &["hi"],
+        )
+        .await;
+        service.archive(&id).await.expect("archive");
+        let entry_id = service
+            .store
+            .get_active_leaf(&id)
+            .await
+            .unwrap()
+            .expect("leaf");
+        let (forked, _) = service
+            .fork(ForkRequest {
+                session_id: id.clone(),
+                entry_id,
+                title: None,
+            })
+            .await
+            .expect("fork");
+        assert_eq!(archive::archived_at(&forked.meta), None);
+        assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+    }
+
+    #[tokio::test]
+    async fn sizes_refuses_more_than_500_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let err = service
+            .sizes(SizesRequest {
+                session_ids: (0..501).map(|n| format!("s_{n}")).collect(),
+            })
+            .await
+            .expect_err("too many");
+        assert!(matches!(err, SessionError::InvalidRequest(_)), "{err}");
+    }
+
+    /// Cursors of the orders that existed before the second key read and
+    /// write exactly as they did.
+    #[test]
+    fn a_cursor_without_a_second_key_keeps_its_shape() {
+        let old = BASE64.encode(br#"{"o":"updated_desc","k":7,"id":"s_1"}"#);
+        let decoded: SessionsCursor = decode_cursor(&old).unwrap();
+        assert_eq!(decoded.u, None);
+        let again = encode_cursor(&decoded);
+        assert_eq!(again, old);
     }
 }
