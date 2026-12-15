@@ -115,6 +115,25 @@ class PlanTests(unittest.TestCase):
         positions = [driver.index(p) for p in phases]
         self.assertEqual(positions, sorted(positions))
 
+    def test_image_gets_the_mtab_link_a_booted_host_has(self):
+        # Non-root `fusermount3 -u` (libfuse 3.14) opens /etc/mtab to find the
+        # caller's mount. Without it the publisher's teardown cannot unmount.
+        driver = DRIVER.read_text()
+        lines = driver.splitlines()
+        start = lines.index('[[ ! -e $r/etc/mtab && ! -L $r/etc/mtab ]]')
+        self.assertEqual(lines[start + 1], 'ln -s ../proc/self/mounts "$r/etc/mtab"')
+        phases = ['/usr/bin/dpkg --audit', 'stage=publisher-config', 'ln -s ../proc/self/mounts', 'stage=identity-setup']
+        positions = [driver.index(p) for p in phases]
+        self.assertEqual(positions, sorted(positions))
+        step = '\n'.join(['set -euo pipefail', 'r=$1'] + lines[start:start + 2])
+        with tempfile.TemporaryDirectory() as root:
+            os.mkdir(os.path.join(root, 'etc'))
+            def run():
+                return subprocess.run(['bash', '-c', step, 'mtab', root], capture_output=True).returncode
+            self.assertEqual(run(), 0)
+            self.assertEqual(os.readlink(os.path.join(root, 'etc', 'mtab')), '../proc/self/mounts')
+            self.assertNotEqual(run(), 0)  # Never replace an existing entry.
+
     def test_invalid_plans(self):
         self.assertTrue(DRIVER.is_file())
         for args in [(), ('x86_64',), ('aarch64', 'exact-files'), ('amd64', 'live-folder'),
