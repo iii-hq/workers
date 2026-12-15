@@ -186,7 +186,11 @@ impl Worker {
             delegated,
             claude_args,
         );
-        let fits = fits_flags && fits_setup && fits_folder && fits_skip;
+        // A removed rule set a permission mode: Claude Code would resume in
+        // it, so the daemon forgets the session and it starts again in the
+        // mode the remaining rules give (`Launch::mode_reset`).
+        let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
+        let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode;
         // The person asked for it in the Chat (never for an agent's sub-agent).
         let skipping = want.skip_permissions == Some(true) && !delegated;
         // What the turn wants of the flag, for what shows before the prompt.
@@ -217,7 +221,7 @@ impl Worker {
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
-                skip_changes = !fits_skip,
+                skip_changes = !fits_skip, mode_resets = !fits_mode,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
             // Said once in the Chat, until the restart happens.
@@ -304,7 +308,7 @@ impl Worker {
         let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
-        let flags = self.launch_flags(
+        let mut flags = self.launch_flags(
             id,
             &target,
             cwd_path,
@@ -312,7 +316,19 @@ impl Worker {
             effort.as_deref(),
             skipping,
         );
-        let resume_as_it_was = fits_flags && fits_folder && fits_skip;
+        // The mode the remaining rules give, after a removed mode rule:
+        // never beside a mode the flags name already, nor beside the skip
+        // flag (Claude Code then runs in bypass whatever the mode says).
+        if !fits_mode
+            && !crate::cli::skip::in_flags(&flags)
+            && !flags
+                .iter()
+                .any(|f| f == "--permission-mode" || f.starts_with("--permission-mode="))
+            && let Some(mode) = self.restart_mode(id)
+        {
+            flags.extend(["--permission-mode".to_string(), mode]);
+        }
+        let resume_as_it_was = fits_flags && fits_folder && fits_skip && fits_mode;
         let plain_resume = has_transcript && resume_as_it_was;
         // Whether the session that starts skips permission questions: as it
         // did, resumed with its saved options (what its start recorded, else
@@ -327,13 +343,14 @@ impl Worker {
             let on = crate::cli::skip::in_flags(&flags);
             (on, Some(on), None)
         };
-        // Claude Code takes `--dangerously-skip-permissions` only at its
-        // start, and its daemon resumes a session it knows with its saved
-        // options (flags start a copy): the daemon forgets it first, and
-        // the same session then continues with the new flags, under the same
-        // id, as after a move. One `claude rm` must not forget (it may still
-        // run, or has a worktree of its own) is copied, a new id.
-        if !fits_skip
+        // Claude Code takes `--dangerously-skip-permissions` and
+        // `--permission-mode` only at its start, and its daemon resumes a
+        // session it knows with its saved options (flags start a copy): the
+        // daemon forgets it first, and the same session then continues with
+        // the new flags, under the same id, as after a move. One `claude rm`
+        // must not forget (it may still run, or has a worktree of its own)
+        // is copied, a new id.
+        if !(fits_skip && fits_mode)
             && fits_folder
             && has_transcript
             && let Some(bg_id) = &bg_id
@@ -392,6 +409,7 @@ impl Worker {
                 config_dir: wanted.clone(),
                 skip_permissions: skip_recorded,
                 skip_seen,
+                mode_reset: false,
             });
             s.restart_held_told = false;
             if copy {

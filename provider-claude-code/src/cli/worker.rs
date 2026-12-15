@@ -1569,6 +1569,7 @@ mod tests {
                 config_dir: Some(work.clone()),
                 skip_permissions: None,
                 skip_seen: None,
+                mode_reset: false,
             });
         });
         w.save_state();

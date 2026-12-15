@@ -829,6 +829,7 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         config_dir: None,
         skip_permissions: skip,
         skip_seen: None,
+        mode_reset: false,
     };
     w.record_rule(
         "c1",
@@ -1736,4 +1737,148 @@ async fn an_unreadable_gate_file_lets_no_copy_take_a_session() {
             "broken: {broken}"
         );
     }
+}
+
+/// A launch record, as a start saves it.
+fn launched() -> crate::cli::sess::Launch {
+    crate::cli::sess::Launch {
+        version: crate::cli::sess::LAUNCH_VERSION,
+        hooks: true,
+        stream: true,
+        model: None,
+        effort: None,
+        config_dir: None,
+        skip_permissions: Some(false),
+        skip_seen: None,
+        mode_reset: false,
+    }
+}
+
+/// A `claude` that logs its first argument to `<root>/log`, lists
+/// `ab12cd34` idle until it is stopped, and none after.
+fn stops(root: &Path) -> String {
+    format!(
+        "echo \"$1\" >> '{log}'\ncase \"$1\" in agents) if [ -e '{stopped}' ]; then echo '[]'; else echo '[{{\"id\":\"ab12cd34\",\"kind\":\"background\",\"pid\":7,\"status\":\"idle\"}}]'; fi ;; stop) touch '{stopped}' ;; esac",
+        log = root.join("log").display(),
+        stopped = root.join("stopped").display(),
+    )
+}
+
+// Prevents: Claude Code coming back in a removed rule's mode (QA-4):
+// 2.1.348 resumes a session in the mode it last ran in, so the restart that
+// drops a removed mode rule marks the next start to pass the mode the
+// remaining rules give; a removed tool rule needs no mode (Claude Code
+// never restores a session rule on a resume).
+#[tokio::test]
+async fn removing_a_mode_rule_has_the_next_start_reset_the_mode() {
+    for (entries, text, resets) in [
+        (
+            vec![json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" })],
+            "acceptEdits mode",
+            true,
+        ),
+        (
+            vec![bash_rule("touch *", "session")],
+            "Bash(touch *)",
+            false,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.record_rule(
+            "c1",
+            &always("session", entries, text),
+            None,
+            "cc_p_1",
+            "Bash",
+        );
+        let path = session_file(&w.config.state_dir, "c1");
+        let id = load(&path).rules[0].id.clone();
+        w.with("c1", |s| {
+            s.bg = Some("ab12cd34".into());
+            s.launch = Some(launched());
+        });
+        let w = with_claude(&w, root.path(), &stops(root.path()));
+        assert_eq!(
+            w.permissions_remove("c1", &id).await.unwrap()["state"],
+            "removing"
+        );
+        w.rules_tick().await;
+        assert!(logged(root.path()).iter().any(|c| c == "stop"), "{text}");
+        assert!(load(&path).rules.is_empty(), "{text}");
+        assert_eq!(
+            w.with("c1", |s| s.launch.as_ref().map(|l| l.mode_reset)),
+            Some(Some(resets)),
+            "{text}"
+        );
+    }
+}
+
+// Prevents: the start after a removed mode rule passing a mode other than
+// the one the rules screen shows (QA-4: it showed `manual` while Claude
+// Code ran `acceptEdits`), one Claude Code would refuse, or a second one
+// beside `harness.claude_args`'.
+#[tokio::test]
+async fn the_mode_after_a_removed_rule_is_the_one_the_rules_give() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let local = root.path().join("acme-web/.claude/settings.local.json");
+    let team = root.path().join("acme-web/.claude/settings.json");
+    let mode_in = |file: &Path, mode: &str| {
+        std::fs::write(
+            file,
+            json!({ "permissions": { "defaultMode": mode } }).to_string(),
+        )
+        .unwrap()
+    };
+    // Nothing set: a background session's own default, auto.
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("auto"));
+    // The folder's settings, local first; `default` is `manual` to the flag.
+    mode_in(&team, "plan");
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("plan"));
+    mode_in(&local, "manual");
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("manual"));
+    mode_in(&local, "default");
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("manual"));
+    // A sub-agent's is its parent's.
+    assert_eq!(w.restart_mode("c1_sub").as_deref(), Some("manual"));
+    // As the rules screen shows it.
+    assert_eq!(w.permissions_list("c1").unwrap()["mode"], "default");
+    // Another conversation rule that still sets a mode wins.
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" })],
+            "acceptEdits mode",
+        ),
+        None,
+        "cc_p_2",
+        "Edit",
+    );
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("acceptEdits"));
+    assert_eq!(w.permissions_list("c1").unwrap()["mode"], "acceptEdits");
+    // Bypass in the settings, or a mode Claude Code would not take: left
+    // to them.
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let local = root.path().join("acme-web/.claude/settings.local.json");
+    mode_in(&local, "bypassPermissions");
+    assert_eq!(w.restart_mode("c1"), None);
+    mode_in(&local, "sometimes");
+    assert_eq!(w.restart_mode("c1"), None);
+    // An agent's sub-agent never runs in bypass: `manual` instead.
+    mode_in(&local, "bypassPermissions");
+    w.with("c1", |s| s.delegated = true);
+    assert_eq!(w.restart_mode("c1").as_deref(), Some("manual"));
+    // harness.claude_args name a mode: they are in the flags already.
+    let mut config = w.config.clone();
+    config.claude_args = vec!["--permission-mode".into(), "plan".into()];
+    let with_args = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+    let cwd = root.path().join("acme-web").to_string_lossy().into_owned();
+    with_args
+        .world()
+        .sessions
+        .insert("c1".into(), Sess::new("c1", &cwd));
+    assert_eq!(with_args.restart_mode("c1"), None);
 }

@@ -36,10 +36,18 @@ pub struct Launch {
     pub skip_permissions: Option<bool>,
     /// For one started before the setting (`skip_permissions` None):
     /// whether its transcript said it runs in `bypassPermissions` (the last
-    /// `permission-mode` entry Claude Code wrote) when the worker read it,
+    /// mode it names, `skip::last_permission_mode`) when the worker read it,
     /// once. None: not read yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_seen: Option<bool>,
+    /// A conversation rule that set a permission mode (accept edits) was
+    /// removed, and the session stopped to drop it. Claude Code would
+    /// resume it in the mode it last ran in (its daemon's saved flags, else
+    /// its transcript), so the next start has the daemon forget it and
+    /// passes the mode the remaining rules give (`rules.rs`
+    /// `restart_mode`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_reset: bool,
 }
 
 /// What a Chat turn wants `claude` to run with.

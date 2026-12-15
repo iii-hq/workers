@@ -1232,6 +1232,7 @@ mod tests {
                 config_dir: None,
                 skip_permissions: None,
                 skip_seen: None,
+                mode_reset: false,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
