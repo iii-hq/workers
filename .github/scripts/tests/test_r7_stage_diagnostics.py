@@ -27,7 +27,7 @@ FAILED = (b'running 1 test\ntest x ... FAILED\n\nfailures:\n\n---- x stdout ----
 
 CASE = 'worker_vm::sealed_start::platform_tests::selected_managed_live_folder'
 PANICKED = (b'running 1 test\ntest ' + CASE.encode() + b' ... FAILED\n\nfailures:\n\n---- ' + CASE.encode() + b' stdout ----\n'
-            b"thread 'tokio-runtime-worker' panicked at src/worker_vm.rs:10:5:\nstop receipt: ##[error]x \x1b[31mred\x00\rcr\n"
+            b"thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:\nstop receipt: ##[error]x \x1b[31mred\x00\rcr\n"
             b'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nfailures:\n    ' + CASE.encode() +
             b'\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.10s\n')
 
@@ -268,11 +268,14 @@ class StageDiagnostics(unittest.TestCase):
 
     def test_panic_lines_are_the_failing_tests_first_panic_or_error(self):
         self.assertEqual(EXEC.panic_lines(PANICKED, CASE), [
-            "thread 'tokio-runtime-worker' panicked at src/worker_vm.rs:10:5:",
+            "thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:",
             'stop receipt: \\x23\\x23[error]x \\x1b[31mred\\x00\\rcr'.replace('\\r', '\\x0d')])
-        error = PANICKED.replace(b"thread 'tokio-runtime-worker' panicked at src/worker_vm.rs:10:5:\nstop receipt: ##[error]x "
+        error = PANICKED.replace(b"thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:\nstop receipt: ##[error]x "
                                  b'\x1b[31mred\x00\rcr\n', b'Error: start failed\n\nCaused by:\n    jail mount refused\n')
         self.assertEqual(EXEC.panic_lines(error, CASE), ['Error: start failed', 'jail mount refused'])
+        # The pre-1.89 header without a thread ID is still accepted.
+        legacy = PANICKED.replace(b"'tokio-runtime-worker' (4242) panicked", b"'tokio-runtime-worker' panicked")
+        self.assertEqual(EXEC.panic_lines(legacy, CASE)[0], "thread 'tokio-runtime-worker' panicked at src/worker_vm.rs:10:5:")
         # Only the named test's section; nothing when the harness printed none.
         self.assertEqual(EXEC.panic_lines(PANICKED, CASE + 'x'), [])
         self.assertEqual(EXEC.panic_lines(b'running 1 test\n', CASE), [])
@@ -303,7 +306,7 @@ class StageDiagnostics(unittest.TestCase):
             r = panic(lines)
             self.assertEqual((r.returncode, r.stderr), (0, ''))
             self.assertEqual(r.stdout.splitlines(), [
-                "R7 accept panic (candidate text, not evidence): thread 'tokio-runtime-worker' panicked at src/worker_vm.rs:10:5:",
+                "R7 accept panic (candidate text, not evidence): thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:",
                 'R7 accept panic (candidate text, not evidence): stop receipt: \\x23\\x23[error]x \\x1b[31mred\\x00\\x0dcr'])
 
     def test_the_controller_prints_candidate_text_only_behind_its_prefix(self):

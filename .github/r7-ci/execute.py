@@ -18,6 +18,8 @@ LOG_LIMIT = 32 * 1024  # Candidate test transcript only, not filesystem I/O.
 DETAIL_FD = 3
 PANIC_FD = 4
 PANIC_LINES = 2
+# libtest panic header; Rust >= 1.89 adds the thread ID: thread 'name' (123) panicked at
+PANIC_HEADER = re.compile(rb"thread '[^']*'(?: \(\d+\))? panicked at ")
 PANIC_BYTES = 300
 # After a failure the harness may still be in its own cleanup; it prints its
 # test result only when it ends. Bounded well inside RuntimeMaxSec=180s.
@@ -194,7 +196,7 @@ def panic_lines(raw, case):
         if picked:
             if text and text != b'Caused by:':
                 picked.append(text)
-        elif (text.startswith(b"thread '") and b"' panicked at " in text) or text.startswith(b'Error: '):
+        elif PANIC_HEADER.match(text) or text.startswith(b'Error: '):
             picked.append(text)
     out, left = [], PANIC_BYTES
     for line in picked:
