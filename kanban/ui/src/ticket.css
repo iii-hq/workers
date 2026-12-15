@@ -220,6 +220,12 @@
   color: var(--color-ink-faint);
 }
 
+/* A key is one word: it never breaks across lines. */
+[data-iii-ui="kanban"] .kb-parentbar__key {
+  flex: none;
+  white-space: nowrap;
+}
+
 [data-iii-ui="kanban"] .kb-parentbar__title {
   min-width: 0;
   overflow: hidden;
@@ -261,6 +267,13 @@
 [data-iii-ui="kanban"] .kb-progress {
   width: 72px;
   flex: none;
+}
+
+/* A narrower pane drops the bar before the title: the count still says it. */
+@container kb-ticket (max-width: 680px) {
+  [data-iii-ui="kanban"] .kb-parentbar .kb-progress {
+    display: none;
+  }
 }
 
 @container kb-ticket (max-width: 520px) {
@@ -339,6 +352,27 @@
   letter-spacing: -0.016em;
   overflow-wrap: anywhere;
   outline: none;
+}
+
+/* Open ticket on the ticket already shown: the title it scrolled to glows once. */
+@keyframes kb-title-reveal {
+  from {
+    background-color: var(--color-surface-active);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+[data-iii-ui="kanban"] .kb-titlebar__title[data-revealed] {
+  border-radius: var(--radius-sm);
+  animation: kb-title-reveal 1s var(--motion-ease-standard, ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-iii-ui="kanban"] .kb-titlebar__title[data-revealed] {
+    animation: none;
+  }
 }
 
 [data-iii-ui="kanban"] .kb-titlebar__edit,

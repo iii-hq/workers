@@ -106,7 +106,7 @@ export function ParentStrip({
       >
         <CornerLeftUp size={16} />
         <span className="kb-parentbar__of">Subtask of</span>
-        <span className="kb-mono">{parent.key}</span>
+        <span className="kb-mono kb-parentbar__key">{parent.key}</span>
         {deleted ? <span className="kb-parentbar__of">{deleted}</span> : null}
         <span className="kb-parentbar__title" title={parent.title}>
           {parent.title}

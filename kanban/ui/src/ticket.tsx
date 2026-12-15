@@ -419,6 +419,12 @@ type TicketScreenProps = {
   variant?: 'page' | 'dialog'
   /** In the dialog: the previous / next ticket controls, drawn in its head before the actions. */
   dialogNav?: ReactNode
+  /**
+   * Changes when something asks again for the ticket already on screen (a
+   * chat card's Open ticket): the pane scrolls back to its title and focuses
+   * it, so the click is never met with nothing.
+   */
+  revealKey?: number
 }
 
 /* The ticket dialog's frame: the same slots as the pane's PageShell / PageHeader / PageMain. */
@@ -469,6 +475,7 @@ export function TicketScreen({
   commands,
   variant = 'page',
   dialogNav,
+  revealKey,
 }: TicketScreenProps) {
   const inDialog = variant === 'dialog'
   const Shell = inDialog ? DialogShell : PageShell
@@ -684,6 +691,26 @@ export function TicketScreen({
     focusTitleBefore = 0
     titleRef.current?.focus()
   }, [shownId])
+
+  // Asked again for this ticket: back to its title, which flashes once.
+  const revealSeen = useRef(revealKey)
+  const [revealed, setRevealed] = useState(false)
+  useEffect(() => {
+    if (revealKey === revealSeen.current) return
+    revealSeen.current = revealKey
+    const title = titleRef.current
+    if (!title) return
+    const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    title.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' })
+    title.focus({ preventScroll: true })
+    setRevealed(false)
+    const frame = window.requestAnimationFrame(() => setRevealed(true))
+    const done = window.setTimeout(() => setRevealed(false), 1200)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(done)
+    }
+  }, [revealKey])
 
   // An unsent comment counts too: the screen is keyed by ticket, so moving to another drops it.
   const [commentDraft, setCommentDraft] = useState(false)
@@ -1226,7 +1253,12 @@ export function TicketScreen({
                 </div>
               ) : (
                 <div className="kb-titlebar">
-                  <h1 className="kb-titlebar__title" ref={titleRef} tabIndex={-1}>
+                  <h1
+                    className="kb-titlebar__title"
+                    data-revealed={revealed ? 'true' : undefined}
+                    ref={titleRef}
+                    tabIndex={-1}
+                  >
                     {ticket.title}
                   </h1>
                   {deleted ? null : (
@@ -1819,6 +1851,7 @@ export function TicketPage({
       key={id}
       onRequestClose={onRequestClose}
       priorities={priorities}
+      revealKey={contextId === id ? panelContext?.id : undefined}
       setDirty={setDirty}
       ticketId={id}
     />
