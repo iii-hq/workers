@@ -35,6 +35,8 @@ const MAX_DETAIL_LINES: usize = 80;
 const SIDEBAR_MIN_WIDTH: u16 = 90;
 /// Argument lines the approval card shows before pointing at :approvals.
 const APPROVAL_ARGUMENT_LINES: usize = 4;
+/// Rows an ask option's description may fill before it ends in `…`.
+const ASK_DESCRIPTION_ROWS: usize = 3;
 
 /// A one-shot highlight starts on the first frame that shows its destination.
 #[derive(Default)]
@@ -1636,33 +1638,18 @@ fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &mut App, pane_focused:
 }
 
 fn ask_height(ask: &AskState, width: usize) -> u16 {
-    let Some(question) = ask.question() else {
+    if ask.question().is_none() {
         return 3;
-    };
-    let question_lines = wrap_plain(&question.question, width, Style::new(), &[]).len();
-    // question, blank, options, "Other", blank, hint, two borders
-    (question_lines + question.options.len() + 1 + 3 + 2) as u16
+    }
+    // the card's rows plus its two borders
+    (ask_lines(ask, width).len() + 2) as u16
 }
 
-fn draw_ask(frame: &mut Frame<'_>, area: Rect, ask: &AskState) {
+/// The question card's body: question, blank, options, "Other", blank, hint.
+fn ask_lines(ask: &AskState, width: usize) -> Vec<Line<'static>> {
     let Some(question) = ask.question() else {
-        return;
+        return Vec::new();
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme::border(true))
-        .title(Span::styled(
-            format!(
-                " Question {}/{} · {} ",
-                ask.index + 1,
-                ask.questions.len(),
-                question.header
-            ),
-            theme::accent().add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(area);
-    let width = inner.width as usize;
     let mut lines = wrap_plain(&question.question, width, theme::bold(), &[]);
     lines.push(Line::default());
     for (i, option) in question.options.iter().enumerate() {
@@ -1681,18 +1668,21 @@ fn draw_ask(frame: &mut Frame<'_>, area: Rect, ask: &AskState) {
         } else {
             Style::new()
         };
-        let mut spans = vec![
-            Span::styled(cursor, theme::accent()),
-            Span::styled(format!("{mark}{}", option.label), style),
-        ];
-        if let Some(description) = &option.description {
-            let used = spans_width(&spans);
-            spans.push(Span::styled(
-                truncate(&format!(" — {description}"), width.saturating_sub(used)),
+        let indent = 2 + text::width(&mark);
+        let mut runs = vec![(format!("{mark}{}", option.label), style)];
+        runs.extend(option.description.as_deref().map(|d| {
+            let room = ASK_DESCRIPTION_ROWS * width.saturating_sub(indent);
+            (
+                truncate(&format!(" — {}", one_line(d)), room),
                 theme::muted(),
-            ));
-        }
-        lines.push(Line::from(spans));
+            )
+        }));
+        lines.extend(wrap(
+            &runs,
+            width,
+            &[Span::styled(cursor, theme::accent())],
+            &[Span::raw(" ".repeat(indent))],
+        ));
     }
     let other = question.options.len();
     lines.push(Line::from(vec![
@@ -1715,7 +1705,31 @@ fn draw_ask(frame: &mut Frame<'_>, area: Rect, ask: &AskState) {
         },
         theme::faint(),
     )));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    lines
+}
+
+fn draw_ask(frame: &mut Frame<'_>, area: Rect, ask: &AskState) {
+    let Some(question) = ask.question() else {
+        return;
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border(true))
+        .title(Span::styled(
+            format!(
+                " Question {}/{} · {} ",
+                ask.index + 1,
+                ask.questions.len(),
+                question.header
+            ),
+            theme::accent().add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(
+        Paragraph::new(ask_lines(ask, inner.width as usize)).block(block),
+        area,
+    );
 }
 
 fn draw_suggest(frame: &mut Frame<'_>, anchor: Rect, suggest: &Suggest) {
@@ -2468,7 +2482,7 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Entry, build_items};
+    use crate::model::{AskOption, AskQuestion, Entry, build_items};
     use serde_json::json;
 
     #[test]
@@ -2608,5 +2622,105 @@ mod tests {
             ),
             ((5, 3), (17, 15))
         );
+    }
+
+    fn ask_card(multi_select: bool, options: Vec<AskOption>) -> AskState {
+        let checked = vec![false; options.len()];
+        AskState {
+            call_id: "call-1".into(),
+            questions: vec![AskQuestion {
+                header: "Run".into(),
+                question: "Run the command?".into(),
+                multi_select,
+                options,
+            }],
+            index: 0,
+            sel: 0,
+            checked,
+            answers: Vec::new(),
+            typing_other: false,
+        }
+    }
+
+    fn option(label: &str, description: Option<&str>) -> AskOption {
+        AskOption {
+            label: label.into(),
+            description: description.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_description_that_fits_stays_on_its_option_line() {
+        let ask = ask_card(
+            false,
+            vec![option("Yes", Some("Run it once")), option("No", None)],
+        );
+        assert_eq!(ask_height(&ask, 80), 9);
+        let lines: Vec<String> = ask_lines(&ask, 80).iter().map(|l| l.to_string()).collect();
+        assert!(
+            lines.iter().any(|l| l == "› 1. Yes — Run it once"),
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
+    fn a_cut_option_name_shows_its_whole_rest_on_the_card() {
+        let head = "Yes, and don't ask again for commands that start with `";
+        let label = format!("{head}{}…", "x".repeat(79 - head.len()));
+        assert_eq!(text::width(&label), 80);
+        let description = format!(
+            "…{} ENDMARK",
+            "and the rest of the prefix that did not fit on the label row ".repeat(2)
+        );
+        for multi_select in [false, true] {
+            let ask = ask_card(
+                multi_select,
+                vec![option(&label, Some(&description)), option("No", None)],
+            );
+            let lines: Vec<String> = ask_lines(&ask, 88).iter().map(|l| l.to_string()).collect();
+            assert!(lines.concat().contains("ENDMARK"), "{lines:#?}");
+            let (first_mark, second_mark, indent) = if multi_select {
+                ("› [ ] Yes", "  [ ] No", 6)
+            } else {
+                ("› 1. Yes", "  2. No", 5)
+            };
+            let first = lines
+                .iter()
+                .position(|l| l.starts_with(first_mark))
+                .unwrap();
+            let second = lines.iter().position(|l| l == second_mark).unwrap();
+            assert!(second > first + 1, "{lines:#?}");
+            for row in &lines[first + 1..second] {
+                assert!(row.starts_with(&" ".repeat(indent)), "{row:?}");
+                assert!(!row.starts_with(&" ".repeat(indent + 1)), "{row:?}");
+            }
+            assert!(lines.last().unwrap().starts_with("j/k"), "{lines:#?}");
+            assert_eq!(ask_height(&ask, 88) as usize, ask_lines(&ask, 88).len() + 2);
+        }
+    }
+
+    #[test]
+    fn a_huge_multiline_native_description_is_capped_and_keeps_the_hint() {
+        let description = "a long line of words from the model\n".repeat(56);
+        assert!(description.len() >= 2000);
+        let ask = ask_card(false, vec![option("Go", Some(&description))]);
+        let lines: Vec<String> = ask_lines(&ask, 60).iter().map(|l| l.to_string()).collect();
+        let first = lines.iter().position(|l| l.starts_with("› 1. Go")).unwrap();
+        let other = lines
+            .iter()
+            .position(|l| l == "  Other — type the answer")
+            .unwrap();
+        let rows = other - first;
+        assert!(
+            (ASK_DESCRIPTION_ROWS..=ASK_DESCRIPTION_ROWS + 2).contains(&rows),
+            "{lines:#?}"
+        );
+        assert!(lines[other - 1].ends_with('…'), "{lines:#?}");
+        assert_eq!(other, lines.len() - 3, "{lines:#?}");
+        assert!(lines.last().unwrap().starts_with("j/k"), "{lines:#?}");
+        for line in &lines[..lines.len() - 1] {
+            assert!(!line.contains('\n'), "{line:?}");
+            assert!(text::width(line) <= 60, "{line:?}");
+        }
     }
 }
