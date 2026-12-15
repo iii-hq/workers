@@ -3427,11 +3427,15 @@ export function useConversations(
               markDurableStarted(
                 {
                   ...conversation,
-                  messages: applyEntryUpsert(conversation.messages, item, {
-                    sessionId,
-                    streaming: conversation.status === 'working',
-                    working: conversation.status === 'working',
-                  }),
+                  messages: inChainOrder(
+                    applyEntryUpsert(conversation.messages, item, {
+                      sessionId,
+                      streaming: conversation.status === 'working',
+                      working: conversation.status === 'working',
+                    }),
+                    item.entry_id,
+                    parents,
+                  ),
                   updatedAt: event.timestamp,
                 },
                 item.message?.role === 'assistant',
