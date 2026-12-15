@@ -544,7 +544,7 @@ pub(super) async fn install(
     attempting(VmStage::CgroupMembership);
     enrolled?;
     attempting(VmStage::SetupPipe);
-    let mut input = Sender::from_owned_fd(
+    let input = Sender::from_owned_fd(
         input
             .ok_or_else(|| io::Error::other("missing VMM setup pipe"))?
             .into(),
@@ -554,13 +554,7 @@ pub(super) async fn install(
             .ok_or_else(|| io::Error::other("missing VMM hardening pipe"))?
             .into(),
     )?;
-    timeout(DEADLINE, async {
-        input.write_u32(frame.len() as u32).await?;
-        input.write_all(&frame).await?;
-        drop(input);
-        startup::checkpoints(status).await
-    })
-    .await??;
+    timeout(DEADLINE, startup::deliver(input, &frame, status)).await??;
     attempting(VmStage::GuestInstallGate);
     let install =
         tokio::task::spawn_blocking(move || HostGate::install(host_gate, &cfg.id, &specs));

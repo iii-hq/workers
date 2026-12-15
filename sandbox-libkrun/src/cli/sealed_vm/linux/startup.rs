@@ -2,7 +2,7 @@
 //! byte identifies an unconfirmed operation, never a successfully installed VM.
 use super::{VmStage, attempting, entry};
 use std::io;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const CHECKPOINTS: &[(u8, VmStage)] = &[
     (b'V', VmStage::ChildFrame),
@@ -35,6 +35,34 @@ fn helper_failure(byte: u8) -> Option<VmStage> {
         b'u' => Some(VmStage::NamespaceCreation),
         b'm' => Some(VmStage::IdentityMaps),
         _ => None,
+    }
+}
+
+/// Send the setup frame, then follow the progress bytes. The root step's VMM
+/// copy can refuse and exit before it reads the frame, so the write can fail
+/// with EPIPE: its failure byte still names the stage.
+pub(super) async fn deliver(
+    mut input: impl AsyncWrite + Unpin,
+    frame: &[u8],
+    mut status: impl AsyncRead + Unpin,
+) -> io::Result<()> {
+    let sent = async {
+        input.write_u32(frame.len() as u32).await?;
+        input.write_all(frame).await
+    }
+    .await;
+    drop(input);
+    match sent {
+        Ok(()) => checkpoints(status).await,
+        Err(e) => {
+            if e.kind() == io::ErrorKind::BrokenPipe
+                && let Ok(byte) = status.read_u8().await
+                && let Some(stage) = helper_failure(byte)
+            {
+                attempting(stage);
+            }
+            Err(e)
+        }
     }
 }
 
@@ -92,6 +120,41 @@ mod tests {
             reported(b"VNUMu").await,
             Some(StartupFailure::VmStage(VmStage::PrivateStageInputs))
         );
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_exits_before_the_frame_still_names_its_stage() {
+        use std::process::{Command, Stdio};
+        use tokio::net::unix::pipe::{Receiver, Sender};
+        for (script, stage) in [
+            ("printf u; exit 111", VmStage::NamespaceCreation),
+            ("printf m; exit 111", VmStage::IdentityMaps),
+            ("printf c; exit 111", VmStage::InheritedCapabilities),
+            ("exit 2", VmStage::SetupPipe),
+        ] {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let input = child.stdin.take().unwrap();
+            let status = child.stdout.take().unwrap();
+            // The copy is gone before the frame: the first write gets EPIPE.
+            child.wait().unwrap();
+            let input = Sender::from_owned_fd(input.into()).unwrap();
+            let status = Receiver::from_owned_fd(status.into()).unwrap();
+            let reported = observe_install(async {
+                attempting(VmStage::SetupPipe);
+                let sent = deliver(input, b"{}", status).await;
+                let error = sent.expect_err("frame write after exit");
+                assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+                Err::<(), _>(StartupFailure::Preparation)
+            })
+            .await;
+            assert_eq!(reported.err(), Some(StartupFailure::VmStage(stage)));
+        }
     }
 
     #[tokio::test]
