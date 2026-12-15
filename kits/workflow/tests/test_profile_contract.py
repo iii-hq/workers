@@ -53,12 +53,21 @@ RUN_FUNCTIONS = ("harness::ask", "harness::ask::withdraw", "harness::ask::list",
                  "fp::map", "fp::flatten", "fp::countBy", "fp::sortBy", "fp::nth", "judge::evaluate",
                  "github::pr::attention", "github::pr::reply")
 # The files the Workflow agent reads into its own conversation with directory::agents::get, with their size limits
-# (the three older files in bytes, the modules of 0.2.0, 0.2.1 and 0.2.2 in characters).
+# (the three older files in bytes, the modules of 0.2.0, 0.2.1 and 0.2.2, workflow-synth, workflow-strict and
+# workflow-discover in characters).
+# 0.2.6 moved authoring (16,303), patterns (11,150) and synth (6,660) to what the honest caps, the strict-limits load
+# and the synthesis redo cost after each paid what it could inside its own file; the review's fixes moved authoring
+# to 16,644, synth to 7,829 and strict (4,193) to 4,358. The search until dry moved authoring to 16,955 (its Shapes
+# line) and added workflow-discover (9,022); a whole label call and the redo's scope moved synth to 8,399. Strict went to
+# 4,608 when it named the counters and the refusal that is not final.
 DATA_FILES = {"workflow-list.md": 40000, "workflow-models.md": 40000, "workflow-longcheck.md": 40000,
-              "workflow-authoring.md": 16303, "workflow-wake.md": 6000, "workflow-card.md": 10000,
+              "workflow-authoring.md": 16946, "workflow-wake.md": 6234, "workflow-card.md": 10000,
               "workflow-ask.md": 3500, "workflow-git.md": 4500, "workflow-ticket.md": 3500, "workflow-pr.md": 7000,
-              "workflow-patterns.md": 11150}
-# The modules the core's Modules section indexes; workflow-list is read by the program alone.
+              "workflow-patterns.md": 11215, "workflow-synth.md": 8425, "workflow-strict.md": 4608,
+              "workflow-discover.md": 9344}
+# The modules the core's Modules section indexes; workflow-list, workflow-synth and workflow-strict are read by the
+# program (workflow-strict also by workflow-authoring), and workflow-discover by workflow-authoring, never from the
+# core's index.
 MODULES = {"workflow-authoring", "workflow-wake", "workflow-models", "workflow-card", "workflow-ask", "workflow-git",
            "workflow-longcheck", "workflow-ticket", "workflow-pr", "workflow-patterns"}
 
@@ -205,7 +214,7 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.6: the check sub-agent's reply reaches the agent only on a harness whose spawned child wakes its parent.
         self.assertIn("# 1.11.9: a spawned child's end wakes its parent", self.manifest)
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.2.6", 'workflow: ">=0.3.17"', "harness: ^1.11.9", 'fp: ">=0.4.3"',
+                          ["version: 0.2.6", 'workflow: ">=0.3.18"', "harness: ^1.22.1", 'fp: ">=0.4.10"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -797,7 +806,7 @@ class ProfileContractTests(unittest.TestCase):
             "`will run (<critic=on | Hard ticket <KEY> | the goal asks for <a review | an audit | a thorough pass>>)`",
             "`if two or more tickets are verified (critic=auto)`",
             "`not run (critic=off)`",
-            "`ran (<reason>): <pass | fail>, <kept> of <found> findings kept`",
+            "`ran (<reason>): <pass | fail>, <kept> of <found> findings kept<, <n> more not listed>`",
             "`not run (<one verified ticket, no Hard card | no verified ticket | critic=off | stopped: <reason>>)`",
             "3. Rewrite R's `Review` bullet with its end form (Step A.4), then comment the report on R",
             "and R's `Review` bullet as it ends, one bullet each",
@@ -1117,6 +1126,145 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("shell::", body.split("## Mode: explore", 1)[1].split("## Mode: plan", 1)[0])
         self.assertIn("A refused call is never a reason to answer `blocked`", body)
 
+    def test_the_synthesis_check_may_only_read(self):
+        # 0.2.6: the reviewer of a merged report runs on its own profile, which the harness clamps to these reads.
+        text = (KIT / "agents/workflow-verifier-synth.md").read_text()
+        head, body = text.split("\n---\n", 1)
+        self.assertHasAll(head.splitlines(), ["extends: default", "hidden: true", "reasoning_effort: high",
+                                              "skills_index: false"])
+        block = head.split("\nfunctions_policy:\n  allow:\n", 1)[1]
+        allow = [line[len("    - "):] for line in block.splitlines() if line.startswith("    - ")]
+        self.assertEqual(len(allow), len(block.splitlines()), "the allow-list is the last frontmatter key")
+        self.assertHasAll(allow, ["kanban::ticket::get", "workflow-result::submit", "coder::read-file"])
+        reads = {"kanban::ticket::get", "workflow-result::submit", "engine::functions::info", "browser::dynamic-fetch",
+                 "shell::fs::grep", "shell::fs::ls", "shell::fs::stat", "coder::read-file", "coder::search", "coder::tree"}
+        self.assertEqual([f for f in allow if f not in reads], [], "a reviewer allow entry that is not a read")
+        writes = ("coder::create-file", "coder::update-file", "coder::delete-file", "coder::move", "coder::scaffold-worker",
+                  "shell::exec")
+        for function in allow:
+            self.assertNotIn("*", function)
+            self.assertNotIn(function, writes)
+            self.assertFalse(function.startswith(("workflow::", "harness::", "fp::")), function)
+            self.assertFalse(function.startswith("kanban::") and function != "kanban::ticket::get", function)
+            self.assertFalse(function.startswith("shell::") and not function.startswith("shell::fs::"), function)
+        # Every preloaded contract is one the policy lets it call.
+        self.assertEqual([f for f in frontmatter_functions(text) if f not in allow], [])
+        # It answers one verdict, names each problem by one of eight kinds, and passes only with no reason.
+        self.assertHasAll(body, [
+            "Deliver the verdict with `workflow-result::submit {\"result\": <the object>}`",
+            "Write each problem as `<kind>: \"<the sentence of the report>\"; <the item that shows it, by key>`.",
+            "1. `unsupported`: a claim no item supports.", "2. `contradicted`: a claim an item contradicts.",
+            "3. `hidden conflict`: two items disagree and the report does not say so.",
+            "4. `overreach`: a conclusion the items do not carry.",
+            "5. `bad citation`: a cited ticket or source that does not exist",
+            "6. `overgeneralized`: a statement about all items that only some support.",
+            "7. `unanswered`: a requirement of the goal or the card that the report does not answer.",
+            # The count reads `evidence`, never the text: a key cited only in the text is the check's to find.
+            "counted over `evidence` alone (null: not counted)", "each [KEY] of the text no item has",
+            "8. `changed meaning`: a result whose meaning changed in the report.",
+            "`pass` only with no reason; `fail` with every reason; `unsure` when a source the check needs could not be opened",
+            "Your task gives the goal (`Goal:`) and the report's card (`Card:`).",
+            # The writer's profile asks `evidence` as `<check>: <observed>` lines; the card asks bare keys, and the
+            # check reads it by the card.
+            "its `evidence` the bare ticket keys its card asks for",
+            "On a repeated pass, `loop_previous` is your own earlier verdict",
+            "Change nothing: no file, git state, ticket or board.", "the harness refuses every other call."])
+        self.assertNotIn("9. ", body)
+        self.assertLessEqual(len(text.encode()), 3376)
+
+    def test_the_synthesis_is_verified_only_by_another_agent(self):
+        synth = (KIT / "agents/workflow-synth.md").read_text()
+        # The label table of workflow-synth, one row each: `verified` only with an accepted check by another agent.
+        self.assertIn("Take the first row that holds:\n\n| What the run says | Ticket | Line in Finish's `## Result` |", synth)
+        self.assertIn("| no claim, or the claim's `status` is not `done` | `backlog`, `failed` | none |", synth)
+        self.assertIn("| `acceptance.state` `accepted` | `done`, `verified`; the comment ends `Checked: <its run_id, first 10 "
+                      "chars>/<acceptance.reviewed.subject>` | `Synthesis: checked by another agent, passed` |", synth)
+        self.assertIn("| any other `acceptance` (`not_accepted`, `conditions_met`, none) | `done`, `unverified`; the "
+                      "comment ends with each line of `acceptance.unmet` (none: `no approval reported`) and each of the "
+                      "verdict's `reasons` | `Synthesis: not approved by its check: <those unmet lines, joined by \"; \">` |",
+                      synth)
+        self.assertEqual(synth.count("`verified`"), 1)
+        # The file holds only the checked run: the unchecked synthesis is the program's, and its request did not change.
+        self.assertNotIn("no check", synth)
+        self.assertNotIn('"output":"synth"}', synth)
+        self.assertHasAll(synth, [
+            "Its requests are exact: the key and node lists of the protocol's Runs section do not apply to them.",
+            "before it creates the `Synthesize:` ticket, and again before it reads that run when this text is no longer "
+            "in its conversation.",
+            "The run's chain for the timer (Runs) is attempts × (deadline_min + verify_deadline_min + 4).",
+            "`acceptance` and `loop_ends` are fields of the status reply.",
+            '{"function":"fp::get","payload":{"path":"/acceptance"}}',
+            # A failed last pass of `synth` holds no report: the reading takes the pass the last done check read.
+            '`workflow::node-result {"run_id":…,"node_uid":"<node id>#it<k>"}` (`.result`), k from `loop_ends`\' '
+            "`last_done` (`synth-check#it1`: 1, `synth-check`: 0; none: the bare node id)",
+            "**Finish.** Its `## Result` carries the table's line, then `Coverage: <expected minus the number of missing> "
+            "of <expected> done items listed as used<; left out: <missing>><; listed but not done: <unknown>>`, from `cover.value`; "
+            "with no `cover` result, `Coverage: not counted`."])
+        self.assertNotIn("Hard", synth)
+        # The program makes the choice, loads the file only for the check, and keeps the unchecked request it had.
+        self.assertEqual(self.annex.count('directory::agents::get {"id":"workflow-synth"}'), 1)
+        self.assertHasAll(self.annex, [
+            "**Synthesis** (plain flow, synthesize=on or checked, at least two items in `done`, no user stop, block or "
+            "budget stop): under synthesize=checked, or under synthesize=on when the report will give a number, a "
+            "recommendation or a decision someone will act on without reading the tickets, another agent checks it: call "
+            "`directory::agents::get {\"id\":\"workflow-synth\"}` directly before you create the `Synthesize:` ticket, "
+            "and again before you read its run when that text is no longer in this conversation, and follow its "
+            "`system_prompt`. Otherwise create a `Synthesize: <goal, ≤60 chars>` subtask (`workflow-worker`) whose card "
+            "asks for one report that answers the goal from the done results, every claim citing its ticket as `[KEY]`, "
+            "disagreements named, nothing no input supports. Start one run (label `synth`) with a single node `synth` = a "
+            "work node for that ticket whose `task` adds `Inputs:` followed by each done item's key, title and `result` "
+            "text, verbatim, with `\"output\":\"synth\"` and no check. Its `done` result is the report: "
+            "`kanban::ticket::update {\"id\":\"<its KEY>\",\"status\":\"done\",\"remove_labels\":O,\"pills\":[],"
+            "\"actor\":\"workflow\",\"compact\":true}` with no `add_labels`, its terminal comment opening `**Done** · "
+            "not checked independently`, and Finish's `## Result` says `Synthesis: not checked independently`; otherwise "
+            "`backlog`, `failed`.",
+            "- `synthesize` (plain flow): `on` ends with one `Synthesize:` ticket that merges the done results into one "
+            "report, checked by another agent when Step G calls for it; `checked` always checks it; `off` writes none.",
+            "With a done synthesis: its summary (≤ ~300 words, its `[KEY]` citations kept), then `Full report: <its KEY>` "
+            "(its terminal comment holds the whole report), then its `Synthesis:` line, and its Coverage line when it was "
+            "checked (`workflow-synth`).",
+            "and with synthesize=off `Synthesis: not run (synthesize=off)`.",
+            # A checked report that was not approved keeps the run ticket out of Done; an unchecked one settles as done.
+            "`backlog` with `unverified` when an integrated card or the `Synthesize:` ticket is unverified;",
+            # The lanes and label rules would make a done synthesis `verified`: the lanes rule itself defers to Step G.
+            "`done` = verified (the `Synthesize:` ticket: lane and labels as Step G writes them); `backlog` = blocked,",
+            "A run whose request declared `accept` is approved only when `workflow::status` shows `acceptance.state` "
+            "`accepted`, and a loop whose `loop_ends` reason is not `condition` did not converge, whatever the run's status.",
+            "`check_model` for the verifier's other nodes and `workflow-verifier-synth` (no tier pin covers it),",
+            "Plain flow with synthesize on or checked: plan no item that only merges others' results.",
+            "deadline_min + 2 for a code wave or an unchecked synth run,"])
+        self.assertNotIn("Hard", self.annex.split("**Synthesis** (plain flow", 1)[1].split("\n", 1)[0])
+        for gone in ("With a verified synthesis", "move the ticket to `done`, `verified`; otherwise `backlog`, `failed`",
+                     "(nothing checks it)", "directly, once, before you create the `Synthesize:` ticket"):
+            self.assertNotIn(gone, self.annex)
+        # The core does not change: the program and the modules point to the new file.
+        self.assertNotIn("workflow-synth", self.core)
+        self.assertIn("Before you call a result passed, read `acceptance` and `loop_ends` in `workflow::status`: with "
+                      "`acceptance`, only `accepted` passed, and a loop whose `loop_ends` reason is not `condition` did "
+                      "not pass, whatever its last verdict reads.", (KIT / "agents/workflow-wake.md").read_text())
+        self.assertIn("the synthesis check (`workflow-verifier-synth`),", (KIT / "agents/workflow-models.md").read_text())
+        self.assertHasAll(self.readme, [
+            "| `workflow-verifier-synth` | checks the merged report of a plain-flow run",
+            "`agents/workflow-synth.md` is not an agent either",
+            "The Workflow agent reads it only when it adds that check, so an unchecked report sends the same request as "
+            "before.",
+            "and the run ticket goes to Backlog with `unverified`, as for any unverified card.",
+            "`checked`: always checked; `off`: none",
+            "- The merged report (the `Synthesize:` ticket) ends Done with `verified` only when another agent checked it "
+            "and the workflow run accepted that check"])
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        section = changelog.split("\n## 0.2.6\n", 1)[1].split("\n## 0.2.5\n", 1)[0]
+        self.assertHasAll(section, [
+            "- **The merged report is no longer labelled verified by its own writer.**",
+            "It now ends Done with no outcome label, and the run's report says `Synthesis: not checked independently`; "
+            "its request does not change.",
+            "and the run ticket in Backlog with `unverified`.",
+            "The rules of the check load only when it is added, from `agents/workflow-synth.md`.",
+            "- **`synthesize=checked` has another agent check the merged report.**",
+            "the agent adds the check only when the report gives a number, a recommendation or a decision",
+            "- **The agent reads two new fields of a finished run.** `acceptance`", "`loop_ends` says why each loop stopped"])
+        self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
+
     def test_changelog_describes_0124(self):
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertIn("\n## 0.1.24\n\n- **The planner is read-only in fact.**", changelog)
@@ -1235,7 +1383,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn('Answer `pass` when `new_items` is empty (return `"new_items":[]`, never leave it out)', self.verifier)
         # A function node's call must be one the orchestrator itself may make.
         self.assertIn("  - fp::uniqBy", self.head_lines())
-        self.assertIn('fp: ">=0.4.3"', self.manifest)
+        self.assertIn('fp: ">=0.4.10"', self.manifest)
 
     def test_the_person_can_pause_resume_and_skip(self):
         head = self.head_lines()
@@ -1412,7 +1560,7 @@ class ProfileContractTests(unittest.TestCase):
             "An error that starts `run budget exceeded` is the run's ceiling, never a model's failure: it skips no model."])
 
     def test_readme_and_changelog_describe_the_budget(self):
-        self.assertHasAll(self.readme, ["harness 1.11.9 or newer", "workflow 0.3.17 or newer"])
+        self.assertHasAll(self.readme, ["harness 1.22.1 or newer", "workflow 0.3.18 or newer", "`fp` 0.4.10 or newer"])
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertIn("- **A run stops at the budget left.**", changelog.split("\n## 0.1.25", 1)[0])
         self.assertNotRegex(changelog.split("\n## 0.1.25", 1)[0], r"\b(MOT|KAN)-\d")
@@ -1424,8 +1572,14 @@ class ProfileContractTests(unittest.TestCase):
         self.assertLessEqual(len(body), 13840)
         # 0.2.6: the whole file too, front matter included (16,681 bytes before this release's edits).
         self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 16651)
-        # The prompt files together never grow past the size of 0.2.6's split (bytes of every agents/*.md).
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 392010)
+        # The prompt files together never grow past the size of 0.2.6's split (bytes of every agents/*.md): 392,010,
+        # plus the synthesis check (two files that load on demand, and the program's choice of it): 403,542; plus
+        # workflow-strict (loaded only under strict_limits=on), the honest caps and the synthesis redo: 409,857; plus
+        # the review's fixes (a source for every number strict reads, the redo's own key and no count of redos): 410,144;
+        # plus the search until dry (workflow-discover, loaded only for such a search, and one line of authoring), a
+        # whole label call and the redo's scope in synth, and one clause each in the program and the list: 420,225;
+        # plus the search's review fixes (whole reads of tally and cover, a pass no finder answered): 420,649.
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420936)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
@@ -1789,7 +1943,7 @@ class ProfileContractTests(unittest.TestCase):
             "When the status reply was omitted, read `nodes` first, as Step D reads `node_errors` but with path `/nodes`, "
             "and apply the test above to it.",
             "(`attempts` bounds this ticket's waves instead: Outcome)",
-            "with every result its `**Passed**` comments hold, is one of the `Inputs:`"])
+            "with every result its `**Passed**` comments hold, is its `result` among the synthesis's done items."])
         self.assertLess(listfile.index("post one comment on the ticket that opens `**Passed**`"),
                         listfile.index("only then take the names this run passed out of the card's `Items` bullet"))
         # The second and third bullets exclude each other: a ticket that passed items earlier never takes the third.
@@ -1815,7 +1969,7 @@ class ProfileContractTests(unittest.TestCase):
                                     "an older worker refuses the run of a list ticket",
                                     "The other worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
-        self.assertHasAll(self.manifest, ['workflow: ">=0.3.17"',
+        self.assertHasAll(self.manifest, ['workflow: ">=0.3.18"',
                                           "0.3.17, the first release after 0.3.16: a fanout that follows another fanout"])
         self.assertHasAll(self.readme, ["one **list ticket**", "`agents/workflow-list.md` is not an agent either",
                                         "- **List tickets** (plain flow).",
@@ -2201,9 +2355,10 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("read-only", section)
         self.assertNotIn("since nobody could say yes", section)
         # 0.2.6: the floor moves for the child's wake (the manifest test pins the line).
-        floor = ("- The harness floor moves from 1.11.8 to 1.11.9, the first release in which the end of a spawned "
-                 "child wakes its parent: on 1.11.8 the agent would start the check and never read its reply. The "
-                 "other worker floors do not change.")
+        floor = ("- **The floors of three workers move.** Harness goes from 1.11.8 to 1.22.1: `strict_limits=on` needs "
+                 "the budget its runs share, and before 1.11.9 the end of a spawned child did not wake its parent, so "
+                 "the agent would start its check and never read the reply. Workflow goes from 0.3.17 to 0.3.18, and fp "
+                 "from 0.4.3 to 0.4.10:")
         self.assertIn(floor, section)
         self.assertNotIn("- The worker floors do not change.", section)
         self.assertLess(section.index("starts it itself.**"), section.index(floor))
@@ -2365,8 +2520,8 @@ class ProfileContractTests(unittest.TestCase):
         # The verifier's plain mode keys on `Mode: check` and reads a `Card:` block instead of a ticket.
         self.assertIn("(a `Card:` block in the task is the card itself: read no ticket)", self.verifier)
         self.assertHasAll(authoring, [
-            '"task":"Mode: check. The input is the claim.\\nDeadline: <verify_deadline_min> min.\\nCard:\\n<the card>'
-            '\\nFunctions: <Functions>"',
+            '"task":"Mode: check. The input is the claim. Add to checks: sources: N of M, the sources you opened of '
+            'those the result cites.\\nDeadline: <verify_deadline_min> min.\\nCard:\\n<the card>\\nFunctions: <Functions>"',
             "`Functions:` comes last: one line per project command the card's Verify calls run, as it is run, then the "
             "Browser line.",
             # The card shape of a check is here, so a check needs no other module.
@@ -2744,7 +2899,7 @@ class ProfileContractTests(unittest.TestCase):
             "The panel checks no work: after the change, Review chooses its check as for any change.",
             # Its own report line, so the Review line keeps the core's forms.
             "`- **Votes:** <voters> votes on <voted> findings: <kept> kept, <refuted> refuted, <undecided> undecided"
-            "<, <n> not voted>`",
+            "<, <n> not voted><, <n> more not listed>`",
             "- **Design:** <stance>, <score> of 10",
             "`- **Design:** not judged (<the node error, or why no run started>)`",
             "Not for an approach your scout shows is the only one, a choice that is cheap to undo, or one the person "
