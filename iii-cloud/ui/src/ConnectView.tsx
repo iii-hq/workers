@@ -189,9 +189,10 @@ export function ConnectView({
 
   return (
     <section className="iii-cloud-signin" aria-labelledby="iii-cloud-signin">
-      <h2 id="iii-cloud-signin" className="iii-cloud-setup-title">
+      <h2 id="iii-cloud-signin" className="iii-cloud-signin-head">
         Sign in to iii cloud
       </h2>
+      <div className="iii-cloud-signin-body">
       {shown ? <ErrorPanel error={shown} /> : null}
       {keyless ? (
         <ErrorPanel
@@ -225,8 +226,7 @@ export function ConnectView({
       ) : (
         <>
           <p className="iii-cloud-setup-lead">
-            You sign in with your iii cloud account in the browser. No account yet? The same page creates one. iii cloud
-            builds your app from your GitHub repository.
+            You sign in with your iii cloud account in the browser. No account yet? The same page creates one.
           </p>
           <div className="iii-cloud-row">
             <Button variant="primary" disabled={busy === 'browser'} onClick={browser}>
@@ -237,6 +237,8 @@ export function ConnectView({
           {error && !viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
         </>
       )}
+      </div>
+      <div className="iii-cloud-signin-foot">
       <p className="iii-cloud-desc">
         The session stays on this machine. If you ask your agent to help, it deploys with this session but never sees
         it.
@@ -330,6 +332,7 @@ export function ConnectView({
         ) : null}
       </div>
       {error && viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
+      </div>
     </section>
   )
 }

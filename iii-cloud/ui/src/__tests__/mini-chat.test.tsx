@@ -422,7 +422,7 @@ describe('the status dot', () => {
   it('is a solid dot, not the live ring', async () => {
     await mount(withAgent('working'), place, answers(feedOf()))
     await settle()
-    expect(el.querySelector('.iii-cloud-mini-head .iii-cloud-mini-dot')).toBeTruthy()
+    expect(el.querySelector('.iii-cloud-mini-head .cl-pill .cl-dot')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-mini-head [data-ring], .iii-cloud-mini-head .iii-cloud-mark')).toBeNull()
   })
 })
