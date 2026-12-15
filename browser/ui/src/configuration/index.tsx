@@ -63,6 +63,9 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'screenshot_quality',
   'frame_density',
   'live_view_quality',
+  'live_view',
+  'live_view_ice_servers',
+  'live_view_max_kbps',
   'allowed_schemes',
   'max_snapshot_nodes',
   'default_origin_policy',
@@ -91,6 +94,8 @@ const DEFAULTS = {
   screenshot_quality: 60,
   frame_density: 2,
   live_view_quality: 70,
+  live_view: 'screencast',
+  live_view_max_kbps: 25_000,
   allowed_schemes: ['http', 'https', 'file'],
   max_snapshot_nodes: 2_000,
   allow_history_access: true,
@@ -140,6 +145,9 @@ const FIELD_SECTION: Record<string, SectionId> = {
   screenshot_quality: 'viewport',
   frame_density: 'viewport',
   live_view_quality: 'viewport',
+  live_view: 'viewport',
+  live_view_ice_servers: 'viewport',
+  live_view_max_kbps: 'viewport',
   console_buffer: 'limits',
   network_buffer: 'limits',
   max_snapshot_nodes: 'limits',
@@ -1144,6 +1152,34 @@ export function BrowserConfigEditor({
               description="Sharper frames use more bandwidth."
             >
               <SettingsList className="br-cfg-section-list">
+                <SelectField
+                  field="live_view"
+                  label="Streaming"
+                  value={stringValue(value.live_view) || DEFAULTS.live_view}
+                  options={[
+                    { value: 'screencast', label: 'Screencast — JPEG frames' },
+                    { value: 'webrtc', label: 'Video — WebRTC (experimental)' },
+                  ]}
+                  hint="Video captures the tab inside Chromium and streams it peer-to-peer at up to 60 fps, with clicks, keys and hover sent back on the same connection; only the handshake goes through iii. Incognito tabs, attached browsers and the Lightpanda and Obscura engines keep the screencast. Applies when the browser next launches."
+                  error={fieldError(errors, 'live_view')}
+                  onChange={(next) => setString('live_view', next)}
+                />
+                {/* Shown while it has an error too, or a rejected value
+                    would hide behind the Screencast choice. */}
+                {stringValue(value.live_view) === 'webrtc' ||
+                fieldError(errors, 'live_view_max_kbps') ? (
+                  <NumberField
+                    field="live_view_max_kbps"
+                    label="Video bitrate cap (kbps)"
+                    value={value.live_view_max_kbps}
+                    placeholder={DEFAULTS.live_view_max_kbps}
+                    min={500}
+                    max={100_000}
+                    hint="Most one video stream may use, 500-100000. The stream adapts below it to what the network carries."
+                    error={fieldError(errors, 'live_view_max_kbps')}
+                    onChange={(next) => setNumber('live_view_max_kbps', next)}
+                  />
+                ) : null}
                 <NumberField
                   field="frame_density"
                   label="Frame density"
@@ -1158,7 +1194,7 @@ export function BrowserConfigEditor({
                 />
                 <NumberField
                   field="live_view_quality"
-                  label="Frame JPEG quality"
+                  label="Screencast JPEG quality"
                   value={value.live_view_quality}
                   placeholder={DEFAULTS.live_view_quality}
                   min={1}

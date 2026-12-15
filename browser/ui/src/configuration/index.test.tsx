@@ -198,6 +198,7 @@ describe('BrowserConfigEditor schema parity', () => {
       'inactive_after_ms',
       'screenshot_quality',
       'frame_density',
+      'live_view',
       'allowed_schemes',
       'max_snapshot_nodes',
       'default_origin_policy',

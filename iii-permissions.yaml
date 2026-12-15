@@ -380,8 +380,8 @@ rules:
   - '!approval::on-config-change'
   # browser: console-UI plumbing, never agent-callable. pick::* and hint are
   # human gestures (the console drives them as user-initiated SDK calls,
-  # which bypass this gate); screencast::*/frame exist only to feed the
-  # console viewport. The agent-facing surface (sessions, navigate, snapshot,
+  # which bypass this gate); screencast::*/stream::*/frame exist only to
+  # feed the console viewport. The agent-facing surface (sessions, navigate, snapshot,
   # act, evaluate, console/network reads, dom/styles, history, screenshot)
   # stays at the needs_approval default.
   - '!browser::pick::start'
@@ -391,6 +391,10 @@ rules:
   - '!browser::screencast::start'
   - '!browser::screencast::stop'
   - '!browser::frame'
+  - '!browser::stream::start'
+  - '!browser::stream::answer'
+  - '!browser::stream::renew'
+  - '!browser::stream::stop'
   - '!browser::on-config-change'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents
