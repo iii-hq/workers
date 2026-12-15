@@ -234,9 +234,7 @@ fi
 stage=survivors
 ids=()
 for u in r7accept r7build r7deps; do ids+=("$(id -u "$u")"); done
-left=$(r7_survivors "${ids[@]}")
-printf 'R7 survivors after the last unit: %s\n' "$left"
-[[ $left == 0 ]]
+r7_no_survivors 'after the last unit' "${ids[@]}"
 r7_nothing_new 'after the last unit' "$base/b0"
 stage=effects-after
 r7_snapshot "$base/s2"
