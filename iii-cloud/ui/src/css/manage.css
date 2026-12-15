@@ -165,11 +165,10 @@
   gap: 14px;
   padding: 16px 20px;
 }
-/* Its buttons: 36 tall, 16 in, 10 round, 13/500. */
+/* Its buttons: 36 tall, 16 in, the console's radius, 13/500. */
 [data-iii-ui='iii-cloud'] :is(.iii-cloud-next-row, .iii-cloud-next-actions) > :is(button, a) {
   height: 36px;
   padding: 0 16px;
-  border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
 }

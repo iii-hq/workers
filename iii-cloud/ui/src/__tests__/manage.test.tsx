@@ -72,15 +72,16 @@ describe('the sidebar', () => {
     expect(el.querySelector('button[aria-label^="Team:"]')?.textContent).toBe('iteam iiiDeveloper')
   })
 
-  it('Settings holds the folder that lived in the sidebar: the path, and the agent copy with its path (DJ-09)', async () => {
+  it('the Overview holds the folder (canvas b03): the path, and the agent copy with its path; Settings does not (DJ-09)', async () => {
     await board('manage-home')
     await settle()
-    await click(tab('Settings'))
-    expect(path()).toBe('Home / registry · dev / Settings')
     const folder = panel('Folder')?.textContent ?? ''
     expect(folder).toContain('Path~/workspaces/registry')
     expect(folder).toContain('works in a copy')
     expect(folder).toContain('~/workspaces/registry-iii-cloud')
+    await click(tab('Settings'))
+    expect(path()).toBe('Home / registry · dev / Settings')
+    expect(panel('Folder')).toBeNull()
     // Settings in iii cloud is its link (the console owns what the worker does not change).
     expect(byText('a', 'Settings in iii cloud')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/config',

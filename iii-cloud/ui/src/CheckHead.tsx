@@ -15,6 +15,8 @@ export type PipeStep = {
   /** The step shown in the detail pane now, or the one the finding in evidence belongs to. */
   on?: boolean
   linked?: boolean
+  /** The step waits for the person (Deploy, ready to go): its ring is the page's blue. */
+  you?: boolean
   onPick: () => void
 }
 
@@ -30,6 +32,7 @@ export function PipeLine({ steps, busy }: { steps: PipeStep[]; busy?: boolean })
             data-mark={st.mark}
             aria-pressed={st.on}
             data-linked={st.linked || undefined}
+            data-you={st.you || undefined}
             onClick={st.onPick}
           >
             <MarkIcon mark={st.mark} ring decorative />

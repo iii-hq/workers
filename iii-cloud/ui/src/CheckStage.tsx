@@ -476,11 +476,6 @@ function Facts({
           <cl.Fact label="Compose file">
             <span className="iii-cloud-cs-factfile">
               <FileWords s={s} c={c} plain />
-              <OpenInIde
-                host={host}
-                context={{ type: 'file', path: inWorkspace(s, appFile(s).path) }}
-                what="the compose file"
-              />
               {onChange ? (
                 <button type="button" className="iii-cloud-linkbtn" onClick={(e) => onChange(e.currentTarget)}>
                   Change
@@ -2830,6 +2825,7 @@ export function CheckStage(props: CheckStageProps) {
       name: `Deploy to ${env}`,
       mark: 'wait' as Mark,
       text: canDeployNow ? 'waits for you' : 'locked',
+      you: canDeployNow,
       detail: deployWords,
       on: sel === 'stage:deploy',
       onPick: () => setPicked('stage:deploy'),

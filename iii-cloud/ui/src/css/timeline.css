@@ -84,6 +84,26 @@
   padding: 8px 16px;
   border-top: 1px solid var(--color-edge);
 }
+/* A stamp hugs its text like Activity's, not the column. */
+[data-iii-ui='iii-cloud'] .tl-change > .cl-stamp {
+  justify-self: start;
+}
+/* A deployment's title reads as text; only hover underlines it. */
+[data-iii-ui='iii-cloud'] .tl-what .tl-open {
+  color: var(--color-ink);
+  text-align: left;
+  text-decoration: none;
+}
+[data-iii-ui='iii-cloud'] .tl-what .tl-open:hover {
+  text-decoration: underline;
+}
+[data-iii-ui='iii-cloud'] .tl-skel-label {
+  width: 96px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .tl-skel-lane {
+  height: 24px;
+}
 [data-iii-ui='iii-cloud'] .tl-change:first-child {
   border-top: 0;
 }
@@ -138,13 +158,53 @@
   padding: 0;
   list-style: none;
 }
+/* Column heads: the paper band, mono caps, 36 px, on the rows' own columns. */
+[data-iii-ui='iii-cloud'] .lx-head {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .lx-head-patterns {
+  grid-template-columns: 52px minmax(0, 1fr) 56px 104px 148px;
+}
+[data-iii-ui='iii-cloud'] .lx-head-lines {
+  grid-template-columns: 76px 48px minmax(0, 160px) minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .lx-head-end {
+  text-align: right;
+}
+[data-iii-ui='iii-cloud'] .lx-skel {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .lx-skel-level {
+  width: 36px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .lx-skel-line {
+  width: 70%;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .lx-skel-sub {
+  width: 30%;
+  height: 12px;
+}
 [data-iii-ui='iii-cloud'] .lx-pattern + .lx-pattern,
 [data-iii-ui='iii-cloud'] .lx-line + .lx-line {
   border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .lx-pattern-btn {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 56px 104px 148px;
+  grid-template-columns: 52px minmax(0, 1fr) 56px 104px 148px;
   align-items: center;
   gap: 12px;
   width: 100%;
@@ -164,6 +224,9 @@
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .lx-level[data-level='info'] {
+  color: var(--cl-info);
 }
 [data-iii-ui='iii-cloud'] .lx-level[data-level='error'] {
   color: var(--cl-alert-ink);
@@ -291,6 +354,9 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .tl-did {
   grid-area: did;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-head {
+  display: none;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-bar {
   padding-inline: 14px;
 }
@@ -342,4 +408,9 @@
 [data-iii-ui='iii-cloud'] .tl-what .iii-cloud-linkbtn {
   align-self: flex-start;
   text-align: left;
+}
+
+/* Explore's lines: info is the page's one blue, as in the Console view. */
+[data-iii-ui='iii-cloud'] .lx-line .lg-lvl[data-level='info'] {
+  color: var(--cl-info);
 }

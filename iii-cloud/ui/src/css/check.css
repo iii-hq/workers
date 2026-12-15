@@ -78,6 +78,11 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step .iii-cloud-mark[data-mark='bad'] {
   color: var(--cl-alert-ink);
 }
+/* A step going, and the Deploy step that waits for the person, are the page's blue (b04). */
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-step .iii-cloud-mark[data-mark='work'],
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-step[data-you] .iii-cloud-mark[data-mark='wait'] {
+  color: var(--cl-info);
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='ok'] {
   color: var(--color-ok);
 }
@@ -100,6 +105,19 @@
   display: block;
   width: 100%;
   height: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-skel-short {
+  width: 60%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-skel-btn {
+  width: 96px;
+  height: 32px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-vskel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-loc {
   font-family: var(--font-mono);
@@ -938,9 +956,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
-  min-height: 52px;
+  min-height: 44px;
   box-sizing: border-box;
-  padding: 8px 16px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-ftitle {
@@ -1181,6 +1199,8 @@
   padding: 0 8px;
   border-radius: 6px;
   background: var(--color-warn-muted);
+  box-shadow: inset 2px 0 var(--color-warn);
+  color: var(--cl-warn-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fix {
   display: flex;
@@ -1306,4 +1326,15 @@
 }
 [data-iii-ui='iii-cloud'] details[open] > .iii-cloud-cs-sum > .iii-cloud-cs-sumchev {
   transform: rotate(90deg);
+}
+
+/* A finding's peek: its actions are 28 px outline buttons on one left edge (C12), never a filled 36 px stack. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-detailpane .cl-peek-actions {
+  padding: 0;
+  background: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-detailpane :is(.iii-cloud-cs-fixbody, .iii-cloud-cs-fixask, .cl-peek-actions) > :is(button, a) {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.8px;
 }

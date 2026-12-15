@@ -3,16 +3,17 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, Skeleton } from '@iii-dev/console-ui'
-import { Box, Database, ExternalLink, HardDrive, Layers, ListOrdered, Plus } from 'lucide-react'
+import { ArrowUpRight, Box, Database, FolderOpen, HardDrive, Layers, ListOrdered, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
 import * as cl from './cloud'
 import { useMachineUsage, useTraffic } from './cloudData'
 import { blockingCount } from './findings'
-import { ago, cap, deployOrigin, plainMessage, plural, sha7, type Tone } from './model'
+import { canOpenIde, openInIde } from './ide'
+import { ago, cap, deployOrigin, plainMessage, plural, sha7, sourceLabel, type Tone, tilde } from './model'
 import { newEnvironmentWhy } from './NewEnvDialog'
-import { monoShas, NewTabHint, type ReadState, Unread } from './parts'
+import { monoShas, NewTabHint, Notice, type ReadState, RetryButton } from './parts'
 import type { Route } from './route'
 import type {
   Activity,
@@ -37,6 +38,87 @@ const Th = ({ children }: { children: string }) => (
     <Eyebrow>{children}</Eyebrow>
   </th>
 )
+
+/** A panel's shape while it reads: its head band and a few rows, never a line of loose text (C10). */
+export function PanelSkeleton({ rows = 3, label }: { rows?: number; label: string }) {
+  return (
+    <cl.Panel title={<Skeleton className="cl-ov-skel-title" />} flush aria-busy="true" aria-label={label} role="region">
+      <ol className="cl-ov-rows">
+        {Array.from({ length: rows }, (_, n) => (
+          <li key={n} className="cl-ov-row">
+            <Skeleton className="cl-ov-skel" />
+          </li>
+        ))}
+      </ol>
+    </cl.Panel>
+  )
+}
+
+/** A read that failed, in the page's one pattern (C9): the alert Notice with the page's words and a retry. */
+export function ReadFailed({
+  what,
+  error,
+  note,
+  retry,
+}: {
+  what: string
+  error?: WorkerError | null
+  note?: string
+  retry?: () => void
+}) {
+  return (
+    <Notice
+      variant="alert"
+      headline={`${what.replace(/^(?!iii )./, (c) => c.toUpperCase())} couldn't be read`}
+      detail={note ?? (error ? plainMessage(error) : undefined)}
+      action={
+        retry ? (
+          <RetryButton
+            label="Try again"
+            onRetry={() => {
+              retry()
+              return new Promise((done) => setTimeout(done, 800))
+            }}
+          />
+        ) : undefined
+      }
+    />
+  )
+}
+
+/** What a panel shows while its read is out (a skeleton) or after it failed (the Notice). */
+export function Unread({
+  what,
+  state,
+  retry,
+  note,
+  rows,
+}: {
+  what: string
+  state: Exclude<ReadState, 'ok'>
+  retry?: () => void
+  note?: string
+  rows?: number
+}) {
+  return state === 'reading' ? (
+    <PanelSkeleton rows={rows} label={`Reading ${what}`} />
+  ) : (
+    <ReadFailed what={what} note={note} retry={retry} />
+  )
+}
+
+/** A panel-head link out to iii cloud: a ghost sm button with the arrow, "… in iii cloud" (C11). */
+export function CloudLink({ href, children }: { href: string; children: string }) {
+  return (
+    <Button asChild variant="ghost" size="sm">
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+        <ArrowUpRight aria-hidden />
+        <NewTabHint />
+      </a>
+    </Button>
+  )
+}
 
 // ---- Health: numbers from the router's counters and the machines' usage ----
 
@@ -257,23 +339,30 @@ export function HealthStrip({ host, status, envId }: { host: Host; status: Statu
             <TrafficChart buckets={t.buckets} period={period} view={view} />
             <p className="cl-ov-foot">
               {t.as_of ? `Counted at the router · last at ${clock(t.as_of)}` : 'Counted at the router'}
+              {view === 'chart' ? (
+                <>
+                  <span className="cl-ov-legend">
+                    <i aria-hidden />
+                    Requests
+                  </span>
+                  <span className="cl-ov-legend">
+                    <i data-tone="alert" aria-hidden />
+                    Past 1 % server errors
+                  </span>
+                </>
+              ) : null}
             </p>
           </>
         ) : (
-          <p className="cl-ov-line" role="status">
+          <div className="cl-ov-chartstate">
             {failed ? (
-              <>
-                {`${plainMessage(traffic.error as WorkerError)} · `}
-                <button type="button" className="iii-cloud-linkbtn" onClick={traffic.refetch}>
-                  Try again
-                </button>
-              </>
+              <ReadFailed what="the requests" error={traffic.error} retry={traffic.refetch} />
             ) : none ? (
-              `No requests reached the router in the last ${word}.`
+              <p className="cl-ov-line" role="status">{`No requests reached the router in the last ${word}.`}</p>
             ) : (
-              'Reading the router…'
+              <Skeleton className="cl-ov-skel-chart" aria-busy="true" />
             )}
-          </p>
+          </div>
         )}
       </cl.Panel>
     </section>
@@ -319,11 +408,7 @@ export function WorkersTable({
       count={`${up} of ${ws.length} up`}
       end={
         restartUrl ? (
-          <a className="cl-ov-link" href={restartUrl} target="_blank" rel="noreferrer">
-            {trouble ? 'Restart in iii cloud' : 'Adjust size in iii cloud'}
-            <ExternalLink aria-hidden />
-            <NewTabHint />
-          </a>
+          <CloudLink href={restartUrl}>{trouble ? 'Restart in iii cloud' : 'Adjust size in iii cloud'}</CloudLink>
         ) : undefined
       }
       flush
@@ -358,7 +443,7 @@ export function WorkersTable({
                   : { label: 'Running', tone: 'ok' }
               return (
                 <tr key={g} aria-label={g ? `Group ${g}` : 'No group'}>
-                  <th scope="row" className="cl-ov-name">
+                  <th scope="row" className="cl-ov-group">
                     {g || 'No group'}
                   </th>
                   <td>
@@ -457,6 +542,64 @@ export function DataList({ host, status, envId }: { host: Host; status: Status; 
           )
         })}
       </ul>
+    </cl.Panel>
+  )
+}
+
+// ---- Folder ----
+
+/** The project's folder on this machine (canvas b03): its path, the branch the copy follows, the agent's copy, Open in IDE. */
+export function FolderPanel({ host, status, envId }: { host: Host; status: Status; envId: string }) {
+  const project = status.project
+  const env = project?.environments.find((e) => e.id === envId)?.name ?? ''
+  if (!project) return null
+  const ide = canOpenIde(host)
+  return (
+    <cl.Panel title="Folder" flush aria-label="Folder" role="region">
+      <div className="cl-ov-folder">
+        <cl.Facts>
+          <cl.Fact label="Path">
+            {ide ? (
+              <button
+                type="button"
+                className="iii-cloud-linkbtn iii-cloud-mono"
+                title={`Open ${project.path} in the IDE`}
+                onClick={() => openInIde(host, { type: 'source-control', cwd: project.path })}
+              >
+                {tilde(project.path)}
+              </button>
+            ) : (
+              <span className="iii-cloud-mono" title={project.path}>
+                {tilde(project.path)}
+              </span>
+            )}
+          </cl.Fact>
+          {/* The branch the copy follows, named as every place names it (never the copy's own). */}
+          {project.workspace?.mode === 'worktree' ? (
+            <>
+              <cl.Fact label="Branch">{sourceLabel(status, env)}</cl.Fact>
+              <cl.Fact label="Your agent">
+                {'works in a copy '}
+                <span className="iii-cloud-mono" title={project.workspace.path}>
+                  {tilde(project.workspace.path)}
+                </span>
+              </cl.Fact>
+            </>
+          ) : null}
+        </cl.Facts>
+      </div>
+      {ide ? (
+        <div className="cl-ov-foot">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => openInIde(host, { type: 'source-control', cwd: project.path })}
+          >
+            <FolderOpen aria-hidden />
+            Open in IDE
+          </Button>
+        </div>
+      ) : null}
     </cl.Panel>
   )
 }
@@ -649,35 +792,36 @@ export function ActivityList({
                 <span className="cl-ov-title">{monoShas(r.what)}</span>
                 {r.sub ? <span className="cl-ov-sub">{r.sub}</span> : null}
               </span>
-              <span className="cl-ov-when">{`${ago(r.at)} · ${r.who}`}</span>
+              <span className="cl-ov-when">
+                <span className="iii-cloud-mono">{ago(r.at)}</span>
+                {` · ${r.who}`}
+              </span>
             </li>
           ))}
         </ol>
       ) : asking ? (
         <ol className="cl-ov-rows" aria-busy="true" aria-label="Reading the activity">
           {[0, 1, 2].map((n) => (
-            <li key={n} className="cl-ov-row">
-              <Skeleton className="cl-ov-skel" />
+            <li key={n} className="cl-ov-row cl-ov-act">
+              <Skeleton className="cl-ov-skel-stamp" />
+              <span className="cl-ov-text">
+                <Skeleton className="cl-ov-skel" />
+                <Skeleton className="cl-ov-skel cl-ov-skel-sub" />
+              </span>
             </li>
           ))}
         </ol>
       ) : a.error ? (
-        <p className="cl-ov-line" role="status">
-          {`${plainMessage(a.error)} ${env}'s activity can't be listed right now. `}
-          <button type="button" className="iii-cloud-linkbtn" onClick={a.refetch}>
-            Try again
-          </button>
-        </p>
+        <div className="cl-ov-panelnote">
+          <ReadFailed what={`${env}'s activity`} error={a.error} retry={a.refetch} />
+        </div>
       ) : (
         <p className="cl-ov-line">{`Nothing here yet: ${env} has no checks or deployments. The first check of ${env} shows here, then each deployment.`}</p>
       )}
       {rows.length && a.error ? (
-        <p className="cl-ov-foot" role="status">
-          {`${plainMessage(a.error as WorkerError)} Its deployments aren't listed. `}
-          <button type="button" className="iii-cloud-linkbtn" onClick={a.refetch}>
-            Try again
-          </button>
-        </p>
+        <div className="cl-ov-panelnote">
+          <ReadFailed what="iii cloud's entries" error={a.error} retry={a.refetch} />
+        </div>
       ) : null}
       {foot ? <p className="cl-ov-foot">{foot}</p> : null}
     </cl.Panel>
