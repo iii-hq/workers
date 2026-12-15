@@ -270,11 +270,14 @@ class AgentProfileTests(unittest.TestCase):
 
 
     def test_a_tool_the_user_names_is_never_swapped_without_asking(self):
-        # 0.2.1: an empty function search once led the agent to replace the tool the user named with a substitute
+        # 0.2.1: the agent once tried its own browser and asked to install one instead of handing the job to a ready
+        # Claude Code child, which runs with the person's own integrations. Delegation comes first.
+        # An empty function search also once led the agent to replace the tool the user named with a substitute
         # of its own choosing, recorded as an assumption. The rule, the ask and the refusal must stay.
         self.assertIn("\n## A tool the user names\n", self.body)
-        section = self.body.split("\n## A tool the user names\n", 1)[1].split("\n## ", 1)[0]
-        for needed in ("directory::search_functions", "browser::sessions::start", "browser::handoff", "harness::ask",
+        section = " ".join(self.body.split("\n## A tool the user names\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("Delegate first", "Do not open a browser, install anything or ask the person before that child has tried",
+                       "directory::search_functions", "browser::sessions::start", "browser::handoff", "harness::ask",
                        "An empty search is not proof", "do not record it as an assumption"):
             with self.subTest(needed=needed):
                 self.assertIn(needed, section)

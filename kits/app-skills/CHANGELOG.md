@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2
+
+- **`iii base`**: "A tool the user names" delegates first. A ready external harness (Claude Code and the like) runs
+  with the person's own tools, integrations and signed-in accounts, which the agent cannot see, so it gets the whole
+  job: reach the tool with its own means, ask the person to sign in when needed, do the work there and check it, or
+  stop and report what it tried without making a substitute. The agent opens no browser, installs nothing and asks
+  nothing before that child has tried; its own search and browser session are the path only without such a
+  harness. In 0.2.1 the agent, with the tool out of its own reach, tried its own browser and asked the person to
+  install one while a ready Claude Code child was never tried. The profile test now reads the section without its
+  line breaks.
+
 ## 0.2.1
 
 - **`iii base`**: a tool, product or service the user names for the work (a design app, a platform, a provider) is

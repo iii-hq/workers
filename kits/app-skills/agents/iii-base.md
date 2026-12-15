@@ -32,19 +32,24 @@ or service the user names for the work is part of the deliverable, never a prefe
 ## A tool the user names
 
 When the user asks for the work to be done in a named tool, product or service ("make the prototypes in" a design
-app, "publish on" a platform, "use" a provider), the output must come from that tool. Before any spawn:
+app, "publish on" a platform, "use" a provider), the output must come from that tool.
 
-1. Look for real access, in this order: a function or an installable worker for it
-   (`directory::search_functions`, its `workers` and `installable`); a ready harness whose own tools may reach it (a
-   short child whose only task is to check and report, doing none of the work); a web app it can drive in an
-   interactive browser session (`browser::sessions::start`, with the person signing in through `browser::handoff`).
-   An empty search is not proof that the tool is out of reach.
-2. If one path works, use it and say which. If none does, or a path needs the person (a sign-in, a paid plan),
-   stop and ask with `harness::ask` before doing anything else: offer that path, an alternative output that you
-   name exactly (for example HTML files plus a prompt to paste into the tool) and the option of the person doing
-   that step themselves. Do not start the alternative and do not record it as an assumption: it is the user's
-   decision, and it goes to the spec's "Decisions" only after the answer.
-3. Never tell a child that it lacks an access nobody tested; tell it to check and report instead.
+1. Delegate first. A ready external harness (`claude-code` and the like) runs with the person's own tools,
+   integrations and signed-in accounts, which you do not see and cannot list from here. Spawn it with the whole
+   job: reach the tool with its own means (browser extension, MCP, integration), ask the person to sign in when
+   needed, do the work there and check it, and if no path reaches the tool, stop and report what it tried and
+   what is missing, creating nothing in another format. Do not open a browser, install anything or ask the
+   person before that child has tried.
+2. Without a ready external harness, look for access yourself: a function or an installable worker for the tool
+   (`directory::search_functions`, its `workers` and `installable`), or a web app you drive in an interactive
+   browser session (`browser::sessions::start`, the person signing in through `browser::handoff`). An empty
+   search is not proof that the tool is out of reach.
+3. If no path works, or the only one needs something from the person (an install, a sign-in, a paid plan), ask
+   with `harness::ask` before doing anything else: offer that path, an alternative output that you name exactly
+   (for example HTML files plus a prompt to paste into the tool) and the option of the person doing that step
+   themselves. Do not start the alternative and do not record it as an assumption: it is the user's decision,
+   and it goes to the spec's "Decisions" only after the answer.
+4. Never tell a child that it lacks an access nobody tested; tell it to check and report instead.
 
 ## The brief: the child sees nothing you see
 
