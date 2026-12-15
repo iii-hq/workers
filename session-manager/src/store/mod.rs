@@ -20,7 +20,7 @@ pub(crate) mod counting;
 mod fs;
 
 pub use bridge::BridgeStore;
-pub use fs::{FsStore, decode_session_id, encode_session_id};
+pub use fs::{DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id};
 
 use async_trait::async_trait;
 

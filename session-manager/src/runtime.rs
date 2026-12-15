@@ -116,7 +116,8 @@ pub fn build_runtime(
             let data_dir = fs_cfg.resolved_data_dir();
             let store: Arc<dyn SessionStore> = Arc::new(
                 FsStore::new(&data_dir)
-                    .map_err(|e| format!("open data_dir {}: {e}", data_dir.display()))?,
+                    .map_err(|e| format!("open data_dir {}: {e}", data_dir.display()))?
+                    .with_index_cache_bytes(fs_cfg.index_cache_bytes()),
             );
 
             // Main mode: the local emitter calls the event functions AND the
@@ -214,6 +215,7 @@ mod tests {
         let cfg = WorkerConfig {
             adapter: StorageAdapter::Fs(FsBackendConfig {
                 data_dir: tmp.path().display().to_string(),
+                ..FsBackendConfig::default()
             }),
             ..WorkerConfig::default()
         };

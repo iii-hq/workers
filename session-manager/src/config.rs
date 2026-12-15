@@ -92,11 +92,25 @@ pub struct FsBackendConfig {
     /// resolve against `III_COMPOSE_DIR` when available.
     #[serde(default = "default_data_dir")]
     pub data_dir: String,
+
+    /// Heap for the session index cache, in MiB: per cached session, where
+    /// each entry sits in its file and a short summary of it, plus the
+    /// session's metadata. Message bodies are never cached; they are read
+    /// from the file per request. Past this, the least recently used
+    /// sessions are dropped and read again on next use; the session in use
+    /// always stays, so one session larger than this is still served.
+    #[serde(default = "default_index_cache_mb")]
+    pub index_cache_mb: u64,
 }
 
 impl FsBackendConfig {
     pub fn resolved_data_dir(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.data_dir)
+    }
+
+    /// [`Self::index_cache_mb`] in bytes.
+    pub fn index_cache_bytes(&self) -> u64 {
+        self.index_cache_mb.saturating_mul(1024 * 1024)
     }
 }
 
@@ -104,6 +118,7 @@ impl Default for FsBackendConfig {
     fn default() -> Self {
         Self {
             data_dir: default_data_dir(),
+            index_cache_mb: default_index_cache_mb(),
         }
     }
 }
@@ -203,6 +218,10 @@ pub fn default_data_dir() -> String {
     iii_worker_paths::default_path("data/session-manager")
 }
 
+fn default_index_cache_mb() -> u64 {
+    crate::store::DEFAULT_INDEX_CACHE_BYTES / (1024 * 1024)
+}
+
 fn default_bridge_timeout_ms() -> u64 {
     5000
 }
@@ -272,6 +291,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fs_index_cache_mb_parses_and_defaults_to_64() {
+        let cfg = WorkerConfig::from_yaml(
+            "adapter:\n  name: fs\n  config:\n    data_dir: d\n    index_cache_mb: 16\n",
+        )
+        .unwrap();
+        let StorageAdapter::Fs(fs) = cfg.resolve_adapter() else {
+            panic!("expected the fs adapter");
+        };
+        assert_eq!(fs.index_cache_mb, 16);
+        assert_eq!(fs.index_cache_bytes(), 16 * 1024 * 1024);
+        assert_eq!(FsBackendConfig::default().index_cache_mb, 64);
+        assert_eq!(
+            FsBackendConfig::default().index_cache_bytes(),
+            crate::store::DEFAULT_INDEX_CACHE_BYTES
+        );
+    }
+
+    #[test]
     fn defaults_from_empty_yaml_resolve_to_fs() {
         let cfg: WorkerConfig = serde_yaml_ng::from_str("{}").unwrap();
         assert_eq!(cfg.default_list_limit, 50);
@@ -298,6 +335,7 @@ mod tests {
     fn tilde_data_dir_expands_to_home() {
         let fs = FsBackendConfig {
             data_dir: "~/.iii/data/session-manager".to_string(),
+            ..FsBackendConfig::default()
         };
         let resolved = fs.resolved_data_dir();
         if let Some(home) = dirs::home_dir() {
@@ -431,6 +469,7 @@ mod tests {
         let moved = WorkerConfig {
             adapter: StorageAdapter::Fs(FsBackendConfig {
                 data_dir: "/tmp/elsewhere".to_string(),
+                ..FsBackendConfig::default()
             }),
             ..boot.clone()
         };

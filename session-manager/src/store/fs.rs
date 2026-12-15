@@ -352,25 +352,37 @@ const READ_ATTEMPTS: usize = 3;
 #[cfg(test)]
 type ReplayHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
-/// How much session state the cache keeps loaded: an estimate of each
-/// entry's index cost (see [`index_cost`]) plus the JSONL size of each
-/// meta (a large draft lives there). Past it, the least recently used
-/// sessions are dropped and replayed again when next touched. The session
-/// in use always stays.
-// ponytail: an estimate, not heap bytes; make it a config key if a host
-// needs another size.
-const CACHE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
+/// How much session state the cache keeps loaded by default, in bytes of
+/// heap: each entry's [`index_cost`] plus the JSONL size of each meta (a
+/// large draft lives there). Past it, the least recently used sessions are
+/// dropped and replayed again when next touched. The session in use always
+/// stays. The `fs` adapter's `index_cache_mb` setting replaces it (see
+/// [`FsStore::with_index_cache_bytes`]).
+pub const DEFAULT_INDEX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Rough heap cost of one indexed entry: the map node, the strings of its
-/// summary and the fixed fields.
+/// Heap one indexed entry holds, as an allocator counts it: its share of a
+/// B-tree node (nodes run about two thirds full), the shared summary, its
+/// slot in [`LiveSizes`] (a hash map about two thirds full), its place in
+/// the committed set, and the strings they hold (the id four times), each
+/// allocation rounded up to a 16-byte size class.
 fn index_cost(entry: &SessionEntry) -> u64 {
-    let strings = entry.id().len() * 2
-        + entry.parent_id().map_or(0, str::len)
-        + match entry {
-            SessionEntry::Custom { custom_type, .. } => custom_type.len(),
-            SessionEntry::Message { .. } => 0,
-        };
-    160 + strings as u64
+    use std::mem::size_of;
+    let alloc = |bytes: usize| bytes.div_ceil(16) * 16;
+    let id = alloc(entry.id().len());
+    let parent = alloc(entry.parent_id().map_or(0, str::len));
+    let custom_type = match entry {
+        SessionEntry::Custom { custom_type, .. } => alloc(custom_type.len()),
+        SessionEntry::Message { .. } => 0,
+    };
+    let node_share = (size_of::<String>() + size_of::<IndexedEntry>()) * 3 / 2;
+    let summary = alloc(2 * size_of::<usize>() + size_of::<EntrySummary>());
+    let size_slot = (size_of::<String>() + size_of::<u64>() + 1) * 3 / 2;
+    let committed = size_of::<String>() * 3 / 2;
+    // Growth slack of the maps and nodes the shares above do not model,
+    // measured: the sum came 72 bytes per entry short of the real heap of
+    // 925 indexed sessions (80k entries).
+    let slack = 64;
+    (node_share + summary + size_slot + committed + slack + 4 * id + parent + custom_type) as u64
 }
 
 /// The live size of a session: what its loaded state holds, by
@@ -491,7 +503,7 @@ struct Slot {
 }
 
 /// The session cache: write-through, bounded by `budget` (see
-/// [`CACHE_BUDGET_BYTES`]).
+/// [`DEFAULT_INDEX_CACHE_BYTES`]).
 struct Cache {
     slots: HashMap<String, Slot>,
     bytes: u64,
@@ -753,7 +765,7 @@ impl FsStore {
             .map_err(|e| StoreError(format!("create data_dir {}: {e}", dir.display())))?;
         Ok(Self {
             dir,
-            cache: Mutex::new(Cache::new(CACHE_BUDGET_BYTES)),
+            cache: Mutex::new(Cache::new(DEFAULT_INDEX_CACHE_BYTES)),
             meta_index: Default::default(),
             meta_scan: Default::default(),
             attachment_index: Mutex::new(None),
@@ -770,6 +782,18 @@ impl FsStore {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Cap the index cache at `bytes` of heap (see
+    /// [`DEFAULT_INDEX_CACHE_BYTES`]).
+    pub fn with_index_cache_bytes(self, bytes: u64) -> Self {
+        self.lock().budget = bytes;
+        self
+    }
+
+    /// Heap the index cache holds now, by the same count its cap uses.
+    pub fn index_cache_bytes(&self) -> u64 {
+        self.lock().bytes
     }
 
     fn file_path(&self, session_id: &str) -> PathBuf {
@@ -3093,7 +3117,7 @@ mod tests {
         store.lock().budget = 0;
         store.list_entries("s_2").await.unwrap();
         assert!(!store.lock().slots.contains_key("s_1"), "s_1 was evicted");
-        store.lock().budget = CACHE_BUDGET_BYTES;
+        store.lock().budget = DEFAULT_INDEX_CACHE_BYTES;
 
         release_tx.send(()).unwrap();
         assert_eq!(reader.await.unwrap(), 11, "the reader saw the write");
@@ -3514,5 +3538,29 @@ mod tests {
         assert!(store.delete_active_leaf("s_1").await.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), swapped);
         assert!(store.get_entry("s_1", "e_1").await.is_err());
+    }
+
+    /// The cap set from configuration bounds the cache: sessions past it
+    /// are evicted, and the in-use one stays.
+    #[tokio::test]
+    async fn the_configured_index_cache_cap_evicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap().with_index_cache_bytes(1);
+        for i in 0..3 {
+            let id = format!("s_{i}");
+            store.put_meta(&meta(&id, "session")).await.unwrap();
+            store
+                .put_entry(&id, &entry("e_1", None, "text", 0))
+                .await
+                .unwrap();
+        }
+        {
+            let cache = store.lock();
+            assert_eq!(cache.budget, 1);
+            assert_eq!(cache.slots.len(), 1, "only the session in use stays");
+            assert!(cache.slots.contains_key("s_2"));
+        }
+        assert!(store.index_cache_bytes() > 0);
+        assert_eq!(store.list_entries("s_0").await.unwrap().len(), 1);
     }
 }
