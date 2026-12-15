@@ -67,7 +67,7 @@ Only trusted bytes run in a control. `F` is `ns-reference.c`, built statically a
 | NC6 | after | a trusted `sleep` as `r7accept` | the survivor scan finds it, then nothing once its unit is gone |
 | NC7b, NC7c (reference) | after | the base probe from `/infra/iii-jail`; from the installed path | as NC7a; exit 0 |
 | NC8 (reference, x86) | after | bound at `/infra/adapter`, `vmm` set | label `unconfined`, userns refused: trusted evidence that the adapter path has no grant |
-| NC9 (both roles, stage `effects-control`) | after S1 | the controller makes namespace `r7-nc9` and loads `:r7-nc9:r7-nc9-dummy` (no attachment), runs the step 5 check, removes the namespace and takes the inventory again | the check fails with exactly `namespace=1 profile=1 value=0 tree=0`, and the inventory after the removal equals S1; else the job fails |
+| NC9 (both roles, stage `effects-control`) | after S1 | the controller makes namespace `r7-nc9`, loads `:r7-nc9:r7-nc9-dummy` (no attachment), requires a profile directory named `r7-nc9-dummy` in that namespace (at most 20 checks, 0.1 s apart; more than one check is printed), runs the step 5 check, removes the namespace and takes the inventory again | the profile is visible, the check fails with exactly `namespace=1 profile=1 value=0 tree=0`, and the inventory after the removal equals S1; else the job fails, and the line names `loaded`, `seen`, `removed` and the check's fixed counts (`exact` or `other` for any other output) |
 
 Candidate output, a candidate probe, a start code or a profile name from the candidate is never a control.
 
