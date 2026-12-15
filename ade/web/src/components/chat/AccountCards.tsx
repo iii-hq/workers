@@ -18,6 +18,7 @@ import {
   signInFirstBody,
   signInFirstTitle,
   type TimeStyle,
+  type WaitingLine,
   waitingBanner,
   weekPercent,
 } from '@/lib/claude-accounts-words'
@@ -45,7 +46,7 @@ export interface AccountStatus {
   tone: 'info' | 'alert'
   text: string
   /** Under the text: a waiting switch's conversations (`WaitingLines`). */
-  lines?: string[]
+  lines?: WaitingLine[]
 }
 
 export interface AccountActions {

@@ -561,9 +561,19 @@ export function globalToast(
 }
 
 /** The banner while a switch waits: its line, then one per conversation it doesn't name. */
+/**
+ * A line under a waiting switch's banner: a conversation it waits for, or
+ * that Claude Code couldn't tell whether they are busy, with Claude Code's
+ * own words beneath it (`detail`).
+ */
+export interface WaitingLine {
+  text: string
+  detail?: string
+}
+
 export interface WaitingBanner {
   text: string
-  lines: string[]
+  lines: WaitingLine[]
 }
 
 /** A waiting conversation in a sentence: its name and folder, its folder, or neither. */
@@ -575,7 +585,7 @@ function sessionPhrase(session: WaitingSession): string {
 }
 
 /** `"Fix the login" · /home/dev/acme-web · working`. */
-export function waitingSessionLine(session: WaitingSession): string {
+export function waitingSessionText(session: WaitingSession): string {
   const what = [session.name ? `"${session.name}"` : null, session.cwd].filter(
     Boolean,
   )
@@ -592,8 +602,14 @@ export function waitingBanner(toName: string, wait: SwitchWait): WaitingBanner {
   const windows = wait.waitingFor.length
   const sessions = wait.waitingForSessions
   const error = wait.sessionsError
-  const unlisted = error
-    ? [`Can't tell yet whether conversations on it are busy: ${error}`]
+  // Claude Code's own words (a Rust or CLI error) only beneath the sentence.
+  const unlisted: WaitingLine[] = error
+    ? [
+        {
+          text: `Claude Code couldn't tell whether its conversations on ${toName} are busy.`,
+          detail: error,
+        },
+      ]
     : []
   // One conversation alone: the line names it.
   if (windows === 0 && sessions.length === 1) {
@@ -610,13 +626,10 @@ export function waitingBanner(toName: string, wait: SwitchWait): WaitingBanner {
   if (windows === 0 && sessions.length === 0) {
     return error
       ? {
-          text: `Switching to ${toName} once Claude Code can tell whether conversations on it are busy.`,
-          lines: [error],
+          text: `Switching to ${toName} once its conversations can be checked.`,
+          lines: unlisted,
         }
-      : {
-          text: `Switching to ${toName} when the windows pinned to it finish their turn.`,
-          lines: [],
-        }
+      : { text: `Switching to ${toName} shortly.`, lines: [] }
   }
   const what = [
     windows > 0 ? `${plural(windows, 'window')} pinned to it` : null,
@@ -628,7 +641,10 @@ export function waitingBanner(toName: string, wait: SwitchWait): WaitingBanner {
     windows + sessions.length === 1 ? 'finishes its turn' : 'finish their turn'
   return {
     text: `Switching to ${toName} when ${what.join(' and ')} ${finish}.`,
-    lines: [...sessions.map(waitingSessionLine), ...unlisted],
+    lines: [
+      ...sessions.map((session) => ({ text: waitingSessionText(session) })),
+      ...unlisted,
+    ],
   }
 }
 

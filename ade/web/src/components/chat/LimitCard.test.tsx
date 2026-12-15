@@ -297,6 +297,30 @@ describe('the limit card', () => {
       '"Fix the login" · /home/dev/acme-web · working',
       '/home/dev/acme-api · waiting for you',
     ])
+    // Claude Code couldn't list them: said in words, its own beneath.
+    const why = 'claude agents took too long.'
+    h.rerender({
+      data: dataWith({
+        global: 'personal',
+        pending_global: {
+          account: 'default',
+          by: 'person',
+          waiting_for: ['%3'],
+          waiting_for_sessions: [],
+          sessions_error: why,
+          at_ms: NOW,
+        },
+      }),
+    })
+    expect(card().querySelector('[data-limit-waiting]')?.textContent).toBe(
+      'Switching to Work when 1 window pinned to it finishes its turn.',
+    )
+    const line = card().querySelector('[data-waiting-lines] li')
+    expect(line?.querySelector('[data-waiting-line]')?.textContent).toBe(
+      "Claude Code couldn't tell whether its conversations on Work are busy.",
+    )
+    expect(line?.querySelector('[data-waiting-detail]')?.textContent).toBe(why)
+    expect(line?.getAttribute('title')).toBe(why)
     expect(h.onRetry).not.toHaveBeenCalled()
   })
 

@@ -28,8 +28,9 @@
   `pending_global`: one conversation is named in the line ("when "Fix the login"
   (/home/dev/acme-web) finishes its turn", "gets your answer and finishes its turn" while it waits
   on a permission), more are counted with a line each (`"Fix the login" · /home/dev/acme-web ·
-  working`), and a listing that failed says the switch waits until Claude Code can tell, with
-  tmux's reason.
+  working`), and a listing that failed says "Claude Code couldn't tell whether its conversations
+  on Work are busy." with tmux's reason beneath it, small (and as the line's tooltip), never as
+  the sentence. A switch that waits for nothing it can name says "Switching to Work shortly."
 - **Chat lines written almost together no longer swap places.** Two entries stored a few milliseconds
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows

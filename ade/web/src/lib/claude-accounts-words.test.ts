@@ -290,39 +290,56 @@ describe('the global switch', () => {
     expect(waitingBanner('Work', wait({ sessions: [login, answer] }))).toEqual({
       text: 'Switching to Work when 2 conversations on it finish their turn.',
       lines: [
-        '"Fix the login" · /home/dev/acme-web · working',
-        '"Add search" · /home/dev/acme-api · waiting for you',
+        { text: '"Fix the login" · /home/dev/acme-web · working' },
+        { text: '"Add search" · /home/dev/acme-api · waiting for you' },
       ],
     })
     expect(
       waitingBanner('Work', wait({ windows: 1, sessions: [unnamed] })),
     ).toEqual({
       text: 'Switching to Work when 1 window pinned to it and 1 conversation on it finish their turn.',
-      lines: ['/home/dev/acme-web · working'],
+      lines: [{ text: '/home/dev/acme-web · working' }],
     })
     expect(
       waitingBanner('Work', wait({ windows: 2, sessions: [login, bare] })),
     ).toEqual({
       text: 'Switching to Work when 2 windows pinned to it and 2 conversations on it finish their turn.',
       lines: [
-        '"Fix the login" · /home/dev/acme-web · working',
-        'A conversation · waiting for you',
+        { text: '"Fix the login" · /home/dev/acme-web · working' },
+        { text: 'A conversation · waiting for you' },
       ],
     })
   })
 
   it('says when the conversations on the account could not be listed', () => {
     const why = 'claude agents --json answered no JSON array.'
+    // Claude Code's own words only beneath the sentence, never as it.
+    const unlisted = {
+      text: "Claude Code couldn't tell whether its conversations on Work are busy.",
+      detail: why,
+    }
     expect(waitingBanner('Work', wait({ error: why }))).toEqual({
-      text: 'Switching to Work once Claude Code can tell whether conversations on it are busy.',
-      lines: [why],
+      text: 'Switching to Work once its conversations can be checked.',
+      lines: [unlisted],
     })
     expect(waitingBanner('Work', wait({ windows: 1, error: why }))).toEqual({
       text: 'Switching to Work when 1 window pinned to it finishes its turn.',
-      lines: [`Can't tell yet whether conversations on it are busy: ${why}`],
+      lines: [unlisted],
     })
+    const login = session(
+      '0b1c',
+      'working',
+      'Fix the login',
+      '/home/dev/acme-web',
+    )
+    expect(
+      waitingBanner('Work', wait({ sessions: [login], error: why })).lines,
+    ).toEqual([unlisted])
+  })
+
+  it('says a switch that waits for nothing it can name goes on shortly', () => {
     expect(waitingBanner('Work', wait({}))).toEqual({
-      text: 'Switching to Work when the windows pinned to it finish their turn.',
+      text: 'Switching to Work shortly.',
       lines: [],
     })
   })
