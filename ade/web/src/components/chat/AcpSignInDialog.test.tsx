@@ -1,0 +1,357 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { AcpSignInState } from '@/lib/backend/acp-sign-in'
+
+/* acp-client's sign-in functions, as fakes: no engine, no agent. */
+const calls = vi.hoisted(() => ({
+  startAcpSignIn: vi.fn(),
+  chooseAcpSignIn: vi.fn(),
+  acpSignInStatus: vi.fn(),
+  cancelAcpSignIn: vi.fn(),
+  listAcpAgents: vi.fn(),
+}))
+vi.mock('@/lib/backend/acp-sign-in', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/backend/acp-sign-in')>()),
+  ...calls,
+}))
+const engine = vi.hoisted(() => ({
+  listener: null as ((state: string) => void) | null,
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({
+    addConnectionStateListener: (listener: (state: string) => void) => {
+      engine.listener = listener
+      listener('connected')
+      return () => {
+        engine.listener = null
+      }
+    },
+  }),
+}))
+const copy = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/clipboard', () => ({ copyTextToClipboard: copy }))
+
+import { AcpSignInDialog } from './AcpSignInDialog'
+
+const target = { agent: 'codex', name: 'Codex' }
+
+function state(over: Partial<AcpSignInState> = {}): AcpSignInState {
+  return {
+    id: 's1',
+    agent: 'codex',
+    state: 'starting',
+    version: 1,
+    methods: [],
+    noDisplay: false,
+    otherWays: false,
+    url: null,
+    message: null,
+    code: null,
+    ...over,
+  }
+}
+
+const withLink = state({
+  state: 'waiting',
+  version: 2,
+  otherWays: true,
+  url: new URL('https://example.com/device'),
+  message: 'Sign in and enter this code: ABCD-EFGH',
+  code: 'ABCD-EFGH',
+})
+
+/** The status calls in flight, answered by the test. */
+type Pending = {
+  id: string
+  version: number
+  resolve: (s: AcpSignInState) => void
+  reject: (e: unknown) => void
+}
+let statuses: Pending[] = []
+let root: Root | null = null
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  statuses = []
+  calls.startAcpSignIn.mockResolvedValue(state())
+  calls.acpSignInStatus.mockImplementation(
+    (id: string, version: number) =>
+      new Promise((resolve, reject) =>
+        statuses.push({ id, version, resolve, reject }),
+      ),
+  )
+  calls.cancelAcpSignIn.mockResolvedValue(state({ state: 'cancelled' }))
+})
+
+afterEach(() => {
+  act(() => root?.unmount())
+  root = null
+  document.body.innerHTML = ''
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  for (const fn of Object.values(calls)) fn.mockReset()
+  copy.mockClear()
+})
+
+async function render(first?: AcpSignInState) {
+  if (first) calls.startAcpSignIn.mockResolvedValue(first)
+  const onOpenChange = vi.fn()
+  const onSignedIn = vi.fn()
+  const show = (t: typeof target | null) =>
+    root?.render(
+      <TooltipProvider delay={0}>
+        <AcpSignInDialog
+          target={t}
+          onOpenChange={onOpenChange}
+          onSignedIn={onSignedIn}
+        />
+      </TooltipProvider>,
+    )
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () => show(target))
+  return { onOpenChange, onSignedIn, close: () => act(async () => show(null)) }
+}
+
+const dialog = () =>
+  document.body.querySelector('[role="dialog"]') as HTMLElement
+const text = () => dialog().textContent ?? ''
+const button = (label: string) =>
+  [...dialog().querySelectorAll('button')].find(
+    (b) => b.textContent?.trim() === label,
+  ) as HTMLButtonElement | undefined
+const statusLines = () =>
+  [...dialog().querySelectorAll('[role="status"]')].map((e) => e.textContent)
+
+/** Answer the newest status call. */
+async function answer(next: AcpSignInState) {
+  const last = statuses.at(-1)
+  await act(async () => last?.resolve(next))
+}
+
+describe('signing in to an ACP agent', () => {
+  it('says it starts the agent, and asks for the state from there', async () => {
+    calls.startAcpSignIn.mockReturnValue(new Promise(() => undefined))
+    await render()
+    expect(calls.startAcpSignIn).toHaveBeenCalledWith('codex')
+    expect(text()).toContain('Sign in to Codex')
+    expect(statusLines()).toContain('Starting Codex…')
+  })
+
+  it('asks for the state after the one start answered', async () => {
+    await render(withLink)
+    expect(statuses.map((s) => [s.id, s.version])).toEqual([['s1', 2]])
+  })
+
+  it('offers the methods, the first chosen, and sends the chosen one', async () => {
+    calls.chooseAcpSignIn.mockResolvedValue(
+      state({ state: 'waiting', version: 3 }),
+    )
+    await render(
+      state({
+        state: 'choose',
+        version: 2,
+        methods: [
+          { id: 'device', name: 'Device code', description: 'Any device' },
+          { id: 'browser', name: 'Browser', description: 'This computer' },
+        ],
+      }),
+    )
+    expect(text()).toContain('How do you want to sign in?')
+    expect(text()).toContain('Any device')
+    const radios = [...dialog().querySelectorAll('[role="radio"]')]
+    expect(radios.map((r) => r.getAttribute('aria-checked'))).toEqual([
+      'true',
+      'false',
+    ])
+    await act(async () => (radios[1] as HTMLElement).click())
+    await act(async () => button('Continue')?.click())
+    expect(calls.chooseAcpSignIn).toHaveBeenCalledWith('s1', 'browser')
+    expect(text()).toContain('Waiting for Codex…')
+    expect(dialog().contains(document.activeElement)).toBe(true)
+  })
+
+  it('never shows a choice of one method', async () => {
+    calls.chooseAcpSignIn.mockResolvedValue(
+      state({ state: 'waiting', version: 3 }),
+    )
+    await render(
+      state({
+        state: 'choose',
+        version: 2,
+        methods: [{ id: 'login', name: 'Log in', description: 'With a link' }],
+      }),
+    )
+    expect(dialog().querySelector('[role="radio"]')).toBeNull()
+    await act(async () => button('Continue')?.click())
+    expect(calls.chooseAcpSignIn).toHaveBeenCalledWith('s1', 'login')
+  })
+
+  it('shows the link and its code, and opens nothing by itself', async () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    await render(withLink)
+    expect(text()).toContain('Sign in and enter this code: ABCD-EFGH')
+    const link = dialog().querySelector('a') as HTMLAnchorElement
+    expect(link.getAttribute('href')).toBe('https://example.com/device')
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(link.textContent).toBe('Open example.com ↗')
+    expect(statusLines()).toContain('Waiting for you to finish there…')
+    expect(text()).toContain('You can close this window: the sign-in goes on.')
+    expect(button('Try another way')).toBeDefined()
+    await act(async () => button('Copy')?.click())
+    expect(copy).toHaveBeenCalledWith('ABCD-EFGH')
+    expect(button('Copied')).toBeDefined()
+    await act(async () => button('Copy link')?.click())
+    expect(copy).toHaveBeenCalledWith('https://example.com/device')
+    expect(button('Link copied')).toBeDefined()
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('says where a browser page opens while no link came', async () => {
+    await render(state({ state: 'waiting', version: 2 }))
+    expect(statusLines()).toContain(
+      'Waiting for Codex… If a browser page is needed, it opens on the computer that runs iii.',
+    )
+    expect(button('Try another way')).toBeUndefined()
+    await answer(state({ state: 'waiting', version: 3, noDisplay: true }))
+    expect(statusLines()).toContain(
+      'Waiting for Codex… The computer that runs iii has no display, so a browser page cannot open there.',
+    )
+  })
+
+  it('checks, then ends signed in and says so once', async () => {
+    const { onSignedIn, onOpenChange } = await render(
+      state({ state: 'checking', version: 4 }),
+    )
+    expect(statusLines()).toContain('Checking that Codex works…')
+    await answer(state({ state: 'done', version: 5 }))
+    expect(text()).toContain('Codex is signed in')
+    expect(onSignedIn).toHaveBeenCalledTimes(1)
+    expect(statuses).toHaveLength(1)
+    act(() => button('Done')?.click())
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onSignedIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('says why it failed, and tries again', async () => {
+    await render(withLink)
+    await answer(
+      state({
+        state: 'failed',
+        version: 3,
+        message: 'The agent still asks for a sign-in.',
+      }),
+    )
+    expect(text()).toContain('Codex could not sign in')
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+      'The agent still asks for a sign-in.',
+    )
+    calls.startAcpSignIn.mockResolvedValue(state({ id: 's2' }))
+    await act(async () => button('Try again')?.click())
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
+    expect(statuses.at(-1)?.id).toBe('s2')
+  })
+
+  it('says it was cancelled elsewhere, with Try again', async () => {
+    await render(withLink)
+    await answer(state({ state: 'cancelled', version: 3 }))
+    expect(text()).toContain('This sign-in was cancelled')
+    expect(button('Try again')).toBeDefined()
+  })
+
+  it('ignores an answer older than what it shows', async () => {
+    await render(withLink)
+    await answer(state({ state: 'checking', version: 1 }))
+    expect(text()).toContain('Waiting for you to finish there…')
+    expect(statuses.at(-1)?.version).toBe(2)
+  })
+
+  it('asks again a second after a failed call, and keeps what it shows', async () => {
+    vi.useFakeTimers()
+    await render(withLink)
+    await act(async () => statuses[0]?.reject(new Error('timeout')))
+    expect(text()).toContain('Waiting for you to finish there…')
+    await act(async () => vi.advanceTimersByTimeAsync(999))
+    expect(statuses).toHaveLength(1)
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(statuses).toHaveLength(2)
+  })
+
+  it('asks again at once on a return to the page, and drops the late answer', async () => {
+    await render(state({ state: 'waiting', version: 2 }))
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+    expect(statuses).toHaveLength(2)
+    await act(async () => statuses[1]?.resolve({ ...withLink, version: 3 }))
+    await act(async () =>
+      statuses[0]?.resolve(state({ state: 'failed', version: 4 })),
+    )
+    expect(text()).toContain('Waiting for you to finish there…')
+    expect(statuses.at(-1)?.version).toBe(3)
+  })
+
+  it('asks again at once when the connection comes back', async () => {
+    await render(state({ state: 'waiting', version: 2 }))
+    expect(statuses).toHaveLength(1)
+    await act(async () => engine.listener?.('reconnecting'))
+    await act(async () => engine.listener?.('connected'))
+    expect(statuses).toHaveLength(2)
+  })
+
+  it('reads the row of a sign-in that is over: signed in', async () => {
+    calls.listAcpAgents.mockResolvedValue([
+      { agent: 'codex', harness: 'acp-codex', name: 'Codex', state: 'ready' },
+    ])
+    const { onSignedIn } = await render(withLink)
+    await act(async () =>
+      statuses[0]?.reject(new Error('This sign-in is over. Start a new one.')),
+    )
+    expect(text()).toContain('Codex is signed in')
+    expect(onSignedIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the row of a sign-in that is over: not signed in', async () => {
+    calls.listAcpAgents.mockResolvedValue([
+      { agent: 'codex', harness: 'acp-codex', name: 'Codex', state: 'sign_in' },
+    ])
+    await render(withLink)
+    await act(async () =>
+      statuses[0]?.reject(new Error('This sign-in is over. Start a new one.')),
+    )
+    expect(text()).toContain('This sign-in is over.')
+    expect(text()).not.toContain('Start a new one')
+    expect(button('Try again')).toBeDefined()
+  })
+
+  it('goes on when closed, and ends on Cancel', async () => {
+    const first = await render(withLink)
+    await first.close()
+    expect(calls.cancelAcpSignIn).not.toHaveBeenCalled()
+    await act(async () => statuses[0]?.resolve({ ...withLink, version: 3 }))
+    expect(statuses).toHaveLength(1)
+    act(() => root?.unmount())
+    statuses = []
+    const second = await render(withLink)
+    await act(async () => button('Cancel')?.click())
+    expect(calls.cancelAcpSignIn).toHaveBeenCalledWith('s1')
+    expect(second.onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('cancels before it starts another way', async () => {
+    let cancelled: (s: AcpSignInState) => void = () => undefined
+    calls.cancelAcpSignIn.mockReturnValue(
+      new Promise((resolve) => {
+        cancelled = resolve
+      }),
+    )
+    await render(withLink)
+    await act(async () => button('Try another way')?.click())
+    expect(calls.cancelAcpSignIn).toHaveBeenCalledWith('s1')
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(1)
+    await act(async () => cancelled(state({ state: 'cancelled', version: 3 })))
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
+  })
+})
