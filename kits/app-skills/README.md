@@ -1,8 +1,9 @@
 # app-skills
 
-Claude Code skills for building on iii and for bringing an agent's work to the **iii app**. `iii-backend` teaches a
-Claude Code agent how to build a backend from the registry's workers; the other three teach an agent running on the
-engine's machine how to put what it made where the app shows it.
+Claude Code skills for building on iii and for bringing an agent's work to the **iii app**, and **iii base**, an agent
+profile that hands work to Claude Code, Codex and other harnesses as sub-agents. `iii-backend` teaches a Claude Code
+agent how to build a backend from the registry's workers; the other three teach an agent running on the engine's
+machine how to put what it made where the app shows it.
 
 | Skill | What the agent does with it |
 |---|---|
@@ -20,6 +21,10 @@ Each folder under [`skills/claude-code/`](skills/claude-code/) is one Claude Cod
 `name` equal to the folder, plus that skill's other `.md` files). An iii-directory with the Claude Code target installs
 it as a native Claude Code skill, `<Claude Code skills folder>/<name>/SKILL.md` (by default `~/.claude/skills` on the
 engine's machine), and also as an iii skill, like any kit skill. An older iii-directory installs the iii copy only.
+
+| Agent profile | What it does |
+|---|---|
+| [`iii base`](agents/iii-base.md) (`iii-base`) | Coordinates work across agent harnesses (Claude Code, Codex, OpenCode, pi…) as sub-agents. It owns the plan, the brief, the user's decisions and the checking of what each child delivers; the children do the work with their own tools. |
 
 ## What the skills need
 
@@ -122,6 +127,26 @@ in this order:
   iii apps draw (the app's own and those its bundle uses), then the fetch and its sha256 and size. Keeping the
   worker running is the user's choice; the agent never edits the engine's configuration on its own.
 
+## `iii base` in short
+
+- **Profile:** `agents/iii-base.md`, installed as the `iii-base` profile next to the project's own; pick it in a new
+  chat. It extends the bundled `default` profile and preloads the `harness::harnesses::*`, `harness::spawn`,
+  `harness::status`, `directory::kits::list`, `directory::skills::*` and `coder::*` contracts it uses.
+- **First move:** `harness::harnesses::list`; only a harness that is `ready` with `capabilities.delegation` runs a
+  sub-agent (`harness::spawn { harness }`), and `iii` runs an iii sub-agent. With none ready it looks for agent
+  workers such as `<agent>::task`, and proposes installing one instead of assuming it.
+- **The brief:** the child sees nothing the coordinator sees, so the spec, the references and the decisions go into
+  the project first, and the `task` points to them by absolute path, with the deliverables, the limits (no commit or
+  push), a plan B for an uncertain capability and the shape of the report.
+- **Lifecycle:** one spawn per workstream, then it ends its turn until the child's notification arrives; follow-ups
+  reuse the child's `session_id`. Only the questions that change the deliverable go to the user, as `harness::ask`
+  cards, and the answers are written into the spec first.
+- **Skills:** Claude Code children are told to use this kit's skills by name (iii-directory installs them as native
+  Claude Code skills); other harnesses get the skill file's path from `directory::skills::get`.
+- **Needs:** harness 1.21.0 or later for delegation to another harness, iii-directory, and the `coder::*` functions
+  of the ide worker; the kit installs no worker. In an external harness, permission questions go straight to the
+  person, and with approval-gate running the person approves each spawn.
+
 ## Install
 
 Through iii-directory, like any kit:
@@ -139,8 +164,9 @@ in Agents → Kits, where updates and removal work as for any kit.
 python3 -m pytest kits/app-skills/tests -v
 ```
 
-They check the manifest and the skill files (frontmatter, Markdown only, nothing specific to one machine or person,
-`iii-backend` without command blocks) and run the other skills' own command blocks, under bash and zsh, against a
+They check the manifest, the `iii base` profile (frontmatter, the functions it preloads, the skill ids it names) and
+the skill files (frontmatter, Markdown only, nothing specific to one machine or person, `iii-backend` without command
+blocks) and run the other skills' own command blocks, under bash and zsh, against a
 stand-in `iii` that answers like the engine (as 0.26 and as 0.27 print): engine discovery, bucket choice, key names
 and collisions, refused secrets, the size check and the `iii://` links (checked against the app's link table in
 `tests/storage-links-format.tsv`); the database blocks (connections, schema, reads and repeated column names,
