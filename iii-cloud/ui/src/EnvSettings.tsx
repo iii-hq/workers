@@ -47,6 +47,7 @@ import type { EnvTabProps } from './route'
 import { SecretEntry, ValueField } from './SecretEntry'
 import type { SecretRequest, Status, Values, WorkerError } from './types'
 import { isVariableName, ReadOnly, useValues, ValuesDialog } from './ValuesEditor'
+import { useWorkerConfig, WorkerConfig } from './WorkerConfig'
 
 /* ── what iii cloud answers (cloud-v1.yaml: Variable) ── */
 
@@ -237,7 +238,9 @@ const NO_WORKER = 'Not read by a worker'
  * configuration versions. A secret's value goes only through `iii-cloud::secret::provide` (`SecretEntry`, or the
  * unsaved bar), a variable's through `api::write`, and "Set values" and "Paste a .env" through
  * `iii-cloud::values::save` (`ValuesDialog`).
- * A "Worker config" tab (worker config draft/apply, versions restore) joins `TABS` when it is built.
+ * Worker config tab: each worker's config fields, edited in place and applied from its own bar (`WorkerConfig`); the
+ * History tab restores a version. Each tab owns its pending bar: Names shows values not saved, Worker config the changes
+ * not applied, never both.
  */
 export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTabProps) {
   const vars = useCloud<{ variables: CloudVariable[] }>(host, status, envId, '/variables')
@@ -248,7 +251,8 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const dismiss = (...keys: string[]) => setDismissed((d) => [...d, ...keys])
   const [confirm, setConfirm] = useState<Ask | null>(null)
   const [open, setOpen] = useState<string | null>(null)
-  const [tab, setTab] = useState<'names' | 'history'>('names')
+  const [tab, setTab] = useState<'names' | 'config' | 'history'>('names')
+  const wc = useWorkerConfig(host, status, envId, versions.refetch)
   const [filter, setFilter] = useState<'all' | Kind>('all')
   const [group, setGroup] = useState<'none' | 'worker'>('none')
   // The kind chosen for a name that is not set yet, or switched on one that is.
@@ -259,7 +263,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   // A typed value nobody saved yet keeps the route: leaving asks first (`useLeave` counts the drafts).
   useDraft(pending.length > 0)
   // The Secrets tab wears "N unsaved" while values wait in the bar.
-  cl.useReportCounts(envId, { secrets: pending.length || undefined })
+  cl.useReportCounts(envId, { secrets: pending.length || undefined, unapplied: wc.unapplied || undefined })
   const forget = (...names: string[]) =>
     setTyped((t) => Object.fromEntries(Object.entries(t).filter(([k]) => !names.includes(k))))
   const [adding, setAdding] = useState(false)
@@ -816,10 +820,18 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         onChange={setTab}
         tabs={[
           { value: 'names', label: 'Names', count: listed.length },
+          {
+            value: 'config',
+            label: 'Worker config',
+            count: wc.unapplied ? `${wc.unapplied} unapplied` : wc.view ? wc.fields : undefined,
+            tone: wc.unapplied ? 'warn' : undefined,
+          },
           { value: 'history', label: 'History', count: versions.data?.versions.length },
         ]}
       />
-      {tab === 'history' ? (
+      {tab === 'config' ? (
+        <WorkerConfig wc={wc} envName={c.envName} narrow={narrow} />
+      ) : tab === 'history' ? (
         <ConfigHistory
           host={host}
           status={status}
@@ -828,6 +840,12 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           narrow={narrow}
           go={go}
           list={versions}
+          current={wc.view?.version ?? null}
+          pending={wc.unapplied > 0}
+          onRestored={() => {
+            wc.config.refetch()
+            versions.refetch()
+          }}
         />
       ) : (
         <>
@@ -923,7 +941,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           </p>
         </>
       )}
-      {pending.length ? (
+      {tab === 'names' && pending.length ? (
         <section className="iii-cloud-set-unsaved" aria-label="Unsaved values">
           <cl.Dot tone="warn" />
           <b>{`${plural(pending.length, 'value')} not saved`}</b>

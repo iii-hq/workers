@@ -564,6 +564,7 @@ export function ProjectShell({
     !!nextAction(status, envId, { live: servingOf(status, envId, feed.deployments), cloud: feed.deployments }).first
   const waiting = status.secrets.filter((r) => r.state === 'waiting').length
   const own = counts[envId]?.secrets
+  const unapplied = counts[envId]?.unapplied
   const envCount: Partial<Record<EnvTab, { count: string; tone?: 'warn' }>> = {
     ...(check && checkWord
       ? { deploy: { count: checkWord, tone: checkWord.endsWith('to fix') ? ('warn' as const) : undefined } }
@@ -575,13 +576,21 @@ export function ProjectShell({
       : {}),
     ...(waiting
       ? { secrets: { count: `${waiting} to set`, tone: 'warn' as const } }
-      : own
-        ? // On the Secrets tab the count is what is typed and not saved (`EnvSettings` says it); elsewhere, the names.
+      : unapplied && route.at === 'secrets'
+        ? // Worker config changes typed and not applied (`WorkerConfig`), beside names typed and not saved.
           {
-            secrets:
-              route.at === 'secrets' ? { count: `${own} unsaved`, tone: 'warn' as const } : { count: String(own) },
+            secrets: {
+              count: `${own ? `${own} unsaved · ` : ''}${unapplied} unapplied`,
+              tone: 'warn' as const,
+            },
           }
-        : {}),
+        : own
+          ? // On the Secrets tab the count is what is typed and not saved (`EnvSettings` says it); elsewhere, the names.
+            {
+              secrets:
+                route.at === 'secrets' ? { count: `${own} unsaved`, tone: 'warn' as const } : { count: String(own) },
+            }
+          : {}),
   }
   // The record of a deployment is one of the Deployments place.
   const placeAt: EnvTab = route.at === 'env' && route.deploy ? 'deployments' : (route.at as EnvTab)
