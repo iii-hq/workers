@@ -4,6 +4,23 @@
 
 ### Added
 
+- Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
+  settings gain `claude_code: { skip_permissions }` (`false` by default, always in
+  `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
+  anything else with `bad_setting` and a `field`), stored in the `harness-chat` entry and left out
+  while off, so a rollback still boots. A project gains `skip_permissions: { mode: "inherit" |
+  "on" | "off" }` (`inherit` by default, also for projects stored before it), taken by
+  `harness::projects::create` and `update` (an update without it, or with `null`, keeps it;
+  another value is `bad_setting` with `field: "skip_permissions"`) and listed on every project
+  (a stored mode this harness cannot read is kept as written but lists, and counts, as `off`).
+  Each turn of the `claude-code` harness that reaches its worker resolves it when it starts (the
+  conversation's project when it says `on` or `off`, a sub-agent's or a side chat's being its
+  root conversation's, walking up the parents; else the global setting) and passes
+  `skip_permissions: { on, source: "project" | "global" | "unresolved" }` to
+  `claude-code::harness::turn`, always, `on: false` included; projects or metadata that cannot be
+  read make the turn ask (`on: false`, `unresolved`, a warning logged) and never fail it. The
+  turn record keeps it and the verbose `harness::status` shows it next to `account`. No other
+  harness gets it.
 - An agent's sub-agent in another harness (tech-specs/2026-12-chat-harnesses H32).
   `harness::spawn` takes `harness`, an id of `harness::harnesses::list`: from an agent's turn,
   `"harness": "claude-code"` starts the child as a Claude Code conversation, with an iii child's

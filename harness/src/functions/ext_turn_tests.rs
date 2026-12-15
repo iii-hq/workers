@@ -850,6 +850,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         retry: false,
         steer: false,
         account: None,
+        skip_permissions: None,
         failure: None,
         undelivered_entry_id: None,
         parent_session_id: None,
@@ -982,6 +983,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         retry: false,
         steer: false,
         account: None,
+        skip_permissions: None,
         failure: None,
         undelivered_entry_id: None,
         parent_session_id: None,
@@ -1760,6 +1762,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         retry: false,
         steer: false,
         account: None,
+        skip_permissions: None,
         failure: None,
         undelivered_entry_id: None,
         parent_session_id: None,
@@ -3603,6 +3606,352 @@ async fn a_held_turn_whose_message_is_gone_lets_a_send_start() {
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["turn_id"], response.turn_id.as_str());
     assert_eq!(turns[0]["message"]["content"][0]["text"], "hello");
+}
+
+// ── Skipping Claude Code's permission prompts (claude-code-skip-permissions §3) ──
+
+/// provider-claude-code's harness, `claude-code`, which runs session `s1`
+/// (no tmux, so no account), with the global switch at `global` and the
+/// projects in a file of their own.
+async fn claude_code_harness(global: bool) -> (Stack, tempfile::TempDir) {
+    let stack = Stack::new()
+        .await
+        .with_registry(&[
+            "claude-code::harness::describe",
+            "claude-code::harness::turn",
+        ])
+        .await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.insert(
+            "claude-code".into(),
+            json!({"id":"claude-code","name":"Claude Code","worker":"provider-claude-code",
+                "state":"ready","capabilities":{"stop":true,"accounts":true,"retry":true}}),
+        );
+        data.harness = json!("claude-code");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.projects_file_path = dir.path().join("projects.json").to_string_lossy().into();
+    cfg.claude_code.skip_permissions = global;
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    (stack, dir)
+}
+
+/// A project whose `skip_permissions` is `{mode}`; its id.
+async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    stack
+        .deps
+        .projects
+        .create(
+            &path,
+            crate::projects::NewProject {
+                name: name.into(),
+                color: "teal".into(),
+                folders: vec![format!("/home/dev/{name}")],
+                account: None,
+                autocompact: None,
+                skip_permissions: Some(json!({ "mode": mode })),
+            },
+            None,
+        )
+        .await
+        .unwrap()
+        .project
+        .id
+}
+
+/// Send "hello" to `s1`: the payload `claude-code::harness::turn` got.
+async fn claude_code_turn(stack: &Stack) -> Value {
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    let turns = stack.calls("claude-code::harness::turn");
+    assert_eq!(turns.len(), 1);
+    turns[0].clone()
+}
+
+// Prevents: a claude-code turn that runs with (or without) the flag against
+// what its project or the global switch says, or with no key at all, which
+// the provider reads as an older harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_turn_carries_the_resolved_skip_permissions() {
+    for global in [false, true] {
+        for mode in [None, Some("inherit"), Some("on"), Some("off")] {
+            let (stack, _dir) = claude_code_harness(global).await;
+            let metadata = match mode {
+                Some(mode) => json!({ "project_id": project_with(&stack, "acme-web", mode).await }),
+                None => json!({}),
+            };
+            stack.data.lock().unwrap().metadata = metadata;
+
+            let turn = claude_code_turn(&stack).await;
+
+            let expected = match mode {
+                Some("on") => json!({ "on": true, "source": "project" }),
+                Some("off") => json!({ "on": false, "source": "project" }),
+                _ => json!({ "on": global, "source": "global" }),
+            };
+            assert_eq!(
+                turn["skip_permissions"], expected,
+                "global {global}, project {mode:?}"
+            );
+            assert_eq!(
+                verbose_status(&stack).await["skip_permissions"],
+                expected,
+                "global {global}, project {mode:?}"
+            );
+        }
+    }
+}
+
+// Prevents: the lean status (the model's) growing the key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_verbose_status_shows_skip_permissions() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    claude_code_turn(&stack).await;
+    let lean = status(
+        &stack.deps,
+        &StatusRequest {
+            session_id: "s1".into(),
+            verbose: false,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        serde_json::to_value(lean)
+            .unwrap()
+            .get("skip_permissions")
+            .is_none()
+    );
+    assert_eq!(
+        stack.record("s1").await.skip_permissions,
+        Some(crate::skip_permissions::TurnSkipPermissions {
+            on: true,
+            source: crate::skip_permissions::SkipPermissionsSource::Global,
+        })
+    );
+}
+
+// Prevents: another harness (even one that runs Claude Code accounts) told
+// to skip prompts it knows nothing about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_harnesses_get_no_skip_permissions() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.claude_code.skip_permissions = true;
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].get("skip_permissions").is_none(), "{}", turns[0]);
+    assert!(stack.record("s1").await.skip_permissions.is_none());
+    assert!(
+        verbose_status(&stack)
+            .await
+            .get("skip_permissions")
+            .is_none()
+    );
+}
+
+// Prevents: a sub-agent that follows the copy of the project it got when it
+// was spawned instead of its parent's, as its account does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_follows_its_parent_s_project() {
+    let (stack, _dir) = claude_code_harness(false).await;
+    let skips = project_with(&stack, "acme-web", "on").await;
+    let asks = project_with(&stack, "acme-api", "off").await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.sessions.insert(
+            "s1".into(),
+            json!({"session_id":"s1","harness":"claude-code",
+                "metadata":{"parent_session_id":"p1","project_id":asks}}),
+        );
+        data.sessions.insert(
+            "p1".into(),
+            json!({"session_id":"p1","metadata":{"project_id":skips}}),
+        );
+    }
+    let turn = claude_code_turn(&stack).await;
+    assert_eq!(
+        turn["skip_permissions"],
+        json!({ "on": true, "source": "project" })
+    );
+    // The resolution alone, with the parent named by the turn: a parent in
+    // no project follows the global setting.
+    stack.data.lock().unwrap().sessions.insert(
+        "p2".into(),
+        json!({"session_id":"p2","metadata":{"project_id":"none"}}),
+    );
+    assert_eq!(
+        crate::skip_permissions::resolve(&stack.deps, "s1", Some("p2")).await,
+        crate::skip_permissions::TurnSkipPermissions {
+            on: false,
+            source: crate::skip_permissions::SkipPermissionsSource::Global,
+        }
+    );
+}
+
+// Prevents: a turn failed (or held) because the projects, or the
+// conversation's metadata, could not be read; and one that skips the
+// prompts then (D10): with the global switch on, an "Ask" project would run
+// without them. Doubt asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_projects_ask() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    let asks = project_with(&stack, "acme-web", "off").await;
+    stack.data.lock().unwrap().metadata = json!({ "project_id": asks });
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    std::fs::write(&path, b"{ not json").unwrap();
+
+    let turn = claude_code_turn(&stack).await;
+
+    assert_eq!(
+        turn["skip_permissions"],
+        json!({ "on": false, "source": "unresolved" })
+    );
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+
+    stack.data.lock().unwrap().fail_session_get = true;
+    assert_eq!(
+        crate::skip_permissions::resolve(&stack.deps, "s1", None).await,
+        crate::skip_permissions::TurnSkipPermissions::unresolved()
+    );
+}
+
+// Prevents: a stored mode this harness cannot read (written by hand, or by
+// a later harness) read as `inherit`, so the global switch turned the
+// prompts off for a project nobody set to skip (D10).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stored_mode_it_cannot_read_asks() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    let id = project_with(&stack, "acme-web", "inherit").await;
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["projects"][0]["skip_permissions"] = json!({ "mode": "sometimes" });
+    std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+
+    let turn = claude_code_turn(&stack).await;
+
+    assert_eq!(
+        turn["skip_permissions"],
+        json!({ "on": false, "source": "project" })
+    );
+}
+
+// Prevents: a side chat that follows the copy of the project it got when it
+// was opened: its conversation moved to an "Ask" project since, and the side
+// chat still skipped the prompts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_follows_its_conversation_s_current_project() {
+    let (stack, _dir) = claude_code_harness(false).await;
+    let skips = project_with(&stack, "acme-web", "on").await;
+    let asks = project_with(&stack, "acme-api", "off").await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        // Opened while the conversation was in "acme-web"; the conversation
+        // has moved to "acme-api" since.
+        data.sessions.insert(
+            "s1".into(),
+            json!({"session_id":"s1","harness":"claude-code",
+                "metadata":{"side_chat_of":"c1","project_id":skips}}),
+        );
+        data.sessions.insert(
+            "c1".into(),
+            json!({"session_id":"c1","harness":"claude-code","metadata":{"project_id":asks}}),
+        );
+    }
+
+    let turn = claude_code_turn(&stack).await;
+
+    assert_eq!(
+        turn["skip_permissions"],
+        json!({ "on": false, "source": "project" })
+    );
+    // A side chat kept as a conversation of its own (no `side_chat_of`, the
+    // project it was given) follows its own project.
+    stack.data.lock().unwrap().sessions.insert(
+        "k1".into(),
+        json!({"session_id":"k1","metadata":{"project_id":skips}}),
+    );
+    assert_eq!(
+        crate::skip_permissions::resolve(&stack.deps, "k1", None).await,
+        crate::skip_permissions::TurnSkipPermissions {
+            on: true,
+            source: crate::skip_permissions::SkipPermissionsSource::Project,
+        }
+    );
+}
+
+// Prevents: a sub-agent of a sub-agent that stops at its immediate parent's
+// copy of the project: the root moved to an "Ask" project and the grandchild
+// still skipped. Also: a loop in the parents hangs the turn instead of
+// asking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_chain_follows_its_root_s_project() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    let skips = project_with(&stack, "acme-web", "on").await;
+    let asks = project_with(&stack, "acme-api", "off").await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        // s1 (grandchild) → a1 (child) → r1 (root, moved to "acme-api"); the
+        // copies below still say "acme-web".
+        data.sessions.insert(
+            "s1".into(),
+            json!({"session_id":"s1","harness":"claude-code",
+                "metadata":{"parent_session_id":"a1","project_id":skips}}),
+        );
+        data.sessions.insert(
+            "a1".into(),
+            json!({"session_id":"a1","metadata":{"parent_session_id":"r1","project_id":skips}}),
+        );
+        data.sessions.insert(
+            "r1".into(),
+            json!({"session_id":"r1","metadata":{"project_id":asks}}),
+        );
+    }
+
+    let turn = claude_code_turn(&stack).await;
+
+    assert_eq!(
+        turn["skip_permissions"],
+        json!({ "on": false, "source": "project" })
+    );
+    // A sub-agent of a side chat goes on up to the side chat's
+    // conversation.
+    stack.data.lock().unwrap().sessions.insert(
+        "a1".into(),
+        json!({"session_id":"a1","metadata":{"side_chat_of":"r1","project_id":skips}}),
+    );
+    assert_eq!(
+        crate::skip_permissions::resolve(&stack.deps, "s1", None).await,
+        crate::skip_permissions::TurnSkipPermissions {
+            on: false,
+            source: crate::skip_permissions::SkipPermissionsSource::Project,
+        }
+    );
+    // A loop in the parents (r1 → a1 → r1) asks instead of hanging.
+    stack.data.lock().unwrap().sessions.insert(
+        "r1".into(),
+        json!({"session_id":"r1","metadata":{"parent_session_id":"a1","project_id":skips}}),
+    );
+    assert_eq!(
+        crate::skip_permissions::resolve(&stack.deps, "s1", None).await,
+        crate::skip_permissions::TurnSkipPermissions::unresolved()
+    );
 }
 
 #[path = "ext_turn_steer_tests.rs"]
