@@ -17,9 +17,12 @@ use std::{
 
 /// The root step's jail copy (`install.rs` in iii-init).
 pub(crate) const JAIL: &str = crate::sandbox_daemon::jail::INSTALLED;
-/// The root step's VMM copy. It runs only [`VMM_MODE`].
+/// The root step's VMM copy. It runs only [`VMM_MODE`]. Only the sealed VM
+/// backend uses it.
+#[cfg(any(sealed_vmm_abi, test))]
 pub(crate) const VMM_HELPER: &str = "/usr/local/libexec/iii/iii-sealed-vmm";
 /// The VMM copy's one mode (`vmm_ns.rs` in iii-init).
+#[cfg(any(sealed_vmm_abi, test))]
 pub(crate) const VMM_MODE: &str = "__vmm-ns-v1";
 
 const ENABLED: &str = "/sys/module/apparmor/parameters/enabled";
