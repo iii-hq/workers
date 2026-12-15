@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- **The Chat's `/compact` reaches Claude Code by default.** `harness.compact`
+  is now on unless `config.yaml` says `compact: false`, so the description
+  declares `capabilities.compact` and the harness (1.18.0 and later) passes
+  `/compact` on as the turn's message. The worker types it in Claude Code as a
+  turn of its own. Before, the default was off: it dates from harness 1.17.0,
+  which refused `/compact` for every external harness, and since 1.18.0 it made
+  the harness refuse `/compact` in every Claude Code conversation with
+  "Claude Code does not support /compact." (`unsupported_by_harness`).
+  `/claude-compact` still works either way.
+
 ### Added
 
 - **A sub-agent's conversation** (chat-harnesses H32): a turn whose payload

@@ -1344,6 +1344,29 @@ mod tests {
         assert_eq!(capabilities["permissions"], true, "{capabilities}");
     }
 
+    // Prevents: every Claude Code conversation refusing the Chat's /compact
+    // ("Claude Code does not support /compact.") because a config.yaml that
+    // never mentions `compact` left the capability off.
+    #[tokio::test]
+    async fn describe_declares_compact_unless_the_config_turns_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let declared = |extra: &str| {
+            let yaml = format!(
+                "harness:\n  claude: {}\n  state_dir: {}\n{extra}",
+                dir.path().join("claude").display(),
+                dir.path().display()
+            );
+            let file = crate::cli::config::FileConfig::parse(&yaml).unwrap();
+            let config = Config::from_file(&file.harness.unwrap()).unwrap().unwrap();
+            Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
+        };
+        let on = declared("").describe().await["capabilities"]["compact"].clone();
+        assert_eq!(on, true);
+        let off =
+            declared("  compact: false\n").describe().await["capabilities"]["compact"].clone();
+        assert_eq!(off, false);
+    }
+
     #[tokio::test]
     async fn a_stream_turned_off_names_the_switch_in_the_refusal() {
         let dir = tempfile::tempdir().unwrap();
