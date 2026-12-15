@@ -1047,9 +1047,12 @@ async fn a_switch_waits_for_a_background_session_at_work_on_the_new_folder() {
     w.accounts().set_sessions_every(Duration::ZERO);
     let folder = w.paths.account_dir("personal");
     let jobs = folder.join("jobs");
+    // Their processes run (this test's own): a row whose process is gone
+    // holds nothing.
+    let pid = std::process::id();
     let rows = |status: &str, state: &str| {
         serde_json::json!([
-            {"id": "ab12cd34", "pid": 4242, "kind": "background", "sessionId": "ab12cd34-0000",
+            {"id": "ab12cd34", "pid": pid, "kind": "background", "sessionId": "ab12cd34-0000",
              "name": "Fix the login page", "cwd": "/home/dev/acme-web", "status": status, "state": state},
             {"id": "6577ca04", "kind": "background", "sessionId": "6577ca04-0000", "state": "done"}
         ])
@@ -1113,9 +1116,9 @@ async fn a_switch_waits_for_a_background_session_at_work_on_the_new_folder() {
     write_json(
         &work.join("fake-agents.json"),
         &serde_json::json!([
-            {"id": "0b1c2d3e", "pid": 4343, "kind": "background", "status": "idle",
+            {"id": "0b1c2d3e", "pid": pid, "kind": "background", "status": "idle",
              "state": "blocked", "waitingFor": "permission prompt", "cwd": "/home/dev/acme-api"},
-            {"id": "1c2d3e4f", "pid": 4344, "kind": "background", "status": "idle",
+            {"id": "1c2d3e4f", "pid": pid, "kind": "background", "status": "idle",
              "state": "blocked", "cwd": "/home/dev/acme-web"}
         ]),
     );
@@ -1132,8 +1135,8 @@ async fn a_switch_waits_for_a_background_session_at_work_on_the_new_folder() {
     write_json(
         &work.join("fake-agents.json"),
         &serde_json::json!([
-            {"id": "0b1c2d3e", "pid": 4343, "kind": "background", "status": "idle", "state": "done"},
-            {"id": "1c2d3e4f", "pid": 4344, "kind": "background", "status": "idle", "state": "blocked"}
+            {"id": "0b1c2d3e", "pid": pid, "kind": "background", "status": "idle", "state": "done"},
+            {"id": "1c2d3e4f", "pid": pid, "kind": "background", "status": "idle", "state": "blocked"}
         ]),
     );
     w.pending_tick().await;
@@ -1783,6 +1786,22 @@ async fn rules_suggest_switch_and_switch_back() {
         "rules never wait"
     );
     w.set_state(&p, "idle").await;
+    // Nor to one with a Chat conversation at work on its folder, which
+    // Claude Code lists (`claude agents`).
+    let jobs = w.paths.account_dir("personal").join("jobs");
+    write_json(
+        &jobs.join("fake-agents.json"),
+        &serde_json::json!([{"id": "ab12cd34", "pid": std::process::id(), "kind": "background",
+            "status": "busy", "state": "working", "cwd": "/home/dev/acme-web"}]),
+    );
+    tmux::accounts::daemon::run_rules(&w.collector).await;
+    assert_eq!(
+        w.accounts().registry().global,
+        "default",
+        "a conversation is at work on Personal's folder"
+    );
+    assert!(w.accounts().registry().pending_global.is_none());
+    std::fs::remove_file(jobs.join("fake-agents.json")).unwrap();
     assert!(tmux::accounts::daemon::run_rules(&w.collector).await);
     let listed = account_fns::list(&w.ctx, EmptyInput {}).await.unwrap();
     assert_eq!(listed.global, "personal");
@@ -1905,6 +1924,7 @@ async fn a_person_switching_calls_off_the_switch_back() {
                 after_turn: Vec::new(),
                 at_ms: now_ms(),
                 back_at_ms: None,
+                sessions_error: None,
             },
         },
     )

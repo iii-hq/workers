@@ -10,18 +10,21 @@
 //!   make the switch wait (`pending_global`), and the worker finishes it
 //!   once they are idle. One that can't be stopped and started again
 //!   refuses the switch (`blocked`).
-//! - Claude Code's background sessions on the new account's folder (the
-//!   Chat's, `background`): working or waiting ones make the switch wait
-//!   like panes, and so does a listing that fails. Idle ones don't: the
-//!   Chat runs a conversation pinned to the account that is global on the
-//!   slot, so each one moves there at its next message.
+//! - Claude Code outside tmux on the new account's folder (its background
+//!   sessions, the Chat's among them, and Claude Code in a terminal;
+//!   `background`): working or waiting ones make the switch wait like
+//!   panes, and so does a listing that fails, for 5 minutes of failures at
+//!   most. They are listed before the swap gate is taken and once more,
+//!   briefly, right before the swap. Idle ones don't hold it: the Chat runs
+//!   a conversation pinned to the account that is global on the slot, so
+//!   each one moves there at its next message.
 //! - Panes pinned to the old global account (on the slot): idle ones are
 //!   stopped before the swap and started on its folder after; working ones
 //!   go there once their turn ends.
 //! - A sign-in by hand on the slot (`/login`) makes that account global
 //!   (G6), a new one added when nobody knows it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -89,20 +92,37 @@ pub struct Outcome {
     pub sessions_error: Option<String>,
 }
 
-/// What a switch that waits waits for besides panes: the background
-/// sessions on the new account's folder at work, or why they could not be
-/// listed.
+/// What a switch that waits waits for besides panes: the sessions outside
+/// tmux on the new account's folder at work (background sessions, Claude
+/// Code in a terminal), or why they could not be listed.
 #[derive(Debug, Clone, Default)]
 struct Sessions {
     busy: Vec<WaitingSession>,
     error: Option<String>,
 }
 
+/// A listing of the sessions on the new account's folder, made by the
+/// caller before it took the swap gate.
+pub type Listed = Result<Vec<background::Row>, String>;
+
+/// How long the last listing, right before the swap, may take: it holds the
+/// swap gate with the panes stopped.
+#[cfg(not(test))]
+const LAST_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const LAST_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The Claude Code processes of tmux's panes: their sessions are the
+/// panes' to look at.
+pub(crate) fn pane_pids(panes: &HashMap<String, PaneState>) -> HashSet<u32> {
+    panes.values().filter_map(|pane| pane.claude_pid).collect()
+}
+
 impl Sessions {
-    fn from(listed: &Result<Vec<background::Row>, String>) -> Self {
+    fn from(listed: &Listed, panes: &HashSet<u32>) -> Self {
         match listed {
             Ok(rows) => Self {
-                busy: background::busy(rows),
+                busy: background::busy(rows, panes),
                 error: None,
             },
             Err(error) => Self {
@@ -114,6 +134,26 @@ impl Sessions {
 
     fn hold(&self) -> bool {
         !self.busy.is_empty() || self.error.is_some()
+    }
+
+    /// A listing that failed, for a switch that has waited for nothing but
+    /// listings that failed for too long
+    /// ([`Accounts::unlisted_too_long`]): taken out, so the switch goes on,
+    /// and returned for `last_switch.sessions_error`. Only a switch that
+    /// waited (`at_ms`) gives up on them.
+    fn give_up_on_errors(
+        &mut self,
+        accounts: &Accounts,
+        to: &str,
+        at_ms: Option<u64>,
+    ) -> Option<String> {
+        let at_ms = at_ms?;
+        if !self.busy.is_empty() || !accounts.unlisted_too_long(to, at_ms) {
+            return None;
+        }
+        let error = self.error.take()?;
+        tracing::warn!(account = %to, %error, "Claude Code could not list the sessions on the new global account's folder for minutes; the switch goes on without them");
+        Some(error)
     }
 }
 
@@ -260,6 +300,7 @@ impl Accounts {
             registry.pending_global = None;
             Ok(())
         })?;
+        self.forget_pending_wait();
         self.note_swap(journal);
         Ok(())
     }
@@ -336,7 +377,7 @@ impl Accounts {
     }
 
     /// Whether `id`'s folder holds a sign-in Claude Code can use, read now.
-    fn folder_signed_in(&self, id: &str) -> bool {
+    pub(crate) fn folder_signed_in(&self, id: &str) -> bool {
         self.place_signed_in(&Place::Folder(id.to_string()))
     }
 
@@ -490,6 +531,8 @@ impl Accounts {
         };
         match changed {
             Ok(()) => {
+                // A switch that waited is off: the slot holds who signed in.
+                self.forget_pending_wait();
                 self.reread_credentials(&from);
                 let global = self.registry().global;
                 self.reread_credentials(&global);
@@ -645,6 +688,7 @@ fn login_record(from: &str, to: &str, reason: &str, at_ms: u64) -> AccountSwitch
         after_turn: Vec::new(),
         at_ms,
         back_at_ms: None,
+        sessions_error: None,
     }
 }
 
@@ -755,6 +799,9 @@ pub async fn make_global(
     to: &str,
     by: By,
 ) -> Result<Outcome, SwitchError> {
+    // Claude Code is asked before the gate is taken: a switch or a move
+    // someone else asked for does not wait on it.
+    let listed = list_before_gate(accounts, to).await;
     let gate = accounts.gate().await;
     // The work owns the gate: a caller that goes away mid-switch (its
     // future dropped) neither stops the switch half-way nor frees the gate
@@ -767,20 +814,34 @@ pub async fn make_global(
     );
     tokio::spawn(async move {
         let _gate = gate;
-        switch_locked(&tmux, &accounts, &panes, &to, by).await
+        switch_locked(&tmux, &accounts, &panes, &to, by, listed).await
     })
     .await
     .unwrap_or_else(|error| Err(SwitchError::Failed(format!("The worker failed ({error})."))))
 }
 
+/// The sessions outside tmux on account `to`'s folder, listed before the
+/// swap gate is taken; `None` for an account the registry does not have
+/// (the switch refuses it).
+pub async fn list_before_gate(accounts: &Accounts, to: &str) -> Option<Listed> {
+    let to = to.trim();
+    if !accounts.registry().has(to) {
+        return None;
+    }
+    Some(accounts.background_sessions(to).await)
+}
+
 /// [`make_global`] for a caller that holds `swap_gate` already, with
-/// `panes` collected under it.
+/// `panes` collected under it. `listed`: the sessions outside tmux on
+/// `to`'s folder, listed before the gate was taken (listed here when
+/// `None`); they are listed once more right before the swap, briefly.
 pub async fn switch_locked(
     tmux: &Tmux,
     accounts: &Arc<Accounts>,
     panes: &HashMap<String, PaneState>,
     to: &str,
     by: By,
+    listed: Option<Listed>,
 ) -> Result<Outcome, SwitchError> {
     let to = to.trim().to_string();
     match accounts.recover().await {
@@ -889,13 +950,23 @@ pub async fn switch_locked(
         .copied()
         .filter(|pane| !pane.idle())
         .collect();
-    // G4 for Claude Code's background sessions on that folder (the Chat's,
-    // or any `claude --bg` started there by hand): no panes, so Claude Code
-    // lists them. A busy one makes the switch wait as a busy pane does, and
-    // so does a listing that fails: never a sign-in moved from under a
-    // session at work.
-    let listed = accounts.background_sessions(&to).await;
-    let sessions = Sessions::from(&listed);
+    // G4 for Claude Code's sessions on that folder outside tmux (the Chat's
+    // background sessions, any `claude --bg` started there by hand, Claude
+    // Code in a terminal): no panes, so Claude Code lists them. A busy one
+    // makes the switch wait as a busy pane does, and so does a listing that
+    // fails: never a sign-in moved from under a session at work. A switch
+    // that has waited minutes for listings that only failed goes on.
+    let pids = pane_pids(panes);
+    let waited_since = match &by {
+        By::Pending { at_ms, .. } => Some(*at_ms),
+        _ => None,
+    };
+    let listed = match listed {
+        Some(listed) => listed,
+        None => accounts.background_sessions(&to).await,
+    };
+    let mut sessions = Sessions::from(&listed, &pids);
+    sessions.give_up_on_errors(accounts, &to, waited_since);
     if !busy.is_empty() || sessions.hold() {
         return wait(
             accounts,
@@ -908,11 +979,6 @@ pub async fn switch_locked(
         )
         .await;
     }
-    // Idle ones stay where they are: the Chat moves a conversation pinned
-    // to the global account to the slot at its next message.
-    let idle_sessions: Vec<String> = listed
-        .map(|rows| rows.into_iter().map(|row| row.id).collect())
-        .unwrap_or_default();
     // Stop what must move, then swap, then start them again.
     let mut stopped_to = Vec::new();
     for pane in &sorted.on_to {
@@ -964,6 +1030,36 @@ pub async fn switch_locked(
             Err(error) => stay_on_slot.push((pane, error)),
         }
     }
+    // Stopping panes takes seconds: a session outside tmux may have started
+    // working on the folder meanwhile (a message sent in the Chat). Listed
+    // once more, briefly, right before its sign-in moves; one at work now
+    // puts the panes back, and the switch waits for it.
+    let last = accounts
+        .background_sessions_within(&to, LAST_LIST_TIMEOUT)
+        .await;
+    let mut sessions = Sessions::from(&last, &pids);
+    // What `last_switch` says it did not know: this listing's failure.
+    let unlisted = sessions.give_up_on_errors(accounts, &to, waited_since);
+    if sessions.hold() {
+        tracing::info!(account = %to, "a session outside tmux on the new account's folder got busy while the switch stopped its panes; they go back, and the switch waits");
+        put_back(tmux, accounts, stopped_to).await;
+        put_back(tmux, accounts, stopped_from).await;
+        return wait(
+            accounts,
+            &registry,
+            &to,
+            &by,
+            Vec::new(),
+            sessions,
+            sorted.following,
+        )
+        .await;
+    }
+    // Idle ones stay where they are: the Chat moves a conversation pinned
+    // to the global account to the slot at its next message.
+    let idle_sessions: Vec<String> = last
+        .map(|rows| rows.into_iter().map(|row| row.id).collect())
+        .unwrap_or_default();
     let following = sorted.following + stay_on_slot.len() as u32;
     let planned: Vec<String> = stopped_to
         .iter()
@@ -976,6 +1072,7 @@ pub async fn switch_locked(
             following,
             restarted: planned.clone(),
             after_turn: after_turn.iter().map(|p| p.pane_id.clone()).collect(),
+            sessions_error: unlisted.clone(),
             ..record.clone()
         },
         By::Person | By::Pending { .. } => AccountSwitch {
@@ -988,6 +1085,7 @@ pub async fn switch_locked(
             after_turn: after_turn.iter().map(|p| p.pane_id.clone()).collect(),
             at_ms,
             back_at_ms: None,
+            sessions_error: unlisted.clone(),
         },
     };
     let swapped = {
@@ -1204,9 +1302,10 @@ async fn wait(
             _ => now_ms(),
         },
     };
+    let noted = pending.clone();
     accounts
         .update_registry_at_async(move |registry, _| {
-            registry.pending_global = Some(pending);
+            registry.pending_global = Some(noted);
             if let Some(last) = registry.last_switch.as_mut() {
                 last.back_at_ms = None;
             }
@@ -1218,7 +1317,7 @@ async fn wait(
     let session_ids: Vec<&str> = sessions.busy.iter().map(|s| s.id.as_str()).collect();
     tracing::info!(account = %to, panes = ?waiting_for, sessions = ?session_ids, unlisted = ?sessions.error, "the switch of the global account waits for Claude Code on that account's folder");
     accounts.note_global_waiting(Some(busy.iter().map(|pane| pane.claude_pid).collect()));
-    accounts.note_sessions_waiting(to, sessions.busy.clone(), sessions.error.clone());
+    accounts.note_sessions_waiting(&pending, sessions.busy.clone(), sessions.error.clone());
     Ok(Outcome {
         global: registry.global.clone(),
         waiting: true,
@@ -1275,31 +1374,50 @@ impl Accounts {
     fn forget_pending_tries(&self) {
         *self.pending_retry.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
+
+    /// The switch that waited is over (done, called off, or replaced by a
+    /// sign-in by hand): what it waited for, and its tries, are forgotten.
+    pub(crate) fn forget_pending_wait(&self) {
+        self.note_global_waiting(None);
+        self.forget_pending_tries();
+    }
 }
 
 /// The worker's side of a switch that waits (G4): once every Claude Code
-/// on the new account's folder is idle (its panes, then its background
-/// sessions, listed at most every 10 seconds), the switch happens. Called with
-/// `swap_gate` held. A failure that may pass (a lock Claude Code holds, a
-/// write that failed) is tried again a few times; one that can't (the
-/// account signed out or removed, a pane that can't be restarted, Claude
-/// Code's owner gate) calls the switch off, and the panes it waited for
-/// (and any in the way) say why in `move_error`. Returns whether anything
-/// changed.
+/// on the new account's folder is idle (its panes, and its sessions outside
+/// tmux, listed at most every 10 seconds), the switch happens. Called with
+/// `swap_gate` held; `listed` is the sessions' listing for the switch that
+/// waits now, made before the gate was taken (listed here when `None`). A
+/// failure that may pass (a lock Claude Code holds, a write that failed) is
+/// tried again a few times; one that can't (the account signed out or
+/// removed, a pane that can't be restarted, Claude Code's owner gate) calls
+/// the switch off, and the panes it waited for (and any in the way) say why
+/// in `move_error`. Busy sessions keep it waiting as busy panes do; listings
+/// that only fail, for minutes, don't. Returns whether anything changed.
 pub async fn finish_pending(
     tmux: &Tmux,
     accounts: &Arc<Accounts>,
     panes: &HashMap<String, PaneState>,
+    listed: Option<Listed>,
 ) -> bool {
     let registry = accounts.registry();
     let Some(pending) = registry.pending_global.clone() else {
-        accounts.note_global_waiting(None);
-        accounts.forget_pending_tries();
+        accounts.forget_pending_wait();
         return false;
     };
     if !accounts.pending_try_due(&pending) {
         return false;
     }
+    let listed = match listed {
+        Some(listed) => listed,
+        None => accounts.background_sessions(&pending.account).await,
+    };
+    // The snapshot names them, also while panes keep the switch waiting: a
+    // change is news for the feed.
+    let mut sessions = Sessions::from(&listed, &pane_pids(panes));
+    let before = accounts.sessions_waiting(&pending);
+    accounts.note_sessions_waiting(&pending, sessions.busy.clone(), sessions.error.clone());
+    let changed = accounts.sessions_waiting(&pending) != before;
     let sorted = sort_panes(panes, &registry.global, &pending.account);
     let busy: Vec<Option<u32>> = sorted
         .on_to
@@ -1309,14 +1427,12 @@ pub async fn finish_pending(
         .collect();
     if !busy.is_empty() {
         accounts.note_global_waiting(Some(busy));
-        return false;
+        return changed;
     }
-    let sessions = Sessions::from(&accounts.background_sessions(&pending.account).await);
+    // Given up on here only to decide: the switch itself decides again.
+    let _ = sessions.give_up_on_errors(accounts, &pending.account, Some(pending.at_ms));
     if sessions.hold() {
-        // The snapshot names them: a change is news for the feed.
-        let before = accounts.sessions_waiting(&pending.account);
-        accounts.note_sessions_waiting(&pending.account, sessions.busy, sessions.error);
-        return accounts.sessions_waiting(&pending.account) != before;
+        return changed;
     }
     let waited_for: Vec<String> = sorted.on_to.iter().map(|p| p.pane_id.clone()).collect();
     match switch_locked(
@@ -1328,23 +1444,22 @@ pub async fn finish_pending(
             by: pending.by.clone(),
             at_ms: pending.at_ms,
         },
+        Some(listed),
     )
     .await
     {
         Ok(outcome) => {
             if !outcome.waiting {
-                accounts.note_global_waiting(None);
-                accounts.forget_pending_tries();
+                accounts.forget_pending_wait();
             }
-            !outcome.waiting
+            !outcome.waiting || changed
         }
         // Changed or called off meanwhile (or finished by the recovery of
         // a swap left half-way): the next look sees it as it is.
         Err(SwitchError::Stale) => {
             let gone = accounts.registry().pending_global.is_none();
             if gone {
-                accounts.note_global_waiting(None);
-                accounts.forget_pending_tries();
+                accounts.forget_pending_wait();
             }
             gone
         }
@@ -1383,8 +1498,7 @@ pub async fn finish_pending(
             for pane in &on {
                 accounts.note_move_error(pane, &why);
             }
-            accounts.note_global_waiting(None);
-            accounts.forget_pending_tries();
+            accounts.forget_pending_wait();
             let _ =
                 accounts
                     .update_registry_at_async(|registry, _| {
@@ -1968,6 +2082,7 @@ mod tests {
                 &HashMap::new(),
                 "personal",
                 By::Person,
+                None,
             )
             .await;
             assert_eq!(
@@ -1985,6 +2100,7 @@ mod tests {
             &HashMap::new(),
             "personal",
             By::Person,
+            None,
         )
         .await;
         assert_eq!(done.unwrap().global, "personal");
@@ -2000,7 +2116,15 @@ mod tests {
             by: "person".into(),
             at_ms: 8,
         };
-        let stale = switch_locked(&no_tmux(), &accounts, &HashMap::new(), "personal", other).await;
+        let stale = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            other,
+            None,
+        )
+        .await;
         assert_eq!(stale, Err(SwitchError::Stale));
         assert_eq!(accounts.registry().global, "default");
         // Called off meanwhile: not it either.
@@ -2020,12 +2144,21 @@ mod tests {
             &HashMap::new(),
             "personal",
             asked.clone(),
+            None,
         )
         .await;
         assert_eq!(stale, Err(SwitchError::Stale));
         // As it was asked: it goes on.
         wait_for_personal(&accounts, 7);
-        let done = switch_locked(&no_tmux(), &accounts, &HashMap::new(), "personal", asked).await;
+        let done = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            asked,
+            None,
+        )
+        .await;
         assert_eq!(done.unwrap().global, "personal");
         let registry = accounts.registry();
         assert_eq!(registry.global, "personal");
@@ -2041,13 +2174,13 @@ mod tests {
         let journal = home.paths.root.join(slot::JOURNAL);
         std::fs::create_dir_all(&journal).unwrap();
         let panes = HashMap::new();
-        assert!(!finish_pending(&no_tmux(), &accounts, &panes).await);
+        assert!(!finish_pending(&no_tmux(), &accounts, &panes, None).await);
         let registry = accounts.registry();
         assert_eq!(registry.global, "default");
         assert!(registry.pending_global.is_some(), "kept for the next try");
         // It passed: the next try switches.
         std::fs::remove_dir(&journal).unwrap();
-        assert!(finish_pending(&no_tmux(), &accounts, &panes).await);
+        assert!(finish_pending(&no_tmux(), &accounts, &panes, None).await);
         let registry = accounts.registry();
         assert_eq!(registry.global, "personal");
         assert!(registry.pending_global.is_none());
@@ -2060,10 +2193,10 @@ mod tests {
         std::fs::create_dir_all(home.paths.root.join(slot::JOURNAL)).unwrap();
         let panes = HashMap::new();
         for _ in 1..PENDING_TRIES {
-            assert!(!finish_pending(&no_tmux(), &accounts, &panes).await);
+            assert!(!finish_pending(&no_tmux(), &accounts, &panes, None).await);
             assert!(accounts.registry().pending_global.is_some());
         }
-        assert!(finish_pending(&no_tmux(), &accounts, &panes).await);
+        assert!(finish_pending(&no_tmux(), &accounts, &panes, None).await);
         let registry = accounts.registry();
         assert_eq!(registry.global, "default");
         assert!(registry.pending_global.is_none(), "called off");
@@ -2086,6 +2219,7 @@ mod tests {
                     after_turn: Vec::new(),
                     at_ms: 1,
                     back_at_ms: Some(9_000),
+                    sessions_error: None,
                 });
                 Ok(())
             })
@@ -2097,7 +2231,7 @@ mod tests {
         pane.info.not_movable_reason = None;
         pane.kind = Some(super::super::panes::MoveKind::Respawn);
         pane.record.as_mut().unwrap().status = Some("busy".into());
-        let outcome = switch_locked(&no_tmux(), &accounts, &panes, "personal", By::Person)
+        let outcome = switch_locked(&no_tmux(), &accounts, &panes, "personal", By::Person, None)
             .await
             .unwrap();
         assert!(outcome.waiting);
@@ -2110,8 +2244,9 @@ mod tests {
         );
     }
 
-    /// A fake `claude` for `accounts`' listings of background sessions: it
-    /// notes each call in `calls`, fails while `fail` exists, and answers
+    /// A fake `claude` for `accounts`' listings of the sessions on a
+    /// folder: it notes each call in `calls`, fails while `fail` exists,
+    /// and answers its `n`th call with `answer.<n>` when there is one, else
     /// `answer` (else `[]`). Never the real Claude Code.
     fn fake_agents(home: &Home, accounts: &Accounts) -> std::path::PathBuf {
         let dir = home.dir.join("fake-claude");
@@ -2120,13 +2255,14 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR $*\" >> '{d}/calls'\nif [ -e '{d}/fail' ]; then echo 'the background service did not answer' >&2; exit 1; fi\ncat '{d}/answer' 2>/dev/null || echo '[]'\n",
+                "#!/bin/sh\n[ -n \"$FAKE_SETTLE\" ] && exit 0\necho \"$CLAUDE_CONFIG_DIR $*\" >> '{d}/calls'\nn=$(wc -l < '{d}/calls' | tr -d ' ')\nif [ -e '{d}/fail' ]; then echo 'the background service did not answer' >&2; exit 1; fi\nif [ -e \"{d}/sleep.$n\" ]; then exec sleep 30; fi\nif [ -e \"{d}/answer.$n\" ]; then cat \"{d}/answer.$n\"; exit 0; fi\ncat '{d}/answer' 2>/dev/null || echo '[]'\n",
                 d = dir.display()
             ),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::super::background::tests::settle(&script);
         accounts.logins.set_runner(super::super::login::Runner {
             claude: Some(script),
             ..Default::default()
@@ -2139,9 +2275,12 @@ mod tests {
         std::fs::create_dir_all(home.paths.account_dir("personal").join("jobs")).unwrap();
     }
 
+    /// One background session on Personal's folder, its process alive (the
+    /// test's own).
     fn session(status: &str, state: &str) -> Value {
-        json!([{"id": "ab12cd34", "pid": 7, "kind": "background", "sessionId": "ab12cd34-0000",
-            "name": "Fix the login page", "cwd": "/home/dev/acme-web", "status": status, "state": state}])
+        json!([{"id": "ab12cd34", "pid": std::process::id(), "kind": "background",
+            "sessionId": "ab12cd34-0000", "name": "Fix the login page", "cwd": "/home/dev/acme-web",
+            "status": status, "state": state}])
     }
 
     fn calls(fake: &std::path::Path) -> Vec<String> {
@@ -2150,6 +2289,10 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    fn pending(accounts: &Accounts) -> PendingSwitch {
+        accounts.registry().pending_global.unwrap()
     }
 
     /// The incident of 2026-12-15: a Chat conversation pinned to Personal
@@ -2167,6 +2310,7 @@ mod tests {
             &HashMap::new(),
             "personal",
             By::Person,
+            None,
         )
         .await
         .unwrap();
@@ -2198,41 +2342,43 @@ mod tests {
             accounts.folder_signed_in("personal"),
             "its sign-in stays under the session"
         );
-        let pending = accounts
+        let snapshot = accounts
             .snapshot(&Default::default())
             .claude
             .pending_global
             .unwrap();
-        assert_eq!(pending.waiting_for_sessions, outcome.waiting_for_sessions);
+        assert_eq!(snapshot.waiting_for_sessions, outcome.waiting_for_sessions);
         // Listed again only once that is due (every 10 seconds).
-        assert!(!accounts.sessions_look_due());
+        let waits = pending(&accounts);
+        assert!(!accounts.sessions_look_due(&waits));
         // Still at work when the worker looks: it keeps waiting.
-        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
         assert_eq!(accounts.registry().global, "default");
         // Waiting on the person now (a permission): still held, and news.
         write(
             &fake.join("answer"),
-            &json!([{"id": "ab12cd34", "pid": 7, "kind": "background", "status": "waiting",
-                "state": "blocked", "waitingFor": "permission prompt"}]),
+            &json!([{"id": "ab12cd34", "pid": std::process::id(), "kind": "background",
+                "status": "waiting", "state": "blocked", "waitingFor": "permission prompt"}]),
         );
-        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
         assert_eq!(accounts.registry().global, "default");
         assert_eq!(
-            accounts.sessions_waiting("personal").0[0].state,
+            accounts.sessions_waiting(&waits).0[0].state,
             WaitingSessionState::Waiting
         );
         // Idle: the worker finishes the switch, and forgets what it waited for.
         write(&fake.join("answer"), &session("idle", "done"));
-        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
         let registry = accounts.registry();
         assert_eq!(registry.global, "personal");
         assert!(registry.pending_global.is_none());
-        assert_eq!(accounts.sessions_waiting("personal"), (Vec::new(), None));
-        assert!(accounts.sessions_look_due());
+        assert_eq!(accounts.sessions_waiting(&waits), (Vec::new(), None));
+        assert!(accounts.sessions_look_due(&waits));
     }
 
     /// Idle background sessions don't hold a switch: the Chat moves each
-    /// conversation to the slot at its next message.
+    /// conversation to the slot at its next message. They are listed twice:
+    /// before the panes stop, and right before the swap.
     #[tokio::test]
     async fn an_idle_background_session_does_not_hold_a_switch() {
         let (home, accounts) = managed("bg-idle");
@@ -2245,12 +2391,46 @@ mod tests {
             &HashMap::new(),
             "personal",
             By::Person,
+            None,
         )
         .await
         .unwrap();
         assert!(!outcome.waiting);
         assert_eq!(accounts.registry().global, "personal");
-        assert_eq!(calls(&fake).len(), 1);
+        assert_eq!(calls(&fake).len(), 2);
+        assert_eq!(
+            accounts.registry().last_switch.unwrap().sessions_error,
+            None
+        );
+    }
+
+    /// A busy row whose process is gone (a Claude Code killed before it
+    /// cleared its record) holds nothing.
+    #[tokio::test]
+    async fn a_busy_session_whose_process_is_gone_does_not_hold_a_switch() {
+        let (home, accounts) = managed("bg-dead");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        write(
+            &fake.join("answer"),
+            &json!([{"id": "ab12cd34", "pid": pid, "kind": "background", "status": "busy",
+                "state": "working"}]),
+        );
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.waiting);
+        assert_eq!(accounts.registry().global, "personal");
     }
 
     /// A reply that ended with a question leaves the job `blocked`, idle,
@@ -2268,6 +2448,7 @@ mod tests {
             &HashMap::new(),
             "personal",
             By::Person,
+            None,
         )
         .await
         .unwrap();
@@ -2275,13 +2456,117 @@ mod tests {
         assert_eq!(accounts.registry().global, "personal");
     }
 
-    /// A listing that fails says nothing about what runs there: the switch
-    /// waits, says why, and goes on once Claude Code answers.
+    /// Stopping the panes takes seconds, and a Chat conversation may start
+    /// working on the folder meanwhile: the folder is listed once more
+    /// right before the swap, and one at work now holds the switch.
     #[tokio::test]
-    async fn a_switch_waits_while_background_sessions_cant_be_listed() {
+    async fn a_session_that_gets_busy_before_the_swap_holds_the_switch() {
+        use crate::model::WaitingSessionState;
+        let (home, accounts) = managed("bg-late");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer.1"), &session("idle", "done"));
+        write(&fake.join("answer.2"), &session("busy", "working"));
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.waiting);
+        assert_eq!(calls(&fake).len(), 2);
+        assert_eq!(
+            outcome.waiting_for_sessions[0].state,
+            WaitingSessionState::Working
+        );
+        let registry = accounts.registry();
+        assert_eq!(registry.global, "default");
+        assert_eq!(registry.pending_global.unwrap().account, "personal");
+        assert!(accounts.folder_signed_in("personal"), "nothing moved");
+    }
+
+    /// The last listing holds the swap gate with the panes stopped: it may
+    /// take a moment only, and one that does not answer holds the switch.
+    #[tokio::test]
+    async fn the_last_listing_before_the_swap_is_brief() {
+        let (home, accounts) = managed("bg-late-slow");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer.1"), &session("idle", "done"));
+        write(&fake.join("sleep.2"), &json!({}));
+        let started = std::time::Instant::now();
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(outcome.waiting);
+        let why = outcome.sessions_error.unwrap();
+        assert!(why.contains("too long"), "{why}");
+        assert_eq!(accounts.registry().global, "default");
+    }
+
+    /// Claude Code in a terminal outside tmux on the folder (its own
+    /// `CLAUDE_CONFIG_DIR`) is waited for like a background session; one in
+    /// a tmux pane is the panes' to look at. The list of what it waits for
+    /// is new also while a pane keeps it waiting.
+    #[tokio::test]
+    async fn a_terminal_session_outside_tmux_holds_a_switch_and_a_panes_does_not() {
+        let (home, accounts) = managed("bg-terminal");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        let outside = std::process::id();
+        let terminal = |pid: u32, status: &str| {
+            json!({"cwd": "/home/dev/acme-api", "kind": "interactive", "name": "acme-api", "pid": pid,
+                "sessionId": "5f0c2d1e-0000", "startedAt": 1_797_000_000_000u64, "status": status})
+        };
+        write(&fake.join("answer"), &json!([terminal(outside, "busy")]));
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.waiting);
+        assert_eq!(outcome.waiting_for_sessions[0].id, format!("pid-{outside}"));
+        // A pane on Personal's folder, mid-turn (its Claude Code is pid 11):
+        // its own row is left to it, but the snapshot follows the listing.
+        let mut panes = unmovable_on_personal();
+        panes.get_mut("%3").unwrap().record.as_mut().unwrap().status = Some("busy".into());
+        write(&fake.join("answer"), &json!([terminal(11, "busy")]));
+        let waits = pending(&accounts);
+        assert!(finish_pending(&no_tmux(), &accounts, &panes, None).await);
+        assert_eq!(accounts.sessions_waiting(&waits), (Vec::new(), None));
+        assert_eq!(accounts.registry().global, "default");
+        // Only the pane holds it now: it is looked at first, and the
+        // sessions are listed again as soon as it may be ready.
+        assert!(accounts.sessions_look_due(&waits));
+    }
+
+    /// A listing that fails says nothing about what runs there: the switch
+    /// waits and says why. It does not wait for good: after minutes of
+    /// listings that only failed (none showed a session at work), it goes
+    /// on, and `last_switch` says why it did not know.
+    #[tokio::test]
+    async fn a_switch_waits_a_while_for_sessions_that_cant_be_listed() {
         let (home, accounts) = managed("bg-fails");
         let fake = fake_agents(&home, &accounts);
         with_jobs(&home);
+        accounts.set_unlisted_limit(std::time::Duration::from_millis(300));
         write(&fake.join("fail"), &json!({}));
         let outcome = switch_locked(
             &no_tmux(),
@@ -2289,6 +2574,7 @@ mod tests {
             &HashMap::new(),
             "personal",
             By::Person,
+            None,
         )
         .await
         .unwrap();
@@ -2297,18 +2583,59 @@ mod tests {
         let why = outcome.sessions_error.unwrap();
         assert!(why.contains("did not answer"), "{why}");
         assert_eq!(accounts.registry().global, "default");
-        let pending = accounts
+        let snapshot = accounts
             .snapshot(&Default::default())
             .claude
             .pending_global
             .unwrap();
-        assert_eq!(pending.sessions_error, Some(why));
-        // It fails again: still waiting, never called off for that.
-        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert_eq!(snapshot.sessions_error, Some(why));
+        // It fails again: still waiting, not yet for long.
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
         assert!(accounts.registry().pending_global.is_some());
+        // A listing that shows a session at work starts the count again.
+        std::thread::sleep(std::time::Duration::from_millis(400));
         std::fs::remove_file(fake.join("fail")).unwrap();
-        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
-        assert_eq!(accounts.registry().global, "personal");
+        write(&fake.join("answer"), &session("busy", "working"));
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        write(&fake.join("fail"), &json!({}));
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert_eq!(
+            accounts.registry().global,
+            "default",
+            "failing again just now"
+        );
+        // Only failures for long enough: the switch goes on, and says why.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        let registry = accounts.registry();
+        assert_eq!(registry.global, "personal");
+        assert!(registry.pending_global.is_none());
+        let why = registry.last_switch.unwrap().sessions_error.unwrap();
+        assert!(why.contains("did not answer"), "{why}");
+    }
+
+    /// A person's switch made at once never gives up on a listing that
+    /// failed: only a switch that waited for it does.
+    #[tokio::test]
+    async fn a_switch_made_at_once_waits_for_a_listing_that_fails() {
+        let (home, accounts) = managed("bg-fails-now");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        accounts.set_unlisted_limit(std::time::Duration::ZERO);
+        write(&fake.join("fail"), &json!({}));
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.waiting);
+        assert_eq!(accounts.registry().global, "default");
     }
 
     /// A folder where no background session ever ran (no `jobs/`) is not
@@ -2323,6 +2650,7 @@ mod tests {
             &HashMap::new(),
             "personal",
             By::Person,
+            None,
         )
         .await
         .unwrap();
@@ -2349,6 +2677,7 @@ mod tests {
                 generation,
                 record: login_record("default", "personal", "week_90", 1),
             },
+            None,
         )
         .await
         .unwrap_err();
@@ -2356,6 +2685,94 @@ mod tests {
         let registry = accounts.registry();
         assert_eq!(registry.global, "default");
         assert!(registry.pending_global.is_none());
+    }
+
+    /// What a switch that waits waits for is its own: another switch (or
+    /// the same account asked again later) starts with nothing listed, due
+    /// at once, and a switch that is over forgets it.
+    #[tokio::test]
+    async fn the_sessions_a_switch_waits_for_are_that_switchs_own() {
+        let (home, accounts) = managed("bg-own");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("busy", "working"));
+        wait_for_personal(&accounts, 7);
+        let first = pending(&accounts);
+        assert!(accounts.sessions_look_due(&first));
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert!(!accounts.sessions_look_due(&first));
+        assert_eq!(accounts.sessions_waiting(&first).0.len(), 1);
+        wait_for_personal(&accounts, 8);
+        let second = pending(&accounts);
+        assert!(
+            accounts.sessions_look_due(&second),
+            "never the old one's next look"
+        );
+        assert_eq!(accounts.sessions_waiting(&second), (Vec::new(), None));
+        let snapshot = accounts.snapshot(&Default::default()).claude;
+        assert!(
+            snapshot
+                .pending_global
+                .unwrap()
+                .waiting_for_sessions
+                .is_empty()
+        );
+        // Called off (the same account as the global one): forgotten.
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "default",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(accounts.registry().pending_global.is_none());
+        assert_eq!(accounts.sessions_waiting(&second), (Vec::new(), None));
+    }
+
+    /// The pending round lists a switch's sessions at most every 10
+    /// seconds (Claude Code is asked, not a file read), and at once for a
+    /// switch that was never listed.
+    #[tokio::test]
+    async fn a_switch_that_waits_lists_its_sessions_every_10_seconds() {
+        let (home, accounts) = managed("bg-every");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("busy", "working"));
+        wait_for_personal(&accounts, 7);
+        assert!(super::super::daemon::global_may_be_ready(&accounts).await);
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert!(!super::super::daemon::global_may_be_ready(&accounts).await);
+        accounts.set_sessions_every(std::time::Duration::ZERO);
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert!(super::super::daemon::global_may_be_ready(&accounts).await);
+        accounts.set_sessions_every(std::time::Duration::from_secs(10));
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert!(!super::super::daemon::global_may_be_ready(&accounts).await);
+        // Another switch is listed at once.
+        wait_for_personal(&accounts, 8);
+        assert!(super::super::daemon::global_may_be_ready(&accounts).await);
+    }
+
+    /// The rules list a pick's folder only when it is signed in and holds
+    /// its `.claude.json` (a listing on a folder without one writes it).
+    #[tokio::test]
+    async fn the_rules_list_only_a_signed_in_folder_with_its_claude_json() {
+        let (home, accounts) = managed("bg-listable");
+        let json = home.paths.account_json("personal");
+        if !json.is_file() {
+            write(&json, &json!({}));
+        }
+        assert!(super::super::daemon::listable(&accounts, "personal").await);
+        std::fs::remove_file(&json).unwrap();
+        assert!(!super::super::daemon::listable(&accounts, "personal").await);
+        write(&json, &json!({}));
+        std::fs::remove_file(home.paths.account_dir("personal").join(".credentials.json")).unwrap();
+        assert!(!super::super::daemon::listable(&accounts, "personal").await);
+        assert!(!super::super::daemon::listable(&accounts, "nobody").await);
     }
 
     #[test]
@@ -2371,7 +2788,7 @@ mod tests {
         let (home, accounts) = managed("pending-off");
         wait_for_personal(&accounts, 7);
         let panes = unmovable_on_personal();
-        assert!(finish_pending(&no_tmux(), &accounts, &panes).await);
+        assert!(finish_pending(&no_tmux(), &accounts, &panes, None).await);
         let registry = accounts.registry();
         assert_eq!(registry.global, "default");
         assert!(registry.pending_global.is_none(), "called off");
@@ -2384,7 +2801,7 @@ mod tests {
         // Signed out meanwhile: called off too, at once.
         wait_for_personal(&accounts, 9);
         std::fs::remove_file(home.paths.account_dir("personal").join(".credentials.json")).unwrap();
-        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
         assert!(accounts.registry().pending_global.is_none());
     }
 }

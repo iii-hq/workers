@@ -621,6 +621,12 @@ pub struct AccountSwitch {
     /// switches back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_at_ms: Option<u64>,
+    /// The switch waited for Claude Code to list the sessions on `to`'s
+    /// folder outside tmux (background sessions, Claude Code in a terminal)
+    /// and went on after minutes of listings that failed: the last one's
+    /// error. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_error: Option<String>,
 }
 
 /// One change of the global account, as `global_history` keeps it.
@@ -780,9 +786,10 @@ pub struct PendingGlobal {
     pub by: String,
     /// The Claude Code panes on its folder still working or waiting.
     pub waiting_for: Vec<String>,
-    /// The Claude Code background sessions on its folder (`claude --bg`: the
-    /// Chat's conversations, or one started by hand) still working or
-    /// waiting on the person for a permission or a dialog, as last listed.
+    /// The Claude Code sessions on its folder outside tmux (`claude --bg`:
+    /// the Chat's conversations, or one started by hand; Claude Code in a
+    /// terminal, `id` `pid-<pid>`) still working or waiting on the person
+    /// for a permission or a dialog, as last listed.
     #[serde(default)]
     pub waiting_for_sessions: Vec<WaitingSession>,
     /// Why the background sessions on its folder could not be listed: the
@@ -803,13 +810,15 @@ pub enum WaitingSessionState {
     Waiting,
 }
 
-/// A Claude Code background session (`claude --bg`: a Chat conversation,
-/// or one started by hand) on the folder of the account a switch makes
-/// global, which the switch waits for (agent-accounts G4): its sign-in
-/// can't leave that folder while the session works there.
+/// A Claude Code session outside tmux (a background session, `claude --bg`:
+/// a Chat conversation or one started by hand; or Claude Code in a
+/// terminal) on the folder of the account a switch makes global, which the
+/// switch waits for (agent-accounts G4): its sign-in can't leave that
+/// folder while the session works there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitingSession {
-    /// Claude Code's short id for it (`claude attach <id>`).
+    /// Claude Code's short id for a background session (`claude attach
+    /// <id>`); `pid-<pid>` for Claude Code in a terminal.
     pub id: String,
     /// Its name as Claude Code lists it (a Chat conversation's is its
     /// first message, or the title Claude Code gave it).

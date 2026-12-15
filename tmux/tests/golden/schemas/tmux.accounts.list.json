@@ -1,5 +1,5 @@
 {
-  "description": "The Claude Code accounts on this computer: each one's name, colour, config folder, email, plan, whether it is signed in, the Claude Code panes using it and its latest usage reading; which one is global (the sign-in of ~/.claude, what every Claude Code that isn't pinned uses, plain `claude` included); a switch waiting for windows or background sessions on the new account's folder to finish their turn (`pending_global`), how long a session may take to notice a switch (`switch_delay_s`), the rules for when the global account runs low, any suggestion, the latest switch and `global_history` (who was global since when: the account global before the oldest change kept, at `at_ms` 0, then the last 49 changes). Without `accounts.json` there is one account, `default`. Never a token.",
+  "description": "The Claude Code accounts on this computer: each one's name, colour, config folder, email, plan, whether it is signed in, the Claude Code panes using it and its latest usage reading; which one is global (the sign-in of ~/.claude, what every Claude Code that isn't pinned uses, plain `claude` included); a switch waiting for windows or sessions outside tmux on the new account's folder to finish their turn (`pending_global`), how long a session may take to notice a switch (`switch_delay_s`), the rules for when the global account runs low, any suggestion, the latest switch and `global_history` (who was global since when: the account global before the oldest change kept, at `at_ms` 0, then the last 49 changes). Without `accounts.json` there is one account, `default`. Never a token.",
   "function_id": "tmux::accounts::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -65,6 +65,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "sessions_error": {
+            "description": "The switch waited for Claude Code to list the sessions on `to`'s folder outside tmux (background sessions, Claude Code in a terminal) and went on after minutes of listings that failed: the last one's error. Absent otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "to": {
             "description": "The global account after.",
@@ -537,7 +544,7 @@
           },
           "waiting_for_sessions": {
             "default": [],
-            "description": "The Claude Code background sessions on its folder (`claude --bg`: the Chat's conversations, or one started by hand) still working or waiting on the person for a permission or a dialog, as last listed.",
+            "description": "The Claude Code sessions on its folder outside tmux (`claude --bg`: the Chat's conversations, or one started by hand; Claude Code in a terminal, `id` `pid-<pid>`) still working or waiting on the person for a permission or a dialog, as last listed.",
             "items": {
               "$ref": "#/definitions/WaitingSession"
             },
@@ -689,7 +696,7 @@
         ]
       },
       "WaitingSession": {
-        "description": "A Claude Code background session (`claude --bg`: a Chat conversation, or one started by hand) on the folder of the account a switch makes global, which the switch waits for (agent-accounts G4): its sign-in can't leave that folder while the session works there.",
+        "description": "A Claude Code session outside tmux (a background session, `claude --bg`: a Chat conversation or one started by hand; or Claude Code in a terminal) on the folder of the account a switch makes global, which the switch waits for (agent-accounts G4): its sign-in can't leave that folder while the session works there.",
         "properties": {
           "cwd": {
             "description": "The folder it works in.",
@@ -699,7 +706,7 @@
             ]
           },
           "id": {
-            "description": "Claude Code's short id for it (`claude attach <id>`).",
+            "description": "Claude Code's short id for a background session (`claude attach <id>`); `pid-<pid>` for Claude Code in a terminal.",
             "type": "string"
           },
           "name": {

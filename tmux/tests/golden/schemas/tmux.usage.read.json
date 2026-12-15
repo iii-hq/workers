@@ -75,6 +75,13 @@
             },
             "type": "array"
           },
+          "sessions_error": {
+            "description": "The switch waited for Claude Code to list the sessions on `to`'s folder outside tmux (background sessions, Claude Code in a terminal) and went on after minutes of listings that failed: the last one's error. Absent otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "to": {
             "description": "The global account after.",
             "type": "string"
@@ -727,7 +734,7 @@
           },
           "waiting_for_sessions": {
             "default": [],
-            "description": "The Claude Code background sessions on its folder (`claude --bg`: the Chat's conversations, or one started by hand) still working or waiting on the person for a permission or a dialog, as last listed.",
+            "description": "The Claude Code sessions on its folder outside tmux (`claude --bg`: the Chat's conversations, or one started by hand; Claude Code in a terminal, `id` `pid-<pid>`) still working or waiting on the person for a permission or a dialog, as last listed.",
             "items": {
               "$ref": "#/definitions/WaitingSession"
             },
@@ -879,7 +886,7 @@
         ]
       },
       "WaitingSession": {
-        "description": "A Claude Code background session (`claude --bg`: a Chat conversation, or one started by hand) on the folder of the account a switch makes global, which the switch waits for (agent-accounts G4): its sign-in can't leave that folder while the session works there.",
+        "description": "A Claude Code session outside tmux (a background session, `claude --bg`: a Chat conversation or one started by hand; or Claude Code in a terminal) on the folder of the account a switch makes global, which the switch waits for (agent-accounts G4): its sign-in can't leave that folder while the session works there.",
         "properties": {
           "cwd": {
             "description": "The folder it works in.",
@@ -889,7 +896,7 @@
             ]
           },
           "id": {
-            "description": "Claude Code's short id for it (`claude attach <id>`).",
+            "description": "Claude Code's short id for a background session (`claude attach <id>`); `pid-<pid>` for Claude Code in a terminal.",
             "type": "string"
           },
           "name": {
