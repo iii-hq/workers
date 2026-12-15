@@ -9,6 +9,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
@@ -177,12 +178,13 @@ fn to(tx: &watch::Sender<SignInState>, phase: Phase, fill: impl FnOnce(&mut Sign
 impl Manager {
     /// Starts a sign-in of `key`, or gives the one that runs for it.
     pub async fn sign_in_start(self: &Arc<Self>, key: &str) -> Result<SignInState, String> {
-        let entry = self.entry(key).await.ok_or_else(|| Manager::unknown(key))?;
         let mut records = self.sign_ins.records();
         // Under the lock `shutdown` ends them all with.
         if self.is_closing() {
             return Err("acp-client is stopping.".into());
         }
+        // Under it too: an apply that changes the entry after this ends what it finds.
+        let (entry, _) = self.snapshot(key)?;
         if let Some(running) = records
             .values()
             .find(|r| r.agent == key && !r.state.borrow().state.ended())
@@ -292,9 +294,9 @@ async fn run(
     chosen: oneshot::Receiver<String>,
 ) {
     let timings = &manager.options.sign_in;
-    let mut agent: Option<AgentProcess> = None;
+    let (mut agent, mut tmp) = (None, None);
     let (phase, why) = tokio::select! {
-        done = work(&manager, &entry, &tx, &mut agent, chosen) => match done {
+        done = work(&manager, &entry, &tx, &mut agent, &mut tmp, chosen) => match done {
             Ok(()) => (Phase::Done, None),
             Err(why) => (Phase::Failed, Some(why)),
         },
@@ -307,6 +309,8 @@ async fn run(
     if let Some(agent) = agent.take() {
         agent.stop(manager.options.probe.stop_grace).await;
     }
+    // After the stop: the agent may still write in it.
+    drop(tmp);
     tracing::info!(agent = %entry.key, outcome = ?phase, "the sign-in ended");
     to(&tx, phase, |s| {
         s.secret = why.map(|why| Secret {
@@ -332,18 +336,21 @@ fn span(whole: Duration) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
-/// From the start to the probe's verdict; `agent` holds the process while it runs.
+/// From the start to the probe's verdict; `agent` holds the process while
+/// it runs, and `tmp` its working folder.
 async fn work(
     manager: &Arc<Manager>,
     entry: &AgentEntry,
     tx: &watch::Sender<SignInState>,
     agent: &mut Option<AgentProcess>,
+    tmp: &mut Option<TempDir>,
     chosen: oneshot::Receiver<String>,
 ) -> Result<(), String> {
     let key = &entry.key;
     let grace = manager.options.probe.stop_grace;
-    let tmp =
+    let folder =
         probe::temp_folder().map_err(|e| format!("Could not make a temporary folder: {e}"))?;
+    let tmp_path = tmp.insert(folder).path().to_path_buf();
     let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
     let spec = SpawnSpec {
         command: &entry.command,
@@ -353,7 +360,7 @@ async fn work(
         iii_env: iii_cli_env(manager.options.builtins, entry),
         session: None,
         path: path.as_deref(),
-        cwd: tmp.path(),
+        cwd: &tmp_path,
         also: DISPLAY_ENV,
     };
     let mut offer = wire::offer(entry.protocol, false);
@@ -389,7 +396,8 @@ async fn work(
         }
     };
     let process = agent.as_mut().expect("the process started");
-    let offered = init.get("authMethods").and_then(Value::as_array);
+    let offered =
+        crate::cache::field(&init, "authMethods", "auth_methods").and_then(Value::as_array);
     let known: Vec<String> = manager
         .cache(key)
         .await
@@ -473,17 +481,20 @@ async fn work(
     }
 
     to(tx, Phase::Checking, |_| {});
-    if let Some(done) = agent.take() {
-        done.stop(grace).await;
-    }
-    manager.sign_ins.raise(key);
-    // On a task of its own: a cancel here must not lose what the probe found.
-    let probing = manager.clone();
-    let key_owned = key.clone();
-    let row = tokio::spawn(async move { probing.probe(&key_owned).await })
-        .await
-        .map_err(|_| GONE.to_string())?
-        .map_err(|_| GONE.to_string())?;
+    // On a task of its own: a cancel here must not lose the count or what the probe finds.
+    let (done, folder) = (agent.take(), tmp.take());
+    let (manager, key) = (manager.clone(), key.clone());
+    let row = tokio::spawn(async move {
+        if let Some(done) = done {
+            done.stop(grace).await;
+        }
+        drop(folder);
+        manager.sign_ins.raise(&key);
+        manager.probe(&key).await
+    })
+    .await
+    .map_err(|_| GONE.to_string())?
+    .map_err(|_| GONE.to_string())?;
     match row.state.as_str() {
         "ready" => Ok(()),
         "sign_in" => Err("The agent still asks for a sign-in.".into()),

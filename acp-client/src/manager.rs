@@ -666,11 +666,11 @@ impl Manager {
         }
     }
 
-    pub(crate) fn unknown(key: &str) -> String {
+    fn unknown(key: &str) -> String {
         format!("No agent `{key}` is configured, or it is disabled.")
     }
 
-    fn snapshot(&self, key: &str) -> Result<(AgentEntry, Option<AgentCache>), String> {
+    pub(crate) fn snapshot(&self, key: &str) -> Result<(AgentEntry, Option<AgentCache>), String> {
         let inner = self.lock();
         let entry = inner.settings.agents.get(key).filter(|e| !e.disabled);
         let entry = entry.cloned().ok_or_else(|| Self::unknown(key))?;

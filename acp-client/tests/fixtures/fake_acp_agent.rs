@@ -94,6 +94,10 @@
 //!   `initialize` declares `elicitation.url`.
 //! - `logout` (default false): the v1 `initialize` answer advertises
 //!   `agentCapabilities.auth.logout`.
+//! - `auth_methods_key`: the key the v1 `initialize` answer lists its
+//!   methods under, in place of `authMethods`.
+//! - `eof_note` (default false): at stdin EOF the agent logs the frame
+//!   `{"method": "eof", "params": {"cwd": <its working folder still exists>}}`.
 //!
 //! A `prompts` entry with `echo: true` first sends one `agent_message_chunk`
 //! that tells what the prompt carried: each text block verbatim, in a
@@ -207,6 +211,10 @@ fn main() {
         };
         agent.log(&frame);
         agent.receive(frame);
+    }
+    if agent.script["eof_note"] == json!(true) {
+        let cwd = std::env::current_dir().is_ok_and(|d| d.exists());
+        agent.log(&json!({"method": "eof", "params": {"cwd": cwd}}));
     }
     if agent.script["ignore_cancel"] == json!(true) {
         loop {
@@ -420,6 +428,13 @@ impl Agent {
                 });
                 if self.script["logout"] == json!(true) {
                     answer["agentCapabilities"]["auth"] = json!({"logout": {}});
+                }
+                if let Some(key) = self.script["auth_methods_key"].as_str() {
+                    answer[key] = answer
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("authMethods")
+                        .unwrap();
                 }
                 answer
             }

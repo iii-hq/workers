@@ -14,7 +14,9 @@ use acp_client::sign_in::{OVER, Phase, Secret, SignInState, SignInTimings};
 use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
 use support::agent_running;
-use support::{Started, boot_with_options, eventually, fast_run, options, wants_v2};
+use support::{
+    Started, boot_with_options, eventually, fake_agent, fast_run, options, sh_quoted, wants_v2,
+};
 
 fn timings() -> SignInTimings {
     SignInTimings {
@@ -310,6 +312,14 @@ async fn the_agents_error_is_the_reason() {
     assert_eq!(failure(&run_to_end(&s).await), "denied");
 }
 
+#[tokio::test]
+async fn methods_under_the_snake_case_key_are_found() {
+    let script = json!({"auth_methods_key": "auth_methods"});
+    let SignedOut { s, _dir, .. } = signed_out(script, false).await;
+    let end = run_to_end(&s).await;
+    assert_eq!(end.state, Phase::Done, "{end:?}");
+}
+
 fn hanging() -> Value {
     json!({"answers": {"authenticate": {"hang": true}}})
 }
@@ -332,6 +342,47 @@ async fn cancel_ends_it_and_a_start_after_it_begins_anew() {
     let next = s.manager.sign_in_start("fake").await.unwrap();
     assert_ne!(next.id, first.id);
     s.manager.sign_in_cancel(&next.id).await.unwrap();
+}
+
+/// The fake agent deaf to SIGTERM, so only its input's end stops it.
+#[cfg(unix)]
+async fn boot_deaf(script: Value) -> Started {
+    let run = format!("trap '' TERM; exec {}", sh_quoted(fake_agent::BIN));
+    let entry = json!({"command": "/bin/sh", "args": ["-c", run]});
+    let mut options = options(fast_run(), None);
+    options.sign_in = timings();
+    boot_with_options(script, entry, json!({}), options).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn its_folder_is_removed_only_after_its_agent_stopped() {
+    let mut script = hanging();
+    script["eof_note"] = json!(true);
+    let s = boot_deaf(script).await;
+    let first = waiting(&s).await;
+    s.manager.sign_in_cancel(&first.id).await.unwrap();
+    let eof = logged(&s, "eof");
+    assert_eq!(eof, [json!({"cwd": true})]);
+    assert!(!s.agent.cwds().last().unwrap().exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_while_checking_still_counts_and_probes() {
+    let dir = tempfile::tempdir().unwrap();
+    // Outlives its input's end too: `checking` lasts the whole stop grace.
+    let script = json!({"account": dir.path().join("account"), "ignore_cancel": true});
+    let s = boot_deaf(script).await;
+    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let checking = until(&s, started, |st| st.state == Phase::Checking).await;
+    let cancelled = s.manager.sign_in_cancel(&checking.id).await.unwrap();
+    assert_eq!(cancelled.state, Phase::Cancelled);
+    eventually("the count rose", || async {
+        s.manager.sign_in_count("fake") == 1
+    })
+    .await;
+    eventually("the probe ran", || async { row_state(&s).await == "ready" }).await;
 }
 
 #[tokio::test]
