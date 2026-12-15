@@ -3813,7 +3813,7 @@ describe('your agent doing it for you', () => {
     await stage(fixing())
     await click(btn('Minimize'))
     expect(region('Your agent')).toBeNull()
-    expect(el.querySelector('.iii-cloud-mini-pill')?.textContent).toBe('Working · step 2 of 3A')
+    expect(el.querySelector('.iii-cloud-mini-pill')?.textContent).toBe('Working · step 2 of 3')
     expect(btn('Your agent is on it')?.getAttribute('aria-pressed')).toBe('false')
     await click(el.querySelector('.iii-cloud-mini-pill'))
     expect(region('Your agent')).toBeTruthy()
