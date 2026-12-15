@@ -468,6 +468,8 @@ type RowProps = {
   summary: ProjectSummary | null
   /** The summary was read: the traffic columns are drawn. */
   traffic: boolean
+  /** The numbers are still being read: their cells are drawn, empty. */
+  numbersPending?: boolean
   /** Your agent's state for this project, in a word. */
   agent: AgentCell | null
   /** The filter leaves it out: it stays mounted, for what it reads feeds Needs you. */
@@ -481,6 +483,8 @@ type AgentCell = { tone: 'warn' | 'info'; word: string; detail: string }
 type Failure = { message: string; held: boolean; name: string }
 
 /** One project: its name, folder and team, then a row per environment (or one line saying why there are none). */
+/** Under this share of requests answered in 300 ms the meter turns amber. */
+const SLOW_BELOW = 90
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
 /** What Remove deletes, and the work it loses, in the person's words. */
@@ -527,6 +531,7 @@ function PlaceRow({
   narrow,
   summary,
   traffic,
+  numbersPending,
   agent,
   hidden,
 }: RowProps) {
@@ -933,6 +938,8 @@ function PlaceRow({
                   <cl.Bars values={thin(series.requests)} alert={alertAt(series)} label="Requests" />
                   <span className="iii-cloud-prow-sub">{`${compact(total)} requests`}</span>
                 </>
+              ) : numbersPending ? (
+                <Skeleton className="iii-cloud-skeleton-cell" />
               ) : (
                 <span className="iii-cloud-prow-sub">{summary ? 'never live' : ''}</span>
               )}
@@ -943,6 +950,8 @@ function PlaceRow({
                   <span className="iii-cloud-prow-num">{pct(errors, total)}</span>
                   <span className="iii-cloud-prow-sub">{`${compact(errors)} 5xx`}</span>
                 </>
+              ) : numbersPending ? (
+                <Skeleton className="iii-cloud-skeleton-cell" />
               ) : (
                 <span className="iii-cloud-prow-sub">{summary ? '–' : ''}</span>
               )}
@@ -952,9 +961,11 @@ function PlaceRow({
                 <>
                   <span className="iii-cloud-prow-num">{`${fast}%`}</span>
                   <span className="iii-cloud-prow-track" aria-hidden>
-                    <span style={{ width: `${fast}%` }} />
+                    <span style={{ width: `${fast}%` }} data-tone={fast < SLOW_BELOW ? 'warn' : undefined} />
                   </span>
                 </>
+              ) : numbersPending ? (
+                <Skeleton className="iii-cloud-skeleton-cell" />
               ) : (
                 <span className="iii-cloud-prow-sub">{summary ? '–' : ''}</span>
               )}
@@ -977,7 +988,7 @@ function PlaceRow({
               <span className="iii-cloud-prow-lastline" data-tone={lastTone}>
                 {`#${last.number}${lastWord} · ${when(last.created_at)}`}
               </span>
-              <span className="iii-cloud-prow-sub">
+              <span className="iii-cloud-prow-sub" title={last.commit?.message?.split('\n')[0] || undefined}>
                 <Mono>{sha7(last.commit?.sha)}</Mono>
                 {last.commit?.message ? ` · ${last.commit.message.split('\n')[0]}` : ''}
               </span>
@@ -1193,7 +1204,10 @@ function Account({ host, status, acct, projects }: { host: Host; status: Status;
     return (
       <>
         <div className="iii-cloud-start-account">
-          <span className="iii-cloud-grow">{`Signed in as ${whoIs(status)}`}</span>
+          <span
+            className="iii-cloud-grow"
+            title={`Signed in as ${whoIs(status)}`}
+          >{`Signed in as ${whoIs(status)}`}</span>
           {leaveButton}
           <Button size="sm" variant="secondary" disabled={!!busy} onClick={acct.switchAccount}>
             Switch account
@@ -1740,12 +1754,15 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
   const offline = status.connection.status !== 'connected'
   // iii cloud's own numbers for the team's projects (one read); a failed read leaves the columns out.
   // Signed out, or through an API key (one environment), nothing is asked.
-  const summary = useCloud<ProjectsSummary>(
+  const summaryRead = useCloud<ProjectsSummary>(
     host,
     status,
     null,
     offline || key ? null : `/projects/summary${query({ period, deployments_since: startOfLocalDay() })}`,
-  ).data
+  )
+  const summary = summaryRead.data
+  // Until the read answers the strip and the table are drawn in their final shape, with the numbers still to come.
+  const summaryLoading = summaryRead.loading && !summary
   // Adding starts clean and keeps the project in use until the confirmation's button. The first project too: its
   // first choice is a project already in iii cloud or a new one.
   const addRoute: Route = { at: 'setup', adding: true }
@@ -1906,7 +1923,8 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
       manyTeams={manyTeams}
       narrow={!!narrow}
       summary={summaryOf(pl)}
-      traffic={!!summary && !narrow}
+      traffic={(!!summary || summaryLoading) && !narrow}
+      numbersPending={summaryLoading}
       agent={agentOf(pl)}
       hidden={!shown.includes(pl)}
     />
@@ -1937,7 +1955,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
   )
   const showing = refreshError && status.refreshed_at ? ` Showing what was read at ${clock(status.refreshed_at)}.` : ''
   const cloudLink = (
-    <Button size="sm" variant="secondary" asChild>
+    <Button size="sm" variant="secondary" className="iii-cloud-start-add" asChild>
       <a href={status.connection.cloud_url} target="_blank" rel="noreferrer">
         <ExternalLink aria-hidden />
         Open in iii cloud
@@ -1977,16 +1995,11 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
           />
         ))}
         {limit < needs.length ? (
-          <button type="button" className="cl-row iii-cloud-more" onClick={() => setAllNeeds(true)}>
+          <button type="button" className="cl-row iii-cloud-needs-more" onClick={() => setAllNeeds(true)}>
             {`${needs.length - limit} more`}
           </button>
         ) : null}
       </cl.NeedsYou>
-    ) : places.length && !offline && settled && !failed.length && !refreshError ? (
-      <p className="iii-cloud-start-calm iii-cloud-start-needs">
-        <Dot tone="ok" />
-        {`Nothing needs you${live ? ` · ${plural(live, 'environment')} live` : ''}`}
-      </p>
     ) : null
   // Signed in, the account is a tab of its own; otherwise it leads the page.
   const accountAside = status.connection.status === 'connected' && places.length > 0
@@ -1995,6 +2008,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
   const failure = error ? (
     <Notice
       variant="alert"
+      className="iii-cloud-notice"
       headline={`Couldn't open ${tried || 'the project'}`}
       detail={[plainMessage(error), plainDetail(error)].filter(Boolean).join(' ')}
       action={
@@ -2035,7 +2049,10 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
               <span role="cell" className="iii-cloud-mono">{`#${d.number}`}</span>
               <span role="cell">{at}</span>
               <span role="cell">
-                <cl.StatePill tone={toneOf(st.tone)}>{st.label}</cl.StatePill>
+                <span className="iii-cloud-home-word">
+                  <cl.Dot tone={toneOf(st.tone)} />
+                  {st.label}
+                </span>
               </span>
               <span role="cell" className="iii-cloud-desc">
                 <Mono>{sha7(d.commit?.sha)}</Mono>
@@ -2047,6 +2064,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
             </button>
           )
         })}
+        <p className="iii-cloud-ptable-foot">{`${plural(recent.length, 'deployment')} · the newest of every environment`}</p>
       </div>
     ) : (
       <EmptyState
@@ -2160,6 +2178,10 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
               }
             />
           </>
+        ) : summaryLoading ? (
+          [`Requests · ${period}`, `5xx · ${period}`, 'Deployments today', 'Environments'].map((l) => (
+            <cl.Kpi key={l} label={l} value={<Skeleton className="iii-cloud-skeleton-kpi" />} />
+          ))
         ) : (
           <>
             <cl.Kpi
@@ -2197,11 +2219,16 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
     ) : null
   const tabs = [
     { value: 'all' as const, label: 'All', count: places.length },
-    { value: 'needs' as const, label: 'Needs you', count: countOf('needs'), tone: 'warn' as const },
+    {
+      value: 'needs' as const,
+      label: 'Needs you',
+      count: countOf('needs'),
+      tone: countOf('needs') ? ('warn' as const) : undefined,
+    },
     { value: 'failed' as const, label: 'Failed', count: countOf('failed') },
     { value: 'undeployed' as const, label: 'Not deployed', count: countOf('undeployed') },
   ]
-  const withTraffic = !!summary && !narrow
+  const withTraffic = (!!summary || summaryLoading) && !narrow
   // biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the rows keep the table's roles; native table elements would change their layout
   const table = (
     <div
@@ -2257,6 +2284,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
         {failed.length || refreshError ? (
           <Notice
             variant="warn"
+            className="iii-cloud-notice"
             headline={
               failed.length
                 ? `Couldn't read ${failed.length <= 2 ? failed.map((f) => f.name).join(' and ') : `${failed.length} projects`} from iii cloud`
@@ -2277,9 +2305,9 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
         ) : null}
         {places.length ? (
           <>
-            {kpis}
-            {/* Needs you comes first in the page, then the table. */}
-            {needsPanel}
+            {/* A phone (b10) has Needs you right after the head; the strip follows it. */}
+            {narrow ? needsPanel : kpis}
+            {narrow ? kpis : needsPanel}
             <div className="iii-cloud-filters">
               <div className="iii-cloud-filterfield">
                 <SearchField

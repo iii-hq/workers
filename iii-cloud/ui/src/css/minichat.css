@@ -49,6 +49,10 @@
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--color-ink-faint);
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > svg {
@@ -57,6 +61,7 @@
   flex-shrink: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > b {
+  white-space: nowrap;
   font-weight: 550;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-dot {
@@ -77,7 +82,8 @@
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-since {
-  flex: 1;
+  flex: 1 0 auto;
+  max-width: 45%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -206,8 +212,11 @@
   flex: 1 1 100%;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-say,
-[data-iii-ui='iii-cloud'] .iii-cloud-mini-say > * {
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say * {
   font-family: var(--font-sans);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say :is(code, pre, code *, pre *) {
+  font-family: var(--font-mono);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > p {
   margin: 0;

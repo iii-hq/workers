@@ -201,12 +201,12 @@ describe('the agent asks', () => {
   const asking = () =>
     withAgent('waiting_for_you', { agent: { ...agent('waiting_for_you'), question_source: 'agent' } })
 
-  it('shows its choices as buttons, only the recommended one the ink primary, and a click answers', async () => {
+  it('shows its choices as outline buttons (b09), none filled, and a click answers', async () => {
     const h = await mount(asking(), place, answers(ask(true)))
     await settle()
     const buttons = [...el.querySelectorAll('.iii-cloud-mini-ask button')]
     expect(buttons.map((b) => [b.textContent, b.getAttribute('data-variant')])).toEqual([
-      ['Managed Postgres', 'primary'],
+      ['Managed Postgres', 'secondary'],
       ['My own database', 'secondary'],
     ])
     await click(buttons[1])

@@ -4,7 +4,7 @@
 // Desktop: a stack of up to 3 at the top right. A phone (under 640px): one white band at the top, the most important.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, DropdownMenuItem, IconButton } from '@iii-dev/console-ui'
+import { Button, DropdownMenuItem, IconButton, Kbd } from '@iii-dev/console-ui'
 import { X } from 'lucide-react'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { ago, PAGE_ID } from './model'
@@ -13,7 +13,6 @@ import type { Route } from './route'
 import type { Alerts, CloudAlert, Status } from './types'
 
 const HANDLER = 'iii::iii-cloud-ui::alerts'
-const STACK = 3
 const PHONE = '(max-width: 639px)'
 
 /** What fails now (a failure, a down engine, a crash loop whose calls fail) is red; waiting for the person, or an engine coming back, is amber. */
@@ -152,9 +151,23 @@ export function AlertOverlay({ host }: { host: Host }) {
   // The ages tick: "3 min ago" is not read once and left.
   useNow(60_000)
   const { open, busy, failed, dismiss } = useAlertActions(host)
-  if (alerts.length === 0) return null
   const ranked = [...alerts].sort((x, y) => rank(x) - rank(y))
-  const shown = expanded ? ranked : ranked.slice(0, STACK)
+  const top = ranked[0]
+  // Esc dismisses the card on top (never an approval), when nothing else is taking the key: focus on the page's
+  // body or inside the card, no dialog open.
+  useEffect(() => {
+    if (phone || !top || waits(top)) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const t = e.target as HTMLElement | null
+      if (t && t !== document.body && !t.closest('.iii-cloud-alerts')) return
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return
+      void dismiss({ id: top.id })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [phone, top, dismiss])
+  if (alerts.length === 0) return null
   const dropable = alerts.filter((a) => !waits(a))
   const open1 = (a: CloudAlert, size: 'sm' | 'lg') => (
     <Button size={size} variant="secondary" disabled={busy.has(a.id)} onClick={() => void open(a)}>
@@ -199,46 +212,58 @@ export function AlertOverlay({ host }: { host: Host }) {
       </section>
     )
   }
+  // One card, the most important alert; "N more" opens the rest in the same card.
+  const list = expanded ? ranked : [top]
+  const dismissOthers = () => {
+    for (const a of dropable) void dismiss({ id: a.id })
+  }
+  const ask = (a: CloudAlert) => {
+    host.chat?.compose?.({
+      text: `${a.title} (${a.project} · ${a.environment}). ${a.detail} Look into it and tell me what you find.`,
+    })
+  }
   return (
     <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" aria-label="From iii cloud">
-      {alerts.length > 1 ? (
-        <div className="iii-cloud-alerts-head">
-          <span>
-            {alerts.length} from iii cloud
-            {dropable.length < alerts.length ? `, ${alerts.length - dropable.length} waiting for you` : ''}
-          </span>
-          {dropable.length ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                for (const a of dropable) void dismiss({ id: a.id })
-              }}
-            >
-              {dropable.length < alerts.length ? 'Dismiss the others' : 'Dismiss all'}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {shown.map((a) => (
-        <div className="iii-cloud-alert" key={a.id} role="status">
-          <Dot tone={tone(a)} />
-          <div className="iii-cloud-alert-body">
-            <span className="iii-cloud-alert-meta">{note(a)}</span>
-            <strong className="iii-cloud-alert-title">{a.title}</strong>
-            <span className="iii-cloud-alert-detail">{a.detail}</span>
-            <div className="iii-cloud-alert-actions">{open1(a, 'sm')}</div>
+      <div className="iii-cloud-alertcard">
+        {list.map((a) => (
+          <div className="iii-cloud-alert" key={a.id} role="status">
+            <Dot tone={tone(a)} />
+            <div className="iii-cloud-alert-body">
+              <span className="iii-cloud-alert-meta">{note(a)}</span>
+              <strong className="iii-cloud-alert-title">{a.title}</strong>
+              <span className="iii-cloud-alert-detail">{a.detail}</span>
+              <div className="iii-cloud-alert-actions">
+                {open1(a, 'sm')}
+                {host.chat?.compose ? (
+                  <Button size="sm" variant="secondary" onClick={() => ask(a)}>
+                    Ask your agent
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            <IconButton label="Dismiss" variant="ghost" onClick={() => void dismiss({ id: a.id })}>
+              <X />
+            </IconButton>
           </div>
-          <IconButton label="Dismiss" variant="ghost" onClick={() => void dismiss({ id: a.id })}>
-            <X />
-          </IconButton>
+        ))}
+        <div className="iii-cloud-alerts-foot">
+          {alerts.length > 1 ? (
+            <button type="button" className="iii-cloud-alerts-more" onClick={() => setExpanded(!expanded)}>
+              {expanded ? 'Show less' : `${alerts.length - 1} more`}
+            </button>
+          ) : null}
+          {alerts.length > 1 && dropable.length ? (
+            <button type="button" className="iii-cloud-alerts-more" onClick={dismissOthers}>
+              {dropable.length < alerts.length ? 'Dismiss the others' : 'Dismiss all'}
+            </button>
+          ) : null}
+          {waits(top) ? null : (
+            <span className="iii-cloud-alerts-esc">
+              <Kbd>Esc</Kbd> dismiss
+            </span>
+          )}
         </div>
-      ))}
-      {alerts.length > STACK ? (
-        <Button size="sm" variant="ghost" onClick={() => setExpanded(!expanded)}>
-          {expanded ? 'Show less' : `${alerts.length - STACK} more`}
-        </Button>
-      ) : null}
+      </div>
       {lost}
     </section>
   )

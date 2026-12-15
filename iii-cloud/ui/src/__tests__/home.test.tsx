@@ -178,8 +178,8 @@ describe('Home (boards Ov12, Ov13)', () => {
     await settle()
     expect(needsYou()).toBeNull()
     expect(el.querySelector('.iii-cloud-prow-main[data-tone]')).toBeNull()
-    // A calm Home says it, and how many environments are live.
-    expect(text()).toContain('Nothing needs you · 4 environments live')
+    // A calm Home draws no all-good row (C8).
+    expect(text()).not.toContain('Nothing needs you')
   })
 
   it("a deployment that failed is its row's own: Failed, what still serves, and the row takes the project up", async () => {
