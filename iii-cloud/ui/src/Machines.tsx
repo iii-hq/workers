@@ -219,9 +219,20 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
     health.refetch()
     events.refetch()
   }
-  const change = (call: () => Promise<unknown>) => async () => {
-    await call()
-    refresh()
+  // One idempotency key per ask (each opening of a dialog), kept across its retries so a timeout then Retry does it
+  // once; an answered refusal ends that ask, so the next try is a new one.
+  const change = (call: (key: string) => Promise<unknown>) => {
+    let key = crypto.randomUUID()
+    return async () => {
+      try {
+        await call(key)
+      } catch (err) {
+        const answered = (err as { status?: number }).status
+        if (typeof answered === 'number' && answered >= 400 && answered < 500) key = crypto.randomUUID()
+        throw err
+      }
+      refresh()
+    }
   }
   const dialog = (
     <ConfirmDialog
@@ -275,21 +286,21 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
     setAsk(
       engineAsk(
         envName,
-        change(() => restartEngine(host, status, envId)),
+        change((key) => restartEngine(host, status, envId, key)),
       ),
     )
   const doStop = () =>
     setAsk(
       stopAsk(
         envName,
-        change(() => stopEnvironment(host, status, envId)),
+        change((key) => stopEnvironment(host, status, envId, key)),
       ),
     )
   const doStart = () =>
     setAsk(
       startAsk(
         envName,
-        change(() => startEnvironment(host, status, envId)),
+        change((key) => startEnvironment(host, status, envId, key)),
       ),
     )
   const doGroup = (g: MachineGroup) =>
@@ -298,7 +309,7 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
         envName,
         g.name,
         [...new Set([...(g.current_workers ?? []), ...g.workers])],
-        change(() => restartGroup(host, status, envId, g.name)),
+        change((key) => restartGroup(host, status, envId, g.name, key)),
       ),
     )
   const why = locked ? LOCKED_WHY : undefined

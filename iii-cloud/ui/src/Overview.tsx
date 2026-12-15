@@ -368,7 +368,7 @@ export function DeploymentPanel({
   const origin = deployOrigin(status, { id: serving.id, type: cloud?.type }, cloud, members)
   const started = cloud?.started_at ?? cloud?.created_at
   const length = started && cloud?.finished_at ? Date.parse(cloud.finished_at) - Date.parse(started) : null
-  const branch = cloud?.commit.branch
+  const branch = cloud?.commit?.branch
   // The site beside its facts: the page itself when it answers and lets itself be framed, else its og:image.
   const shot =
     preview?.framable && preview.status < 400 ? (

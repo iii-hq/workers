@@ -166,3 +166,29 @@ describe('remove', () => {
     expect(row('a.example.com')).not.toBeNull()
   })
 })
+
+describe('a write answers before a later read', () => {
+  it("the later read wins: the write's answer is dropped once a newer read has the domain", async () => {
+    const answers = cloudAnswers({ ...cloudData(), [apiPath('/domains')]: { domains: [] } })
+    let reads = 0
+    const h = await open(
+      { domains: [dom('b', 'b.example.com', 'pending_dns')] },
+      {
+        'iii-cloud::api': (p: Record<string, unknown>) => {
+          if (String(p.path) === apiPath('/domains')) {
+            reads += 1
+            const st = reads === 1 ? 'pending_dns' : 'active'
+            return { status: 200, body: { domains: [dom('b', 'b.example.com', st)] } }
+          }
+          return (answers['iii-cloud::api'] as (p: Record<string, unknown>) => unknown)(p)
+        },
+        'iii-cloud::api::write': () => ({ status: 200, body: dom('b', 'b.example.com', 'verifying') }),
+      },
+    )
+    await click(btn('Check now'))
+    for (let i = 0; i < 4; i++) await flush()
+    expect(reads).toBeGreaterThan(1)
+    expect(row('b.example.com').querySelector('.cl-pill')?.textContent).toBe('Active')
+    expect(writes(h)).toHaveLength(1)
+  })
+})

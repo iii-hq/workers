@@ -803,7 +803,7 @@ function PlaceRow({
           more = [doing?.toLowerCase(), `${minutesLabel(ticking - since)} so far`].filter(Boolean).join(' · ')
         } else if (l.note) more = l.note
         else if (l.serving && l.word.startsWith('Live'))
-          more = `${sha7(l.serving.commit.sha)} · ${when(l.serving.created_at)}`
+          more = `${sha7(l.serving.commit?.sha)} · ${when(l.serving.created_at)}`
         else more = l.detail ?? ''
         const chip = (
           <cl.EnvChip
@@ -978,8 +978,8 @@ function PlaceRow({
                 {`#${last.number}${lastWord} · ${when(last.created_at)}`}
               </span>
               <span className="iii-cloud-prow-sub">
-                <Mono>{sha7(last.commit.sha)}</Mono>
-                {last.commit.message ? ` · ${last.commit.message.split('\n')[0]}` : ''}
+                <Mono>{sha7(last.commit?.sha)}</Mono>
+                {last.commit?.message ? ` · ${last.commit.message.split('\n')[0]}` : ''}
               </span>
             </>
           ) : (
@@ -2006,21 +2006,6 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
       }
     />
   ) : null
-  const field = useRef<HTMLInputElement>(null)
-  // `/` focuses this field, ahead of the header's Find (which would take the key on a page without one).
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return
-      if (t && (/^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable)) return
-      if (!field.current) return
-      e.preventDefault()
-      e.stopPropagation()
-      field.current.focus()
-    }
-    document.addEventListener('keydown', k, true)
-    return () => document.removeEventListener('keydown', k, true)
-  }, [])
   // Home's other tabs (the frame's scope tabs) show one thing each, made of what the Projects tab already reads.
   if (tab !== 'projects') {
     // biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the rows keep the table's roles; native table elements would change their layout
@@ -2035,7 +2020,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
         </div>
         {recent.map(({ d, pl, envId, at }) => {
           const st = deployState(d)
-          const first = d.commit.message?.split('\n')[0]
+          const first = d.commit?.message?.split('\n')[0]
           const dis = !switching && !pl.current && (offline || locked)
           return (
             <button
@@ -2053,7 +2038,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
                 <cl.StatePill tone={toneOf(st.tone)}>{st.label}</cl.StatePill>
               </span>
               <span role="cell" className="iii-cloud-desc">
-                <Mono>{sha7(d.commit.sha)}</Mono>
+                <Mono>{sha7(d.commit?.sha)}</Mono>
                 {first ? ` · ${first}` : ''}
               </span>
               <span role="cell" className="iii-cloud-desc">
@@ -2298,7 +2283,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
             <div className="iii-cloud-filters">
               <div className="iii-cloud-filterfield">
                 <SearchField
-                  ref={field}
+                  data-slash="own"
                   aria-label="Filter by project, folder or branch"
                   placeholder="Filter by project, folder or branch"
                   value={filter}

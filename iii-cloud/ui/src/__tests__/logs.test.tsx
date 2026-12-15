@@ -243,11 +243,15 @@ describe('the page', () => {
     expect(logsRead(h)?.level).toBeUndefined()
   })
 
-  it('takes `/` for its own field, before the header’s Find', async () => {
+  it('takes `/` for its own field, before the header’s Find, only when typed inside the page', async () => {
     await board('env-logs')
-    const slash = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
-    await act(async () => void document.body.dispatchEvent(slash))
-    expect(slash.defaultPrevented).toBe(true)
+    const slash = () => new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+    const outside = slash()
+    await act(async () => void document.body.dispatchEvent(outside))
+    expect(outside.defaultPrevented).toBe(false)
+    const inside = slash()
+    await act(async () => void (el.querySelector('.lg-qbar') as HTMLElement).dispatchEvent(inside))
+    expect(inside.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(el.querySelector('input[aria-label="Search the lines"]'))
   })
 

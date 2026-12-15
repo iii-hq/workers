@@ -57,7 +57,7 @@ export type Reads = {
 
 const first = (s: string) => s.split('\n')[0].trim()
 const subject = (m?: string) => (m ? first(m) : undefined)
-const sha7 = (s: string) => s.slice(0, 7)
+const sha7 = (s?: string) => s?.slice(0, 7) ?? ''
 
 /** `#38 · feat: publish verifies the tarball · 5a1d017`; a rollback names where it went back to. */
 function deploymentWords(d: CloudDeployment, list: readonly CloudDeployment[]) {
@@ -65,7 +65,7 @@ function deploymentWords(d: CloudDeployment, list: readonly CloudDeployment[]) {
     const to = list.find((x) => x.id === d.rollback_of)
     return `#${d.number} · rollback${to ? ` to #${to.number}` : ''}`
   }
-  return [`#${d.number}`, subject(d.commit.message), sha7(d.commit.sha)].filter(Boolean).join(' · ')
+  return [`#${d.number}`, subject(d.commit?.message), sha7(d.commit?.sha)].filter(Boolean).join(' · ')
 }
 
 /** The marks of every read inside [from, now], oldest first. A read that is missing adds none. */

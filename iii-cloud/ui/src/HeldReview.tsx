@@ -3,14 +3,15 @@
 // write (`createDeployment`, with the plan's fingerprint as `If-Match`): nothing here is callable by an agent.
 // The route is the Deploy route with `review: true`; the deployment may be only in iii cloud's list.
 import { Button, ConfirmDialog, Skeleton } from '@iii-dev/console-ui'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { cloudWrite, useDeployments } from './api'
 import { clock } from './asked'
+import { TypedConfirm } from './CheckStage'
 import * as cl from './cloud'
 import { approvalOf, createDeployment, setPostgresLayout, setPostgresTier, usePlan } from './cloudData'
 import { useMembers } from './EnvDeploys'
 import { issueWords } from './EnvSide'
-import { hubOf, LOCKED_WHY, useLocked } from './hub'
+import { dialogWriteKey, hubOf, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
 import { deployOrigin, plural, sha7 } from './model'
 import { LinkButton, Mono, Notice } from './parts'
 import type { AreaProps } from './route'
@@ -18,6 +19,7 @@ import type {
   CloudDeployment,
   FullPlan,
   PlanResource,
+  PlanReview,
   PostgresLayoutEntry,
   PostgresPlacement,
   PostgresTier,
@@ -181,28 +183,47 @@ export function HeldReview({
   go,
   narrow,
 }: Pick<AreaProps, 'host' | 'status' | 'go' | 'narrow'> & { envId: string; deployId: string }) {
-  const local = status.deploys.find((d) => d.id === deployId)
+  // The record of this environment only: a context with another environment's deployment id plans nothing here.
+  const local = status.deploys.find((d) => d.id === deployId && d.environment_id === envId)
   const feed = useDeployments(host, status, envId)
   const members = useMembers(host, status, feed.data ?? null)
   const cloud: CloudDeployment | undefined = feed.data?.deployments.find((d) => d.id === deployId)
-  const commit = cloud?.commit.sha ?? local?.commit.sha
-  const plan = usePlan(host, status, envId, { commit })
+  // Uploaded code is approved in iii cloud: the repository's commit is not what it deploys.
+  const upload = cloud?.source?.kind === 'upload'
+  const commit = cloud ? cloud.commit?.sha : local?.commit.sha
+  // The plan waits for iii cloud's list: it says whether the code is an upload, which this page cannot plan.
+  const listed = feed.data !== null || !!feed.error
+  const plan = usePlan(host, status, upload || !listed ? null : envId, { commit })
   const locked = useLocked(host, status)
   const [asking, setAsking] = useState<'approve' | 'cancel' | null>(null)
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState<Refusal | null>(null)
   const [failed, setFailed] = useState<Refusal | null>(null)
   const [now] = useState(() => Date.now())
-  // One key per plan read: a click repeated after a timeout asks iii cloud once.
-  const key = plan.data?.fingerprint ?? ''
-  const [keys] = useState(() => new Map<string, string>())
-  const keyOf = () => keys.get(key) ?? keys.set(key, crypto.randomUUID()).get(key)
+  // The plan the confirmation was opened on: its copy and its request are this one, whatever is read meanwhile.
+  const [snap, setSnap] = useState<PlanReview | null>(null)
+  const [changed, setChanged] = useState(false)
+  // After a tier or layout write the plan is read again: Approve waits until that read lands.
+  const [reread, setReread] = useState<'no' | 'wait' | 'loading'>('no')
+  const [layoutAsk, setLayoutAsk] = useState<PostgresLayoutEntry[] | null>(null)
+  useEffect(() => {
+    if (reread === 'wait' && plan.loading) setReread('loading')
+    else if (reread === 'loading' && !plan.loading) setReread('no')
+  }, [reread, plan.loading])
+  const fingerprint = plan.data?.fingerprint
+  useEffect(() => {
+    if (asking === 'approve' && snap && fingerprint && fingerprint !== snap.fingerprint) {
+      setAsking(null)
+      setSnap(null)
+      setChanged(true)
+    }
+  }, [asking, snap, fingerprint])
 
   const env = status.project?.environments.find((e) => e.id === envId)
   const envName = env?.name ?? 'the environment'
   const project = status.project?.cloud_project?.name ?? status.project?.repository ?? 'Project'
-  // Held when either record says so: the worker's and iii cloud's list are read apart, and the write itself is checked.
-  const state = local?.status === 'needs_action' ? 'needs_action' : (cloud?.status ?? local?.status)
+  // iii cloud's answer wins over the worker's record: a deployment it canceled or replaced is no longer held.
+  const state = cloud?.status ?? local?.status
   const number = cloud?.number ?? local?.number
   const consoleUrl = local?.console_url
 
@@ -237,10 +258,32 @@ export function HeldReview({
     )
   }
 
+  if (upload) {
+    return (
+      <div className="iii-cloud-held" data-narrow={narrow ? '' : undefined}>
+        <cl.PageHead
+          eyebrow={`${project} · ${envName}`}
+          title={`#${number} waits for you`}
+          pill={<cl.StatePill tone="warn">Needs you</cl.StatePill>}
+          sub={
+            <span className="iii-cloud-held-facts">
+              {`Code your CI uploaded${cloud?.commit?.sha ? ` · commit ${sha7(cloud.commit.sha)}` : ''}`}
+            </span>
+          }
+          actions={consoleUrl ? <LinkButton href={consoleUrl}>Open in iii cloud</LinkButton> : null}
+        />
+        <p className="iii-cloud-held-why">
+          Its code came from your CI, not from the repository, so it is approved in iii cloud, where its own plan is
+          read.
+        </p>
+      </div>
+    )
+  }
+
   const created = cloud?.created_at ?? local?.created_at ?? new Date(now).toISOString()
-  const branch = cloud?.commit.branch
+  const branch = cloud?.commit?.branch
   const origin = deployOrigin(status, { id: deployId, type: cloud?.type ?? local?.type }, cloud, members)
-  const message = (cloud?.commit.message ?? local?.commit.message)?.split('\n')[0]
+  const message = (cloud?.commit?.message ?? local?.commit.message)?.split('\n')[0]
   const data = plan.data
   const p = data?.plan
   const approval = data ? approvalOf(data) : null
@@ -251,6 +294,7 @@ export function HeldReview({
       ? "The plan has blocking issues: iii cloud won't start it until a fixed commit replaces it."
       : null
   const layout = p && hasLayout(p) ? layoutOf(p) : null
+  const saved = `Saved at once for ${project}: every environment's next deploy uses it.`
 
   // A change of the layout or a tier recomputes the plan: the page reads it again for the new fingerprint.
   const change = async (write: () => Promise<unknown>) => {
@@ -258,6 +302,7 @@ export function HeldReview({
     setFailed(null)
     try {
       await write()
+      setReread('wait')
       plan.refetch()
     } catch (e) {
       setFailed(refusalOf(e))
@@ -266,16 +311,34 @@ export function HeldReview({
     }
   }
   const approve = async () => {
-    if (!data || !approval) return
+    if (!snap) return
+    const approved = approvalOf(snap)
+    const ask: [string, string] = [`approve-held:${deployId}`, snap.fingerprint]
     setRefused(null)
     try {
-      const out = await createDeployment(host, status, envId, approval, { commit: approval.commit }, keyOf())
-      void hubOf(host).refresh(true)
+      const out = await createDeployment(
+        host,
+        status,
+        envId,
+        approved,
+        { commit: approved.commit },
+        dialogWriteKey(...ask),
+      )
+      settleWriteKey(...ask)
+      // The new deployment is in the page's list before the page opens it.
+      await hubOf(host).refresh(true)
       go({ at: 'deploy', env: envId, ...(out?.id ? { deploy: out.id } : {}) })
     } catch (e) {
+      settleWriteKey(...ask, e)
       setRefused(refusalOf(e))
       plan.refetch()
     }
+  }
+  const onLayout = (entries: PostgresLayoutEntry[]) => {
+    if (!entries.length || busy) return
+    // The layout is the project's: with other environments, saying yes is a choice for their next deploys too.
+    if ((status.project?.environments.length ?? 0) > 1) setLayoutAsk(entries)
+    else void change(() => setPostgresLayout(host, status, envId, entries))
   }
   const cancel = async () => {
     await cloudWrite(host, status, envId, 'POST', `/deployments/${deployId}/cancel`)
@@ -300,14 +363,21 @@ export function HeldReview({
         actions={
           <>
             {consoleUrl ? <LinkButton href={consoleUrl}>Open in iii cloud</LinkButton> : null}
+            <Button size="sm" variant="secondary" onClick={() => go({ at: 'deploy', env: envId })}>
+              Go to the check
+            </Button>
             <Button size="sm" variant="secondary" onClick={() => setAsking('cancel')}>
               Cancel this deployment
             </Button>
             <Button
               size="sm"
               variant="primary"
-              disabled={!approval || busy || !!why}
-              onClick={() => setAsking('approve')}
+              disabled={!approval || busy || plan.loading || reread !== 'no' || !!why}
+              onClick={() => {
+                setChanged(false)
+                setSnap(data ?? null)
+                setAsking('approve')
+              }}
             >
               Approve and deploy
             </Button>
@@ -316,6 +386,13 @@ export function HeldReview({
       />
       {why ? <p className="iii-cloud-held-why">{why}</p> : null}
 
+      {changed ? (
+        <Notice
+          variant="warn"
+          headline="The plan changed while you were reviewing it"
+          detail="What approving creates may be different now. Read what it creates below, then approve again."
+        />
+      ) : null}
       {refused ? (
         <Notice
           variant="warn"
@@ -370,6 +447,7 @@ export function HeldReview({
             ) : (
               <p className="iii-cloud-held-none">The plan creates no resources.</p>
             )}
+            {p.resources.some(choosableTier) ? <p className="iii-cloud-held-help">{saved}</p> : null}
           </cl.Panel>
 
           {layout ? (
@@ -381,9 +459,7 @@ export function HeldReview({
                     value={layout.preset ?? 'custom'}
                     options={layout.keys.map((k) => ({ value: k, label: PRESET_NAME[k] }))}
                     onChange={(k) => {
-                      if (k === 'custom' || busy) return
-                      const entries = layout.entriesOf(k)
-                      if (entries.length) void change(() => setPostgresLayout(host, status, envId, entries))
+                      if (k !== 'custom') onLayout(layout.entriesOf(k))
                     }}
                   />
                   <span className="iii-cloud-held-help">
@@ -415,11 +491,11 @@ export function HeldReview({
                           ]}
                           onChange={(v) => {
                             if (busy || v === (c.place.placement === 'same' ? 'same' : 'database')) return
-                            const entry: PostgresLayoutEntry =
+                            onLayout([
                               v === 'same'
                                 ? { alias: c.alias, placement: 'same', anchor }
-                                : { alias: c.alias, placement: 'database' }
-                            void change(() => setPostgresLayout(host, status, envId, [entry]))
+                                : { alias: c.alias, placement: 'database' },
+                            ])
                           }}
                         />
                       )}
@@ -427,6 +503,7 @@ export function HeldReview({
                   )
                 })}
               </ul>
+              <p className="iii-cloud-held-help">{saved}</p>
               <p className="iii-cloud-held-help">
                 Connections in the same database share its migrations and triggers; each has a login of its own. An
                 alias's place stays once an environment creates it, in every environment.
@@ -491,17 +568,39 @@ export function HeldReview({
         </>
       ) : null}
 
-      {p ? (
+      {snap && env?.production ? (
+        <TypedConfirm
+          open={asking === 'approve'}
+          onOpenChange={(o) => !o && setAsking(null)}
+          name={envName}
+          title={`Approve and deploy #${number} to ${envName}?`}
+          description={approvalCopy(snap.plan, number, envName)}
+          confirmLabel="Approve and deploy"
+          onConfirm={approve}
+        />
+      ) : snap ? (
         <ConfirmDialog
           open={asking === 'approve'}
           onOpenChange={(o) => !o && setAsking(null)}
           title={`Approve and deploy #${number} to ${envName}?`}
-          description={approvalCopy(p, number, envName)}
+          description={approvalCopy(snap.plan, number, envName)}
           confirmLabel="Approve and deploy"
           cancelLabel="Not yet"
           onConfirm={approve}
         />
       ) : null}
+      <ConfirmDialog
+        open={layoutAsk !== null}
+        onOpenChange={(o) => !o && setLayoutAsk(null)}
+        title={`Change the Postgres layout of ${project}?`}
+        description={`It is saved at once, before anything is approved, and every environment of ${project} uses it on its next deploy.`}
+        confirmLabel="Change the layout"
+        cancelLabel="Not yet"
+        onConfirm={async () => {
+          const entries = layoutAsk
+          if (entries) await change(() => setPostgresLayout(host, status, envId, entries))
+        }}
+      />
       <ConfirmDialog
         open={asking === 'cancel'}
         onOpenChange={(o) => !o && setAsking(null)}
@@ -515,6 +614,14 @@ export function HeldReview({
     </div>
   )
 }
+
+/** A new Postgres database whose tier the person can pick. */
+const choosableTier = (r: PlanResource) =>
+  isConnection(r) &&
+  (r.action === 'create' || r.action === 'rename_candidate') &&
+  r.postgres?.database !== 'attach' &&
+  !r.postgres?.tier_fixed &&
+  (r.postgres?.placement ?? 'database') === 'database'
 
 /** One resource of the plan: what it is, what happens to it, and for a new Postgres database its place and tier. */
 function ResourceRow({
@@ -530,12 +637,7 @@ function ResourceRow({
 }) {
   const tier = r.postgres?.tier ?? 'shared'
   const postgres = isConnection(r)
-  const choosable =
-    postgres &&
-    (r.action === 'create' || r.action === 'rename_candidate') &&
-    r.postgres?.database !== 'attach' &&
-    !r.postgres?.tier_fixed &&
-    (r.postgres?.placement ?? 'database') === 'database'
+  const choosable = choosableTier(r)
   return (
     <li className="iii-cloud-held-row">
       <span className="iii-cloud-held-name">

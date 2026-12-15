@@ -43,8 +43,9 @@ const withSecret = () => ({
   ),
 })
 
-type Opts = { config?: unknown; apply?: () => { status: number; body: unknown } }
-const mountConfig = async ({ config = withSecret(), apply }: Opts = {}) => {
+type Answer = () => { status: number; body: unknown }
+type Opts = { config?: unknown; apply?: Answer; draft?: Answer }
+const mountConfig = async ({ config = withSecret(), apply, draft }: Opts = {}) => {
   const reads = cloudAnswers({
     ...settingsBoards['secrets-place'].cloud,
     [apiPath('/config', DEV.id)]: config,
@@ -59,7 +60,7 @@ const mountConfig = async ({ config = withSecret(), apply }: Opts = {}) => {
       ...reads,
       'iii-cloud::api::write': (p: Record<string, unknown>) => {
         const path = String(p.path)
-        if (path.endsWith('/config/draft')) return { status: 200, body: config }
+        if (path.endsWith('/config/draft')) return draft?.() ?? { status: 200, body: config }
         if (path.endsWith('/config/apply'))
           return apply?.() ?? { status: 201, body: { ...configVersions.versions[0], number: 13 } }
         if (path.includes('/restore'))
@@ -235,5 +236,87 @@ describe('Restore in History', () => {
     await settle()
     expect((el.querySelector('button[aria-label="Restore v1"]') as HTMLButtonElement).disabled).toBe(true)
     expect(text()).toContain('Restore waits until the changes on Worker config are applied or discarded.')
+  })
+})
+
+describe('a credential typed into a credential-shaped field', () => {
+  const REF = ['$', '{API_KEY}'].join('')
+  const keyed = (value: unknown, draft: unknown) => ({
+    ...fixtureConfig,
+    draft_changed: false,
+    workers: fixtureConfig.workers.map((w) =>
+      w.name === 'http'
+        ? {
+            ...w,
+            fields: [{ key: 'auth.api_key', value, draft, source: 'ui', editable: true, applies: 'live' }],
+          }
+        : w,
+    ),
+  })
+  const LITERAL = 'sk-live-TYPED999'
+
+  it('is a problem that blocks Apply and is never shown in the bar or sent', async () => {
+    const h = await mountConfig({ config: keyed(REF, REF) })
+    await type(field('wc-http-auth_api_key'), LITERAL)
+    expect(bar()?.textContent).toContain('1 field to fix')
+    expect(text()).toContain('the value goes in Secrets & variables.')
+    expect(bar()?.textContent).not.toContain(LITERAL)
+    expect(bar()?.innerHTML).not.toContain(LITERAL)
+    await click(btn('Apply as v13'))
+    expect(el.querySelector('[role=alertdialog]')).toBeNull()
+    expect(JSON.stringify(writes(h.calls))).not.toContain(LITERAL)
+  })
+
+  it('a stored literal can still be reset, and Discard clears one left in the shared draft', async () => {
+    const h = await mountConfig({ config: keyed(REF, 'sk-live-STORED1') })
+    expect(el.innerHTML).not.toContain('sk-live-STORED1')
+    await click(el.querySelector('[aria-label="Reset auth.api_key"]'))
+    await settle()
+    expect(writes(h.calls).at(-1)?.body).toEqual({ workers: { http: { 'auth.api_key': null } } })
+    await type(field('wc-queue-adapter_config_max_attempts'), '5')
+    await click(btn('Discard'))
+    await settle()
+    expect(writes(h.calls).at(-1)?.body).toEqual({ workers: { http: { 'auth.api_key': null } } })
+    expect(JSON.stringify(writes(h.calls))).not.toContain('sk-live-STORED1')
+  })
+})
+
+describe('a refused write', () => {
+  const quiet = { ...fixtureConfig, draft_changed: false, workers: [fixtureConfig.workers[1]] }
+  const keyOf = (w: Record<string, unknown>) => w.idempotency_key
+
+  it('a 422 then a fixed body asks with a new key', async () => {
+    let n = 0
+    const h = await mountConfig({
+      config: quiet,
+      apply: () =>
+        ++n === 1
+          ? { status: 422, body: { code: 'INVALID', message: 'No.' } }
+          : { status: 201, body: { ...configVersions.versions[0], number: 13 } },
+    })
+    await type(field('wc-queue-adapter_config_max_attempts'), '5')
+    const go = async () => {
+      await click(btn('Apply as v13'))
+      await click([...el.querySelectorAll('[role=alertdialog] button')].find((b) => b.textContent === 'Apply as v13'))
+      await settle()
+    }
+    await go()
+    await go()
+    const applies = writes(h.calls).filter((x) => String(x.path).endsWith('/config/apply'))
+    expect(applies).toHaveLength(2)
+    expect(keyOf(applies[0])).not.toBe(keyOf(applies[1]))
+  })
+
+  it('a failed Reset reads the config again', async () => {
+    const h = await mountConfig({
+      config: withSecret(),
+      draft: () => ({ status: 500, body: { code: 'INTERNAL', message: 'Down.' } }),
+    })
+    const reads = () =>
+      h.calls.filter((c) => c.id === 'iii-cloud::api' && String(c.payload?.path).endsWith('/config')).length
+    const before = reads()
+    await click(el.querySelector('[aria-label="Reset auth.api_key"]'))
+    await settle()
+    expect(reads()).toBeGreaterThan(before)
   })
 })

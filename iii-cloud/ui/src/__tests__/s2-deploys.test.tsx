@@ -57,8 +57,13 @@ const deployButton = () =>
 const dep = (over: Partial<Deploy>): Deploy => ({ ...failedDeploy, ...over })
 
 describe('openDeploy (SC-02, UX-06)', () => {
-  it('a held deployment opens Review plan, a running one the Deploy screen; any other opens its record', () => {
-    const d = dep({ environment_id: 'e1', id: 'd1' })
+  it('a held deployment the page never saw opens Review plan; one it started and checked opens the Deploy screen', () => {
+    const d = dep({ environment_id: 'e1', id: 'd1', check_id: null, approved_by_worker: false, from_console: true })
+    expect(openDeploy({ ...d, status: 'needs_action', outcome: 'running', approved_by_worker: true })).toEqual({
+      at: 'deploy',
+      env: 'e1',
+      deploy: 'd1',
+    })
     expect(openDeploy({ ...d, status: 'needs_action', outcome: 'running' })).toEqual({
       at: 'deploy',
       env: 'e1',
@@ -272,7 +277,16 @@ describe("Home: another project's held deployment (SC-02, UX-06)", () => {
   })
 
   it('a held one opens Review plan after the switch', async () => {
-    const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
+    const held = {
+      ...billing,
+      deploy: {
+        ...billing.deploy,
+        status: 'needs_action' as const,
+        check_id: null,
+        approved_by_worker: false,
+        from_console: true,
+      },
+    }
     const h = await mount({ ...b.status, running_deploys: [held] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
     await click(homeOpen('billing', 'dev'))
     for (let i = 0; i < 5; i++) await flush()
@@ -442,5 +456,22 @@ describe('the phone account menu (UX-14)', () => {
     await click(el.querySelector('button[aria-label^="Account:"]'))
     const out = [...el.querySelectorAll('[role=menuitem]')].find((i) => i.textContent === 'Sign out')
     expect(out?.previousElementSibling?.tagName).toBe('HR')
+  })
+})
+
+describe('`/` on Home', () => {
+  it("focuses Home's own filter when typed inside the page, and nowhere else", async () => {
+    await mount(startStatus, ctx({ at: 'start' }), cloudAnswers(startCloud))
+    for (let i = 0; i < 5; i++) await flush()
+    const field = el.querySelector('input[aria-label="Filter by project, folder or branch"]')
+    expect(field).not.toBeNull()
+    const press = async (from: Element) => {
+      const e = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+      await act(async () => void from.dispatchEvent(e))
+      return e
+    }
+    expect((await press(document.body)).defaultPrevented).toBe(false)
+    expect((await press(el.querySelector('header button') as Element)).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(field)
   })
 })

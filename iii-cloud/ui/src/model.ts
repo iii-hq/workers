@@ -25,7 +25,7 @@ export const PAGE_ID = 'iii-cloud'
 export const EVENTS_FN = 'iii::iii-cloud-ui::events'
 export const CALL_IDS = ['connect', 'check', 'secret', 'deploy', 'watch', 'propose'].map((n) => `iii-cloud::${n}`)
 
-export const sha7 = (sha: string) => sha.slice(0, 7)
+export const sha7 = (sha: string | null | undefined) => sha?.slice(0, 7) ?? ''
 
 /**
  * What a deploy takes from, in running text: the branch the person works on, else the folder's, else the commit.
@@ -670,7 +670,7 @@ export function servingNamed(
   const c = cloud.find((d) => d.id === id)
   const l = s.deploys.find((d) => d.id === id)
   const number = c?.number ?? l?.number
-  const sha = l?.commit.sha ?? c?.commit.sha
+  const sha = l?.commit.sha ?? c?.commit?.sha
   return id && number != null && sha ? { number, sha } : null
 }
 
@@ -706,10 +706,10 @@ export function liveOf(list: CloudDeployment[] | null | undefined, nextCursor?: 
     return {
       label: newest.status === 'failed' ? 'Last deployment failed' : st.label,
       tone: st.tone,
-      sha: newest.commit.sha,
+      sha: newest.commit?.sha ?? null,
     }
   }
-  if (current) return { label: 'Live', tone: 'ok', sha: current.commit.sha }
+  if (current) return { label: 'Live', tone: 'ok', sha: current.commit?.sha ?? null }
   // No current row, but something may be live (a rollback to a deployment beyond the list's first page): the one rule
   // of `listMayHideServing`, so this and the footer cannot disagree; it is live, and the list can't say which.
   if (listMayHideServing({ deployments: list, next_cursor: nextCursor }))

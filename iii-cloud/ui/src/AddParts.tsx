@@ -4,7 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
 import { ArrowUp, Check, Cloud, Folder, FolderGit2, X } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useFolders } from './AddProject'
 import { plainMessage, tilde } from './model'
 import { BackLink, ListRow, Notice, Tile } from './parts'
@@ -38,6 +38,11 @@ function Steps({ step, last }: { step: AddStep; last?: string }) {
  * (an eyebrow, the title, the steps and the way out), the body with the way back and the lead, and `foot`, the band
  * that stays at the bottom with the one action.
  */
+/** What Tab can reach inside the sheet. */
+const TABBABLE = 'a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])'
+/** What had focus before the first sheet opened. */
+let opener: HTMLElement | null = null
+
 export function AddPage({
   step,
   narrow,
@@ -65,6 +70,30 @@ export function AddPage({
   /** The third step's name, when it is not Check. */
   last?: string
 }) {
+  // A modal sheet: focus goes to its heading when it opens, Tab stays inside it, and focus returns to what opened it.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const [from] = useState(() => document.activeElement)
+  useEffect(() => {
+    // A step is another AddPage: the opener is the one from before the first sheet, never a control inside a sheet.
+    if (from instanceof HTMLElement && !from.closest('.iii-cloud-sheet')) opener = from
+    heading.current?.focus()
+    return () =>
+      queueMicrotask(() => {
+        if (document.querySelector('.iii-cloud-sheet')) return
+        opener?.focus()
+        opener = null
+      })
+  }, [from])
+  const trap = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Tab') return
+    const all = [...e.currentTarget.querySelectorAll<HTMLElement>(TABBABLE)].filter((n) => !n.hasAttribute('disabled'))
+    const last = all.length - 1
+    const at = all.indexOf(document.activeElement as HTMLElement)
+    if (e.shiftKey ? at <= 0 : at === last || at < 0) {
+      e.preventDefault()
+      all[e.shiftKey ? last : 0]?.focus()
+    }
+  }
   return (
     <div className="iii-cloud-sheetroot" data-narrow={narrow ? '' : undefined}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the scrim is a pointer shortcut; Close and Escape are the keyboard's. */}
@@ -77,6 +106,7 @@ export function AddPage({
         aria-label="Add a project"
         data-narrow={narrow ? '' : undefined}
         onKeyDown={(e) => {
+          trap(e)
           if (e.key === 'Escape' && onClose && !e.defaultPrevented) {
             e.preventDefault()
             onClose()
@@ -92,7 +122,9 @@ export function AddPage({
               </IconButton>
             ) : null}
           </div>
-          <h1 className="iii-cloud-sheettitle">{title}</h1>
+          <h1 className="iii-cloud-sheettitle" ref={heading} tabIndex={-1}>
+            {title}
+          </h1>
           <Steps step={step} last={last} />
         </header>
         <div className="iii-cloud-sheetbody">

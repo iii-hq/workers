@@ -1,6 +1,7 @@
 // Review plan of a held deployment: what it shows, the confirmation's copy, the approval's request (If-Match), the
 // refused write (409 stale plan, 403 role), the layout choices, and the way in from every place that pointed to
 // iii cloud's website for a held deployment.
+import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import { routeOf } from '../AlertOverlay'
 import { approvalOf, deploymentRequest } from '../cloudData'
@@ -8,10 +9,11 @@ import { alerts } from '../fixtures/alerts'
 import { apiPath, base, DEPLOY_BASE, ENV, NOW, planHeld31, T } from '../fixtures/base'
 import { cloudData, held, heldCommit } from '../fixtures/cloud-data'
 import { approvalCopy, approvesWhat, expiresIn, hasLayout, layoutOf, stalePlan } from '../HeldReview'
+import { hubOf } from '../hub'
 import { openDeploy } from '../openDeploy'
 import { routeFromContext } from '../route'
 import type { Deploy, FullPlan, PlanReview, Status } from '../types'
-import { btn, click, cloudAnswers, ctx, el, flush, mount, text, usePage } from './util'
+import { btn, click, cloudAnswers, ctx, el, flush, mount, text, type, usePage } from './util'
 
 usePage()
 
@@ -49,6 +51,12 @@ const listed = {
 const answers = (extra: Record<string, unknown> = {}) => ({
   ...cloudAnswers({ ...cloudData(), [apiPath('/deployments', ENV.id)]: listed, ...extra }),
 })
+/** Approve and deploy on production: the environment's name is typed, then the dialog's own button. */
+const confirmApprove = async () => {
+  await click(btn('Approve and deploy'))
+  await type(el.querySelector('[aria-label="Type production to confirm"]'), 'production')
+  await click([...el.querySelectorAll('button')].filter((b) => b.textContent === 'Approve and deploy').at(-1))
+}
 const writes = (h: Awaited<ReturnType<typeof mount>>) =>
   h.calls.filter((c) => c.id === 'iii-cloud::api::write').map((c) => c.payload as Record<string, unknown>)
 
@@ -110,9 +118,7 @@ describe('approving', () => {
   it('posts the commit with the confirmations and the plan fingerprint as If-Match', async () => {
     const h = await mount(status, ctx(route), answers())
     await flush()
-    await click(btn('Approve and deploy'))
-    const confirm = [...el.querySelectorAll('button')].filter((b) => b.textContent === 'Approve and deploy').at(-1)
-    await click(confirm)
+    await confirmApprove()
     await flush()
     const w = writes(h).find((x) => x.method === 'POST' && String(x.path).endsWith('/deployments'))
     expect(w).toMatchObject({
@@ -129,8 +135,7 @@ describe('approving', () => {
       'iii-cloud::api::write': () => ({ status: 409, body: stale }),
     })
     await flush()
-    await click(btn('Approve and deploy'))
-    await click([...el.querySelectorAll('button')].filter((b) => b.textContent === 'Approve and deploy').at(-1))
+    await confirmApprove()
     await flush()
     expect(text()).toContain('The plan changed since you opened it')
     expect(text()).toContain('The plan changed since it was reviewed.')
@@ -152,8 +157,7 @@ describe('approving', () => {
       }),
     })
     await flush()
-    await click(btn('Approve and deploy'))
-    await click([...el.querySelectorAll('button')].filter((b) => b.textContent === 'Approve and deploy').at(-1))
+    await confirmApprove()
     await flush()
     expect(text()).toContain("iii cloud didn't approve it")
     expect(text()).toContain('Only an Owner or Admin can approve a deployment of production.')
@@ -176,6 +180,16 @@ describe('approving', () => {
       expect.objectContaining({ method: 'POST', path: expect.stringMatching(/\/deployments\/dep-held\/cancel$/) }),
     )
   })
+})
+
+const pgRes = (alias: string) => ({
+  kind: 'database' as const,
+  alias,
+  mode: 'managed' as const,
+  action: 'create' as const,
+  via: 'database',
+  binding: `DATABASE_${alias.toUpperCase()}_URL`,
+  postgres: { database: 'new' as const, tier: 'shared' as const, placement: 'database' as const },
 })
 
 describe('the Postgres layout', () => {
@@ -264,5 +278,207 @@ describe('every place that pointed to iii cloud for a held deployment opens Revi
     await click(btn('Review plan'))
     await flush()
     expect(text()).toContain('Review plan for #42')
+  })
+})
+
+describe('whose deployment it is, and what iii cloud says of it', () => {
+  it("another environment's record never plans or approves here", async () => {
+    const other = { ...heldDeploy, environment_id: 'other-env' }
+    await mount(
+      { ...base, deploys: [other] },
+      ctx(route),
+      answers({ [apiPath('/deployments', ENV.id)]: { deployments: [] } }),
+    )
+    await flush()
+    expect(text()).toContain('Deployment not found')
+    expect(btn('Approve and deploy')).toBeNull()
+  })
+
+  it("iii cloud's canceled wins over a stale needs_action in the worker's record", async () => {
+    const canceled = { deployments: [{ ...listed.deployments[0], status: 'canceled' }] }
+    await mount(status, ctx(route), answers({ [apiPath('/deployments', ENV.id)]: canceled }))
+    await flush()
+    expect(text()).toContain('#42 no longer waits for you')
+    expect(btn('Approve and deploy')).toBeNull()
+  })
+})
+
+describe('uploaded code', () => {
+  it('shows what it is, offers only Open in iii cloud, never plans or dereferences a null commit', async () => {
+    const up = {
+      deployments: [
+        { ...listed.deployments[0], commit: null, source: { kind: 'upload', size: 1024, upload_id: 'up-1' } },
+      ],
+    }
+    const h = await mount(status, ctx(route), answers({ [apiPath('/deployments', ENV.id)]: up }))
+    await flush()
+    expect(text()).toContain('#42 waits for you')
+    expect(text()).toContain('Its code came from your CI')
+    expect(btn('Approve and deploy')).toBeNull()
+    expect([...el.querySelectorAll('a')].some((a) => a.getAttribute('href') === heldDeploy.console_url)).toBe(true)
+    expect(h.calls.some((c) => String(c.payload?.path).includes('/plan'))).toBe(false)
+  })
+})
+
+describe('the way in', () => {
+  it('a production approval types the name, and Go to the check is on the page', async () => {
+    const h = await mount(status, ctx(route), answers())
+    await flush()
+    expect(btn('Go to the check')).toBeTruthy()
+    await click(btn('Approve and deploy'))
+    const go = [...el.querySelectorAll('button')].filter((b) => b.textContent === 'Approve and deploy').at(-1)
+    expect((go as HTMLButtonElement).disabled).toBe(true)
+    await type(el.querySelector('[aria-label="Type production to confirm"]'), 'production')
+    expect((go as HTMLButtonElement).disabled).toBe(false)
+    expect(writes(h)).toEqual([])
+  })
+})
+
+describe('the confirmation belongs to the plan it was opened on', () => {
+  it('closes and says the plan changed when a re-read brings another fingerprint', async () => {
+    let fp = held.fingerprint
+    let refreshed = status.refreshed_at
+    const h = await mount(() => ({ ...status, refreshed_at: refreshed }), ctx(route), {
+      ...answers(),
+      'iii-cloud::api': (p: Record<string, unknown>) =>
+        String(p.path).endsWith('/plan')
+          ? { status: 200, body: { ...held, fingerprint: fp } }
+          : (answers()['iii-cloud::api'] as (p: Record<string, unknown>) => unknown)(p),
+    })
+    await flush()
+    await click(btn('Approve and deploy'))
+    expect(text()).toContain('Approve and deploy #42 to production?')
+    fp = 'f'.repeat(64)
+    refreshed = new Date().toISOString()
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    await flush()
+    expect(text()).not.toContain('Approve and deploy #42 to production?')
+    expect(text()).toContain('The plan changed while you were reviewing it')
+  })
+
+  it('Approve waits for the plan to be read again after a layout choice', async () => {
+    const two = {
+      ...held,
+      plan: { ...held.plan, resources: [pgRes('primary'), pgRes('analytics')] } as FullPlan,
+    }
+    let release: () => void = () => {}
+    let gated = false
+    await mount(status, ctx(route), {
+      ...answers({ [apiPath('/plan', ENV.id)]: two }),
+      'iii-cloud::api': (p: Record<string, unknown>) => {
+        const out = (
+          answers({ [apiPath('/plan', ENV.id)]: two })['iii-cloud::api'] as (p: Record<string, unknown>) => unknown
+        )(p)
+        return gated && String(p.path).endsWith('/plan')
+          ? new Promise((r) => {
+              release = () => r(out)
+            })
+          : out
+      },
+      'iii-cloud::api::write': () => {
+        gated = true
+        return { status: 200, body: { plan: two.plan, can_deploy: true } }
+      },
+    })
+    await flush()
+    await click([...el.querySelectorAll('[role=radio], button')].find((b) => b.textContent === 'One database'))
+    await flush()
+    expect((btn('Approve and deploy') as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => release())
+    await flush()
+    expect((btn('Approve and deploy') as HTMLButtonElement).disabled).toBe(false)
+  })
+})
+
+describe("the layout is the project's", () => {
+  const stagingEnv = { ...ENV, id: 'e2', name: 'staging', production: false }
+  const two = {
+    ...held,
+    plan: { ...held.plan, resources: [pgRes('primary'), pgRes('analytics')] } as FullPlan,
+  }
+  it('says it is saved at once for every environment, and asks first when there are others', async () => {
+    const many = {
+      ...status,
+      project: { ...(status.project as NonNullable<Status['project']>), environments: [ENV, stagingEnv] },
+    }
+    const h = await mount(many, ctx(route), {
+      ...answers({ [apiPath('/plan', ENV.id)]: two }),
+      'iii-cloud::api::write': () => ({ status: 200, body: { plan: two.plan, can_deploy: true } }),
+    })
+    await flush()
+    expect(text()).toContain('Saved at once for')
+    expect(text()).toContain("every environment's next deploy uses it")
+    await click([...el.querySelectorAll('[role=radio], button')].find((b) => b.textContent === 'One database'))
+    expect(text()).toContain('Change the Postgres layout of')
+    expect(writes(h)).toEqual([])
+    await click(btn('Change the layout'))
+    await flush()
+    expect(writes(h)[0]).toMatchObject({ method: 'POST' })
+  })
+})
+
+describe('approving: the key and the page that opens', () => {
+  const pending = (h: Awaited<ReturnType<typeof mount>>) =>
+    writes(h).filter((x) => x.method === 'POST' && String(x.path).endsWith('/deployments'))
+
+  it('an answered refusal retires the key; the next approval is a new ask', async () => {
+    const h = await mount(status, ctx(route), {
+      ...answers(),
+      'iii-cloud::api::write': () => ({ status: 403, body: { code: 'FORBIDDEN', message: 'No.' } }),
+    })
+    await flush()
+    await confirmApprove()
+    await flush()
+    await confirmApprove()
+    await flush()
+    const keys = pending(h).map((x) => x.idempotency_key)
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).not.toBe(keys[1])
+  })
+
+  it('a timeout keeps the key', async () => {
+    const h = await mount(status, ctx(route), {
+      ...answers(),
+      'iii-cloud::api::write': () => {
+        throw new Error('timeout')
+      },
+    })
+    await flush()
+    await confirmApprove()
+    await flush()
+    await confirmApprove()
+    await flush()
+    const keys = pending(h).map((x) => x.idempotency_key)
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBe(keys[1])
+  })
+
+  it('opens the new deployment only after the page read it', async () => {
+    const created = { ...heldDeploy, id: 'dep-new', number: 43, status: 'in_progress' as const }
+    let wrote = false
+    let release: () => void = () => {}
+    const slow = new Promise<void>((r) => {
+      release = r
+    })
+    await mount(
+      (() => (wrote ? slow.then(() => ({ ...status, deploys: [created, heldDeploy] })) : status)) as never,
+      ctx(route),
+      {
+        ...answers(),
+        'iii-cloud::api::write': () => {
+          wrote = true
+          return { status: 201, body: { ...listed.deployments[0], id: 'dep-new', number: 43 } }
+        },
+      },
+    )
+    await flush()
+    await confirmApprove()
+    await flush()
+    expect(text()).not.toContain('Deployment not found')
+    expect(text()).toContain('Review plan for #42')
+    await act(async () => release())
+    await flush()
+    expect(text()).not.toContain('Deployment not found')
+    expect(text()).not.toContain('Review plan for #42')
   })
 })

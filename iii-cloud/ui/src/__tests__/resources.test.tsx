@@ -349,3 +349,40 @@ describe('the changes are the person’s, each behind a confirmation', () => {
     expect(byText('button', 'Rotate credentials')).toBeUndefined()
   })
 })
+
+describe('after a refused Force revoke', () => {
+  it('reads the resources again and the dialog lists what iii cloud reports now', async () => {
+    const rot = (ids: string[]) => ({
+      id: 'rot-9',
+      state: 'stalled' as const,
+      credential_id: 'cred-owner',
+      generation: 3,
+      delivery_done: true,
+      overlap_until: null,
+      affected_deployment_ids: ids,
+    })
+    const answers = cloudAnswers(resourcesAnswers())
+    let reads = 0
+    const h = await mount(base, ctx({ at: 'resources', env: ENV.id }), {
+      'iii-cloud::api': (p: Record<string, unknown>) => {
+        if (String(p.path) !== apiPath('/resources')) return (answers['iii-cloud::api'] as (p: object) => unknown)(p)
+        reads += 1
+        const ids = reads === 1 ? ['11111111-aaaa-bbbb-cccc-000000000001'] : ['22222222-aaaa-bbbb-cccc-000000000002']
+        return { status: 200, body: { resources: [{ ...pg, rotation: rot(ids) }] } }
+      },
+      'iii-cloud::api::write': () => {
+        throw Object.assign(new Error('The list of releases changed.'), { code: 'CONFLICT', status: 409 })
+      },
+    })
+    for (let i = 0; i < 4; i++) await flush()
+    await click(btn('Force revoke the old login'))
+    expect(el.querySelector('[role=dialog]')?.textContent).toContain('11111111')
+    await click(btn('Force revoke'))
+    for (let i = 0; i < 3; i++) await flush()
+    expect(reads).toBeGreaterThan(1)
+    const d = el.querySelector('[role=dialog]')?.textContent
+    expect(d).toContain('22222222')
+    expect(d).not.toContain('11111111')
+    expect(writes(h)).toHaveLength(1)
+  })
+})

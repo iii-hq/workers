@@ -94,7 +94,7 @@ function rowsOf(mine: Deploy[], cloud: DeploymentList | null): Row[] {
 /** What a cloud-only deployment is called: a rollback what it went back to, else its commit's message, else its sha. */
 function cloudTitle(c: CloudDeployment, back: number | null): ReactNode {
   if (c.type === 'rollback' && back) return `Rolled back to #${back}`
-  return c.commit.message?.split('\n')[0] || <Mono>{sha7(c.commit.sha)}</Mono>
+  return c.commit?.message?.split('\n')[0] || <Mono>{sha7(c.commit?.sha)}</Mono>
 }
 
 /** The filter tabs' kinds: where a row counts. */
@@ -481,7 +481,7 @@ export function Deployments({
                       const [from, checked] = sourceOf(
                         i.o,
                         (d ?? (c as CloudDeployment)).type,
-                        c?.commit.branch,
+                        c?.commit?.branch ?? undefined,
                         d ? agentNote(status, d) : null,
                       )
                       const length =
@@ -490,7 +490,7 @@ export function Deployments({
                           : ''
                       const pips = pipsOf(r)
                       const title = d ? titleOf(d, back) : cloudTitle(c as CloudDeployment, back)
-                      const sha = sha7((d ?? (c as CloudDeployment)).commit.sha)
+                      const sha = sha7((d ?? (c as CloudDeployment)).commit?.sha)
                       const sub = bad && d ? failureTitle(d) : null
                       const replaced =
                         d?.outcome === 'canceled' && d.replaced_by
@@ -523,7 +523,7 @@ export function Deployments({
                               </span>
                               <span className="iii-cloud-desc">
                                 <Mono>{sha}</Mono>
-                                {c?.commit.branch ? ` · ${c.commit.branch}` : ''}
+                                {c?.commit?.branch ? ` · ${c.commit.branch}` : ''}
                               </span>
                               {sub ? <span className="iii-cloud-dep-fail">{sub}</span> : null}
                               {replaced ? <span className="iii-cloud-desc">{replaced}</span> : null}

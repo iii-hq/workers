@@ -33,10 +33,11 @@ const settle = async () => {
 const path = where
 const rows = () => [...el.querySelectorAll('li.iii-cloud-dep')]
 const rowOf = (n: number) => rows().find((r) => r.textContent?.startsWith(`#${n}`))
-const cloud = cloudAnswers({
+const cloudMap = {
   [apiPath('/deployments', DEV.id)]: devList,
   [apiPath('/deployments')]: { deployments: [] },
-})
+}
+const cloud = cloudAnswers(cloudMap)
 
 describe("Deployments: iii cloud's list", () => {
   it('lists iii cloud\'s deployments when this machine has no records of them, and never says "No deployments yet"', async () => {
@@ -448,9 +449,27 @@ describe('on a narrow pane (Phone-Failed)', () => {
 
 describe('Open on a row', () => {
   it('each Open names its deployment; a held one opens Review plan; a failed one its record', async () => {
-    const held = { ...devDeploys[0], status: 'needs_action' as const, outcome: 'running' as const, finished_at: null }
+    // One the worker never saw (no check, no approval of its own): its plan is read and approved here.
+    const held = {
+      ...devDeploys[0],
+      status: 'needs_action' as const,
+      outcome: 'running' as const,
+      finished_at: null,
+      check_id: null,
+      approved_by_worker: false,
+      from_console: true,
+    }
     const status = { ...envPageStatus, deploys: [held, ...devDeploys.slice(1)] }
-    await mount(status, ctx({ at: 'deployments', env: DEV.id }), cloud)
+    // iii cloud's list says it is held too (its word wins over the worker's record).
+    const heldList = {
+      ...devList,
+      deployments: devList.deployments.map((d) => (d.id === held.id ? { ...d, status: 'needs_action' } : d)),
+    }
+    await mount(
+      status,
+      ctx({ at: 'deployments', env: DEV.id }),
+      cloudAnswers({ ...cloudMap, [apiPath('/deployments', DEV.id)]: heldList }),
+    )
     await settle()
     expect(btn(`Open deployment #${held.number}`)).toBeTruthy()
     await click(btn(`Open deployment #${held.number}`))

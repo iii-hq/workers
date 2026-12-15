@@ -201,19 +201,44 @@ describe('the frame', () => {
     expect(el.querySelector('[data-open]')).toBeNull()
   })
 
-  it('Find: lists matches as typed, a choice runs, `/` focuses it from anywhere but a field', async () => {
+  it('Find: lists matches as typed, a choice runs, `/` inside the page focuses it unless a field or a dialog has it', async () => {
     const run = vi.fn()
     await show(
-      <cl.Find
-        items={[
-          { key: 'a', label: 'registry', sub: '~/workspaces/registry', group: 'Project', run },
-          { key: 'b', label: 'Deployment #6', group: 'Deployment', run: vi.fn() },
-        ]}
-      />,
+      // The page root: `/` is its `onKeyDown`, never a window listener.
+      // biome-ignore lint/a11y/noStaticElementInteractions: the test's page root
+      <div onKeyDown={cl.onSlash}>
+        <button type="button">elsewhere</button>
+        <cl.Find
+          items={[
+            { key: 'a', label: 'registry', sub: '~/workspaces/registry', group: 'Project', run },
+            { key: 'b', label: 'Deployment #6', group: 'Deployment', run: vi.fn() },
+          ]}
+        />
+      </div>,
     )
     const input = el.querySelector('input') as HTMLInputElement
-    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: '/' })))
+    const press = async (from: Element) => {
+      const e = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+      await act(async () => void from.dispatchEvent(e))
+      return e
+    }
+    // Outside the page root nothing is taken.
+    expect((await press(document.body)).defaultPrevented).toBe(false)
+    expect(document.activeElement).not.toBe(input)
+    // A key typed in a field stays in it.
+    expect((await press(input)).defaultPrevented).toBe(false)
+    await act(async () => (el.querySelector('button') as HTMLElement).focus())
+    expect((await press(el.querySelector('button') as Element)).defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(input)
+    await act(async () => input.blur())
+    // With a dialog open in the page, the key does not move focus behind its scrim.
+    const modal = document.createElement('div')
+    modal.setAttribute('role', 'dialog')
+    el.firstElementChild?.append(modal)
+    expect((await press(el.querySelector('button') as Element)).defaultPrevented).toBe(false)
+    expect(document.activeElement).not.toBe(input)
+    modal.remove()
+    await act(async () => input.focus())
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
     await act(async () => {
       set?.call(input, 'reg')
