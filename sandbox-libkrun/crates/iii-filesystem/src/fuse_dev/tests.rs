@@ -220,6 +220,122 @@ fn the_live_view_answers_a_kernel_through_the_device_loop() {
     issuer.join().unwrap().unwrap();
 }
 
+fn take(s: &mut UnixStream, n: usize) -> io::Result<Vec<u8>> {
+    let mut b = vec![0; n];
+    s.read_exact(&mut b).map(|()| b)
+}
+/// An issuer that answers the live-read protocol as the test says, including
+/// replies a correct issuer never sends. `None` is a correct reply.
+fn raw_issuer(mut s: UnixStream, mut statuses: Vec<Option<u8>>) -> thread::JoinHandle<()> {
+    statuses.reverse();
+    thread::spawn(move || {
+        let mut op = [0];
+        while s.read_exact(&mut op).is_ok() {
+            let answer = (|| -> io::Result<Vec<u8>> {
+                Ok(match op[0] {
+                    // LIST: a count over the 1024-entry limit.
+                    1 => vec![0, 0x04, 0x01],
+                    // LOOKUP: any name is node 2, five bytes.
+                    2 => {
+                        let n = take(&mut s, 1)?[0] as usize;
+                        take(&mut s, n)?;
+                        [&[0u8][..], &2u64.to_be_bytes(), &5u64.to_be_bytes()].concat()
+                    }
+                    3 => {
+                        let node = u64::from_be_bytes(take(&mut s, 8)?.try_into().unwrap());
+                        match statuses.pop().flatten() {
+                            Some(status) => vec![status],
+                            None => [&[0u8][..], &u64::from(node != 1).to_be_bytes()].concat(),
+                        }
+                    }
+                    // READ: one byte more than requested.
+                    4 => {
+                        take(&mut s, 16)?;
+                        let count = u32::from_be_bytes(take(&mut s, 4)?.try_into().unwrap());
+                        let data = vec![b'x'; count as usize + 1];
+                        [&[0u8][..], &(count + 1).to_be_bytes(), &data].concat()
+                    }
+                    _ => return Err(io::ErrorKind::InvalidData.into()),
+                })
+            })();
+            match answer {
+                Ok(answer) if s.write_all(&answer).is_ok() => (),
+                _ => return,
+            }
+        }
+    })
+}
+
+/// The Python view's error edges, now the VM backend's, through the loop.
+#[test]
+fn issuer_failures_reach_the_kernel_as_the_python_view_mapped_them() {
+    let getattr = GetattrIn::default();
+    let (host, peer) = UnixStream::pair().unwrap();
+    // Status 1..5 of the probe after the root probe.
+    let statuses = [None, Some(1), Some(2), Some(3), Some(4), Some(5)];
+    let issuer = raw_issuer(host, statuses.to_vec());
+    let (mut kernel, server) = serving(Arc::new(LiveViewFs::connect(peer).unwrap()));
+    kernel.init();
+    for errno in [
+        libc::ENOENT,
+        libc::EACCES,
+        libc::EFBIG,
+        libc::ENOSPC,
+        libc::EIO,
+    ] {
+        assert_eq!(
+            kernel.call(Opcode::Getattr, 1, getattr.as_slice()).0,
+            -errno
+        );
+    }
+    // A reserved name is refused here; the issuer would have answered node 2.
+    assert_eq!(
+        kernel.call(Opcode::Lookup, 1, name(c".iIi")).0,
+        -libc::ENOENT
+    );
+    assert_eq!(kernel.call(Opcode::Lookup, 3, name(c"n")).0, -libc::ENOTDIR);
+    let entry: EntryOut = kernel.ok(Opcode::Lookup, 1, name(c"n"));
+    assert_eq!(entry.nodeid, 2);
+    let (error, _) = kernel.call(Opcode::Opendir, 2, OpenIn::default().as_slice());
+    assert_eq!(error, -libc::ENOTDIR);
+    let (error, _) = kernel.call(Opcode::Open, 1, OpenIn::default().as_slice());
+    assert_eq!(error, -libc::EISDIR);
+    let open: OpenOut = kernel.ok(Opcode::Open, 2, OpenIn::default().as_slice());
+    let read = ReadIn {
+        fh: open.fh,
+        size: 3,
+        ..Default::default()
+    };
+    // A longer reply than requested loses the lane: EIO now and after.
+    assert_eq!(kernel.call(Opcode::Read, 2, read.as_slice()).0, -libc::EIO);
+    assert_eq!(
+        kernel.call(Opcode::Getattr, 1, getattr.as_slice()).0,
+        -libc::EIO
+    );
+    issuer.join().unwrap();
+    drop(kernel);
+    assert!(server.join().unwrap().is_err());
+
+    // A listing over 1024 entries.
+    let (host, peer) = UnixStream::pair().unwrap();
+    let issuer = raw_issuer(host, Vec::new());
+    let (mut kernel, server) = serving(Arc::new(LiveViewFs::connect(peer).unwrap()));
+    kernel.init();
+    let dir: OpenOut = kernel.ok(Opcode::Opendir, 1, OpenIn::default().as_slice());
+    let list = ReadIn {
+        fh: dir.fh,
+        size: 4096,
+        ..Default::default()
+    };
+    assert_eq!(
+        kernel.call(Opcode::Readdir, 1, list.as_slice()).0,
+        -libc::EIO
+    );
+    issuer.join().unwrap();
+    drop(kernel);
+    assert!(server.join().unwrap().is_err());
+}
+
 /// A small read-write backend: only what the loop must carry.
 #[derive(Default)]
 struct Memory(Mutex<HashMap<u64, Vec<u8>>>);
