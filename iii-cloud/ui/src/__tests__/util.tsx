@@ -71,10 +71,10 @@ export const where = () => {
     return el.querySelector('[role=toolbar] nav, [role=toolbar] h2')?.textContent
   const name = (label: string) => top.querySelector(`[aria-label^="${label}"] .iii-cloud-topname`)?.textContent
   // A place's title: the bar's, or a title row of its own (Deployments, canvas Ov6).
-  // (the Overview's head is the project's name, not a place's title)
+  // (the Overview's head is the project's name, not a place's title; Logs has an sr-only h1)
   const place = [
     ...el.querySelectorAll(
-      '[role=toolbar] h2, .iii-cloud-placetitle h2, .iii-cloud-set .iii-cloud-ovtitle, .cl-pagehead h2',
+      '[role=toolbar] h2, .iii-cloud-placetitle h2, .iii-cloud-set .iii-cloud-ovtitle, .cl-pagehead h2, h1.iii-cloud-sr',
     ),
   ].find((h) => !h.closest('.cl-ov-home'))?.textContent
   // A phone has one switcher for both: "registry · dev".
