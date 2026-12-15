@@ -29,14 +29,20 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-needs-reading {
   font-weight: 400;
 }
-/* A calm Home says it where the panel would be. */
-[data-iii-ui='iii-cloud'] .iii-cloud-start-calm {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 13px;
-  color: var(--color-ink-faint);
+/* Notices on this page are panels like the others. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start .iii-cloud-notice {
+  border-radius: var(--radius-md);
+}
+/* A KPI value still being read. */
+[data-iii-ui='iii-cloud'] .iii-cloud-skeleton-kpi {
+  display: block;
+  width: 56px;
+  height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-skeleton-cell {
+  display: block;
+  width: 48px;
+  height: 14px;
 }
 /* The account's line: who, then its buttons. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-account {
@@ -47,11 +53,11 @@
   min-width: 0;
   font-size: 13px;
 }
+/* The words take the line they need and the buttons wrap under them, never over them. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-account > .iii-cloud-grow {
+  flex: 1 1 260px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* The KPI strip's small charts fill their cell. */
@@ -65,28 +71,32 @@
   flex: 1;
   width: auto;
   min-width: 2px;
-  border-radius: 6px;
+  border-radius: 0;
 }
 /* A Needs-you row's action is drawn (the row is the button). */
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-act {
   display: inline-flex;
   align-items: center;
-  height: 30px;
-  padding: 0 12px;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-sm);
   background: var(--color-panel);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] button.cl-row:hover .iii-cloud-prow-act {
   background: var(--color-surface);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-more {
+/* "N more" under Needs you: its own class (the 28 px ⋯ button of the deployments list is .iii-cloud-more). */
+[data-iii-ui='iii-cloud'] .iii-cloud-needs-more {
+  min-height: 44px;
   color: var(--color-ink-faint);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 /* Filter field, tabs and the range. */
@@ -114,14 +124,14 @@
 
 /* The table: a raised panel, a header row, a group per project. One grid for every row. */
 [data-iii-ui='iii-cloud'] .iii-cloud-ptable {
-  --cols: minmax(200px, 1.1fr) minmax(240px, 2fr) minmax(120px, 0.8fr) minmax(130px, 1fr) 76px;
+  --cols: minmax(240px, 1.4fr) minmax(240px, 2fr) minmax(150px, 0.8fr) minmax(130px, 1fr) 64px;
   overflow: hidden;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-md);
   background: var(--color-panel);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ptable[data-traffic] {
-  --cols: minmax(190px, 1.1fr) minmax(240px, 2.6fr) 150px 72px 84px minmax(110px, 0.7fr) minmax(130px, 0.9fr) 76px;
+  --cols: minmax(240px, 1.5fr) minmax(220px, 2fr) 150px 72px 84px minmax(150px, 0.8fr) minmax(150px, 1fr) 64px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-main {
   position: relative;
@@ -131,11 +141,11 @@
   gap: 12px;
   box-sizing: border-box;
   min-height: 64px;
-  padding: 12px 16px;
+  padding: 9px 16px;
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-head {
-  min-height: 44px;
+  min-height: 36px;
   padding-block: 0;
   background: var(--color-surface);
 }
@@ -230,7 +240,7 @@
   flex: 1;
   width: auto;
   min-width: 2px;
-  border-radius: 6px;
+  border-radius: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-sub {
   overflow: hidden;
@@ -255,12 +265,16 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-track > span {
   display: block;
   height: 100%;
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-prow-track > span[data-tone='warn'] {
   background: var(--color-warn);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-agent > span:not(.iii-cloud-prow-sub) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-agent > [data-tone='warn'] {
   color: var(--cl-warn-ink);
@@ -288,8 +302,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -315,6 +329,14 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-prow-peek {
   background: var(--color-surface);
 }
+/* Peek actions: 28 px outline buttons, none filled. */
+[data-iii-ui='iii-cloud'] .iii-cloud-prow-peek .cl-peek-actions > button {
+  box-sizing: border-box;
+  height: 28px;
+  min-height: 0;
+  padding: 0 10px;
+  font-size: 12px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-peekline {
   display: flex;
   flex-wrap: wrap;
@@ -324,11 +346,13 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-none,
 [data-iii-ui='iii-cloud'] .iii-cloud-ptable-foot {
   margin: 0;
+  box-sizing: border-box;
+  min-height: 45px;
   padding: 12px 16px;
   border-top: 1px solid var(--color-edge);
   background: var(--color-surface);
   color: var(--color-ink-faint);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 /* Deployments: the cloud's table rows. */
@@ -354,7 +378,7 @@
   text-align: left;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-drow[data-head] {
-  min-height: 40px;
+  min-height: 36px;
   border-top: 0;
   background: var(--color-surface);
 }
@@ -430,6 +454,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-drow {
   grid-template-columns: 56px minmax(0, 1fr) auto;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-drow > :nth-child(n + 4) {
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-drow > :nth-child(n + 4),
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-drow[data-head] {
   display: none;
 }

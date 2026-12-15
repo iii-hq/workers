@@ -12,7 +12,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-sheetscrim {
   position: absolute;
   inset: 0;
-  background: color-mix(in oklch, var(--color-ink) 40%, transparent);
+  background: var(--color-scrim, color-mix(in oklch, black 55%, transparent));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sheet {
   position: relative;
@@ -48,9 +48,9 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sheettitle {
   margin: 0;
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 550;
-  line-height: 28px;
+  line-height: 26px;
   letter-spacing: -0.01em;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sheetroot[data-narrow] .iii-cloud-sheettitle {
@@ -401,7 +401,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-numrow {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1.6fr) 96px;
+  grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1.6fr) max-content;
   align-items: start;
   gap: 4px 12px;
   padding: 16px 0;
@@ -461,11 +461,13 @@
   padding-top: 10px;
   font-weight: 500;
   text-align: right;
+  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-numrow > .iii-cloud-add-acts {
   justify-self: end;
   padding-top: 8px;
   text-align: right;
+  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-numrow .iii-cloud-detail-value > :is(button, a) {
   align-self: flex-start;

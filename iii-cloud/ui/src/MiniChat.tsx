@@ -4,7 +4,7 @@
 // question with the choices as buttons; when it is done, what it made and the next action. What it says of the agent
 // comes from agentView (the same words as the bars); the lines and the questions come from `iii-cloud::agent::feed`.
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Checkbox, IconButton, Markdown, ShadcnTextarea } from '@iii-dev/console-ui'
+import { Button, Checkbox, Eyebrow, IconButton, Markdown, ShadcnTextarea } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import {
   ArrowUp,
@@ -333,7 +333,11 @@ function Frame({
       <header className="iii-cloud-mini-head">
         <Bot aria-hidden />
         <b>Your agent</b>
-        {scope ? <span className="iii-cloud-mini-scope">{scope}</span> : null}
+        {scope ? (
+          <span className="iii-cloud-mini-scope" title={scope}>
+            {scope}
+          </span>
+        ) : null}
         {word && mark ? (
           <span className="iii-cloud-mini-word">
             <StatePill tone={mark === 'ok' ? 'ok' : mark === 'warn' ? 'warn' : 'info'}>{word}</StatePill>
@@ -344,7 +348,9 @@ function Frame({
             {word ? <span className="iii-cloud-mini-word">{word}</span> : null}
           </>
         )}
-        <span className="iii-cloud-mini-since">{since}</span>
+        <span className="iii-cloud-mini-since" title={since}>
+          {since}
+        </span>
         {onClose ? (
           <IconButton label="Close" variant="ghost" onClick={onClose}>
             <X />
@@ -664,7 +670,7 @@ function Question({ text }: { text: string }) {
 }
 
 /**
- * The agent's question. One it can be answered here: its choices as buttons, the one it recommends the ink primary,
+ * The agent's question. One it can be answered here: its choices as outline buttons,
  * else all secondary; once sent, "Answer sent". Any other (several questions, several picks, or none read): the
  * questions as they are known, and the way to the full chat, where it is answered.
  */
@@ -693,7 +699,7 @@ function AskCard({
     <div className="iii-cloud-mini-ask" role="status">
       <span className="iii-cloud-mini-asklead">
         <MarkIcon mark="warn" size="sm" decorative />
-        Your agent asks{position ? ` · ${position}` : ''}
+        <Eyebrow>{`Your agent asks${position ? ` · ${position}` : ''}`}</Eyebrow>
       </span>
       {ask?.more?.length ? (
         <ol>
@@ -715,7 +721,7 @@ function AskCard({
             <Button
               key={c.label}
               className="iii-cloud-mini-choice"
-              variant={c.recommended ? 'primary' : 'secondary'}
+              variant="secondary"
               disabled={busy}
               onClick={() => {
                 setPicked(c.label)

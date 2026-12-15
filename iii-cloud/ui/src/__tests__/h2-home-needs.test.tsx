@@ -389,18 +389,14 @@ describe('A project never deployed', () => {
 })
 
 describe('Calm', () => {
-  it('says it when nothing needs the person, and not while a read failed', async () => {
+  it('draws no all-good row when nothing needs the person (C8)', async () => {
     const cloud = {
       ...home.cloud,
       [`/teams/${TEAM.id}/environments/e-rc-test/deployments`]:
         home.cloud[`/teams/${TEAM.id}/environments/e-rc-prod/deployments`],
     }
     await show(quiet(), cloud)
-    expect(text()).toContain('Nothing needs you · 4 environments live')
-    expect(needs()).toBeNull()
-    // A read that failed is not calm.
-    const { [`/teams/${ACME.id}/environments/e-billing-prod/deployments`]: _gone, ...broken } = cloud
-    await show(quiet(), broken)
     expect(text()).not.toContain('Nothing needs you')
+    expect(needs()).toBeNull()
   })
 })
