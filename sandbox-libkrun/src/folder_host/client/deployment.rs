@@ -237,8 +237,8 @@ fn refusal(refused: ProjectRefusal) -> io::Error {
     denied(match refused {
         ProjectRefusal::ProjectModeMismatch => "live-dir-v1: project mode mismatch",
         ProjectRefusal::UnmountUnavailable => {
-            "live-dir-v1: cannot read /etc/mtab, so a non-root FUSE unmount would fail; \
-             link /etc/mtab to ../proc/self/mounts"
+            "live-dir-v1: /etc/mtab is not the kernel mount list, so a non-root FUSE unmount \
+             would fail; link /etc/mtab to ../proc/self/mounts"
         }
     })
 }
@@ -266,8 +266,8 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(
             err.to_string(),
-            "live-dir-v1: cannot read /etc/mtab, so a non-root FUSE unmount would fail; \
-             link /etc/mtab to ../proc/self/mounts"
+            "live-dir-v1: /etc/mtab is not the kernel mount list, so a non-root FUSE unmount \
+             would fail; link /etc/mtab to ../proc/self/mounts"
         );
         assert_eq!(
             refusal(ProjectRefusal::ProjectModeMismatch).to_string(),

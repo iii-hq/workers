@@ -150,8 +150,19 @@ mod tests {
         let missing = dir.path().join("missing");
         let dangling = dir.path().join("dangling");
         symlink(&missing, &dangling)?;
-        assert_eq!(refusal(&file(0o711)?, &linked)?, None);
-        for bad in [&missing, &dangling, dir.path()] {
+        // A readable static copy: it cannot list a mount made after it.
+        let copied = dir.path().join("copied");
+        std::fs::write(&copied, std::fs::read("/proc/self/mounts")?)?;
+        for good in [linked.as_path(), Path::new("/proc/self/mounts")] {
+            assert_eq!(refusal(&file(0o711)?, good)?, None);
+        }
+        for bad in [
+            &missing,
+            &dangling,
+            &copied,
+            dir.path(),
+            Path::new("/proc/self"),
+        ] {
             assert_eq!(
                 refusal(&file(0o711)?, bad)?,
                 Some(ProjectRefusal::UnmountUnavailable)

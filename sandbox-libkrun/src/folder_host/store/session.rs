@@ -31,11 +31,20 @@ const TOOL: &str = "/usr/bin/fusermount3";
 /// A non-root `fusermount3 -u` reads this to find the caller's mount (libfuse
 /// `may_unmount`). The mount itself works without it; the detach does not.
 pub(in crate::folder_host) const MTAB: &str = "/etc/mtab";
-/// Whether this host could detach a folder that the publisher mounts.
+/// Whether this host could detach a folder that the publisher mounts: `mtab`
+/// must open to the kernel's own mount list (a procfs file, as through the
+/// link to `../proc/self/mounts`). A static file can lack the mount's entry.
 pub(in crate::folder_host) fn unmount_ready(mtab: &std::path::Path) -> bool {
-    File::open(mtab)
-        .and_then(|f| f.metadata())
-        .is_ok_and(|m| m.is_file())
+    let Ok(file) = File::open(mtab) else {
+        return false;
+    };
+    let mut buf = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    file.metadata().is_ok_and(|m| m.is_file())
+        // SAFETY: live descriptor and writable statfs output, read only on success.
+        && unsafe {
+            libc::fstatfs(file.as_raw_fd(), buf.as_mut_ptr()) == 0
+                && buf.assume_init().f_type == libc::PROC_SUPER_MAGIC
+        }
 }
 struct Process(Child);
 impl Process {
