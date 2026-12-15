@@ -555,17 +555,19 @@ harness:
   state_dir: ~/.local/state/provider-claude-code
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
-  compact: false           # true: the Chat's /compact reaches Claude Code
+  compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)
 ```
 
-`compact: true` declares `capabilities.compact`: a harness that passes
-`/compact` on to a harness declaring it (chat-harnesses H21; harness 1.17.0
-still refuses it) sends the Chat's `/compact` as the turn's message, and the
-worker types it in Claude Code. `/claude-compact` reaches Claude Code's
-`/compact` either way.
+`compact` (on by default) declares `capabilities.compact`: harness 1.18.0 and
+later pass the Chat's `/compact` on to a harness declaring it (chat-harnesses
+H21) as the turn's message, and the worker types it in Claude Code as a turn
+of its own, with what to keep after the command. `compact: false` takes the
+capability away, and the harness then refuses `/compact` with
+`unsupported_by_harness`. `/claude-compact` reaches Claude Code's `/compact`
+either way.
 
 The harness leaves the person's Claude Code settings untouched: each
 background session starts with `--settings <state_dir>/claude-settings.json`,
