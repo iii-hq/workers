@@ -44,6 +44,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **Effort from a `thinking` option.** An agent with no option of category
+  `thought_level` gets its effort from a select of category `thinking`, as
+  Mistral Vibe sends it. A `thinking` on/off switch is not an effort.
 - **A permission option too long for its label is marked.** The label ends
   with "…" and the rest of its text shows under it, so an "always allow"
   rule no longer reads broader than it is. A long choice of a form the agent

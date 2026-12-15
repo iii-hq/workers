@@ -3,7 +3,7 @@
 //! come, and answers the agent's model, effort and mode options from them.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::permission::single_line;
 
@@ -388,7 +388,7 @@ impl AgentCache {
     }
 
     pub fn effort(&self) -> Option<SelectOption> {
-        self.config_option("thought_level")
+        self.select_at(self.effort_index()?, "thought_level")
     }
 
     pub fn mode(&self) -> Option<SelectOption> {
@@ -407,18 +407,18 @@ impl AgentCache {
     /// Records `value` as the current one of `kind`, in the config option
     /// and in the legacy field alike.
     pub fn set_current(&mut self, kind: OptionKind, value: &str) {
-        let (category, legacy) = match kind {
+        let (index, legacy) = match kind {
             OptionKind::Model => (
-                "model",
+                self.option_index("model"),
                 Some((
                     &mut self.legacy_models,
                     "currentModelId",
                     "current_model_id",
                 )),
             ),
-            OptionKind::Effort => ("thought_level", None),
+            OptionKind::Effort => (self.effort_index(), None),
             OptionKind::Mode => (
-                "mode",
+                self.option_index("mode"),
                 Some((&mut self.legacy_modes, "currentModeId", "current_mode_id")),
             ),
         };
@@ -426,7 +426,7 @@ impl AgentCache {
             raw.remove(snake);
             raw.insert(camel.into(), Value::String(value.into()));
         }
-        if let Some(option) = self.option_mut(category) {
+        if let Some(option) = index.and_then(|i| self.config_options[i].as_object_mut()) {
             option.remove("current_value");
             option.insert("currentValue".into(), Value::String(value.into()));
         }
@@ -483,13 +483,25 @@ impl AgentCache {
         by("category").or_else(|| by("id"))
     }
 
-    fn option_mut(&mut self, category: &str) -> Option<&mut Map<String, Value>> {
-        let i = self.option_index(category)?;
-        self.config_options[i].as_object_mut()
+    /// The `thought_level` option, else a select of category `thinking`
+    /// (a `thinking` toggle is no effort). `effort` and `set_current` both
+    /// ask here, so a change moves the option that was read.
+    fn effort_index(&self) -> Option<usize> {
+        self.option_index("thought_level").or_else(|| {
+            self.config_options.iter().position(|o| {
+                o.get("category").and_then(Value::as_str) == Some("thinking")
+                    && o.get("type").and_then(Value::as_str) == Some("select")
+            })
+        })
     }
 
     fn config_option(&self, category: &str) -> Option<SelectOption> {
-        let option = &self.config_options[self.option_index(category)?];
+        self.select_at(self.option_index(category)?, category)
+    }
+
+    /// The option at `index`; `fallback` is its id when it has none.
+    fn select_at(&self, index: usize, fallback: &str) -> Option<SelectOption> {
+        let option = &self.config_options[index];
         let mut values = Vec::new();
         flatten(
             option
@@ -502,7 +514,7 @@ impl AgentCache {
             id: option
                 .get("id")
                 .and_then(Value::as_str)
-                .unwrap_or(category)
+                .unwrap_or(fallback)
                 .to_string(),
             current: text(option, "currentValue", "current_value"),
             values,
@@ -916,6 +928,40 @@ mod tests {
         // No mode at all: nothing to move.
         cache.set_current(OptionKind::Mode, "auto");
         assert_eq!(cache.mode(), None);
+    }
+
+    #[test]
+    fn effort_falls_back_to_a_thinking_select_without_a_thought_level_option() {
+        let levels = json!([{"value": "off"}, {"value": "low"}, {"value": "high"}]);
+        let thinking = select("thinking", "thinking", "low", levels.clone());
+
+        let mut alone = AgentCache::new("fp");
+        alone.absorb_session(&json!({"configOptions": [thinking.clone()]}));
+        assert_eq!(alone.effort().map(|e| e.id), Some("thinking".into()));
+        alone.set_current(OptionKind::Effort, "high");
+        assert_eq!(alone.effort().and_then(|e| e.current), Some("high".into()));
+
+        // A `thinking` toggle is not an effort.
+        let mut toggle = AgentCache::new("fp");
+        toggle.absorb_session(&json!({"configOptions": [
+            {"id": "thinking", "name": "Thinking", "category": "thinking", "type": "boolean", "currentValue": true}
+        ]}));
+        assert_eq!(toggle.effort(), None);
+        toggle.set_current(OptionKind::Effort, "high");
+        assert_eq!(toggle.config_options[0]["currentValue"], true);
+
+        // A `thought_level` option wins, by category or by id, and only it moves.
+        for (id, category) in [("effort", "thought_level"), ("thought_level", "other")] {
+            let mut both = AgentCache::new("fp");
+            both.absorb_session(&json!({"configOptions": [
+                thinking.clone(),
+                select(id, category, "low", levels.clone()),
+            ]}));
+            assert_eq!(both.effort().map(|e| e.id), Some(id.into()));
+            both.set_current(OptionKind::Effort, "high");
+            assert_eq!(both.effort().and_then(|e| e.current), Some("high".into()));
+            assert_eq!(both.config_options[0]["currentValue"], "low");
+        }
     }
 
     #[test]
