@@ -261,3 +261,36 @@ describe('the changes, asked first', () => {
     expect(writes(h)).toHaveLength(1)
   })
 })
+
+describe('a retry after a timeout', () => {
+  const keys = (h: Awaited<ReturnType<typeof open>>) =>
+    h.calls.filter((c) => c.id === 'iii-cloud::api::write').map((c) => c.payload?.idempotency_key)
+
+  it("keeps the ask's key, so the engine restarts once", async () => {
+    let n = 0
+    const h = await open({}, () => {
+      if (++n === 1) throw new Error('timeout')
+      return accepted
+    })
+    await click(btn('Restart the engine'))
+    await confirm()
+    await settle()
+    await confirm()
+    await settle()
+    const sent = keys(h)
+    expect(sent).toHaveLength(2)
+    expect(sent[0]).toBeTruthy()
+    expect(sent[0]).toBe(sent[1])
+  })
+
+  it('a new opening of the dialog is a new ask', async () => {
+    const h = await open()
+    for (let i = 0; i < 2; i++) {
+      await click(btn('Restart the engine'))
+      await confirm()
+      await settle()
+    }
+    const sent = keys(h)
+    expect(sent[0]).not.toBe(sent[1])
+  })
+})

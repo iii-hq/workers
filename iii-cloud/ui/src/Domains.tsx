@@ -7,7 +7,7 @@ import { Button, Input } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Copy, Plus } from 'lucide-react'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useEffect, useState } from 'react'
 import { TypedConfirm } from './CheckStage'
 import * as cl from './cloud'
 import { addDomain, checkDomain, removeDomain, useDomains } from './cloudData'
@@ -243,6 +243,15 @@ export function Domains({ host, status, envId }: { host: Host; status: Status; e
   const [removeError, setRemoveError] = useState<WorkerError | null>(null)
   const [gone, setGone] = useState<string | null>(null)
   const read = list.data?.domains ?? []
+  // A read that arrives after a write is the newer word: the write's answer stays only for what the read lacks.
+  useEffect(() => {
+    const seen = list.data?.domains ?? []
+    setLatest((l) =>
+      seen.some((d) => d.id in l)
+        ? Object.fromEntries(Object.entries(l).filter(([id]) => !seen.some((d) => d.id === id)))
+        : l,
+    )
+  }, [list.data])
   const domains = [
     ...read.map((d) => latest[d.id] ?? d),
     ...Object.values(latest).filter((d) => !read.some((r) => r.id === d.id)),

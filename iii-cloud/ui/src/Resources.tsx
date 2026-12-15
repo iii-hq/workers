@@ -144,6 +144,9 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
     setAsk(null)
     read.refetch()
   }
+  // The dialog shows the resource as the list has it now, never the snapshot from when it opened.
+  const fresh = (r: CloudResource) => list.find((x) => x.id === r.id) ?? r
+  const live: Ask | null = !ask ? null : ask.type === 'schema' ? ask : { ...ask, resource: fresh(ask.resource) }
 
   return (
     <div className="cl-ov rs">
@@ -188,9 +191,9 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
         )
       })}
       <p className="rs-foot">Removing a worker never deletes data. Deleted resources keep their data 7 days.</p>
-      {ask ? (
+      {live ? (
         <AskDialog
-          ask={ask}
+          ask={live}
           host={host}
           status={status}
           envId={envId}
@@ -199,6 +202,7 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
           locked={locked}
           onClose={() => setAsk(null)}
           onDone={done}
+          onRefused={read.refetch}
           deployNumber={(id) => status.deploys.find((x) => x.id === id)?.number}
         />
       ) : null}
@@ -671,6 +675,7 @@ function Confirm({
   run,
   onClose,
   onDone,
+  onRefused,
   locked,
   children,
 }: {
@@ -682,6 +687,8 @@ function Confirm({
   run: (key: string) => Promise<unknown>
   onClose: () => void
   onDone: () => void
+  /** The write was refused: what it was asked from may have moved, so the page reads it again. */
+  onRefused?: () => void
   locked: boolean
   children?: ReactNode
 }) {
@@ -697,6 +704,7 @@ function Confirm({
     } catch (err) {
       settleWriteKey(...writeKey, err)
       setError(workerError(err, errorCode(err), errorMessage(err)))
+      onRefused?.()
     } finally {
       setBusy(false)
     }
@@ -751,6 +759,7 @@ function AskDialog({
   locked,
   onClose,
   onDone,
+  onRefused,
   deployNumber,
 }: {
   ask: Ask
@@ -762,9 +771,10 @@ function AskDialog({
   locked: boolean
   onClose: () => void
   onDone: () => void
+  onRefused: () => void
   deployNumber: (id: string) => number | undefined
 }) {
-  const common = { onClose, onDone, locked }
+  const common = { onClose, onDone, onRefused, locked }
   if (ask.type === 'rotate') {
     const r = ask.resource
     const c = ask.connection
