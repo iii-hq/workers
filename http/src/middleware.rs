@@ -54,6 +54,13 @@ pub(crate) fn response_value(status_code: u16, body: Value) -> Value {
 /// `max_in_flight` calls. It is load, not a bug: the caller may retry.
 const OVERFLOW: &str = "OVERFLOW";
 
+/// Whether `err` is an `OVERFLOW` refusal. ponytail: decided by the code alone,
+/// so a function that throws `OVERFLOW` itself is a 503 too; give it another code.
+pub(crate) fn is_overflow(err: &Error) -> bool {
+    err.invocation_error()
+        .is_some_and(|inv| inv.code == OVERFLOW)
+}
+
 /// The response (as a function returns one) for a failed `IIIClient::call`.
 ///
 /// `OVERFLOW` (the route's observer is at its `max_in_flight`) is a `503` with
@@ -67,7 +74,7 @@ const OVERFLOW: &str = "OVERFLOW";
 /// `error_id`, the one the caller logged with the full error.
 pub(crate) fn call_failure(err: &Error, error_id: &str, expose_detail: bool) -> Value {
     let inv = err.invocation_error();
-    if inv.as_ref().is_some_and(|inv| inv.code == OVERFLOW) {
+    if is_overflow(err) {
         let mut response = response_value(
             503,
             error_body(
@@ -176,6 +183,7 @@ pub async fn execute_middleware(
             tracing::error!(
                 middleware_fn = %fn_id,
                 error = %err,
+                stacktrace = ?err.invocation_error().and_then(|inv| inv.stacktrace),
                 error_id = %error_id,
                 "Middleware execution failed"
             );

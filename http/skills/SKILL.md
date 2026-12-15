@@ -143,5 +143,5 @@ a `503` with `Retry-After: 1` and code `OVERFLOW`.
 
 Global `middleware` runs on every route in ascending `priority` order. Per-route
 `middleware_function_ids` run after global middleware and before the handler.
-`middleware`, `default_timeout`, CORS and `concurrency_request_limit` reload
+`middleware`, `default_timeout`, `expose_error_detail`, CORS and `concurrency_request_limit` reload
 live; a `port` or `host` change rebinds the listener.

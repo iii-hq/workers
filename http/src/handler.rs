@@ -233,12 +233,19 @@ fn buffered(
         Ok(Ok(value)) => HttpResponse::from_function_return(value).into_axum_response(),
         Ok(Err(err)) => {
             let error_id = generate_error_id();
-            tracing::error!(
-                path = %path,
-                error = %err,
-                error_id = %error_id,
-                "http::on-request call failed"
-            );
+            let stacktrace = err.invocation_error().and_then(|inv| inv.stacktrace);
+            if middleware::is_overflow(&err) {
+                // Load, not a bug: one line per refused request would flood the log.
+                tracing::warn!(path = %path, error = %err, error_id = %error_id, "http::on-request call refused");
+            } else {
+                tracing::error!(
+                    path = %path,
+                    error = %err,
+                    stacktrace = ?stacktrace,
+                    error_id = %error_id,
+                    "http::on-request call failed"
+                );
+            }
             HttpResponse::from_function_return(middleware::call_failure(
                 &err,
                 &error_id,
@@ -254,11 +261,15 @@ fn buffered(
                 error_id = %error_id,
                 "http::on-request call task panicked"
             );
-            error_response(
+            (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                "Internal Server Error",
+                axum::Json(middleware::error_body(
+                    "INTERNAL_ERROR",
+                    "Internal Server Error",
+                    Some(&error_id),
+                )),
             )
+                .into_response()
         }
     }
 }
@@ -419,7 +430,9 @@ async fn respond(
     default_timeout: u64,
 ) -> Response {
     let path = request.path.clone();
-    let expose_detail = state.config.read().await.expose_error_detail;
+    // Never on the restricted listener: it faces the internet.
+    let expose_detail =
+        state.config.read().await.expose_error_detail && !state.public_webhooks_only;
     let payload = match serde_json::to_value(&request) {
         Ok(v) => v,
         Err(e) => {
@@ -641,11 +654,15 @@ async fn respond(
                 error_id = %error_id,
                 "Failed to build streaming response"
             );
-            error_response(
+            (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                "Internal Server Error",
+                axum::Json(middleware::error_body(
+                    "INTERNAL_ERROR",
+                    "Internal Server Error",
+                    Some(&error_id),
+                )),
             )
+                .into_response()
         }
     }
 }
