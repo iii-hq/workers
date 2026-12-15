@@ -44,7 +44,16 @@ export type Route =
    */
   | { at: 'deploy'; env: string; deploy?: string; cancel?: boolean; review?: boolean }
   /** An environment; `deploy` opens that deployment's record. `note`: a line shown on arrival, never in a context. `newEnv`: the sidebar's New environment dialog is open (a string: the name already typed). */
-  | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string; propose?: Proposed }
+  | {
+      at: 'env'
+      env: string
+      deploy?: string
+      note?: string
+      newEnv?: boolean | string
+      propose?: Proposed
+      /** The Overview's second view (the first, Health, has none). */
+      view?: OverviewView
+    }
   /** The environment's resources: what iii cloud made for it (Postgres by server, buckets, queues, caches) and how workers read them. */
   | { at: 'resources'; env: string }
   /** The environment's secrets and variables. */
@@ -58,13 +67,19 @@ export type Route =
   /** The environment's settings: its folder on this machine and the way to its settings in iii cloud. */
   | { at: 'settings'; env: string }
   /** The environment's lines, as filtered (`LogsFilter`); `trace` is the lines of one trace id. */
-  | ({ at: 'logs'; env: string } & LogsFilter)
+  | ({ at: 'logs'; env: string /** Logs' second view (the first, Console, has none). */; view?: LogsView } & LogsFilter)
 
 /**
  * What an agent proposed (`iii-cloud::propose`) that the person reviews in a dialog on arrival: a rollback to a
  * deployment, or a retry of one. A cancel is the Deploy route's `cancel` (that deployment's screen has its dialog).
  */
 export type Proposed = { action: 'rollback' | 'retry'; deploy: string }
+
+/** A page that reads the same data two ways has `view` in its address; the first view has none. */
+export const OVERVIEW_VIEWS = ['timeline'] as const
+export type OverviewView = (typeof OVERVIEW_VIEWS)[number]
+export const LOGS_VIEWS = ['explore'] as const
+export type LogsView = (typeof LOGS_VIEWS)[number]
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const
 export const LOG_SOURCES = ['build', 'provisioning', 'release', 'engine', 'worker'] as const
@@ -171,6 +186,7 @@ export function routeFromContext(ctx: unknown): Route | null {
         period: oneOf(c.period, LOG_PERIODS),
         since: str(c.since),
         until: str(c.until),
+        ...viewOf(c.view, LOGS_VIEWS),
       }
     case 'env':
       if (c.tab === 'settings') return { at: 'secrets', env: str(c.env) ?? '' }
@@ -180,6 +196,7 @@ export function routeFromContext(ctx: unknown): Route | null {
         deploy: str(c.deploy),
         ...(c.newEnv === true || str(c.newEnv) ? { newEnv: c.newEnv as boolean | string } : {}),
         ...proposed(c.propose),
+        ...viewOf(c.view, OVERVIEW_VIEWS),
       }
   }
   return legacyRoute(c)
@@ -201,6 +218,11 @@ export function legacyRoute(c: { tab?: unknown; deployId?: unknown; pr?: unknown
       return { at: 'env', env, deploy: str(c.deployId) }
   }
   return null
+}
+
+const viewOf = <T extends string>(v: unknown, of: readonly T[]): { view?: T } => {
+  const view = oneOf(v, of)
+  return view ? { view } : {}
 }
 
 const proposed = (v: unknown): { propose?: Proposed } => {
@@ -253,7 +275,10 @@ export function pathOf(r: Route, s: Status, _narrow = false): PathItem[] {
     case 'env': {
       if (!r.deploy) return [projects, { label: label(r.env) }]
       const n = s.deploys.find((d) => d.id === r.deploy)?.number
-      return [projects, env(r.env), { label: n ? `Deployment #${n}` : 'Deployment' }]
+      // Back from a deployment opened in the Timeline lands on the Timeline.
+      const parent = env(r.env)
+      if (r.view) parent.to = { at: 'env', env: r.env, view: r.view }
+      return [projects, parent, { label: n ? `Deployment #${n}` : 'Deployment' }]
     }
     case 'deployments': {
       return [projects, env(r.env), { label: PLACE_LABEL.deployments }]

@@ -291,6 +291,7 @@ function EnvPage(props: ManageProps) {
         envId={route.env}
         go={go}
         propose={route.at === 'env' ? route.propose : undefined}
+        view={route.at === 'env' ? route.view : undefined}
       />
     ))
   const chip = record ? deployState(record, servingId(status, route.env, feed.data?.deployments)) : home ? live : null

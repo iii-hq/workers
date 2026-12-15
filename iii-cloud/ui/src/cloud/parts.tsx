@@ -272,24 +272,21 @@ export function Segmented<T extends string>({
   )
 }
 
-/** Chart or Table. */
-export const ViewToggle = ({
+/** The page's views (CLOUD-DESIGN §6): Chart / Table unless `options` name them (Health / Timeline, Console / Explore). */
+export function ViewToggle<T extends string = 'chart' | 'table'>({
   value,
   onChange,
+  options = [
+    { value: 'chart', label: 'Chart' },
+    { value: 'table', label: 'Table' },
+  ] as unknown as { value: T; label: string }[],
 }: {
-  value: 'chart' | 'table'
-  onChange: (v: 'chart' | 'table') => void
-}) => (
-  <Segmented
-    label="View"
-    value={value}
-    onChange={onChange}
-    options={[
-      { value: 'chart', label: 'Chart' },
-      { value: 'table', label: 'Table' },
-    ]}
-  />
-)
+  value: T
+  onChange: (v: T) => void
+  options?: { value: T; label: string }[]
+}) {
+  return <Segmented label="View" value={value} onChange={onChange} options={options} />
+}
 
 /** The window of a chart or a list: live, 1 h, 24 h, 7 d (or the `ranges` given). */
 export const RangeToggle = <T extends string = 'live' | '1h' | '24h' | '7d'>({

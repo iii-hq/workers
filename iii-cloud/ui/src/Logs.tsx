@@ -11,6 +11,7 @@ import { ENDED, follow, type LogEvent, type LogLine } from './follow'
 import { canOpenChat, handOff, handoffTarget } from './handoff'
 import { useStale } from './hub'
 import { kindsOf, LogsChart } from './LogsChart'
+import { LogsExplore, referenceOf } from './LogsExplore'
 import { QueryBar, type Token } from './LogsQuery'
 import {
   aroundWindow,
@@ -38,7 +39,7 @@ import {
 } from './loglines'
 import { envPageUrl, plural } from './model'
 import { ErrorPanel, InShell, NewTabHint, Notice, PathBar } from './parts'
-import { type AreaProps, LOG_SOURCES, type LogsFilter, pathOf, type RouteAt } from './route'
+import { type AreaProps, LOG_SOURCES, type LogsFilter, type LogsView, pathOf, type RouteAt } from './route'
 import type { CloudLogPage, Health, LogHistogram, Status } from './types'
 
 type Props = AreaProps<RouteAt<'logs'>> & {
@@ -74,7 +75,7 @@ const SOURCE_LABEL: Record<(typeof LOG_SOURCES)[number], string> = {
   worker: 'Workers',
 }
 const strip = (route: RouteAt<'logs'>): LogsFilter => {
-  const { at: _at, env: _env, ...f } = route
+  const { at: _at, env: _env, view: _view, ...f } = route
   return f
 }
 
@@ -333,7 +334,17 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   )
   const controls = (
     <div className="lg-controls">
-      {/* Console / Explore: the page's ViewToggle goes first in this row. */}
+      <cl.ViewToggle<LogsView | 'console'>
+        value={route.view ?? 'console'}
+        onChange={(v) => {
+          const { view: _view, ...rest } = route
+          go(v === 'explore' ? { ...rest, view: 'explore' } : rest)
+        }}
+        options={[
+          { value: 'console', label: 'Console' },
+          { value: 'explore', label: 'Explore' },
+        ]}
+      />
       {trace ? null : (
         <cl.RangeToggle
           ranges={ranges}
@@ -464,6 +475,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
     />
   )
 
+  const explore = route.view === 'explore' && !trace
   const lanes =
     trace && lines.length ? (
       <TraceCard trace={trace} lines={lines} more={!!next} onBack={() => set({ trace: undefined })} />
@@ -678,8 +690,28 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
             {filters}
             {status_}
             {endedNote}
-            {trace ? lanes : (first.error && hist.error) || noLines ? null : chart}
-            {linesCard}
+            {explore ? (
+              <LogsExplore
+                host={host}
+                status={status}
+                envId={envId}
+                filter={f}
+                lines={lines}
+                total={total}
+                more={!!next}
+                loading={first.loading && !first.data}
+                failed={first.error ? <ErrorPanel error={first.error} action={retry} /> : null}
+                reference={referenceOf(f, serving, feed.data?.deployments)}
+                narrow={narrow}
+                onAround={(l) => l.time && go({ at: 'logs', env: envId, ...aroundWindow(l.time) })}
+                onTrace={(l) => go({ at: 'logs', env: envId, trace: l.trace_id as string })}
+              />
+            ) : (
+              <>
+                {trace ? lanes : (first.error && hist.error) || noLines ? null : chart}
+                {linesCard}
+              </>
+            )}
           </>
         )}
       </div>
