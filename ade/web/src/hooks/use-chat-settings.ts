@@ -3,7 +3,9 @@
  * §1.2.5) for the whole tab: read once when the engine has them, kept current
  * by `harness::chat-settings::on-changed`, written as a server-side merge.
  * Phase 1 reads `descriptions.agent_writes` (Session descriptions); phase 3
- * the global `autocompact` (Settings › Chat › Auto-compact, §3.3.1).
+ * the global `autocompact` (Settings › Chat › Auto-compact, §3.3.1);
+ * claude-code-skip-permissions §1 `claude_code.skip_permissions` (Settings ›
+ * Chat › Skip permission prompts).
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
@@ -19,6 +21,11 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
+import {
+  type ClaudeCodeSettings,
+  parseClaudeCodeSettings,
+  skipPermissionsPatch,
+} from '@/lib/skip-permissions'
 
 interface State {
   settings: ChatSettings | null
@@ -111,6 +118,18 @@ export interface ChatSettingsApi {
    * shown value restored.
    */
   setAutocompact: (next: GlobalAutocompact) => Promise<void>
+  /**
+   * Claude Code's settings (claude-code-skip-permissions §1): null until the
+   * settings are read, and on a harness without them (D8: every control of
+   * that project hides).
+   */
+  claudeCode: ClaudeCodeSettings | null
+  /**
+   * Turn "Skip permission prompts" on or off
+   * (`{claude_code: {skip_permissions}}`). A rejection is thrown back with
+   * the shown value restored.
+   */
+  setSkipPermissions: (on: boolean) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -149,6 +168,26 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
         if (before) set({ ...before, autocompact: next })
         try {
           set(await setChatSettings({ autocompact: next }))
+        } catch (err) {
+          set(before)
+          throw err
+        }
+      },
+      claudeCode: parseClaudeCodeSettings(current.settings),
+      setSkipPermissions: async (on: boolean) => {
+        const before = current.settings
+        if (before) {
+          const claudeCode =
+            before.claude_code && typeof before.claude_code === 'object'
+              ? (before.claude_code as Record<string, unknown>)
+              : {}
+          set({
+            ...before,
+            claude_code: { ...claudeCode, skip_permissions: on },
+          })
+        }
+        try {
+          set(await setChatSettings(skipPermissionsPatch(on)))
         } catch (err) {
           set(before)
           throw err

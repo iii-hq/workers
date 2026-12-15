@@ -74,6 +74,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { HarnessesSection } from './HarnessesSection'
+import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -466,6 +467,9 @@ export function ConsoleSettingsTab({
               }
             />
           ) : null}
+          {/* Beside the accounts: Claude Code's other setting
+              (claude-code-skip-permissions §5). */}
+          <SkipPermissionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}

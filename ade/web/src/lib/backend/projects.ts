@@ -8,9 +8,10 @@
  * (`ChatCapabilities.projects`); the saved-folder catalogue that used to
  * answer `harness::projects::*` is `./folders.ts`.
  *
- * A write sends `account` (phase 4, §4.3.2) and `autocompact` (phase 3,
- * §3.3.2) only when the caller sets them: `update` is a patch, so a client
- * cannot erase what another one set.
+ * A write sends `account` (phase 4, §4.3.2), `autocompact` (phase 3,
+ * §3.3.2) and `skip_permissions` (claude-code-skip-permissions §2) only when
+ * the caller sets them: `update` is a patch, so a client cannot erase what
+ * another one set.
  */
 import { errorCode } from '@iii-dev/console-ui/format'
 import {
@@ -20,6 +21,10 @@ import {
 } from '@/lib/autocompact'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import {
+  type ProjectSkipPermissions,
+  SKIP_REJECTED,
+} from '@/lib/skip-permissions'
 
 export { patchSessionMeta } from '@/lib/sessions/api'
 
@@ -117,6 +122,12 @@ export interface ChatProject {
    * `parseAutocompactSetting`; absent or malformed is `inherit`).
    */
   autocompact?: unknown
+  /**
+   * Whether Claude Code skips permission prompts in it (claude-code-skip-
+   * permissions §2), as the engine sent it (read it with
+   * `parseProjectSkipPermissions`; absent or malformed is `inherit`).
+   */
+  skip_permissions?: unknown
 }
 
 export interface ProjectList {
@@ -199,6 +210,8 @@ export function parseProject(raw: unknown): ChatProject | null {
   }
   if ('account' in record) project.account = record.account
   if ('autocompact' in record) project.autocompact = record.autocompact
+  if ('skip_permissions' in record)
+    project.skip_permissions = record.skip_permissions
   return project
 }
 
@@ -245,6 +258,8 @@ export async function createProject(input: {
   account?: ProjectAccount
   /** Phase 3 (§3.3.2); the harness stores `inherit` without it. */
   autocompact?: AutocompactSetting
+  /** claude-code-skip-permissions §2; the harness stores `inherit` without it. */
+  skip_permissions?: ProjectSkipPermissions
 }): Promise<ProjectWrite> {
   const c = await client()
   return parseWrite(await c.call(PROJECTS_CREATE_FUNCTION_ID, { ...input }))
@@ -259,6 +274,7 @@ export async function updateProject(input: {
   bring_existing?: boolean
   account?: ProjectAccount
   autocompact?: AutocompactSetting
+  skip_permissions?: ProjectSkipPermissions
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -269,6 +285,8 @@ export async function updateProject(input: {
     payload.bring_existing = input.bring_existing
   if (input.account !== undefined) payload.account = input.account
   if (input.autocompact !== undefined) payload.autocompact = input.autocompact
+  if (input.skip_permissions !== undefined)
+    payload.skip_permissions = input.skip_permissions
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 
@@ -323,6 +341,11 @@ export interface ProjectError {
   project_name?: string
   /** The folder the error is about, when the engine names it. */
   folder?: string
+  /**
+   * The setting a `bad_setting` is about (`autocompact`,
+   * `skip_permissions`), when the engine names it.
+   */
+  field?: string
 }
 
 function texts(err: unknown, depth = 0): string[] {
@@ -364,6 +387,14 @@ function jsonIn(text: string): Record<string, unknown> | null {
   return null
 }
 
+/** An error's `details`, for an engine that nests what it is about there. */
+function detailsOf(record: Record<string, unknown>): Record<string, unknown> {
+  const details = record.details
+  return details && typeof details === 'object' && !Array.isArray(details)
+    ? (details as Record<string, unknown>)
+    : {}
+}
+
 /**
  * The engine's JSON error (`{code, message, …}` in the error message, the
  * way tmux reports them), or the bare code when only that survived.
@@ -384,6 +415,7 @@ export function parseProjectError(err: unknown): ProjectError | null {
         project_id: str(parsed.project_id),
         project_name: str(parsed.project_name),
         folder: str(parsed.folder) ?? str(parsed.path),
+        field: str(parsed.field) ?? str(detailsOf(parsed).field),
       }
     }
   }
@@ -393,7 +425,13 @@ export function parseProjectError(err: unknown): ProjectError | null {
 
 /** Where a project error belongs in the dialog, with its copy (§1.3.2). */
 export interface ProjectErrorDisplay {
-  field: 'name' | 'folders' | 'account' | 'autocompact' | 'form'
+  field:
+    | 'name'
+    | 'folders'
+    | 'account'
+    | 'autocompact'
+    | 'skipPermissions'
+    | 'form'
   message: string
 }
 
@@ -461,6 +499,14 @@ export function describeProjectError(
           said ?? 'Follow the global account, or pin to one of the accounts',
       }
     case 'bad_setting':
+      // claude-code-skip-permissions §2: the harness names the field.
+      if (parsed.field?.startsWith('skip_permissions')) {
+        return { field: 'skipPermissions', message: said ?? SKIP_REJECTED }
+      }
+      return {
+        field: 'autocompact',
+        message: said ?? autocompactRejection(parsed.code),
+      }
     case 'bad_tokens':
     case 'bad_instructions':
       return {

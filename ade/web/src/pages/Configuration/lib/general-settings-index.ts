@@ -18,6 +18,7 @@ export const GENERAL_ANCHOR = {
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
+  skipPermissions: 'settings-general-skip-permissions',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -161,6 +162,32 @@ const CLAUDE_ACCOUNT_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/**
+ * Chat › Skip permission prompts, where the harness reports `claude_code` in
+ * its chat settings and the engine has the `claude-code` harness
+ * (claude-code-skip-permissions §5, D8).
+ */
+const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'skip-permissions',
+    label: 'Skip permission prompts',
+    trail: ['Chat'],
+    description:
+      'Claude Code runs with --dangerously-skip-permissions: it edits files, runs commands and uses tools without asking.',
+    keywords: [
+      'claude code',
+      'permissions',
+      'prompts',
+      'ask',
+      'approve',
+      'bypass',
+      'dangerously-skip-permissions',
+      'yolo',
+    ],
+    anchor: A.skipPermissions,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
@@ -299,8 +326,8 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
- * Session descriptions, Claude Code accounts and Auto-compact only when they
- * render.
+ * Session descriptions, Claude Code accounts, Skip permission prompts and
+ * Auto-compact only when they render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
@@ -308,6 +335,7 @@ export function generalSearchFields(
     projects?: boolean
     descriptions?: boolean
     claudeAccounts?: boolean
+    skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -318,6 +346,7 @@ export function generalSearchFields(
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
+    ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,
