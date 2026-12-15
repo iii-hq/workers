@@ -581,4 +581,79 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     expect(listed(id)).toBe(false)
     expect(listed(sub.session_id)).toBe(false)
   })
+  // PR review (CodeRabbit 4923816882): an unarchive missed while offline.
+  it('brings back with its tree a conversation a reconnect list shows active again', async () => {
+    await remountWith([meta, sub])
+    await act(async () => archiveEvent(1_795_000_000_000))
+    expect(listed(id)).toBe(false)
+    // Unarchived elsewhere while this tab was offline: no event here.
+    vi.mocked(listSessions).mockResolvedValue([meta, sub])
+    sessionsById([meta, sub])
+    await act(async () => api.retryConversations())
+    await vi.waitFor(() => {
+      expect(listed(id)).toBe(true)
+      expect(listed(sub.session_id)).toBe(true)
+    })
+  })
+
+  // PR review (CodeRabbit 4923816893): an archive missed while offline.
+  it('reads the cached roots a reconnect page left out and drops those archived meanwhile', async () => {
+    const older: SessionMeta = {
+      ...meta,
+      session_id: 'older-chat',
+      title: 'Past the page',
+      updated_at: 1,
+    }
+    await remountWith([meta, sub, older])
+    // The page omits both: one archived elsewhere, one past its end.
+    vi.mocked(listSessions).mockResolvedValue([])
+    sessionsById([archivedMeta, sub, older])
+    await act(async () => api.retryConversations())
+    await vi.waitFor(() => {
+      expect(reads(id)).toBe(1)
+      expect(reads(older.session_id)).toBe(1)
+    })
+    await act(async () => {})
+    expect(listed(id)).toBe(false)
+    expect(listed(sub.session_id)).toBe(false)
+    expect(listed(older.session_id)).toBe(true)
+    // Sub-agents are not read on their own: their root decides.
+    expect(reads(sub.session_id)).toBe(0)
+  })
+
+  // PR review (CodeRabbit 4923816922): an archive and an unarchive in one
+  // millisecond carry the same time, so a read decides.
+  it('settles an archive and an unarchive of the same millisecond with a read', async () => {
+    await remountWith([meta, sub])
+    const at = 1_795_000_000_000
+    // The unarchive delivered first, then the archive committed before it.
+    vi.mocked(getSession).mockResolvedValue(meta)
+    await act(async () => unarchiveEvent(at))
+    await act(async () => archiveEvent(at))
+    await vi.waitFor(() => expect(reads(id)).toBe(1))
+    await act(async () => {})
+    expect(listed(id)).toBe(true)
+    expect(listed(sub.session_id)).toBe(true)
+
+    // The other way round: the archive applied, then the unarchive of its
+    // millisecond, and the read says the conversation is active.
+    await act(async () => archiveEvent(at + 1))
+    expect(listed(id)).toBe(false)
+    sessionsById([meta, sub])
+    vi.mocked(listSessions).mockResolvedValue([meta, sub])
+    await act(async () => unarchiveEvent(at + 1))
+    await vi.waitFor(() => {
+      expect(listed(id)).toBe(true)
+      expect(listed(sub.session_id)).toBe(true)
+    })
+
+    // And when the read says archived, it stays out.
+    await act(async () => archiveEvent(at + 2))
+    sessionsById([archivedMeta, sub])
+    const before = reads(id)
+    await act(async () => unarchiveEvent(at + 2))
+    await vi.waitFor(() => expect(reads(id)).toBe(before + 1))
+    await act(async () => {})
+    expect(listed(id)).toBe(false)
+  })
 })

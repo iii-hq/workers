@@ -19,6 +19,7 @@ import {
   applyConversationMetadataEvent,
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
+  archiveEventOrder,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -33,7 +34,6 @@ import {
   harnessStartingModel,
   inArchivedTree,
   isArchivedMetadata,
-  isStaleArchiveEvent,
   markBackgroundedStale,
   markDurableStarted,
   markUnwatchedStale,
@@ -45,11 +45,14 @@ import {
   metadataForWrite,
   metasInTree,
   missingGenerationForDirectoryRefresh,
+  omittedRootsToRevalidate,
   parentSessionIdOf,
   pendingCompletionBellAfterStatus,
   preSendMetaUpdate,
   readArchivedAncestry,
+  reconcileListedArchives,
   rehydrateTranscript,
+  rememberArchivedRoot,
   rememberParentLink,
   resolveActiveConversationId,
   shouldAcceptReconnectDirectoryRow,
@@ -2800,15 +2803,78 @@ describe('what a client knows of archived conversations (chat-archive review E-H
     expect(inArchivedTree(k, 'lone', {})).toBe(false)
   })
 
-  it('calls stale only an older event that would flip the archive state', () => {
+  it('calls stale only an older event that would flip the archive state, and re-reads a tie', () => {
     const k = knowledge(['root'])
     k.markedAt.set('root', 100)
-    expect(isStaleArchiveEvent(k, 'root', false, 50)).toBe(true)
-    expect(isStaleArchiveEvent(k, 'root', false, 150)).toBe(false)
-    expect(isStaleArchiveEvent(k, 'root', true, 50)).toBe(false)
+    expect(archiveEventOrder(k, 'root', false, 50)).toBe('stale')
+    expect(archiveEventOrder(k, 'root', false, 150)).toBe('apply')
+    expect(archiveEventOrder(k, 'root', true, 50)).toBe('apply')
+    // Review (CodeRabbit 4923816922): an unarchive at the archive's own
+    // millisecond cannot be ordered against it.
+    expect(archiveEventOrder(k, 'root', false, 100)).toBe('reread')
+    // No flip: a repeat of the same state is applied, tie or not.
+    expect(archiveEventOrder(k, 'root', true, 100)).toBe('apply')
     k.roots.delete('root')
-    expect(isStaleArchiveEvent(k, 'root', true, 50)).toBe(true)
-    expect(isStaleArchiveEvent(k, 'never-marked', true, 50)).toBe(false)
+    expect(archiveEventOrder(k, 'root', true, 50)).toBe('stale')
+    expect(archiveEventOrder(k, 'root', true, 100)).toBe('reread')
+    expect(archiveEventOrder(k, 'never-marked', true, 50)).toBe('apply')
+  })
+
+  it('forgets a remembered archive a list contradicts, unless marked after the list began', () => {
+    // Review (CodeRabbit 4923816882): an unarchive missed while offline.
+    const k = emptyArchiveKnowledge()
+    rememberArchivedRoot(k, 'missed-unarchive')
+    const listBegan = k.marks
+    rememberArchivedRoot(k, 'archived-during-the-list')
+    rememberArchivedRoot(k, 'not-listed')
+    const listed = [
+      sessionMeta({ session_id: 'missed-unarchive' }),
+      sessionMeta({ session_id: 'archived-during-the-list' }),
+      sessionMeta({
+        session_id: 'sub',
+        metadata: { parent_session_id: 'missed-unarchive' },
+      }),
+    ]
+    expect(reconcileListedArchives(k, listed, listBegan)).toEqual([
+      'missed-unarchive',
+    ])
+    expect([...k.roots].sort()).toEqual([
+      'archived-during-the-list',
+      'not-listed',
+    ])
+    // The page then shows the root and its sub-agent, still not the one
+    // archived while the list was in flight.
+    expect(mergeSessionListSnapshot([], listed, k).map((c) => c.id)).toEqual([
+      'missed-unarchive',
+      'sub',
+    ])
+  })
+
+  it('reads again the cached roots a reconnect page left out, at most 50, newest first', () => {
+    // Review (CodeRabbit 4923816893): a page omits a row for an archive or
+    // for paging alike, so each omitted root is read, never dropped unread.
+    const rows = [
+      conversation({ id: 'listed', updatedAt: 9 }),
+      conversation({ id: 'old-omitted', updatedAt: 1 }),
+      conversation({ id: 'new-omitted', updatedAt: 8 }),
+      conversation({ id: 'exact', updatedAt: 7 }),
+      conversation({ id: 'sub', parentId: 'new-omitted', updatedAt: 6 }),
+      conversation({
+        id: 'side',
+        sessionMetadata: { side_chat_of: 'new-omitted' },
+        updatedAt: 6,
+      }),
+      conversation({ id: 'draft', draft: true, updatedAt: 6 }),
+    ]
+    expect(
+      omittedRootsToRevalidate(rows, new Set(['listed']), new Set(['exact'])),
+    ).toEqual(['new-omitted', 'old-omitted'])
+    const many = Array.from({ length: 80 }, (_, i) =>
+      conversation({ id: `r${i}`, updatedAt: i }),
+    )
+    const read = omittedRootsToRevalidate(many, new Set(), new Set())
+    expect(read).toHaveLength(50)
+    expect(read[0]).toBe('r79')
   })
 
   it('picks a tree out of a list: the root, its sub-agents and side chats', () => {
