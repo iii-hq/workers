@@ -30,7 +30,7 @@ impl PartialEq for RawJson {
     /// Equal text is equal JSON; different text can still be equal JSON as
     /// `Value` compares it (`-0.0` and `0.0`), so that case parses both.
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0 || self.to_value() == other.to_value()
+        self.0 == other.0 || matches!((self.to_value(), other.to_value()), (Ok(a), Ok(b)) if a == b)
     }
 }
 
@@ -41,13 +41,37 @@ impl RawJson {
         RawJson("null".into())
     }
 
-    pub fn from_value(value: &Value) -> Self {
-        RawJson(value.to_string().into_boxed_str())
+    /// An empty JSON object, `{}`.
+    pub fn empty_object() -> Self {
+        RawJson("{}".into())
     }
 
-    /// The value, parsed again.
-    pub fn to_value(&self) -> Value {
-        serde_json::from_str(&self.0).expect("RawJson holds valid JSON")
+    /// The value as its compact text. A value nested deeper than
+    /// [`MAX_RAW_JSON_DEPTH`] is refused: serde_json's parser could not
+    /// read its text back, and a `RawJson` is always read back to be
+    /// serialized. Only a `Value` built in code (or decoded from another
+    /// `Value`) can be that deep; JSON text that parsed never is.
+    pub fn from_value(value: &Value) -> Result<Self, RawJsonTooDeep> {
+        let mut pending = vec![(value, 0usize)];
+        while let Some((value, depth)) = pending.pop() {
+            let children: Vec<&Value> = match value {
+                Value::Array(items) => items.iter().collect(),
+                Value::Object(map) => map.values().collect(),
+                _ => continue,
+            };
+            if depth + 1 > MAX_RAW_JSON_DEPTH {
+                return Err(RawJsonTooDeep);
+            }
+            pending.extend(children.into_iter().map(|child| (child, depth + 1)));
+        }
+        Ok(RawJson(value.to_string().into_boxed_str()))
+    }
+
+    /// The value, parsed again. [`Self::from_value`] keeps only text the
+    /// parser reads, so this does not fail in practice; it returns the
+    /// error rather than panic if it ever did.
+    pub fn to_value(&self) -> Result<Value, serde_json::Error> {
+        serde_json::from_str(&self.0)
     }
 
     pub fn is_null(&self) -> bool {
@@ -59,14 +83,25 @@ impl RawJson {
     }
 }
 
+/// The deepest nesting of arrays and objects serde_json's parser reads
+/// back (its recursion limit fails on the 128th level).
+pub const MAX_RAW_JSON_DEPTH: usize = 127;
+
+/// A JSON value nested deeper than [`MAX_RAW_JSON_DEPTH`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("JSON value nested deeper than {MAX_RAW_JSON_DEPTH} levels")]
+pub struct RawJsonTooDeep;
+
 impl Default for RawJson {
     fn default() -> Self {
         RawJson::null()
     }
 }
 
-impl From<Value> for RawJson {
-    fn from(value: Value) -> Self {
+impl TryFrom<Value> for RawJson {
+    type Error = RawJsonTooDeep;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
         RawJson::from_value(&value)
     }
 }
@@ -79,7 +114,9 @@ impl std::fmt::Debug for RawJson {
 
 impl Serialize for RawJson {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.to_value().serialize(serializer)
+        self.to_value()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
     }
 }
 
@@ -87,7 +124,8 @@ impl<'de> Deserialize<'de> for RawJson {
     // Through `Value`, not `RawValue`: these fields sit inside internally
     // tagged enums, whose buffered content `RawValue` cannot read.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Value::deserialize(deserializer).map(|value| RawJson::from_value(&value))
+        let value = Value::deserialize(deserializer)?;
+        RawJson::from_value(&value).map_err(serde::de::Error::custom)
     }
 }
 
@@ -777,12 +815,42 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn raw_json_refuses_a_value_too_deep_to_read_back() {
+        let nested = |depth: usize| {
+            let mut value = json!(1);
+            for _ in 0..depth {
+                value = json!([value]);
+            }
+            value
+        };
+        // The deepest value serde_json reads back is the deepest one kept.
+        let deepest = RawJson::from_value(&nested(MAX_RAW_JSON_DEPTH)).expect("readable depth");
+        let text = serde_json::to_string(&deepest).expect("serializes");
+        assert!(serde_json::from_str::<Value>(&text).is_ok());
+        assert!(
+            serde_json::from_str::<Value>(&nested(MAX_RAW_JSON_DEPTH + 1).to_string()).is_err()
+        );
+        assert!(RawJson::from_value(&nested(MAX_RAW_JSON_DEPTH + 1)).is_err());
+        assert!(RawJson::from_value(&json!({ "a": [nested(MAX_RAW_JSON_DEPTH)] })).is_err());
+
+        // Decoding a request from a `Value` (no parser depth limit) fails
+        // instead of storing what serializing would panic on.
+        let decoded = serde_json::from_value::<SessionEntry>(json!({
+            "kind": "custom", "id": "e_1", "parent_id": null, "timestamp": 1,
+            "custom_type": "t", "data": nested(MAX_RAW_JSON_DEPTH + 1)
+        }));
+        let error = decoded.expect_err("too deep").to_string();
+        assert!(error.contains("nested deeper"), "{error}");
+    }
+
+    #[test]
     fn raw_json_equality_is_value_equality() {
-        let negative = RawJson::from_value(&json!({ "x": -0.0 }));
-        let positive = RawJson::from_value(&json!({ "x": 0.0 }));
+        let raw = |value: Value| RawJson::from_value(&value).unwrap();
+        let negative = raw(json!({ "x": -0.0 }));
+        let positive = raw(json!({ "x": 0.0 }));
         assert_ne!(negative.as_str(), positive.as_str());
         assert_eq!(negative, positive);
-        assert_ne!(negative, RawJson::from_value(&json!({ "x": 1.0 })));
+        assert_ne!(negative, raw(json!({ "x": 1.0 })));
     }
 
     #[test]

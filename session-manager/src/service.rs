@@ -63,8 +63,9 @@ use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
-    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry,
-    SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches, validate_harness_id,
+    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
+    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
+    validate_harness_id,
 };
 
 /// Id generation, injected for deterministic tests.
@@ -1491,9 +1492,11 @@ impl SessionService {
             )));
         }
         if let Some(new_details) = req.details {
+            let new_details = RawJson::from_value(&new_details)
+                .map_err(|e| SessionError::InvalidRequest(format!("`details`: {e}")))?;
             match message.as_mut() {
-                AgentMessage::FunctionResult { details, .. } => *details = new_details.into(),
-                AgentMessage::Custom { details, .. } => *details = Some(new_details.into()),
+                AgentMessage::FunctionResult { details, .. } => *details = new_details,
+                AgentMessage::Custom { details, .. } => *details = Some(new_details),
                 _ => {
                     return Err(SessionError::DetailsNotSupported(format!(
                         "entry {} has role {:?}; `details` applies to function_result and custom messages",
@@ -2217,7 +2220,7 @@ impl SessionService {
                         attachment_ids.push(id);
                     }
                 }
-                let copy = fork_copy(entry, &id_map);
+                let copy = fork_copy(entry, &id_map)?;
                 self.store.put_entry(&new_session_id, &copy).await?;
             }
         }
@@ -2499,7 +2502,10 @@ fn size_chunks(items: &[(String, u64)], budget: u64) -> Vec<Vec<String>> {
 
 /// A fork's copy of `entry`: its fresh id and parent from `id_map`, a
 /// fresh revision space, and custom data whose entry ids follow the map.
-fn fork_copy(entry: &SessionEntry, id_map: &HashMap<String, String>) -> SessionEntry {
+fn fork_copy(
+    entry: &SessionEntry,
+    id_map: &HashMap<String, String>,
+) -> Result<SessionEntry, SessionError> {
     let new_id = id_map[entry.id()].clone();
     let new_parent = entry.parent_id().map(|p| {
         id_map
@@ -2507,7 +2513,7 @@ fn fork_copy(entry: &SessionEntry, id_map: &HashMap<String, String>) -> SessionE
             .cloned()
             .expect("parents precede children on the path")
     });
-    match entry {
+    Ok(match entry {
         SessionEntry::Message {
             timestamp,
             origin,
@@ -2535,9 +2541,14 @@ fn fork_copy(entry: &SessionEntry, id_map: &HashMap<String, String>) -> SessionE
             revision: 0,
             origin: origin.clone(),
             custom_type: custom_type.clone(),
-            data: remap_custom_data(custom_type, &data.to_value(), id_map).into(),
+            data: {
+                let storage = |e: String| SessionError::Storage(format!("fork custom data: {e}"));
+                let value = data.to_value().map_err(|e| storage(e.to_string()))?;
+                RawJson::from_value(&remap_custom_data(custom_type, &value, id_map))
+                    .map_err(|e| storage(e.to_string()))?
+            },
         },
-    }
+    })
 }
 
 fn referenced_attachment_ids(path: &[&SessionEntry]) -> Vec<String> {
@@ -3157,6 +3168,50 @@ mod tests {
             .expect("update");
         assert_eq!(search_ids(&service, "narwhal").await, [id]);
         assert!(search_ids(&service, "walrus").await.is_empty());
+    }
+
+    /// `details` nested deeper than the JSON parser reads back is refused
+    /// as an invalid request; storing it panicked when the entry was
+    /// written.
+    #[tokio::test]
+    async fn update_message_refuses_details_too_deep_to_read_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let (created, _) = service
+            .create(serde_json::from_value(serde_json::json!({})).unwrap())
+            .await
+            .expect("create");
+        let result: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "function_result", "function_call_id": "c", "function_id": "f",
+            "timestamp": 1, "content": []
+        }))
+        .unwrap();
+        let (appended, _) = service
+            .append(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": created.session_id, "message": result
+                }))
+                .unwrap(),
+                false,
+            )
+            .await
+            .expect("append");
+        let mut deep = serde_json::json!(1);
+        for _ in 0..=crate::types::MAX_RAW_JSON_DEPTH {
+            deep = serde_json::json!([deep]);
+        }
+        let mut request: UpdateMessageRequest = serde_json::from_value(serde_json::json!({
+            "session_id": created.session_id, "entry_id": appended.entry_id, "content": []
+        }))
+        .unwrap();
+        request.details = Some(deep);
+
+        let refused = service.update_message(request, false).await;
+        assert!(
+            matches!(refused, Err(SessionError::InvalidRequest(_))),
+            "{refused:?}"
+        );
     }
 
     /// The final write records the real stop reason and ends the stream,
