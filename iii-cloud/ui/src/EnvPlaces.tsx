@@ -6,9 +6,9 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
 import { ExternalLink, FolderOpen } from 'lucide-react'
 import * as cl from './cloud'
-import { ActivityPanel } from './EnvSide'
 import { canOpenIde, openInIde } from './ide'
 import { envPageUrl, sourceLabel, tilde } from './model'
+import { ActivityList } from './OverviewPanels'
 import { NewTabHint } from './parts'
 import type { Route } from './route'
 import type { Status } from './types'
@@ -27,10 +27,14 @@ export function ActivityPlace({
 }) {
   const env = status.project?.environments.find((e) => e.id === envId)?.name
   return (
-    <>
-      <cl.PageHead eyebrow={env} title="Activity" />
-      <ActivityPanel host={host} status={status} envId={envId} go={go} />
-    </>
+    <div className="cl-ov">
+      <cl.PageHead
+        eyebrow={env}
+        title="Activity"
+        sub="Checks on this machine and iii cloud's log of the environment, newest first."
+      />
+      <ActivityList host={host} status={status} envId={envId} go={go} />
+    </div>
   )
 }
 

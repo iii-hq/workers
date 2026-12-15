@@ -38,11 +38,11 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(btn('Fix with your agent')).toBeTruthy()
     expect(btn('Roll back to #5')).toBeTruthy()
 
-    // The watch sits quietly in the deployment's tile: a mark at each restart, one line, and only who restarted.
+    // The watch sits quietly in the deployment's panel: a mark at each restart, one line, and only who restarted.
     const strip = el.querySelector(
       '[aria-label="dev deployment"] section[aria-label="Watching #6 for its first 10 minutes"]',
     )
-    expect(strip?.closest('.iii-cloud-deptile')).not.toBeNull()
+    expect(strip?.closest('.cl-panel')).not.toBeNull()
     expect(strip?.textContent).toContain('Watching its first 10 minutes · 3 restarts · 4 min left')
     expect([...el.querySelectorAll('.iii-cloud-watch-mark')].map((m) => m.getAttribute('title'))).toEqual([
       'search restarted at 14:36',
@@ -89,7 +89,7 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
     expect(el.querySelector('section[aria-label="dev deployment"]')).not.toBeNull()
     expect(card()).not.toContain('keeps restarting')
-    expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
+    expect(reads(h).filter((p) => /machines$/.test(p))).toHaveLength(1)
   })
 })
 
@@ -191,7 +191,7 @@ describe('board 4: a deployment that did not start here', () => {
     // Going: no way back is drawn; the window of #7 is long over, so nothing is watched: the machines are read once.
     expect(btn('Roll back to #5')).toBeNull()
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
-    expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
+    expect(reads(h).filter((p) => /machines$/.test(p))).toHaveLength(1)
 
     await click(btn('View deployments'))
     await settle()
