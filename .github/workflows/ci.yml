@@ -808,6 +808,47 @@ jobs:
           if-no-files-found: ignore
 
   # ──────────────────────────────────────────────────────────────
+  # ui-runtime on Windows: build.rs compiles the app's QuickJS and iiiui C
+  # (vendor/) with clang-cl there, on Windows's own lock, condition variable
+  # and thread. The rust job above runs it on Linux only. Tests on x64; arm64,
+  # which the release cross-compiles on the same x64 image, builds.
+  # ──────────────────────────────────────────────────────────────
+  ui-runtime-windows:
+    name: "ui-runtime: Windows (x64 tests, arm64 build)"
+    needs: discover
+    if: contains(needs.discover.outputs.rust, '"ui-runtime"')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: ui-runtime
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: ui-runtime -> target
+          shared-key: worker-ui-runtime-windows
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: clang-cl (build.rs falls back to LLVM's install folder)
+        run: (command -v clang-cl && clang-cl --version) || "/c/Program Files/LLVM/bin/clang-cl.exe" --version
+
+      - name: Test (x64)
+        run: cargo test --locked --release
+
+      - name: Build (arm64)
+        run: cargo build --locked --release --target aarch64-pc-windows-msvc
+
+  # ──────────────────────────────────────────────────────────────
   # crates/llama-native builds llama.cpp per target: shared libraries and
   # runtime-loaded backends on Linux x86_64 (the gates above), static Metal on
   # macOS, a static CPU build on aarch64 Linux. Only the release pipeline

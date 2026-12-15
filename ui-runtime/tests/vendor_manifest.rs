@@ -23,13 +23,8 @@ fn vendored_files_match_the_manifest() {
         listed.insert(path.to_string());
     }
     let mut present = BTreeSet::new();
-    for dir in ["iiiui", "quickjs"] {
-        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
-            present.insert(format!(
-                "{dir}/{}",
-                entry.unwrap().file_name().to_string_lossy()
-            ));
-        }
+    for dir in ["iiiui", "quickjs", "windows"] {
+        files_in(&root, dir, &mut present);
     }
     assert_eq!(
         listed, present,
@@ -39,4 +34,17 @@ fn vendored_files_match_the_manifest() {
         manifest.starts_with("# app "),
         "the manifest names the app's commit"
     );
+}
+
+/// Every file under `root/dir`, as a `/`-separated path relative to `root` (windows/ has sys/time.h).
+fn files_in(root: &Path, dir: &str, out: &mut BTreeSet<String>) {
+    for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+        let entry = entry.unwrap();
+        let path = format!("{dir}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type().unwrap().is_dir() {
+            files_in(root, &path, out);
+        } else {
+            out.insert(path);
+        }
+    }
 }
