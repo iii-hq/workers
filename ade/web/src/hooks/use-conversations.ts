@@ -2329,6 +2329,12 @@ export function useConversationOpener(input: {
       requestRef.current = null
       return
     }
+    // A selection made while the read was out (the sidebar, another link)
+    // wins: the link's chat no longer takes the panel or moves the active one.
+    if (latest.current.activeId !== request.id) {
+      requestRef.current = null
+      return
+    }
     if (!archived.has(request.id)) return
     requestRef.current = null
     if (request.previous && request.previous !== request.id)

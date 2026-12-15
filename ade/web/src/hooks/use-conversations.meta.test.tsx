@@ -970,4 +970,35 @@ describe('opening a conversation from a link (chat-archive §7)', () => {
     expect(api.activeId).toBe(other.session_id)
     release()
   })
+
+  // PR review (CodeRabbit 4924719320): a newer selection wins over a link
+  // whose read was still out.
+  it('drops a link whose read finds it archived after another chat was selected', async () => {
+    await act(async () => open(other.session_id))
+    const old: SessionMeta = {
+      ...meta,
+      session_id: 'old-root',
+      metadata: { archived_at: 1_790_000_000_000 },
+    }
+    let answer: (value: SessionMeta) => void = () => {}
+    vi.mocked(getSession).mockImplementation((sessionId) =>
+      sessionId === old.session_id
+        ? new Promise((resolve) => {
+            answer = resolve
+          })
+        : Promise.resolve(meta),
+    )
+    await act(async () => open(old.session_id))
+    let release = () => {}
+    await act(async () => {
+      release = api.watchConversation(old.session_id)
+    })
+    // The operator picks another chat in the sidebar before the read answers.
+    await act(async () => api.select(id))
+    await act(async () => answer(old))
+    await act(async () => {})
+    expect(openInPanel).not.toHaveBeenCalled()
+    expect(api.activeId).toBe(id)
+    release()
+  })
 })
