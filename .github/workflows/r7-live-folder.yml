@@ -17,5 +17,5 @@ concurrency:
 jobs:
   qualify:
     if: github.repository == 'iii-hq/workers' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/fx-seal-lifecycle'
-    # Reviewed provisioner through workers#2247. Never run privileged setup from this PR.
-    uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@ff12dcfc0831bb2d28ceefb18ea3fb7fb6571442
+    # Reviewed provisioner through workers#2251. Never run privileged setup from this PR.
+    uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@7e4c21c6e4887d3eda1a2fc04962b31a674606a2
