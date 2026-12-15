@@ -24,6 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use regex::Regex;
@@ -135,10 +136,19 @@ async fn process_age_ms(pid: u32) -> Option<u64> {
     parse_etime(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// When `file` was last written, as precisely as its file system keeps it.
+fn modified_at(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
 /// When `file` was last written, in milliseconds since the epoch.
 pub(crate) fn modified_ms(file: &Path) -> Option<u64> {
-    let at = std::fs::metadata(file).ok()?.modified().ok()?;
-    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+    epoch_ms(modified_at(file)?)
+}
+
+/// `at` in milliseconds since the epoch.
+fn epoch_ms(at: SystemTime) -> Option<u64> {
+    Some(at.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
 }
 
 /// Marks a finished sub-agent as running again: Claude Code resumed it.
@@ -649,7 +659,17 @@ impl Worker {
     /// process that runs the conversation now started): nothing writes it
     /// any more. One that this process resumed has written since, also
     /// between this look and the read of its last lines.
-    pub async fn end_children_stopped_before(self: &Arc<Self>, id: &str, started: u64, why: &str) {
+    ///
+    /// The file's time and `started` are compared as precisely as both are
+    /// kept: in whole milliseconds, a line written just before `started`,
+    /// in the same millisecond, would read as written after it, and its
+    /// sub-agent would stay running.
+    pub async fn end_children_stopped_before(
+        self: &Arc<Self>,
+        id: &str,
+        started: SystemTime,
+        why: &str,
+    ) {
         let children: Vec<String> = self
             .with(id, |s| s.children.iter().map(|(_, c)| c.clone()).collect())
             .unwrap_or_default();
@@ -657,11 +677,11 @@ impl Worker {
             if self.with(&cid, |c| c.ready && !c.done) != Some(true) {
                 continue;
             }
-            let Some(written) = self.jsonl_path(&cid).as_deref().and_then(modified_ms) else {
+            let Some(written) = self.jsonl_path(&cid).as_deref().and_then(modified_at) else {
                 continue;
             };
             if written < started {
-                self.end_stopped_child(&cid, Some(started), why).await;
+                self.end_stopped_child(&cid, epoch_ms(started), why).await;
             }
         }
     }
@@ -680,7 +700,7 @@ impl Worker {
         let Some(bg_id) = bg_id.filter(|_| any) else {
             return;
         };
-        let asked_at = now_ms();
+        let asked_at = SystemTime::now();
         let started = match bg::find(&self.claude_config(id), &bg_id).await {
             Ok(Some(row)) if row.running() => {
                 let Some(pid) = row.pid else {
@@ -689,7 +709,9 @@ impl Worker {
                 let Some(age) = process_age_ms(pid).await else {
                     return;
                 };
-                now_ms().saturating_sub(age).saturating_sub(AGE_SLACK_MS)
+                SystemTime::now()
+                    .checked_sub(Duration::from_millis(age.saturating_add(AGE_SLACK_MS)))
+                    .unwrap_or(UNIX_EPOCH)
             }
             // No process: none of them runs, but one a newer process
             // resumed since writes after this.
@@ -1678,16 +1700,63 @@ mod tests {
 
         // Written since the process started: kept.
         record_calls(&w);
-        w.end_children_stopped_before("main", now_ms() - 60_000, "test")
+        let minute_ago = SystemTime::now() - Duration::from_secs(60);
+        w.end_children_stopped_before("main", minute_ago, "test")
             .await;
         assert_eq!(recorded(&w), vec![]);
         assert_eq!(w.with(&cid, |c| c.done), Some(false));
 
-        written_ago(&file, std::time::Duration::from_secs(5));
-        w.end_children_stopped_before("main", now_ms(), "test")
+        written_ago(&file, Duration::from_secs(5));
+        w.end_children_stopped_before("main", SystemTime::now(), "test")
             .await;
         assert_eq!(ends(&w), [stopped()]);
         assert_eq!(w.with(&cid, |c| c.done), Some(true));
+    }
+
+    // Prevents: a sub-agent left running because its transcript was last
+    // written just before Claude Code started again, in the same
+    // millisecond: compared in whole milliseconds, the write read as one
+    // made after the start (the flaky end of
+    // `after_a_restart_sub_agents_of_a_gone_claude_code_process_end`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_transcript_written_just_before_the_start_ends_its_sub_agent() {
+        // Half a millisecond into a millisecond, well after the lines.
+        let started =
+            timestamp_ms("2026-12-14T11:00:10Z").map(at_ms).unwrap() + Duration::from_micros(500);
+        for (written, ends_it) in [
+            (started - Duration::from_micros(300), true),
+            (started + Duration::from_micros(300), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = worker(dir.path());
+            lay_out(&w.config.config_dir);
+            main_conversation(&w);
+            record_calls(&w);
+            let cid = opened_and_running(&w).await;
+            let file = agent_file(&w.config.config_dir);
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(written)
+                .unwrap();
+            assert_eq!(modified_at(&file), Some(written), "kept to the microsecond");
+            assert_eq!(
+                modified_ms(&file),
+                epoch_ms(started),
+                "the same millisecond"
+            );
+            record_calls(&w);
+            w.end_children_stopped_before("main", started, "test").await;
+            let expected = if ends_it { vec![stopped()] } else { vec![] };
+            assert_eq!(ends(&w), expected, "{written:?}");
+            assert_eq!(w.with(&cid, |c| c.done), Some(ends_it));
+        }
+    }
+
+    /// `ms` milliseconds after the epoch.
+    fn at_ms(ms: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(ms)
     }
 
     // Prevents: a sub-agent the new Claude Code resumed just after its
@@ -1705,15 +1774,13 @@ mod tests {
 
         // Its resume (11:00:14) is written after Claude Code started again
         // (11:00:10), but the file's time is still the one looked at.
-        let started = timestamp_ms("2026-12-14T11:00:10Z").unwrap();
+        let started = timestamp_ms("2026-12-14T11:00:10Z").map(at_ms).unwrap();
         append(&file, &resumed("m1", 14, "Go on."));
         std::fs::File::options()
             .write(true)
             .open(&file)
             .unwrap()
-            .set_modified(
-                std::time::UNIX_EPOCH + std::time::Duration::from_millis(started - 60_000),
-            )
+            .set_modified(started - Duration::from_secs(60))
             .unwrap();
         record_calls(&w);
         w.end_children_stopped_before("main", started, "test").await;

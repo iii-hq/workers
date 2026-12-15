@@ -343,7 +343,7 @@ impl Worker {
         }
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
-        let launched_at = now_ms();
+        let launched_at = std::time::SystemTime::now();
         let result = match (&claude, has_transcript) {
             // The same session again (it reads its settings file anew).
             (Some(uuid), true) if resume_as_it_was => {
