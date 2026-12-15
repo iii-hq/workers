@@ -223,3 +223,76 @@ async fn a_fresh_engine_gets_an_empty_chat_entry() {
     assert_eq!(loaded.folder_preload.len(), 8);
     iii.shutdown_async().await;
 }
+
+/// claude-code-skip-permissions §1: what `harness::chat-settings::set`
+/// writes for the global switch passes the chat entry's registered schema
+/// and loads back on; turned off, the entry is as it was, and the harness
+/// entry never holds it.
+#[tokio::test]
+async fn the_skip_permissions_switch_round_trips_through_the_chat_entry() {
+    use harness::functions::chat_settings::{ChatSettings, StoredSettings, merge_patch};
+
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is not available");
+        return;
+    };
+    let iii = register_worker(
+        &engine.url,
+        worker_options("configuration-skip-permissions"),
+    );
+    iii.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("test worker registers");
+    configuration::register_config(&iii, None)
+        .await
+        .expect("registers");
+    let id = configuration::config_id();
+    let chat_id = configuration::chat_config_id();
+    let stored = |iii: IIIClient, id: &'static str| async move {
+        call(&iii, "configuration::get", json!({"id": id, "raw": true})).await["value"].clone()
+    };
+    let harness_before = stored(iii.clone(), id).await;
+    let chat_before = stored(iii.clone(), chat_id).await;
+
+    let on = merge_patch(
+        &StoredSettings {
+            harness: harness_before.clone(),
+            chat: chat_before.clone(),
+        },
+        &json!({ "claude_code": { "skip_permissions": true } }),
+    )
+    .expect("the patch merges");
+    assert_eq!(on.harness, harness_before);
+    call(
+        &iii,
+        "configuration::set",
+        json!({ "id": chat_id, "value": on.chat }),
+    )
+    .await;
+    let loaded = configuration::fetch_config(&iii).await.expect("loads");
+    assert!(loaded.claude_code.skip_permissions);
+    assert_eq!(
+        serde_json::to_value(ChatSettings::of(&loaded)).unwrap()["claude_code"],
+        json!({ "skip_permissions": true })
+    );
+    assert!(stored(iii.clone(), id).await.get("claude_code").is_none());
+
+    let off = merge_patch(
+        &StoredSettings {
+            harness: harness_before.clone(),
+            chat: stored(iii.clone(), chat_id).await,
+        },
+        &json!({ "claude_code": { "skip_permissions": null } }),
+    )
+    .expect("the patch merges");
+    call(
+        &iii,
+        "configuration::set",
+        json!({ "id": chat_id, "value": off.chat }),
+    )
+    .await;
+    assert_eq!(stored(iii.clone(), chat_id).await, chat_before);
+    let loaded = configuration::fetch_config(&iii).await.expect("loads");
+    assert!(!loaded.claude_code.skip_permissions);
+    iii.shutdown_async().await;
+}

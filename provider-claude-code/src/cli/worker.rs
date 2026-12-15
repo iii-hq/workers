@@ -930,6 +930,9 @@ fn register_permissions(worker: &Arc<Worker>) {
                     let request: surface::PermissionsListRequest = serde_json::from_value(payload)
                         .map_err(|e| Error::Handler(format!("Not a list request: {e}")))?;
                     w.wait_resumed().await;
+                    if let Some(owner) = w.rules_owner(&request.session_id) {
+                        w.settle_skip_seen(&owner).await;
+                    }
                     w.permissions_list(&request.session_id)
                 }
             }),
@@ -1564,6 +1567,9 @@ mod tests {
                 model: None,
                 effort: None,
                 config_dir: Some(work.clone()),
+                skip_permissions: None,
+                skip_seen: None,
+                mode_reset: false,
             });
         });
         w.save_state();

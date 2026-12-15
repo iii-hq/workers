@@ -12,12 +12,13 @@ import {
   VALUE_TRAIL,
 } from '@/lib/autocompact'
 import { cn } from '@/lib/utils'
+import { type ProjectSegment, ProjectSegments } from './ProjectSegments'
 
 /** The section's three choices (§3.3.2). */
 export type ProjectAutocompactMode = 'inherit' | 'tokens' | 'off'
 
 /** What each segment says, short enough to share one row. */
-const SEGMENTS: { value: ProjectAutocompactMode; label: string }[] = [
+const SEGMENTS: ProjectSegment<ProjectAutocompactMode>[] = [
   { value: 'inherit', label: 'Global setting' },
   { value: 'tokens', label: 'Custom size' },
   { value: 'off', label: "Model's limit" },
@@ -28,10 +29,6 @@ const SEGMENTS: { value: ProjectAutocompactMode; label: string }[] = [
  * use the global setting, compact at a size (a field and the preset sizes
  * show under the control), or only at the model's limit. The dialog keeps
  * the draft and sends it with `harness::projects::create|update`.
- *
- * Each segment is a label around a visually hidden native radio sharing one
- * `name`, so assistive tech reads a group of exactly three and arrow keys
- * move between them; no radio circle is drawn.
  */
 export function ProjectAutocompactSection({
   mode,
@@ -74,30 +71,14 @@ export function ProjectAutocompactSection({
       <legend className="mb-2 text-sm font-medium text-ink">
         {SECTION_LABEL}
       </legend>
-      <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-muted p-0.5">
-        {SEGMENTS.map((segment) => {
-          const checked = mode === segment.value
-          return (
-            <label
-              key={segment.value}
-              data-checked={checked || undefined}
-              className="relative flex h-8 cursor-pointer items-center justify-center rounded-md px-2 text-center text-body font-medium text-ink-faint transition-colors duration-(--motion-duration-control) hover:text-ink has-focus-visible:ring-3 has-focus-visible:ring-ring/50 data-checked:bg-background dark:data-checked:bg-input/30 data-checked:text-ink data-checked:shadow-xs data-checked:ring-1 data-checked:ring-border pointer-coarse:h-11"
-            >
-              <input
-                ref={checked ? choiceRef : undefined}
-                type="radio"
-                id={`${ids}-${segment.value}`}
-                name={name}
-                value={segment.value}
-                checked={checked}
-                onChange={() => onModeChange(segment.value)}
-                className="sr-only"
-              />
-              <span className="truncate">{segment.label}</span>
-            </label>
-          )
-        })}
-      </div>
+      <ProjectSegments
+        name={name}
+        idPrefix={ids}
+        segments={SEGMENTS}
+        value={mode}
+        onChange={onModeChange}
+        choiceRef={choiceRef}
+      />
       {mode === 'tokens' ? (
         <div className="flex flex-col gap-2 pt-1">
           <div className="flex items-center gap-2 text-sm text-ink">

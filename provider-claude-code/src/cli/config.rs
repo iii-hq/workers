@@ -219,6 +219,9 @@ pub fn clean_env(config: &Config) -> Vec<(String, String)> {
         "DISPLAY",
         "WAYLAND_DISPLAY",
         "SSH_AUTH_SOCK",
+        // A root worker in a container that says it is one: Claude Code
+        // takes --dangerously-skip-permissions as root only then (`skip.rs`).
+        "IS_SANDBOX",
     ];
     let mut env: Vec<(String, String)> = KEEP
         .iter()
