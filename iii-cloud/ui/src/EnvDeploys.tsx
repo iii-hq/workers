@@ -316,7 +316,10 @@ export function Deployments({
   const rest = rows.length - deploys.length
   const newest = all[0]
   const head = newest?.local && info.get(newest.id)?.kind === 'failed' ? newest.local : null
-  const held = all.find((r) => info.get(r.id)?.kind === 'needs' && r.local)?.local
+  // The one iii cloud holds, even when only its list knows it: Review plan reads it from iii cloud.
+  const held = all.find((r) => info.get(r.id)?.kind === 'needs')
+  const reviewOf = (r: Row): Route =>
+    r.local ? openDeploy(r.local) : { at: 'deploy', env: envId, deploy: r.id, review: true }
   const open = opened === undefined ? (head?.id ?? null) : opened
   const maxMs = Math.max(
     1,
@@ -374,12 +377,12 @@ export function Deployments({
           className="iii-cloud-dnotice"
           variant="warn"
           headline={`#${held.number} waits for you`}
-          detail="iii cloud holds it until you confirm it."
+          detail="iii cloud holds it until you approve what its plan creates. Review the plan to approve or cancel it."
           action={
             <Button
               variant="secondary"
               aria-label={`Open deployment #${held.number}`}
-              onClick={() => go(openDeploy(held))}
+              onClick={() => go(reviewOf(held))}
             >
               Review
             </Button>
@@ -563,13 +566,13 @@ export function Deployments({
                                 >
                                   Follow
                                 </Button>
-                              ) : i.kind === 'needs' && d ? (
-                                // A deployment iii cloud holds waits for the person's Confirm, on the Deploy screen.
+                              ) : i.kind === 'needs' ? (
+                                // A deployment iii cloud holds waits for the person's approval, on Review plan.
                                 <Button
                                   size="sm"
                                   variant="secondary"
                                   aria-label={`Open deployment #${r.number}`}
-                                  onClick={() => go(openDeploy(d))}
+                                  onClick={() => go(reviewOf(r))}
                                 >
                                   Review
                                 </Button>

@@ -37,7 +37,6 @@ import {
   deployableCheck,
   deployState,
   doingOfGroup,
-  envPageUrl,
   handoffPr,
   liveOf,
   minutesLabel,
@@ -1476,7 +1475,7 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
         age: `since ${clock(m.deploy.created_at)}`,
         at: m.deploy.created_at,
         goes: gone ? 'iii cloud' : 'the held deployment',
-        label: link ? 'Open in iii cloud' : 'Open',
+        label: link ? 'Open in iii cloud' : planHeld(m.deploy) ? 'Open' : 'Review plan',
         onClick: link ? inCloud(link) : () => to(pl, id, openDeploy(m.deploy)),
       })
     }
@@ -1504,21 +1503,22 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
         newest.status === 'needs_action' &&
         !out.some((n) => n.place === pl.key && n.env === e.id && n.kind === 'held')
       ) {
-        // Only iii cloud's list knows it: the Overview never mentions it, so the row opens its page in iii cloud.
-        const url = page ?? (pl.current ? envPageUrl(s, `deployments/${newest.number}`, e.name) : null)
+        // Only iii cloud's list knows it: Review plan reads its plan from iii cloud. A project that is gone from this
+        // machine has no place to review it in: its page in iii cloud.
+        const url = page
         add(e.id, {
           kind: 'held',
           tone: e.production ? 'alert' : 'warn',
           word: 'Needs you',
           n: newest.number,
-          detail: `iii cloud holds #${newest.number}: ${url ? 'open it in iii cloud' : 'open it'} to see what it needs.`,
+          detail: `iii cloud holds #${newest.number}: ${url ? 'open it in iii cloud' : 'review its plan'} to see what it needs.`,
           age: `since ${clock(newest.created_at)}`,
           at: newest.created_at,
-          goes: url ? 'iii cloud' : 'the environment',
-          label: url ? 'Open in iii cloud' : 'Open',
+          goes: url ? 'iii cloud' : 'Review plan',
+          label: url ? 'Open in iii cloud' : 'Review plan',
           onClick: url
             ? () => void window.open(url, '_blank', 'noopener,noreferrer')
-            : () => to(pl, e.id, { at: 'env', env: e.id }),
+            : () => to(pl, e.id, { at: 'deploy', env: e.id, deploy: newest.id, review: true }),
         })
       }
     }

@@ -447,7 +447,7 @@ describe('on a narrow pane (Phone-Failed)', () => {
 })
 
 describe('Open on a row', () => {
-  it('each Open names its deployment; a held one opens the Deploy screen, where it says what to do; a failed one its record', async () => {
+  it('each Open names its deployment; a held one opens Review plan; a failed one its record', async () => {
     const held = { ...devDeploys[0], status: 'needs_action' as const, outcome: 'running' as const, finished_at: null }
     const status = { ...envPageStatus, deploys: [held, ...devDeploys.slice(1)] }
     await mount(status, ctx({ at: 'deployments', env: DEV.id }), cloud)
@@ -455,10 +455,10 @@ describe('Open on a row', () => {
     expect(btn(`Open deployment #${held.number}`)).toBeTruthy()
     await click(btn(`Open deployment #${held.number}`))
     await settle()
-    expect(path()).toBe('Home / registry · dev / Check')
-    // No passed check matches it: it says to check first, with no Confirm to press.
+    // A held one opens Review plan: its plan, with Approve and deploy.
+    expect(path()).toBe('Home / registry · dev / Review plan for #6')
     expect(btn('Confirm deploy')).toBeNull()
-    expect(btn('Check dev here')).toBeTruthy()
+    expect(btn('Approve and deploy')).toBeTruthy()
     await mount(envPageStatus, ctx({ at: 'deployments', env: DEV.id }, 2), cloud)
     await settle()
     // A failed one opens its diagnosis in place; its record is in its menu.

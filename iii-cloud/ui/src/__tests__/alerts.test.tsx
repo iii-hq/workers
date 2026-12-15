@@ -146,7 +146,7 @@ describe('the alerts overlay', () => {
     expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss')).toBe(false)
     expect(h.open).toHaveBeenLastCalledWith({
       pageId: 'iii-cloud',
-      context: { at: 'deploy', env: alerts[1].environment_id, deploy: 'dep-22' },
+      context: { at: 'deploy', env: alerts[1].environment_id, deploy: 'dep-22', review: true },
     })
     expect(routeOf(alerts[2])).toEqual({ at: 'env', env: alerts[2].environment_id })
     // The ×: no page.

@@ -51,6 +51,7 @@ import {
   when,
   workingOnIds,
 } from './model'
+import { openDeploy } from './openDeploy'
 import {
   Dot,
   monoShas,
@@ -238,7 +239,7 @@ export function nextAction(
       primary: true,
       title: planHeld(held) ? `Deployment #${held.number} can't start` : `Deployment #${held.number} needs your action`,
       detail: `${planHeld(held) ? "iii cloud's plan blocks it: a fixed commit replaces it." : 'iii cloud holds it until you approve what it would change.'}${serves ? ` ${serves} until then.` : ''}`,
-      action: { label: 'Review it', kind: 'go', to: { at: 'deploy', env: envId, deploy: held.id } },
+      action: { label: 'Review it', kind: 'go', to: openDeploy(held) },
     }
   }
   const running = mine.find((d) => d.outcome === 'running')

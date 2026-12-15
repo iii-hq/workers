@@ -55,7 +55,7 @@ describe("Home: a team added after sign-in is not 'Not in team'", () => {
 })
 
 describe('SC-02: a held deployment only iii cloud knows', () => {
-  it("its row opens the deployment's page in iii cloud", async () => {
+  it("its row opens Review plan in the worker, not the deployment's page in iii cloud", async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const held = { ...cloudDeploy(41, 'f'.repeat(40), 'Held', 'needs_action', 1, 'u1'), environment_id: ENV.id }
     const cloud = {
@@ -63,10 +63,10 @@ describe('SC-02: a held deployment only iii cloud knows', () => {
       [`/teams/${TEAM.id}/environments/${ENV.id}/deployments`]: { deployments: [held] },
     }
     await showStart({ ...startStatus, deploys: [], running_deploys: [] }, cloudAnswers(cloud))
-    expect(text()).toContain('iii cloud holds #41: open it in iii cloud')
+    expect(text()).toContain('iii cloud holds #41: review its plan')
     await click(homeOpen('registry', 'production'))
-    expect(open).toHaveBeenCalledTimes(1)
-    expect(String(open.mock.calls[0][0])).toMatch(/\/deployments\/41$/)
+    expect(open).not.toHaveBeenCalled()
+    expect(text()).toContain('Review plan for #41')
     open.mockRestore()
   })
 })

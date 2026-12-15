@@ -26,6 +26,7 @@ import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
 import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
+import { HeldReview } from './HeldReview'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { OpenInIde } from './ide'
@@ -183,6 +184,10 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
     )
   } else if (state === 'switching') {
     body = <Skeleton className="iii-cloud-skeleton" />
+  } else if (route.review && route.deploy) {
+    // A held deployment's plan, read and approved here; it may be one only iii cloud's list knows.
+    checkPlace = true
+    body = <HeldReview host={host} status={status} envId={env} deployId={route.deploy} go={go} narrow={narrow} />
   } else if (route.deploy && !asked) {
     body = (
       <EmptyState
@@ -1205,14 +1210,20 @@ function Follow({
     await cloudWrite(host, status, envId, 'POST', `/deployments/${d.id}/cancel`)
     void hubOf(host).refresh(true)
   }
+  const review = () => go({ at: 'deploy', env: envId, deploy: d.id, review: true })
   const heldLinks = (
     <span className="iii-cloud-row">
+      {blocked ? null : (
+        <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={review}>
+          Review plan
+        </button>
+      )}
       <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={() => setCanceling(true)}>
         {`Cancel deployment #${d.number}`}
       </button>
       {d.console_url ? (
         <a className="iii-cloud-link iii-cloud-small" href={d.console_url} target="_blank" rel="noreferrer">
-          {blocked || confirmable ? 'Open it in iii cloud' : 'Approve it in iii cloud'}
+          Open it in iii cloud
           <NewTabHint />
         </a>
       ) : null}
@@ -1325,11 +1336,16 @@ function Follow({
         <Notice
           variant="info"
           headline={`Deployment #${d.number} was not started from this page`}
-          detail={`iii cloud holds it for confirmation, and nothing here can confirm it. Deploying from the check replaces it.`}
+          detail={`iii cloud holds it for your approval. Review its plan to approve it here, or deploy from the check to replace it.`}
           action={
-            <Button size="sm" variant="primary" onClick={() => go({ at: 'deploy', env: envId })}>
-              Go to the check
-            </Button>
+            <span className="iii-cloud-cs-acts">
+              <Button size="sm" variant="primary" onClick={review}>
+                Review plan
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => go({ at: 'deploy', env: envId })}>
+                Go to the check
+              </Button>
+            </span>
           }
         />
       ) : held && confirmable ? (
@@ -1366,8 +1382,8 @@ function Follow({
           headline={startedHere ? 'No passed check matches it' : 'iii cloud holds it for your approval'}
           detail={
             startedHere
-              ? `No passed check of ${sha} matches deployment #${d.number} any more. Check ${env.name} here: if that check passes on ${sha}, you confirm here; if it checks another commit, approve or cancel it in iii cloud.`
-              : `It was not started from this page, so nothing here has checked ${sha}. Check ${env.name} first: when a check of ${sha} passes, you confirm here.`
+              ? `No passed check of ${sha} matches deployment #${d.number} any more. Check ${env.name} here: if that check passes on ${sha}, you confirm here; if it checks another commit, review its plan to approve or cancel it here.`
+              : `It was not started from this page, so nothing here has checked ${sha}. Check ${env.name} first: when a check of ${sha} passes, you confirm here. Or review its plan to approve it without a check.`
           }
           action={
             <div className="iii-cloud-cs-decide">
