@@ -25,6 +25,7 @@ import {
   followChromiumInstall,
   manualInstall,
   megabytes,
+  mentionsChromiumInstalling,
   mentionsChromiumMissing,
   parseProgress,
   progressFraction,
@@ -507,6 +508,19 @@ describe('mentionsChromiumMissing', () => {
       false,
     )
     expect(mentionsChromiumMissing(undefined)).toBe(false)
+  })
+})
+
+describe('mentionsChromiumInstalling', () => {
+  it('knows the first-use install of iii cloud, which is not missing', () => {
+    const message = 'chromium_installing: installing Chromium; retry after 30 s'
+    expect(mentionsChromiumInstalling(message)).toBe(true)
+    expect(mentionsChromiumInstalling({ error: { message } })).toBe(true)
+    expect(mentionsChromiumMissing(message)).toBe(false)
+    expect(mentionsChromiumInstalling('chromium_missing: no Chromium')).toBe(
+      false,
+    )
+    expect(mentionsChromiumInstalling(null)).toBe(false)
   })
 })
 

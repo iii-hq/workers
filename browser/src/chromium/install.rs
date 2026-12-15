@@ -132,29 +132,51 @@ pub enum Start {
 /// return the one already running. Returns at once; progress arrives as
 /// events and in [`latest_job`].
 pub fn start(emitter: Arc<Emitter>, platform: &'static str, force: bool) -> Start {
+    match claim_job() {
+        Err(running) => Start::Running(running),
+        Ok(first) => {
+            let job_id = first.job_id.clone();
+            let reporter = Reporter {
+                emitter,
+                state: first,
+                last_emit: None,
+                last_emit_bytes: 0,
+            };
+            tokio::spawn(run(reporter, super::install_dir(), platform, force));
+            Start::Started(job_id)
+        }
+    }
+}
+
+/// Takes the job slot: a new job's first state, or the id of the job that
+/// is already running (so concurrent callers share one).
+fn claim_job() -> Result<InstallProgress, String> {
     let mut slot = job_slot();
     if let Some(job) = slot.as_ref().filter(|j| !j.phase.is_terminal()) {
-        return Start::Running(job.job_id.clone());
+        return Err(job.job_id.clone());
     }
     let simple = uuid::Uuid::new_v4().simple().to_string();
-    let job_id = format!("chromium-{}", &simple[..12]);
-    let first = InstallProgress::new(job_id.clone());
+    let first = InstallProgress::new(format!("chromium-{}", &simple[..12]));
     *slot = Some(first.clone());
-    drop(slot);
-    let reporter = Reporter {
-        emitter,
-        state: first,
-        last_emit: None,
-        last_emit_bytes: 0,
-    };
-    tokio::spawn(run(reporter, super::install_dir(), platform, force));
-    Start::Started(job_id)
+    Ok(first)
+}
+
+/// The emitter the first-use install reports progress through: set once by
+/// the session manager, so every path that needs Chromium (a session,
+/// `browser::dynamic-fetch`) reaches the same install without carrying one.
+static EMITTER: std::sync::OnceLock<Arc<Emitter>> = std::sync::OnceLock::new();
+
+pub fn set_emitter(emitter: Arc<Emitter>) {
+    let _ = EMITTER.set(emitter);
 }
 
 /// How long a session start waits for the first-use install on iii cloud
 /// before answering "installing, retry after [`RETRY_AFTER_SECS`]".
 const FIRST_USE_WAIT: Duration = Duration::from_secs(25);
 pub const RETRY_AFTER_SECS: u64 = 30;
+/// Start of the error when another worker (maybe another pod on the shared
+/// volume) holds the install lock.
+const INSTALL_BUSY: &str = "another browser worker";
 
 fn install_failed(job: &InstallProgress) -> String {
     format!(
@@ -168,42 +190,71 @@ fn install_failed(job: &InstallProgress) -> String {
     )
 }
 
-/// iii cloud only: a session start that finds no Chromium installs one
-/// (the download is kept on the project volume) instead of failing with
-/// `chromium_missing`. Concurrent first calls share one job (`start` hands
-/// back the running one). Holds up to [`FIRST_USE_WAIT`] (under the 30 s default call timeout); past that, or when
-/// the install fails, returns the message the caller reports.
-pub async fn ensure_on_cloud(
-    emitter: Arc<Emitter>,
+/// The one place that turns "no Chromium" into a usable one. Everything that
+/// needs a browser (`browser::sessions::start`, `browser::dynamic-fetch`)
+/// calls it after its own resolve missed.
+///
+/// iii cloud only: installs Chromium on first use (kept on the project
+/// volume) instead of failing with `chromium_missing`. Concurrent first calls
+/// share one job. Holds up to [`FIRST_USE_WAIT`], under the 30 s default call
+/// timeout, then answers `chromium_installing` with a retry hint. Elsewhere,
+/// or with `executable` configured, it is the plain missing error.
+pub async fn ensure(cfg: &crate::config::WorkerConfig) -> Result<super::Resolved, String> {
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let not_cloud = !cfg.executable.is_empty() || !super::on_iii_cloud();
+    let platform = super::cft_platform(os, arch);
+    ensure_with(
+        cfg,
+        platform.is_some() && !not_cloud,
+        FIRST_USE_WAIT,
+        || {
+            let emitter = EMITTER.get().cloned();
+            match (emitter, platform) {
+                (Some(emitter), Some(platform)) => {
+                    if let Start::Started(_) = start(emitter, platform, false) {
+                        tracing::info!(
+                            "no Chromium on iii cloud: installing it on first use (about a minute)"
+                        );
+                    }
+                }
+                _ => tracing::warn!("first-use Chromium install has no emitter; not started"),
+            }
+        },
+        || super::resolve_executable(cfg),
+    )
+    .await
+}
+
+/// [`ensure`] with the install start and the resolver passed in.
+async fn ensure_with(
     cfg: &crate::config::WorkerConfig,
+    first_use: bool,
+    wait: Duration,
+    begin: impl FnOnce(),
+    resolve: impl Fn() -> Option<super::Resolved>,
 ) -> Result<super::Resolved, String> {
     let missing = || super::missing_error(cfg);
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let Some(platform) = super::cft_platform(os, arch) else {
-        return Err(missing());
-    };
-    if !cfg.executable.is_empty() || !super::on_iii_cloud() {
-        return Err(missing());
+    if !first_use {
+        return resolve().ok_or_else(missing);
     }
     // A failed install is not retried by every later call (each would
     // download and unpack again); `browser::chromium::install` retries it.
-    if let Some(job) = latest_job().filter(|j| j.phase == Phase::Failed) {
+    // A lock held by another pod is not a failure: that one is installing.
+    if let Some(job) = latest_job().filter(|j| j.phase == Phase::Failed && !is_busy(j)) {
         return Err(install_failed(&job));
     }
-    if let Start::Started(_) = start(emitter, platform, false) {
-        tracing::info!("no Chromium on iii cloud: installing it on first use (about a minute)");
-    }
-    let deadline = Instant::now() + FIRST_USE_WAIT;
+    begin();
+    let deadline = Instant::now() + wait;
     loop {
-        if let Some(found) = super::resolve_executable(cfg) {
+        if let Some(found) = resolve() {
             return Ok(found);
         }
         match latest_job() {
-            Some(job) if job.phase == Phase::Failed => return Err(install_failed(&job)),
-            // Done between the resolve above and this read: look once more.
-            Some(job) if job.phase == Phase::Done => {
-                return super::resolve_executable(cfg).ok_or_else(missing);
+            Some(job) if job.phase == Phase::Failed && !is_busy(&job) => {
+                return Err(install_failed(&job));
             }
+            // Done between the resolve above and this read: look once more.
+            Some(job) if job.phase == Phase::Done => return resolve().ok_or_else(missing),
             _ => {}
         }
         if Instant::now() >= deadline {
@@ -213,7 +264,36 @@ pub async fn ensure_on_cloud(
                 super::INSTALLING_CODE
             ));
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn is_busy(job: &InstallProgress) -> bool {
+    job.error
+        .as_deref()
+        .is_some_and(|e| e.starts_with(INSTALL_BUSY))
+}
+
+/// Removes what an interrupted install left in `dir`. Called with the
+/// install lock held, so no live job owns any of it.
+fn clean_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let stale = name.starts_with(".staging-")
+            || (name.starts_with(".chrome-")
+                && (name.ends_with(".zip.partial") || name.ends_with(".zip")));
+        if stale {
+            let path = entry.path();
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
     }
 }
 
@@ -337,6 +417,7 @@ async fn install(
         .ok_or_else(|| format!("no Chrome for Testing build for platform {platform}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let _lock = InstallLock::acquire(dir)?;
+    clean_leftovers(dir);
     let client = http_client()?;
 
     let manifest_url = std::env::var(MANIFEST_URL_ENV).unwrap_or_else(|_| MANIFEST_URL.to_string());
@@ -836,7 +917,7 @@ impl InstallLock {
         Self::try_acquire(dir)?.ok_or_else(|| {
             let holder = std::fs::read_to_string(dir.join(LOCK_FILE)).unwrap_or_default();
             format!(
-                "another browser worker (pid {}) is installing into {} right now; wait for it \
+                "{INSTALL_BUSY} (pid {}) is installing into {} right now; wait for it \
                  to finish",
                 holder.trim(),
                 dir.display()
@@ -1100,5 +1181,158 @@ mod tests {
         drop(first);
         drop(InstallLock::acquire(&dir).unwrap());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // The job slot is process-wide; these tests take turns with it.
+    static SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn slot_guard() -> tokio::sync::MutexGuard<'static, ()> {
+        let g = SLOT.lock().await;
+        *job_slot() = None;
+        g
+    }
+
+    fn found() -> super::super::Resolved {
+        super::super::Resolved {
+            path: PathBuf::from("/project/data/cache/iii/browser/chrome/x/chrome"),
+            source: super::super::Source::Managed,
+        }
+    }
+
+    fn failed(error: &str) -> InstallProgress {
+        let mut job = InstallProgress::new("chromium-test".to_string());
+        job.phase = Phase::Failed;
+        job.error = Some(error.to_string());
+        job
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_calls_share_one_job() {
+        let _g = slot_guard().await;
+        let first = claim_job().expect("the first call starts a job");
+        let second = claim_job().expect_err("the second joins the running one");
+        assert_eq!(second, first.job_id);
+        // Once it is over, the next call may start a new one.
+        job_slot().as_mut().unwrap().phase = Phase::Done;
+        assert!(claim_job().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_failed_job_gives_its_message_and_is_not_downloaded_again() {
+        let _g = slot_guard().await;
+        *job_slot() = Some(failed("missing libglib-2.0.so.0"));
+        let mut begun = false;
+        let err = ensure_with(
+            &crate::config::WorkerConfig::default(),
+            true,
+            Duration::from_millis(50),
+            || begun = true,
+            || None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(!begun, "no new download after a failure");
+        assert!(err.starts_with(super::super::MISSING_CODE), "{err}");
+        assert!(err.contains("libglib-2.0.so.0"), "{err}");
+        assert!(err.contains("browser::chromium::install"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_deadline_becomes_chromium_installing_with_a_retry_hint() {
+        let _g = slot_guard().await;
+        let mut job = InstallProgress::new("chromium-test".to_string());
+        job.phase = Phase::Downloading;
+        *job_slot() = Some(job);
+        let err = ensure_with(
+            &crate::config::WorkerConfig::default(),
+            true,
+            Duration::from_millis(250),
+            || {},
+            || None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(err.starts_with(super::super::INSTALLING_CODE), "{err}");
+        assert!(
+            err.contains(&format!("retry after {RETRY_AFTER_SECS} s")),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_pod_holding_the_lock_is_installing_not_missing() {
+        let _g = slot_guard().await;
+        let busy = failed(&format!(
+            "{INSTALL_BUSY} (pid 9) is installing into /x right now"
+        ));
+        *job_slot() = Some(busy);
+        let polls = std::sync::atomic::AtomicUsize::new(0);
+        // Its install lands while we wait: the resolver then finds Chromium.
+        let got = ensure_with(
+            &crate::config::WorkerConfig::default(),
+            true,
+            Duration::from_secs(5),
+            || {},
+            || (polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2).then(found),
+        )
+        .await;
+        assert!(got.is_ok(), "{got:?}");
+        // And if it does not land in time, the answer is installing.
+        let err = ensure_with(
+            &crate::config::WorkerConfig::default(),
+            true,
+            Duration::from_millis(250),
+            || {},
+            || None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(err.starts_with(super::super::INSTALLING_CODE), "{err}");
+    }
+
+    #[tokio::test]
+    async fn off_cloud_it_is_the_plain_missing_error() {
+        let _g = slot_guard().await;
+        let mut begun = false;
+        let err = ensure_with(
+            &crate::config::WorkerConfig::default(),
+            false,
+            Duration::from_millis(50),
+            || begun = true,
+            || None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(!begun);
+        // Exactly main's error, ADE advice included, and no job was touched.
+        assert_eq!(
+            err,
+            super::super::missing_error(&crate::config::WorkerConfig::default())
+        );
+        assert!(err.contains("Set up the harness"), "{err}");
+        assert!(latest_job().is_none());
+    }
+
+    #[test]
+    fn leftovers_of_an_interrupted_install_are_cleaned() {
+        let dir = std::env::temp_dir().join(format!("browser-clean-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".staging-chromium-abc/x")).unwrap();
+        std::fs::write(dir.join(".chrome-1-linux64.zip.partial"), b"p").unwrap();
+        std::fs::write(dir.join(".chrome-1-linux64.zip"), b"z").unwrap();
+        std::fs::create_dir_all(dir.join("141.0.1")).unwrap();
+        std::fs::write(dir.join("current.json"), b"{}").unwrap();
+        std::fs::write(dir.join(LOCK_FILE), b"1").unwrap();
+        clean_leftovers(&dir);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, [LOCK_FILE, "141.0.1", "current.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

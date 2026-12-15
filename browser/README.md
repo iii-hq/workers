@@ -179,7 +179,7 @@ does; `browser::chromium::status` reports `sandboxed: false` and
 `browser::doctor` lists it as an issue. A distribution Chromium or Google
 Chrome ships the profile and keeps its sandbox. When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE
-recognises the marker and offers the install.
+recognises the marker and offers the install. On iii cloud the worker installs Chromium itself on first use (sessions and `browser::dynamic-fetch` alike): while it runs, the call answers `chromium_installing:` with a retry hint (about 30 s) instead.
 
 ### Engines
 

@@ -919,27 +919,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn first_use_install_is_for_iii_cloud_only() {
-        // Not in an iii cloud pod: the plain missing-Chromium error, no install.
-        struct NullSink;
-        #[async_trait::async_trait]
-        impl crate::events::EventSink for NullSink {
-            fn is_observed(&self, _: crate::events::EventKind, _: &str) -> bool {
-                false
-            }
-            async fn call(&self, _: crate::events::EventKind, _: serde_json::Value) {}
-        }
-        let emitter =
-            std::sync::Arc::new(crate::events::Emitter::new(std::sync::Arc::new(NullSink)));
-        let err = install::ensure_on_cloud(emitter, &WorkerConfig::default())
-            .await
-            .err()
-            .unwrap();
-        assert!(err.starts_with(MISSING_CODE), "{err}");
-        assert!(install::latest_job().is_none());
-    }
-
     #[test]
     fn only_cache_copies_drop_the_sandbox_and_only_when_blocked() {
         for source in [Source::Managed, Source::Playwright, Source::Puppeteer] {

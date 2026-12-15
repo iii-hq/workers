@@ -1767,6 +1767,7 @@ impl Sessions {
             emitter,
             iii,
         });
+        crate::chromium::install::set_emitter(sessions.emitter.clone());
         sessions.restore();
         for tab in sessions.list_tabs() {
             sessions.arm_expiry(&tab);
@@ -2300,7 +2301,7 @@ impl Sessions {
         if cfg.engine == BrowserEngine::Chromium
             && crate::chromium::resolve_executable(&cfg).is_none()
         {
-            crate::chromium::install::ensure_on_cloud(self.emitter.clone(), &cfg).await?;
+            crate::chromium::install::ensure(&cfg).await?;
         }
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
