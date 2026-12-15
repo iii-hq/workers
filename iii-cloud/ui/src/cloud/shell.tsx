@@ -101,7 +101,17 @@ export function ScopeTabs<T extends string>({
   }, [value])
   return (
     <div className="cl-tabs">
-      <div className="cl-tabs-scroll" ref={row}>
+      {/* Radix does not announce the tab already selected: a click on it (a deployment's record sits under Deployments) goes to its own route. */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: the tabs inside carry the keyboard; this only hears their clicks */}
+      <div
+        className="cl-tabs-scroll"
+        ref={row}
+        onClick={(e) => {
+          const hit = (e.target as Element).closest('[role=tab]')
+          const i = hit ? [...(row.current?.querySelectorAll('[role=tab]') ?? [])].indexOf(hit) : -1
+          if (i >= 0 && tabs[i]?.value === value) onChange(value)
+        }}
+      >
         <Tabs value={value} onValueChange={(v) => onChange(v as T)}>
           <TabsList variant="line" aria-label={label}>
             {tabs.map((t) => (

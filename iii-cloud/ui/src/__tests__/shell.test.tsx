@@ -607,6 +607,24 @@ describe('the hand-over between places, end to end', () => {
     expect(path()).toBe('Home / registry · dev / #2')
   })
 
+  it("a failed deployment's record: the Deployments tab (selected there) and the way back both go to the list", async () => {
+    await board('manage-deploys-failed')
+    await settle()
+    expect(tab('Deployments')?.getAttribute('aria-selected')).toBe('true')
+    await click(tab('Deployments'))
+    await settle()
+    expect(path()).toBe('Home / registry · dev / Deployments')
+    expect(el.querySelector('.iii-cloud-failure')).toBeNull()
+  })
+
+  it("a failed deployment's record has a visible way back to the list", async () => {
+    await board('manage-deploys-failed')
+    await settle()
+    await click(btn('Deployments'))
+    await settle()
+    expect(path()).toBe('Home / registry · dev / Deployments')
+  })
+
   it('chat cards open routes that exist: the check, the secrets page, a deployment followed, a deployment recorded', async () => {
     const env = ENV.id
     const routes: [unknown, RegExp][] = [

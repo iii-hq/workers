@@ -209,7 +209,7 @@ describe('Deployments', () => {
       'Duration',
       'Stages',
       'Started',
-      '',
+      'Actions',
     ])
     const all = envPageStatus.deploys.filter((d) => d.environment_id === DEV.id).length + old.length
     expect(rows()).toHaveLength(10)

@@ -247,7 +247,12 @@ export const TabsList = passthrough('div')
 export const TabsTrigger = ({ value, children }: P) => {
   const c = useContext(TabsCtx)
   return (
-    <button type="button" role="tab" aria-selected={c.value === value} onClick={() => c.set?.(value as string)}>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={c.value === value}
+      onClick={() => (c.value === value ? undefined : c.set?.(value as string))}
+    >
       {children}
     </button>
   )

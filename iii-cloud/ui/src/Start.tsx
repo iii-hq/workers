@@ -1504,7 +1504,7 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
           at: newest.finished_at ?? newest.created_at,
           goes: gone ? 'iii cloud' : 'what failed',
           label: page ? 'Open in iii cloud' : pl.current ? 'See what failed' : 'Open',
-          onClick: page ? inCloud(page) : () => to(pl, e.id, { at: 'env', env: e.id, deploy: newest.id }),
+          onClick: page ? inCloud(page) : () => to(pl, e.id, { at: 'env', env: e.id }),
         })
       } else if (
         newest.status === 'needs_action' &&
