@@ -1,7 +1,7 @@
-/* Base-owned prerequisite control for disposable R7 qualification only.
- * No worker input, logs, device access, mounts or payload execution. The
- * only exec targets are fixed root-installed copies of this reference.
- * After unshare, do nothing except map this process's own IDs and exit. */
+/* Base-owned control F for disposable R7 qualification only. The controller
+ * execs it as r7accept, with no-new-privileges, at a neutral path or bound
+ * at a product path. It reads its own label, tries the backend's namespace
+ * set, maps its own IDs and exits. No worker input, device use or mounts. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -14,17 +14,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define ADAPTER "/infra/adapter"
-#define JAIL "/usr/local/libexec/iii/iii-jail"
-#if defined(__x86_64__)
-#define PROFILE "r7-adapter"
-#define BACKEND_NS CLONE_NEWCGROUP
-#elif defined(__aarch64__)
-#define PROFILE "r7-iii-jail"
-#define BACKEND_NS CLONE_NEWPID
-#else
-#error unsupported R7 architecture
-#endif
+#define NEUTRAL "/infra/ns-reference"
+#define RESULT "/infra/control.result"
+#define UNIT "0::/system.slice/r7-control.service\n"
+/* iii-jail __managed-v1 (jail/mod.rs) and the confined VMM (confined.rs). */
+#define JAIL_NS (CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS)
+#define VMM_NS (CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWCGROUP)
+#define CHANGE_REFUSED 56
+#define CHANGE_EXEC_REFUSED 57
 
 static int read_record(const char *path, char *buf, size_t cap) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -56,23 +53,41 @@ static int no_caps(const char *key, const char *status) {
     return len > 0 && p[len] == '\n';
 }
 
+/* systemd User= leaves the primary group as the only supplementary group. */
+static int groups_ok(gid_t gid) {
+    gid_t list[2];
+    int n = getgroups(2, list);
+    return n == 0 || (n == 1 && list[0] == gid);
+}
+
 static int identity_ok(void) {
     char group[256], status[8192];
     struct passwd *pw = getpwnam("r7accept");
     return pw && pw->pw_uid && pw->pw_gid && getuid() == pw->pw_uid && geteuid() == getuid()
-        && getgid() == pw->pw_gid && getegid() == getgid() && getgroups(0, NULL) == 0
-        && read_record("/proc/self/cgroup", group, sizeof(group)) == 0
-        && strcmp(group, "0::/system.slice/r7-accept.service/owner\n") == 0
+        && getgid() == pw->pw_gid && getegid() == getgid() && groups_ok(pw->pw_gid)
+        && prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) == 1
+        && read_record("/proc/self/cgroup", group, sizeof(group)) == 0 && strcmp(group, UNIT) == 0
         && read_record("/proc/self/status", status, sizeof(status)) == 0
         && no_caps("\nCapEff:", status) && no_caps("\nCapPrm:", status)
         && no_caps("\nCapInh:", status) && no_caps("\nCapAmb:", status);
 }
 
-/* Interpret only the bounded rendering already read by this reference. The
- * exact comparison is the existing gate; all other matches are diagnostics.
- * The kernel prints :namespace:name components joined by //&, with one mode
+/* Only fixed, short profile names reach this fixture. */
+static int label_ok(const char *s) {
+    size_t n = strlen(s);
+    return n > 0 && n <= 32 && strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-") == n;
+}
+
+static int flags_of(const char *name) {
+    if (strcmp(name, "jail") == 0) return JAIL_NS;
+    if (strcmp(name, "vmm") == 0) return VMM_NS;
+    return 0;
+}
+
+/* Interpret only the bounded rendering already read by this fixture. The
+ * kernel prints :namespace:name components joined by //&, with one mode
  * suffix on the complete label (security/apparmor/label.c:aa_label_snxprint).
- */
+ * 70 exact, 80 different, 110 a component, 120 the literal "unconfined". */
 static int classify_profile(char *buf, const char *expected) {
     size_t n = strlen(buf);
     if (n && buf[n-1] == '\n') buf[n-1] = 0;
@@ -112,16 +127,15 @@ static int classify_profile(char *buf, const char *expected) {
     return component ? 110 : 80;
 }
 
-static int profile_base(const char *aa, const char *expected) {
-    if (strcmp(aa, "inactive") == 0) return 100;
+/* 90: the attribute could not be read. */
+static int profile_base(const char *expected) {
     char buf[512];
     if (read_record("/proc/self/attr/apparmor/current", buf, sizeof(buf)) < 0
         && read_record("/proc/self/attr/current", buf, sizeof(buf)) < 0) return 90;
     return classify_profile(buf, expected);
 }
 
-/* All destinations are distinct fixed files installed by the base in /infra.
- * No FD or profile attribute is carried into a later exec. */
+/* The controller creates the only destination, empty and write-only. */
 static int open_result(const char *path) {
     int fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return -1;
@@ -134,16 +148,12 @@ static int open_result(const char *path) {
     return fd;
 }
 
-static void record_label(const char *path, int base) {
-    int fd = open_result(path);
-    if (fd < 0) return;  /* supplemental observation, never a verdict */
+/* Match the process result to a record from inside this fixture. */
+static int finish(int proof, int status) {
     char record[16];
-    int n = snprintf(record, sizeof(record), "R7L1:%d", base);
-    if (n > 0 && (size_t)n < sizeof(record)) {
-        ssize_t written = write(fd, record, (size_t)n);
-        (void)written;  /* only a complete, exact record is decoded by the controller */
-    }
-    close(fd);
+    int len = snprintf(record, sizeof(record), "R7N1:%d", status);
+    if (len < 0 || (size_t)len >= sizeof(record) || write(proof, record, (size_t)len) != len || close(proof)) return 55;
+    return status;
 }
 
 /* proc mapping files require the complete record in one write. */
@@ -155,6 +165,7 @@ static int put(const char *path, const char *s) {
     int closed = close(fd);
     return n == (ssize_t)len && closed == 0;
 }
+
 static int mapped(const char *path, unsigned long own) {
     unsigned long inside, outside, count;
     char extra, buf[256];
@@ -170,13 +181,13 @@ static int readback(unsigned long uid, unsigned long gid) {
 
 /* Production uses only the three fixed operations below; offline tests use
  * stubs and never enter any namespace or write a proc file. */
-static int measure(unsigned long uid, unsigned long gid, int (*create)(int),
+static int measure(unsigned long uid, unsigned long gid, int flags, int (*create)(int),
                    int (*store)(const char *, const char *),
                    int (*verify)(unsigned long, unsigned long)) {
     char umap[64], gmap[64];
     snprintf(umap, sizeof(umap), "0 %lu 1", uid);
     snprintf(gmap, sizeof(gmap), "0 %lu 1", gid);
-    if (create(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWUTS | BACKEND_NS)) return 0;
+    if (create(flags)) return 0;
     if (!store("/proc/self/setgroups", "deny")) return 1;
     if (!store("/proc/self/uid_map", umap)) return 2;
     if (!store("/proc/self/gid_map", gmap)) return 3;
@@ -184,52 +195,26 @@ static int measure(unsigned long uid, unsigned long gid, int (*create)(int),
     return 5;
 }
 
+/* usage: ns-reference probe|change-onexec jail|vmm <expected profile> */
 int main(int argc, char **argv) {
-    if (argc != 4 || (strcmp(argv[2], "live-folder") && strcmp(argv[2], "exact-files"))
-        || (strcmp(argv[3], "active") && strcmp(argv[3], "inactive")) || !identity_ok()) return 51;
-    char *const empty[] = {NULL};
-    if (strcmp(argv[1], "harness") == 0) {
-        char *const next[] = {ADAPTER, "entry", argv[2], argv[3], NULL};
-        execve(ADAPTER, next, empty);
-        return 52;
+    if (argc != 4 || !flags_of(argv[2]) || !label_ok(argv[3]) || !identity_ok()) return 51;
+    if (strcmp(argv[1], "change-onexec") == 0) {
+        char change[64];
+        snprintf(change, sizeof(change), "exec %s", argv[3]);
+        if (!put("/proc/self/attr/apparmor/exec", change) && !put("/proc/self/attr/exec", change)) {
+            int proof = open_result(RESULT);
+            return proof < 0 ? 55 : finish(proof, CHANGE_REFUSED);
+        }
+        char *const next[] = {"ns-reference", "probe", argv[2], argv[3], NULL};
+        char *const empty[] = {NULL};
+        execve(NEUTRAL, next, empty);
+        int proof = open_result(RESULT);
+        return proof < 0 ? 55 : finish(proof, CHANGE_EXEC_REFUSED);
     }
-    if (strcmp(argv[1], "entry") == 0) {
-        record_label("/infra/ns-reference.result.entry", profile_base(argv[3], "r7-adapter"));
-        char *const next[] = {ADAPTER, "boot", argv[2], argv[3], NULL};
-        execve(ADAPTER, next, empty);
-        return 52;
-    }
-    if (strcmp(argv[1], "boot") == 0) {
-        record_label("/infra/ns-reference.result.boot", profile_base(argv[3], "r7-adapter"));
-        char *const next[] = {"r7-reference", "check", argv[2], argv[3], NULL};
-#if defined(__x86_64__)
-        const char *scratch = !strcmp(argv[2], "exact-files") ? "/iii-note-state/reference" : "/run/r7/reference";
-        if (mkdir(scratch, 0700) || chdir(scratch)) return 53;
-#else
-        if (strcmp(argv[2], "live-folder")) return 51;
-        int fd = open(JAIL, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        struct stat st;
-        if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid || (st.st_mode & 07777) != 0555) return 52;
-        char path[64];
-        snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
-#endif
-        if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L)) return 54;
-#if defined(__x86_64__)
-        execve("/proc/self/exe", next, empty);
-#else
-        execve(path, next, empty);
-#endif
-        return 52;
-    }
-    if (strcmp(argv[1], "check")) return 51;
-    if (prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) != 1) return 54;
-    int base = profile_base(argv[3], PROFILE);
-    int proof = open_result("/infra/ns-reference.result");
+    if (strcmp(argv[1], "probe")) return 51;
+    int base = profile_base(argv[3]);
+    /* Open before unshare: the record must not depend on the new namespace. */
+    int proof = open_result(RESULT);
     if (proof < 0) return 55;
-    int status = base + measure(getuid(), getgid(), unshare, put, readback);
-    /* Match the process result to a record from inside this reference. */
-    char record[16];
-    int len = snprintf(record, sizeof(record), "R7N1:%d", status);
-    if (len < 0 || (size_t)len >= sizeof(record) || write(proof, record, (size_t)len) != len || close(proof)) return 55;
-    return status;
+    return finish(proof, base + measure(getuid(), getgid(), flags_of(argv[2]), unshare, put, readback));
 }
