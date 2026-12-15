@@ -116,49 +116,51 @@ impl PgBind {
 }
 
 impl ToSql for PgBind {
+    // Bind parameter data, never SQL literals. A JSON string is the *text*
+    // representation of the prepared type. For example, eight ASCII digits
+    // are valid binary int8 bytes but represent a completely different id.
+    // Let the server's input routine parse each value, including NUMERIC and
+    // timestamps. The result format is unchanged.
+    fn encode_format(&self, _: &Type) -> postgres_types::Format {
+        postgres_types::Format::Text
+    }
+
     fn to_sql(
         &self,
         ty: &Type,
         out: &mut bytes::BytesMut,
     ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
-        // Postgres binary protocol requires the wire-format byte width to
-        // match the column's declared type. JsonParam carries i64/f64 but
-        // columns are commonly INT4 / FLOAT4 / etc. Without dispatching on
-        // `ty`, an `i64.to_sql(INT4, ...)` writes 8 bytes where the server
-        // expects 4, producing SQLSTATE 22P03 (invalid_binary_representation).
-        // Coerce numeric variants to the column's actual type before binding.
-        match self {
-            PgBind::Null => Ok(postgres_types::IsNull::Yes),
-            PgBind::Bool(b) => b.to_sql(ty, out),
-            PgBind::Int(i) => match *ty {
-                // Reject overflow rather than silently wrapping. Without
-                // try_from, `(*i as i16)` truncates 40000 → -25536 and writes
-                // it to the column; that's silent data corruption with no
-                // server-side error since the wire bytes are technically valid.
-                Type::INT2 => i16::try_from(*i)
-                    .map_err(|_| format!("value {i} out of range for INT2 (i16)").into())
-                    .and_then(|v: i16| v.to_sql(ty, out)),
-                Type::INT4 => i32::try_from(*i)
-                    .map_err(|_| format!("value {i} out of range for INT4 (i32)").into())
-                    .and_then(|v: i32| v.to_sql(ty, out)),
-                Type::INT8 => i.to_sql(ty, out),
-                Type::FLOAT4 => (*i as f32).to_sql(ty, out),
-                Type::FLOAT8 => (*i as f64).to_sql(ty, out),
-                _ => i.to_sql(ty, out),
-            },
-            PgBind::Float(f) => match *ty {
-                Type::FLOAT4 => (*f as f32).to_sql(ty, out),
-                _ => f.to_sql(ty, out),
-            },
-            PgBind::Text(s) => s.to_sql(ty, out),
-            // A JSON array for an array parameter (`$1::int[]`) is the array
-            // itself, not a json document.
-            PgBind::Json(v @ JsonValue::Array(_)) => match ty.kind() {
-                postgres_types::Kind::Array(member) => encode_pg_array(member, v, out),
-                _ => v.to_sql(ty, out),
-            },
-            PgBind::Json(v) => v.to_sql(ty, out),
+        if *base_type(ty) == Type::BYTEA && !matches!(self, PgBind::Text(_) | PgBind::Null) {
+            return Err("bytea parameters require a base64 string".into());
         }
+        match self {
+            PgBind::Null => return Ok(postgres_types::IsNull::Yes),
+            PgBind::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+            PgBind::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
+            PgBind::Float(f) => out.extend_from_slice(f.to_string().as_bytes()),
+            PgBind::Text(s) => put_text(ty, s, out)?,
+            PgBind::Json(JsonValue::Array(items))
+                if matches!(*base_type(ty), Type::INT2_VECTOR | Type::OID_VECTOR) =>
+            {
+                // Catalog vectors have an array kind but take space-separated integers.
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    let n = match item {
+                        JsonValue::String(s) => s.parse::<i64>().ok(),
+                        _ => item.as_i64(),
+                    }
+                    .ok_or("expected an integer in a catalog vector")?;
+                    values.push(n.to_string());
+                }
+                out.extend_from_slice(values.join(" ").as_bytes());
+            }
+            PgBind::Json(v @ JsonValue::Array(_)) => match base_type(ty).kind() {
+                postgres_types::Kind::Array(member) => put_array(member, v, out)?,
+                _ => out.extend_from_slice(v.to_string().as_bytes()),
+            },
+            PgBind::Json(v) => out.extend_from_slice(v.to_string().as_bytes()),
+        }
+        Ok(postgres_types::IsNull::No)
     }
 
     fn accepts(_ty: &Type) -> bool {
@@ -168,88 +170,82 @@ impl ToSql for PgBind {
     postgres_types::to_sql_checked!();
 }
 
-/// Decode one cell. Never fails the query: every type has a decoding (see
-/// `pg_decode`), and a cell that cannot even be read comes back NULL with a
-/// warning rather than taking the result set down.
-/// The binary array format: `ndim, has_null, element oid, (len, lower
-/// bound)*, (len, bytes)*`, each element bound like a top-level parameter of
-/// the member type. Nested JSON arrays are dimensions and must be
-/// rectangular.
-fn encode_pg_array(
+fn base_type(mut ty: &Type) -> &Type {
+    while let postgres_types::Kind::Domain(base) = ty.kind() {
+        ty = base;
+    }
+    ty
+}
+
+fn put_text(ty: &Type, s: &str, out: &mut bytes::BytesMut) -> Result<(), base64::DecodeError> {
+    use base64::Engine;
+    use std::fmt::Write;
+    if *base_type(ty) == Type::BYTEA {
+        // The worker's wire format for bytea is base64. PostgreSQL accepts
+        // hex in text format, including embedded zero bytes.
+        let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        let encoded = compact.trim_end_matches('=');
+        let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(encoded)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded))?;
+        out.extend_from_slice(b"\\x");
+        for byte in bytes {
+            write!(out, "{byte:02x}").expect("writing to BytesMut");
+        }
+    } else {
+        out.extend_from_slice(s.as_bytes());
+    }
+    Ok(())
+}
+
+// Nested arrays are dimensions. Quote every non-null element, including
+// "NULL" and empty strings. PostgreSQL checks rectangularity and parses
+// each element with its own input routine, just as for a scalar parameter.
+fn put_array(
     member: &Type,
     value: &JsonValue,
     out: &mut bytes::BytesMut,
-) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     use bytes::BufMut;
-    let mut dims = Vec::new();
-    let mut cur = value;
-    while let JsonValue::Array(items) = cur {
-        dims.push(items.len());
-        match items.first() {
-            Some(first @ JsonValue::Array(_)) => cur = first,
-            _ => break,
-        }
-    }
-    fn flatten<'a>(
-        v: &'a JsonValue,
-        depth: usize,
-        dims: &[usize],
-        out: &mut Vec<&'a JsonValue>,
-    ) -> Result<(), String> {
-        if depth == dims.len() {
-            out.push(v);
-            return Ok(());
-        }
-        match v {
-            JsonValue::Array(items) if items.len() == dims[depth] => {
-                for item in items {
-                    flatten(item, depth + 1, dims, out)?;
+    match value {
+        JsonValue::Array(items) => {
+            out.put_u8(b'{');
+            for (i, item) in items.iter().enumerate() {
+                if i != 0 {
+                    out.put_u8(if *base_type(member) == Type::BOX {
+                        b';'
+                    } else {
+                        b','
+                    });
                 }
-                Ok(())
+                put_array(member, item, out)?;
             }
-            _ => Err("array parameter is not rectangular".into()),
+            out.put_u8(b'}');
+        }
+        JsonValue::Null => out.extend_from_slice(b"NULL"),
+        other => {
+            let mut data = bytes::BytesMut::new();
+            match other {
+                JsonValue::String(s) => put_text(member, s, &mut data)?,
+                _ if *base_type(member) == Type::BYTEA => {
+                    return Err("bytea elements require a base64 string".into());
+                }
+                _ => data.extend_from_slice(other.to_string().as_bytes()),
+            }
+            out.put_u8(b'"');
+            for byte in data {
+                if matches!(byte, b'\\' | b'"') {
+                    out.put_u8(b'\\');
+                }
+                out.put_u8(byte);
+            }
+            out.put_u8(b'"');
         }
     }
-    if dims.contains(&0) {
-        out.put_i32(0);
-        out.put_i32(0);
-        out.put_u32(member.oid());
-        return Ok(postgres_types::IsNull::No);
-    }
-    let mut leaves = Vec::new();
-    flatten(value, 0, &dims, &mut leaves)?;
-    let text_member = matches!(
-        *member,
-        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME
-    );
-    out.put_i32(dims.len() as i32);
-    out.put_i32(i32::from(leaves.iter().any(|v| v.is_null())));
-    out.put_u32(member.oid());
-    for d in &dims {
-        out.put_i32(*d as i32);
-        out.put_i32(1);
-    }
-    for leaf in leaves {
-        if leaf.is_null() {
-            out.put_i32(-1);
-            continue;
-        }
-        let bind = match leaf {
-            JsonValue::Number(_) | JsonValue::Bool(_) if text_member => {
-                PgBind::Text(leaf.to_string())
-            }
-            other => PgBind::from_param(&JsonParam::from_json(other).map_err(
-                |e| -> Box<dyn std::error::Error + Sync + Send> { e.to_string().into() },
-            )?),
-        };
-        let mut buf = bytes::BytesMut::new();
-        bind.to_sql(member, &mut buf)?;
-        out.put_i32(buf.len() as i32);
-        out.extend_from_slice(&buf);
-    }
-    Ok(postgres_types::IsNull::No)
+    Ok(())
 }
 
+/// Decode a cell, returning NULL and a warning for unreadable data.
 fn pg_cell_to_row_value(
     row: &tokio_postgres::Row,
     idx: usize,
@@ -736,6 +732,101 @@ mod tests {
                 .await
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn pg_bind_uses_text_for_textual_parameters() {
+        for value in [
+            serde_json::json!(42),
+            serde_json::json!(true),
+            serde_json::json!(u64::MAX),
+        ] {
+            let bind = PgBind::from_param(&JsonParam::from_json(&value).unwrap());
+            assert!(
+                bind.to_sql(&Type::BYTEA, &mut bytes::BytesMut::new())
+                    .is_err()
+            );
+            assert!(
+                PgBind::Json(serde_json::json!([value]))
+                    .to_sql(&Type::BYTEA_ARRAY, &mut bytes::BytesMut::new())
+                    .is_err()
+            );
+        }
+        let id = PgBind::Text("12345678".into());
+        assert!(matches!(
+            id.encode_format(&Type::INT8),
+            postgres_types::Format::Text
+        ));
+        let mut buf = bytes::BytesMut::new();
+        PgBind::Text("AAH/".into())
+            .to_sql(&Type::BYTEA, &mut buf)
+            .unwrap();
+        assert_eq!(&buf[..], br"\x0001ff");
+        assert!(
+            PgBind::Text("!".into())
+                .to_sql(&Type::BYTEA, &mut buf)
+                .is_err()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_parameters_use_the_prepared_type_input_function() {
+        let Some(p) = fresh_pool().await else { return };
+        let params = serde_json::json!([
+            "12345678",
+            "AAH/",
+            "2001-02-03T04:05:06Z",
+            42,
+            "12345678901234567890.123",
+            ["12345678", null, "9007199254740993"],
+            ["NULL", "", "a,b", "a\"b", "c\\d", null],
+            ["AAH/", null],
+            "2001-02-03 04:05:06"
+        ]);
+        let r = query(
+            &p,
+            "SELECT $1::int8 = 12345678, encode($2::bytea, 'hex') = '0001ff',
+             $3::timestamptz = TIMESTAMPTZ '2001-02-03 04:05:06+00', $4::numeric = 42,
+             $5::numeric = 12345678901234567890.123, $6::bigint[], $7::text[],
+             encode(($8::bytea[])[1], 'hex') = '0001ff', $9::timestamp = TIMESTAMP '2001-02-03 04:05:06'",
+            &JsonParam::from_json_slice(params.as_array().unwrap()).unwrap(),
+            crate::driver::ReadOptions { timeout_ms: 30_000, ..Default::default() },
+        ).await.unwrap();
+        let cells = &r.rows[0].0;
+        for index in [0, 1, 2, 3, 4, 7, 8] {
+            assert!(
+                matches!(cells[index], RowValue::Bool(true)),
+                "column {index}"
+            );
+        }
+        assert_eq!(cells[5].to_json(), params[5]);
+        assert_eq!(cells[6].to_json(), params[6]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_vectors_booleans_floats_and_arrays_round_trip() {
+        let Some(p) = fresh_pool().await else { return };
+        let params = serde_json::json!([[1, 2], ["1", 2], true, 1.25, [], [[1, 2], [3, 4]], true]);
+        let r = query(
+            &p,
+            "SELECT $1::int2vector::text = '1 2', $2::oidvector::text = '1 2',
+             $3::text = 'true', $4::numeric = 1.25, cardinality($5::int[]) = 0,
+             $6::int[] = ARRAY[[1,2],[3,4]], $7::boolean",
+            &JsonParam::from_json_slice(params.as_array().unwrap()).unwrap(),
+            crate::driver::ReadOptions {
+                timeout_ms: 30_000,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.rows[0].0.len(), 7);
+        assert!(
+            r.rows[0]
+                .0
+                .iter()
+                .all(|v| matches!(v, RowValue::Bool(true)))
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

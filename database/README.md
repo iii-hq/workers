@@ -357,6 +357,8 @@ Parameters (`params`, `insertRow` values) take the same forms back. Integers bey
 
 sqlite returns what each value is stored as (its affinity): `NUMERIC` columns may hold integers or reals, and dates are whatever text was stored. A cell that cannot be decoded never fails the query.
 
+**PostgreSQL binary values.** Bind `bytea` as standard padded base64, the format returned by a read. Older builds stored the characters of a string parameter directly as bytes. To store the UTF-8 bytes of plain text explicitly, use `convert_to($1::text, 'UTF8')`. Existing rows are unchanged.
+
 ## Row changes
 
 ### `database::on-row-changed`
