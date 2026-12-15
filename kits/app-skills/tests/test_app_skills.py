@@ -269,6 +269,19 @@ class AgentProfileTests(unittest.TestCase):
         self.assertIn("No `agent`,\n  `options.system_prompt` or `functions`", self.body)
 
 
+    def test_a_tool_the_user_names_is_never_swapped_without_asking(self):
+        # 0.2.1: an empty function search once led the agent to replace the tool the user named with a substitute
+        # of its own choosing, recorded as an assumption. The rule, the ask and the refusal must stay.
+        self.assertIn("\n## A tool the user names\n", self.body)
+        section = self.body.split("\n## A tool the user names\n", 1)[1].split("\n## ", 1)[0]
+        for needed in ("directory::search_functions", "browser::sessions::start", "browser::handoff", "harness::ask",
+                       "An empty search is not proof", "do not record it as an assumption"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, section)
+        refuse = self.body.split("\n## Refuse\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("Replacing a tool, product or service the user named", refuse)
+
+
 class AgnosticTests(unittest.TestCase):
     """Nothing in what the kit ships may belong to one machine, person or setup (decision D3)."""
 

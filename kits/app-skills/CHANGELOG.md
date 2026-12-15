@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+- **`iii base`**: a tool, product or service the user names for the work (a design app, a platform, a provider) is
+  part of the deliverable. A new section, "A tool the user names", has the agent look for real access first (a
+  function or installable worker, a ready harness that checks and reports, a web app driven in an interactive
+  browser session with the person signing in) and, when no path works or one needs the person, ask with
+  `harness::ask` before doing anything else. 0.2.0's plan B ("if it is not reachable, say so and do Y") let the
+  agent decide alone that a named tool was out of reach after one empty function search, build a substitute, record
+  the swap as an assumption and tell the child it had no access nobody had tested. The plan B no longer replaces a
+  named tool unless the user chose it, the swap is never a recorded assumption, and it joins the refusals.
+
 ## 0.2.0
 
 - **`iii base`** (`agents/iii-base.md`), the kit's first agent profile. It coordinates work across agent harnesses
