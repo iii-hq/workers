@@ -1,7 +1,18 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
-import { ChecklistDock, ChecklistGroups } from './ChecklistDock'
-import { type Checklist, checklistProgress } from './checklist'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  ChecklistDock,
+  ChecklistGroups,
+  ChecklistStatus,
+} from './ChecklistDock'
+import {
+  type Checklist,
+  type ChecklistState,
+  checklistProgress,
+} from './checklist'
 
 const list: Checklist = {
   items: [
@@ -81,5 +92,66 @@ describe('ChecklistDock', () => {
     expect(html).toContain(
       `<span class="min-w-0 flex-1 truncate text-ink">${label}</span>`,
     )
+  })
+})
+
+describe('ChecklistStatus', () => {
+  const done = (finishedAt: number) => ({
+    items: [{ label: 'Ship it', status: 'completed' as const }],
+    finishedAt,
+  })
+
+  /** The status text after each state in turn, in one mounted region. */
+  async function said(...states: ChecklistState[]) {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const texts: string[] = []
+    for (const lists of states) {
+      await act(async () => root.render(<ChecklistStatus lists={lists} />))
+      texts.push(host.querySelector('[role="status"]')?.textContent ?? '')
+    }
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+    return texts
+  }
+
+  it('says where the list stands, then that it is done', async () => {
+    expect(
+      await said(
+        { list: null, finished: [] },
+        { list, finished: [done(1)] },
+        { list: null, finished: [done(2), done(1)] },
+      ),
+    ).toEqual([
+      '',
+      'Checklist: 1 of 4 completed. Extend the sheet',
+      'Checklist completed',
+    ])
+  })
+
+  it('stays silent for a chat opened on lists already done', async () => {
+    expect(
+      await said(
+        { list: null, finished: [] },
+        { list: null, finished: [done(1)] },
+      ),
+    ).toEqual(['', ''])
+  })
+
+  it('stays silent when a read comes back without the finished lists', async () => {
+    expect(
+      await said({ list, finished: [done(1)] }, { list: null, finished: [] }),
+    ).toEqual(['Checklist: 1 of 4 completed. Extend the sheet', ''])
+  })
+
+  it('stays silent when the list is cleared without being done', async () => {
+    expect(
+      await said(
+        { list, finished: [done(1)] },
+        { list: null, finished: [done(1)] },
+      ),
+    ).toEqual(['Checklist: 1 of 4 completed. Extend the sheet', ''])
   })
 })

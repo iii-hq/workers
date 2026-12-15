@@ -274,7 +274,7 @@ import {
   type ConversationDetailsSection,
 } from './ConversationDetailsDialog'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
-import { ChecklistDock } from './checklist/ChecklistDock'
+import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
@@ -4635,6 +4635,7 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              <ChecklistStatus key={conversation.id} lists={checklists} />
               {checklistShown(checklists.list) ? (
                 <ChecklistDock
                   list={checklists.list}
