@@ -237,7 +237,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&RestApiConfig>) -> R
     let mut payload = json!({
         "id": config_id(),
         "name": "HTTP",
-        "description": "HTTP server settings — host/port binding, CORS, request timeout, concurrency limit, and global middleware.",
+        "description": "How the HTTP server listens and responds.",
         "schema": RestApiConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

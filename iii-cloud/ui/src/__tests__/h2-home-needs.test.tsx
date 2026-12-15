@@ -36,12 +36,18 @@ const show = async (s: Status, cloud = home.cloud) => {
   return h
 }
 const needs = () => el.querySelector('[role=region][aria-label="Needs you"]')
-const items = () => [...(needs()?.querySelectorAll('.iii-cloud-listrow') ?? [])].map((x) => x.textContent ?? '')
-const badge = () => Number(needs()?.querySelector('.iii-cloud-start-badge')?.textContent ?? 0)
-// A row that needs the person is toned and says what waits (drawn in ink, start.css): both, or it is not flagged.
+// A row's words as the person reads where it is first: "billing · dev · asked 3 h ago", the sentence, the action.
+const items = () =>
+  [...(needs()?.querySelectorAll('.cl-row') ?? [])].map(
+    (x) =>
+      `${x.querySelector('.cl-row-sub')?.textContent ?? ''}${x.querySelector('.cl-row-title')?.textContent ?? ''}${x.querySelector('.cl-row-act')?.textContent ?? ''}`,
+  )
+const badge = () => Number(needs()?.querySelector('.cl-count')?.textContent ?? 0)
+// A chip that needs the person is toned (amber or red) and says what waits in its tooltip: both, or it is not flagged.
 const flagged = () =>
-  [...el.querySelectorAll('.iii-cloud-home-row[data-tone]')].filter(
-    (r) => r.querySelector('.iii-cloud-home-last')?.textContent,
+  [...el.querySelectorAll('.iii-cloud-prow-chip')].filter(
+    (r) =>
+      /warn|alert/.test(r.querySelector('.cl-envchip')?.getAttribute('data-tone') ?? '') && r.getAttribute('title'),
   ).length
 const pressNeed = (name: RegExp) =>
   click([...(needs()?.querySelectorAll('button') ?? [])].find((b) => name.test(b.textContent ?? '')))
@@ -51,13 +57,13 @@ describe('Needs you tells the truth', () => {
     // docs-site's production (e-docs-prod) is held, and the worker knew nothing of where it came from.
     await show(quiet({ running_deploys: [heldNoOrigin('e-docs-prod', 38)] }))
     expect(items().some((i) => i.startsWith('docs-site · production') && i.includes('iii cloud holds #38'))).toBe(true)
-    expect(homeCell('docs-site', 'production', 'now')).toBe('Held #38')
+    expect(homeCell('docs-site', 'production', 'now')).toBe('#38')
     expect(badge()).toBe(flagged())
     // Said how old, and for a Member on production, who approves it.
     expect(items().join()).toContain('until an Owner or Admin approves it')
     expect(items().join()).toContain('since')
     // Production held is an alert: its row is toned as one, and ranks with what failed.
-    expect(el.querySelector('.iii-cloud-home-row[data-tone=alert]')?.textContent).toContain('Held #38')
+    expect(el.querySelector('.iii-cloud-prow-chip .cl-envchip[data-tone=alert]')?.textContent).toContain('#38')
   })
 
   it("a held deployment only iii cloud's list knows is a need for another project too, so the badge counts it", async () => {
@@ -84,7 +90,7 @@ describe('Needs you tells the truth', () => {
     }
     await show(quiet(), cloud)
     expect(items().some((i) => i.startsWith('docs-site · production') && i.includes('iii cloud holds #9'))).toBe(true)
-    expect(homeCell('docs-site', 'production', 'now')).toBe('Held #9')
+    expect(homeCell('docs-site', 'production', 'now')).toBe('#9')
     expect(badge()).toBe(flagged())
   })
 
@@ -145,9 +151,6 @@ describe('Needs you: the agents of every project', () => {
     expect(item).toContain('billing · dev · asked 3 h ago')
     expect(item).toContain('Your agent asks: Keep path:// for http?')
     expect(item).toContain('Answer')
-    expect(needs()?.querySelector('.iii-cloud-listrow-sub')?.getAttribute('title')).toBe(
-      'Your agent asks: Keep path:// for http? · asked 3 h ago',
-    )
     await pressNeed(/Answer/)
     // The mini chat opens on arrival: the hand-off is marked open before the route (a phone too).
     expect(miniOpen()).toEqual({ 'ho-b': true })
@@ -216,7 +219,7 @@ describe('Needs you: the agents of every project', () => {
   it("working is the row's note, not a need; the state stays", async () => {
     await show(quiet({ agents: [agentRun('working', { note: 'Bumping the sdk', environment_id: 'e-billing-prod' })] }))
     expect(items().some((i) => i.startsWith('billing'))).toBe(false)
-    expect(homeCell('billing', 'production', 'now')).toBe('Live #12')
+    expect(homeCell('billing', 'production', 'now')).toBe('#12')
     expect(homeCell('billing', 'production', 'last')).toBe('Agent working · Bumping the sdk')
     // The row that deploys keeps saying so.
     expect(homeCell('billing', 'dev', 'last')).toBe('starting the workers · 3 min so far')
@@ -234,7 +237,7 @@ describe('Needs you: the agents of every project', () => {
     expect(said).not.toContain('Agent.')
     await show(quiet({ agents: [agentRun('working', { chat_unsupported: true, environment_id: 'e-billing-prod' })] }))
     expect(items().some((i) => i.startsWith('billing'))).toBe(false)
-    expect(text()).toContain("This machine's harness can't show your agent's chat here")
+    expect(homeCell('billing', 'production', 'last')).toBe("This machine's harness can't show your agent's chat here")
   })
 
   it("a question in a chat this machine can't show leads to Open, not Answer; a finished hand-off keeps its Live line", async () => {
@@ -360,7 +363,7 @@ describe('A project never deployed', () => {
     expect(mine).toHaveLength(1)
     expect(mine[0]).toContain('billing · dev')
     expect(mine[0]).toContain('Check billing before its first deploy')
-    expect(homeCell('billing', 'dev', 'now')).toBe('Not deployed yet')
+    expect(homeCell('billing', 'dev', 'line')).toBe('Not deployed yet')
     await pressNeed(/Open the check/)
     expect(h.calls.some((c) => c.id === 'iii-cloud::project::use')).toBe(true)
   })
@@ -386,18 +389,14 @@ describe('A project never deployed', () => {
 })
 
 describe('Calm', () => {
-  it('says it when nothing needs the person, and not while a read failed', async () => {
+  it('draws no all-good row when nothing needs the person (C8)', async () => {
     const cloud = {
       ...home.cloud,
       [`/teams/${TEAM.id}/environments/e-rc-test/deployments`]:
         home.cloud[`/teams/${TEAM.id}/environments/e-rc-prod/deployments`],
     }
     await show(quiet(), cloud)
-    expect(text()).toContain('Nothing needs you · 4 environments live')
-    expect(needs()).toBeNull()
-    // A read that failed is not calm.
-    const { [`/teams/${ACME.id}/environments/e-billing-prod/deployments`]: _gone, ...broken } = cloud
-    await show(quiet(), broken)
     expect(text()).not.toContain('Nothing needs you')
+    expect(needs()).toBeNull()
   })
 })

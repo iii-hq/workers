@@ -58,7 +58,7 @@ pub fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "acp-client",
-        description: "ACP agent CLIs this worker launches, each one a Chat harness.",
+        description: "Agent CLIs you can use in chat.",
         schema: entry_schema(),
         default_value: default_value(),
     }

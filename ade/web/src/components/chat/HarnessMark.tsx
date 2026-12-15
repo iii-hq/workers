@@ -1,3 +1,4 @@
+import { harnessLogo } from '@/lib/harness-marks'
 import type { HarnessEntry } from '@/lib/harnesses'
 import { III_MARK_DOTS, III_MARK_STEMS, III_MARK_VIEWBOX } from '@/lib/iii-mark'
 import { bundledProviderMark } from '@/lib/provider-marks'
@@ -55,12 +56,36 @@ export function HarnessMark({
   className?: string
 }) {
   if (harness.id === 'iii') return <IiiMark className={className} />
-  const markId = [harness.mark, MARK_FOR_HARNESS[harness.id], harness.id].find(
-    (id) => bundledProviderMark(id) !== undefined,
-  )
+  // The catalogue row's own `mark` first (a harness this console has no
+  // entry for names the logo it shares), then the harness id.
+  const logo = [harness.mark, harness.id]
+    .filter((key): key is string => Boolean(key))
+    .map(harnessLogo)
+    .find(Boolean)
+  // A colour logo is drawn as its maker drew it; a mask would flatten it
+  // to one colour (and a mark on its own tile to a square).
+  if (logo?.colour) {
+    return (
+      <img
+        alt=""
+        aria-hidden
+        data-harness-mark="logo"
+        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(logo.svg)}`}
+        className={cn('size-4 shrink-0', className)}
+        draggable={false}
+      />
+    )
+  }
+  const markId = logo
+    ? undefined
+    : [harness.mark, MARK_FOR_HARNESS[harness.id], harness.id].find(
+        (id) => bundledProviderMark(id) !== undefined,
+      )
   return (
     <ProviderIcon
-      iconSvg={markId ? bundledProviderMark(markId) : harness.icon_svg}
+      iconSvg={
+        logo?.svg ?? (markId ? bundledProviderMark(markId) : harness.icon_svg)
+      }
       label={harness.name || harness.id}
       providerId={markId}
       className={className}

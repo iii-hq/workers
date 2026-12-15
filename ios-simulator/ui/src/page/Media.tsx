@@ -13,7 +13,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes, formatRelative } from '@iii-dev/console-ui/format'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { Film, Image, Trash2 } from 'lucide-react'
+import { Film, Image, Trash2 } from '@iii-workers/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { type Media, ON_MEDIA_CHANGED, type SimApi } from '../lib/api'
 

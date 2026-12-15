@@ -22,7 +22,16 @@ type LegacyVariant =
   | 'icon'
   | 'terminal'
   | 'wiggle'
-type LegacySize = 'sm' | 'md' | 'lg' | 'icon'
+  | 'quiet'
+type LegacySize =
+  | 'sm'
+  | 'md'
+  | 'lg'
+  | 'icon'
+  | 'icon-xs'
+  | 'icon-sm'
+  | 'icon-lg'
+  | 'icon-touch'
 
 // `primary` / `secondary` / `destructive` are the three action looks; the
 // rest are legacy names that resolve onto them (or onto icon-only ghost).
@@ -33,8 +42,10 @@ const VARIANT = {
   wiggle: 'default',
   pill: 'secondary',
   terminal: 'secondary',
-  ghost: 'ghost',
-  icon: 'ghost',
+  // Legacy icon chrome rests in the faint ink: the shadcn `quiet` look.
+  ghost: 'quiet',
+  icon: 'quiet',
+  quiet: 'quiet',
 } as const
 
 // The legacy heights land on the nearest shadcn step: sm (32px) is the
@@ -44,14 +55,15 @@ const SIZE = {
   md: 'lg',
   lg: 'lg',
   icon: 'icon',
+  'icon-xs': 'icon-xs',
+  'icon-sm': 'icon-sm',
+  'icon-lg': 'icon-lg',
+  'icon-touch': 'icon-touch',
 } as const
 
 const EXTRA: Partial<Record<LegacyVariant, string>> = {
   wiggle: 'wiggle relative',
   terminal: 'justify-start',
-  // Icon chrome rests in the faint ink and lifts to full ink on hover.
-  ghost: 'text-ink-faint',
-  icon: 'text-ink-faint',
 }
 
 export function buttonVariants({
@@ -66,8 +78,7 @@ export function buttonVariants({
   return cn(
     shadcnButtonVariants({ variant: VARIANT[v], size: SIZE[s] }),
     EXTRA[v],
-    // Icon buttons keep their 30px square so toolbars do not reflow.
-    s === 'icon' && 'size-[30px] p-0',
+    s.startsWith('icon') && 'p-0',
   )
 }
 

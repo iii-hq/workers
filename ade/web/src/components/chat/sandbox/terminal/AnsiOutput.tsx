@@ -23,7 +23,7 @@ export function AnsiOutput({ stdout, stderr, className }: AnsiOutputProps) {
     return (
       <div
         className={cn(
-          'bg-bg px-3 py-3 font-mono text-[12.5px] leading-[1.55] text-ink-ghost',
+          'bg-muted px-3 py-3 font-mono text-body leading-[1.55] text-ink-ghost',
           className,
         )}
       >
@@ -35,7 +35,7 @@ export function AnsiOutput({ stdout, stderr, className }: AnsiOutputProps) {
   return (
     <div
       className={cn(
-        'bg-bg px-3 py-2 font-mono text-[12.5px] leading-[1.55]',
+        'bg-muted px-3 py-2 font-mono text-body leading-[1.55]',
         className,
       )}
     >

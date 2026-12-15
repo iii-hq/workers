@@ -42,7 +42,7 @@
   overflow: hidden;
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
   text-overflow: ellipsis;
 }
@@ -180,7 +180,7 @@
   color: var(--color-ink);
   font-family: var(--font-mono);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 22px;
   overflow-wrap: anywhere;
 }
@@ -302,7 +302,7 @@
 }
 [data-iii-ui="mcp-client"] .mcp-ui-group-count {
   margin-left: 4px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   font-variant-numeric: tabular-nums;
 }
 [data-iii-ui="mcp-client"] .mcp-ui-quiet {
@@ -505,7 +505,7 @@
 [data-iii-ui="mcp-client"] .mcp-ui-schema-head .title {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="mcp-client"] .mcp-ui-schema-head .desc,
 [data-iii-ui="mcp-client"] .mcp-ui-schema .desc,
@@ -525,7 +525,7 @@
 [data-iii-ui="mcp-client"] .mcp-ui-schema-section .label {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="mcp-client"] .mcp-ui-schema-section .type-name {
   font-size: 13px;
@@ -568,7 +568,7 @@
   display: inline-block;
   padding-inline-start: var(--schema-indent);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 [data-iii-ui="mcp-client"] .mcp-ui-schema .required {
@@ -579,7 +579,7 @@
   background: transparent;
   color: var(--color-ink-faint);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="mcp-client"] .mcp-ui-schema .type {
   font-size: 13px;
@@ -638,7 +638,7 @@
   margin: 0;
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 20px;
 }
 
@@ -688,7 +688,7 @@
   min-width: 0;
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 18px;
 }
 [data-iii-ui="mcp-client"] .mcp-ui-field-label code {
@@ -697,7 +697,7 @@
   color: var(--color-ink-faint);
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -867,7 +867,7 @@
   margin: 0;
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 18px;
 }
 
@@ -929,7 +929,7 @@
 }
 /* Where the connection stopped: a larger dot and a bold label, in its tone when it is blocked. */
 [data-iii-ui="mcp-client"] .mcp-ui-stage[aria-current="step"] {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="mcp-client"] .mcp-ui-stage[aria-current="step"] .mcp-ui-stage-dot {
   width: 10px;
@@ -1222,7 +1222,7 @@
 [data-iii-ui="mcp-client"] .mcp-ui-signin label {
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
 }
 [data-iii-ui="mcp-client"] .mcp-ui-signin form > div {
@@ -1290,7 +1290,7 @@
   color: var(--color-ink);
   font-family: var(--font-mono);
   font-size: 20px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 28px;
   font-variant-numeric: tabular-nums;
 }
@@ -1337,7 +1337,7 @@
 [data-iii-ui="mcp-client"] .mcp-ui-line + b.mcp-ui-line {
   margin-top: 16px;
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="mcp-client"] b.mcp-ui-line + .mcp-ui-ids {
   margin-top: 4px;
@@ -1370,7 +1370,7 @@
 [data-iii-ui="mcp-client"] .mcp-ui-import-title {
   padding-right: 32px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 24px;
 }
 [data-iii-ui="mcp-client"] .mcp-ui-import-title + p {
@@ -1546,7 +1546,7 @@
   margin: 0 0 6px;
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
 }
 [data-iii-ui="mcp-client"] .mcp-ui-import-effects ul {

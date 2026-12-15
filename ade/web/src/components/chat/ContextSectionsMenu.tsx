@@ -1,6 +1,7 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { SlidersHorizontal } from 'lucide-react'
+import { SlidersHorizontal } from '@iii-workers/icons'
 import { useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Popover,
   PopoverContent,
@@ -10,6 +11,7 @@ import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Checkbox } from '@/components/ui/Checkbox'
 import { IconButton } from '@/components/ui/IconButton'
 import { LiveRegion } from '@/components/ui/LiveRegion'
+import { Pressable } from '@/components/ui/Pressable'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   allGroupsFolded,
@@ -98,16 +100,15 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
     </ul>
   )
   const reset = (
-    <button
-      type="button"
+    <Pressable
       onClick={resetSectionOrder}
       className={cn(
-        'flex items-center rounded-sm px-2 text-left text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+        'flex items-center rounded-sm px-2 text-left text-ink-faint hover:bg-surface-hover hover:text-ink',
         phone ? 'h-12 px-3' : 'h-8',
       )}
     >
       Reset to default order
-    </button>
+    </Pressable>
   )
 
   if (phone) {
@@ -115,7 +116,8 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
       <>
         <IconButton
           label="Sections"
-          className="size-11 shrink-0"
+          size="touch"
+          className="shrink-0"
           onClick={() => setOpen(true)}
         >
           <SlidersHorizontal aria-hidden />
@@ -124,16 +126,17 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
           <BottomSheetContent
             heading="Sections"
             description="Hold a handle to move a section."
-            className="mx-auto max-w-[460px] font-inter"
+            className="mx-auto max-w-115 font-inter"
           >
             <div className="flex flex-col gap-1 px-2 pb-1">
-              <button
-                type="button"
+              <Button
+                variant="muted"
+                size="touch"
                 onClick={() => foldAllGroups(!allFolded, ids)}
-                className="flex h-11 items-center self-start rounded-sm bg-surface-hover px-3 text-sm hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                className="self-start"
               >
                 {allFolded ? 'Expand all' : 'Collapse all'}
-              </button>
+              </Button>
               {list}
               {reset}
             </div>
@@ -148,7 +151,7 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
-          <IconButton label="Sections" className="size-7 shrink-0">
+          <IconButton label="Sections" size="sm" className="shrink-0">
             <SlidersHorizontal aria-hidden />
           </IconButton>
         }

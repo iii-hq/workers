@@ -83,7 +83,13 @@ const history = (versions: unknown[]): Board => ({
   status: activityStatus,
   context: { at: 'secrets', env: ENV.id },
   values: none,
-  cloud: { [apiPath('/variables')]: { variables: [] }, [apiPath('/config/versions')]: { versions }, ...diffs },
+  cloud: {
+    [apiPath('/variables')]: { variables: [] },
+    [apiPath('/config/versions')]: { versions },
+    // What `/config` says is current (Restore expects it).
+    [apiPath('/config')]: { version: 2, draft_changed: false, workers: [] },
+    ...diffs,
+  },
 })
 
 export const boards = {

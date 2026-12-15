@@ -79,9 +79,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<Value>) -> Result<(),
     let mut payload = json!({
         "id": config_id(),
         "name": "RBAC Proxy",
-        "description": "Boundary-proxy settings: the public RBAC port, the trusted upstream engine URL, \
-                        the RBAC contract (auth function, expose filters, registration hooks), middleware, \
-                        and the worker-internals leak knob.",
+        "description": "Who can reach the engine and which functions.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

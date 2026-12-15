@@ -75,9 +75,8 @@ describe('the Harness chip (chat harnesses M2)', () => {
     expect(trigger?.getAttribute('aria-label')).toBe('Harness: iii')
     expect(trigger?.textContent).toContain('iii')
     expect(onOpen).toHaveBeenCalledTimes(1)
-    expect(document.body.textContent).toContain(
-      'Runs the agent loop, its tools and its sign-in.',
-    )
+    // A short heading, no paragraph of explanation.
+    expect(document.body.textContent).not.toContain('Runs the agent loop')
     expect(document.body.textContent).not.toContain(
       'Fixed after the first message',
     )
@@ -101,9 +100,13 @@ describe('the Harness chip (chat harnesses M2)', () => {
       ['gamma', 'install', true],
       ['delta', 'soon', true],
     ])
-    expect(row('iii')?.textContent).toContain('Default')
+    // A ready harness shows no word, only its name (and the check when it
+    // runs this chat); the state stays in the accessible name.
+    expect(row('iii')?.textContent).not.toContain('Default')
+    expect(row('iii')?.getAttribute('aria-label')).toContain('Default')
     expect(row('iii')?.getAttribute('aria-pressed')).toBe('true')
-    expect(row('alpha')?.textContent).toContain('Ready')
+    expect(row('alpha')?.textContent).not.toContain('Ready')
+    expect(row('alpha')?.getAttribute('aria-label')).toContain('Ready')
     expect(row('beta')?.textContent).toContain('Sign in')
     expect(row('beta')?.textContent).toContain(
       'Run beta login on this computer',
@@ -156,12 +159,12 @@ describe('the Harness chip (chat harnesses M2)', () => {
     expect(onChange).toHaveBeenCalledWith('iii')
   })
 
-  it('opens Settings › Harnesses from Manage harnesses', async () => {
+  it('opens Settings › Harnesses from the heading’s Manage button', async () => {
     await mount()
-    const manage = Array.from(document.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Manage harnesses'),
+    const manage = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Manage harnesses"]',
     )
-    expect(manage?.textContent).toContain('Default for new chats: iii')
+    expect(manage).not.toBeNull()
     await act(async () => manage?.click())
     expect(openGeneralSettingsRow).toHaveBeenCalledWith([
       'settings-general-harnesses',

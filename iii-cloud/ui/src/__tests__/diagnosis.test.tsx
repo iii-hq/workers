@@ -16,13 +16,13 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
   it('says the cause with Failed, what it was, where it stopped as lines with the log, the evidence chain and what to do', async () => {
     await board('next-diagnosis')
     await settle()
-    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe(
+    expect(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent).toBe(
       "search stops at start: it needs REDIS_URL, and dev doesn't have it",
     )
-    expect(el.querySelector('.iii-cloud-rec-title')?.textContent).toContain('Failed')
+    expect(el.querySelector('.cl-pagehead')?.textContent).toContain('Failed')
     const t = text()
     expect(t).toContain('dev still serves #7. Nothing changed for your users.')
-    expect(t).toMatch(/#8 · 5d0e3aa · started .*16:10 · a push to GitHub by bruno · deployed without a check/)
+    expect(t).toMatch(/5d0e3aa · started .*16:10 · a push to GitHub by bruno · deployed without a check/)
     // Where it stopped: the same lines as a plain failure, the failed one open with its log.
     const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')].map((l) => l.textContent)
     expect(lines).toEqual([
@@ -59,7 +59,7 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     await click(btn('Set REDIS_URL in dev'))
     await settle()
     expect(h.calls.some((c) => c.id === 'iii-cloud::handoff')).toBe(false)
-    expect(el.querySelector('.iii-cloud-ovtitle')?.textContent).toBe('Secrets & variables')
+    expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe('Secrets & variables')
   })
 
   it('another diagnosed cause keeps "Fix with your agent", with the diagnosis as what to do', async () => {
@@ -71,7 +71,7 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     }
     await board('next-diagnosis', {}, { ...answerOf(other) })
     await settle()
-    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('The workers did not become ready')
+    expect(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent).toBe('The workers did not become ready')
     expect(btn('Fix with your agent')).not.toBeNull()
     expect(btn('Set REDIS_URL in dev')).toBeNull()
     expect(text()).toContain('Give search more memory.')

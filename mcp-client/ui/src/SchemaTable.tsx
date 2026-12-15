@@ -25,7 +25,7 @@ import {
   TableViewport,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, Copy, X } from 'lucide-react'
+import { Check, Copy, X } from '@iii-workers/icons'
 import type { CSSProperties } from 'react'
 
 const MAX_DEPTH = 3

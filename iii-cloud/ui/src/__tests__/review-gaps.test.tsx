@@ -19,11 +19,11 @@ const settle = async () => {
 
 describe('the settings form', () => {
   const props = { value: {}, onChange: vi.fn(), errors: new Map() } as unknown as ConfigFormProps
-  it('says "Checking…" while the sign-in is read, and plain words when it cannot be', async () => {
+  it('says "Checking" while the sign-in is read, and plain words when it cannot be', async () => {
     const waiting = fakeHost(() => new Promise(() => undefined) as never)
     const Form = createConfigForm(waiting.host)
     await act(async () => root.render(<Form {...props} />))
-    expect(text()).toContain('Checking…')
+    expect(text()).toContain('Checking')
     const broken = fakeHost(base)
     broken.host.iii.call = vi.fn(async () => {
       throw new Error('fatal: x')
@@ -41,7 +41,7 @@ describe('the settings form', () => {
     await settle()
     expect(text()).toContain(`this worker ${base.worker.version}`)
     expect(text()).toContain('GitHub CLI')
-    expect(text()).toContain('takes effect after a restart, with empty records: move the folder first')
+    expect(text()).toContain('Move the folder before you change it; restart needed')
   })
 })
 
@@ -69,7 +69,7 @@ describe('the config import', () => {
     )
     await settle()
     expect(document.body.textContent).toContain('iii cloud had a problem')
-    await click([...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Retry'))
+    await click([...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Try again'))
     await settle()
     expect(calls).toBe(2)
     expect(document.body.textContent).not.toContain('iii cloud had a problem')

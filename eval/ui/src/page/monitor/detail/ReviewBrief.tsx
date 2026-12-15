@@ -3,7 +3,7 @@
 // browser (`briefMarkdown`), never summarized by a model.
 import { Button, StatusPanel, uiClasses } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, CircleCheck, Copy, MessageSquare } from 'lucide-react'
+import { Check, CircleCheck, Copy, MessageSquare } from '@iii-workers/icons'
 
 export function CopyBriefButton({ brief, narrow }: { brief: string; narrow: boolean }) {
   const { state, copy } = useCopyFlash(brief)

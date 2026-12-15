@@ -47,7 +47,7 @@
     display: block;
     font-family: var(--font-mono);
     font-size: 16px;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     font-variant-numeric: tabular-nums;
   }
   .control-plane-columns {
@@ -74,7 +74,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     margin-right: auto;
   }
   .control-plane-muted {
@@ -93,7 +93,7 @@
   }
   .control-plane-summary h3 {
     font-size: 16px;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
   }
   .control-plane-summary-refs,
   .control-plane-prose-line {
@@ -157,7 +157,7 @@
     flex: 1;
     min-width: 0;
     text-align: left;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
   .control-plane-row-head time {
     margin-left: auto;
@@ -436,7 +436,7 @@
   }
   .control-plane-decision h2 {
     font-size: 16px;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
@@ -504,7 +504,7 @@
     margin-top: 2px;
   }
   .control-plane-option strong {
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
   .control-plane-recommended {
     display: inline-block;
@@ -586,7 +586,7 @@
   }
   .control-plane-log-row h3 {
     font-size: 13px;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
   }
   .control-plane-log-actions {
     display: flex;
@@ -730,7 +730,7 @@
 }
 
 [data-iii-ui="control-plane"] .control-plane-need-title {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   margin: 8px 0;
 }
 [data-iii-ui="control-plane"] .control-plane-summary-panel {
@@ -783,7 +783,7 @@
 }
 
 [data-iii-ui="control-plane"] .control-plane-font-semibold {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="control-plane"] .control-plane-h-20 {
   height: 80px;
@@ -984,7 +984,7 @@
   min-width: 0;
   overflow: hidden;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1126,7 +1126,7 @@
   gap: 6px;
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 /* The summary agent's check on a Needs you item. */
 [data-iii-ui="control-plane"] .control-plane-agent-check {

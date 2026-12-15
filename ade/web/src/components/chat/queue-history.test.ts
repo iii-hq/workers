@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { nextHistoryTarget, type QueuedForEdit } from './queue-history'
+import {
+  nextHistoryTarget,
+  type QueuedForEdit,
+  queuedTargetFor,
+} from './queue-history'
 
 const list: QueuedForEdit[] = [
   { id: 'a', text: 'first', attachments: [] },
@@ -94,5 +98,38 @@ describe('nextHistoryTarget', () => {
     // Browsing a stale id (drained) with its old text: not pristine vs '' →
     // noop until the composer resets the cursor.
     expect(nav('gone', 'orphaned text', 'up')).toBe('noop')
+  })
+})
+
+describe('queuedTargetFor (the strip Edit)', () => {
+  const list = [
+    { id: 'a', text: 'first', attachments: [] },
+    { id: 'b', text: 'second', attachments: [] },
+  ]
+
+  it('loads the named message from a blank draft', () => {
+    expect(queuedTargetFor(list, null, '', 'a')).toEqual({
+      kind: 'load',
+      target: list[0],
+    })
+  })
+
+  it('moves from one unedited browsed message to another', () => {
+    expect(queuedTargetFor(list, 'b', 'second', 'a')).toEqual({
+      kind: 'load',
+      target: list[0],
+    })
+  })
+
+  it('never clobbers a draft in progress or an edit', () => {
+    expect(queuedTargetFor(list, null, 'typing', 'a')).toEqual({ kind: 'noop' })
+    expect(queuedTargetFor(list, 'b', 'second, edited', 'a')).toEqual({
+      kind: 'noop',
+    })
+  })
+
+  it('does nothing for the message already loaded or one no longer queued', () => {
+    expect(queuedTargetFor(list, 'a', 'first', 'a')).toEqual({ kind: 'noop' })
+    expect(queuedTargetFor(list, null, '', 'gone')).toEqual({ kind: 'noop' })
   })
 })

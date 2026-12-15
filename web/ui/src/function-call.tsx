@@ -89,7 +89,7 @@ function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>web::</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>{tail}</span>
+      <span style={{ color: 'var(--color-ink)' }}>{tail}</span>
     </>
   )
 }

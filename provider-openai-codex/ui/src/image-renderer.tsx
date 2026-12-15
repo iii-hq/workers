@@ -19,7 +19,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, Copy, ImageOff } from 'lucide-react'
+import { Check, Copy, ImageOff } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 
 const PREFIX = 'provider::openai-codex::'

@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ContextItems } from '@/lib/backend/context-items'
 import type { SideChatRow } from '@/lib/chat-aside'
 import { onComposerInsert, registerComposer } from '@/lib/composer-insert'
@@ -193,7 +193,7 @@ function render(request: AsideRequest | null = null, phone = false) {
   }
   act(() =>
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ChatAside
           conversation={main}
           side="right"

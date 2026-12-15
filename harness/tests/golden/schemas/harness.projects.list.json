@@ -63,7 +63,7 @@
             "type": "object"
           },
           "color": {
-            "description": "One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`.",
+            "description": "One of `COLORS`: `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.",
             "type": "string"
           },
           "created_at_ms": {

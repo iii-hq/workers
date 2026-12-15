@@ -24,7 +24,7 @@ import {
 } from '@iii-dev/console-ui'
 import { copyText, formatBytes } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, ChevronRight, Database, Download, File, Folder, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Database, Download, File, Folder, RefreshCw, Trash2, Upload } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { stageLabel } from './configuration/bucket'
 import { BucketIcon } from './lib/bucket-icons'
@@ -753,7 +753,7 @@ function StorageExplorer({
                     <p title={objectKey}>{objectKey}</p>
                   </div>
                 </header>
-                <Toolbar aria-label="Object actions">
+                <Toolbar aria-label="Object actions" className="storage-ui-inspector-actions">
                   <Button variant="ghost" size="sm" disabled={transfer !== null} onClick={() => void download()}>
                     <Download /> download
                   </Button>

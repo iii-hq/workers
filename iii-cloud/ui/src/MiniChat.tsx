@@ -4,12 +4,11 @@
 // question with the choices as buttons; when it is done, what it made and the next action. What it says of the agent
 // comes from agentView (the same words as the bars); the lines and the questions come from `iii-cloud::agent::feed`.
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Checkbox, IconButton, Markdown, ShadcnTextarea } from '@iii-dev/console-ui'
+import { Button, Checkbox, Eyebrow, IconButton, Markdown, ShadcnTextarea } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import {
   ArrowUp,
   Bot,
-  ChevronUp,
   ExternalLink,
   FileText,
   GitPullRequest,
@@ -18,7 +17,7 @@ import {
   Rocket,
   Sparkles,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   type RefObject,
@@ -33,6 +32,7 @@ import { AgentControls } from './AgentRow'
 import { withCheck } from './AutoButton'
 import { agentNudge, agentSteps, checkBar, failureBar, isFloating } from './agentView'
 import { FOLDER_NOTE, useChatBeside, useFolderNote, useLaunch } from './asked'
+import { StatePill } from './cloud'
 import { findings, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openChatFor } from './handoff'
 import { useActions, useChecking } from './hub'
@@ -287,27 +287,35 @@ function Pill({
     >
       {lead}
       <span>{words}</span>
-      <ChevronUp aria-hidden className="iii-cloud-mini-chev" />
       {unread ? <span className="iii-cloud-mini-unread" role="status" aria-label="New message" /> : null}
     </button>
   )
 }
 
+const scopeOf = (s: Status) =>
+  [s.project?.cloud_project?.name, s.project?.environment?.name].filter(Boolean).join(' · ')
+
 /** The window's frame: the head (the bot, the title, the status word and what it adds, the buttons) and the body. */
 function Frame({
   label,
   mark,
+  scope,
   word,
   since,
   onMin,
+  onFull,
   onClose,
   children,
 }: {
   label: string
   mark: 'live' | 'ok' | 'warn' | null
+  /** `project · environment`, in mono beside the title. */
+  scope?: string
   word?: string
   since?: string
   onMin: () => void
+  /** The head's way into the full chat (canvas: ↗ beside minimise). */
+  onFull?: () => void
   onClose?: () => void
   children: ReactNode
 }) {
@@ -326,9 +334,28 @@ function Frame({
       <header className="iii-cloud-mini-head">
         <Bot aria-hidden />
         <b>Your agent</b>
-        {mark ? <MiniDot mark={mark} /> : null}
-        {word ? <span className="iii-cloud-mini-word">{word}</span> : null}
-        <span className="iii-cloud-mini-since">{since}</span>
+        {scope ? (
+          <span className="iii-cloud-mini-scope" title={scope}>
+            {scope}
+          </span>
+        ) : null}
+        {word && mark ? (
+          <span className="iii-cloud-mini-word">
+            <StatePill tone={mark === 'ok' ? 'ok' : mark === 'warn' ? 'warn' : 'info'}>{word}</StatePill>
+          </span>
+        ) : (
+          <>
+            {mark ? <MiniDot mark={mark} /> : null}
+            {word ? <span className="iii-cloud-mini-word">{word}</span> : null}
+          </>
+        )}
+        {since ? (
+          <span className="iii-cloud-mini-since" title={since}>
+            {since}
+          </span>
+        ) : (
+          <span className="iii-cloud-grow" />
+        )}
         {onClose ? (
           <IconButton label="Close" variant="ghost" onClick={onClose}>
             <X />
@@ -337,6 +364,11 @@ function Frame({
         <IconButton label="Minimize" variant="ghost" onClick={onMin}>
           <Minus />
         </IconButton>
+        {onFull ? (
+          <IconButton label="Open the chat in full" variant="ghost" onClick={onFull}>
+            <ExternalLink />
+          </IconButton>
+        ) : null}
       </header>
       {children}
     </section>
@@ -354,6 +386,7 @@ function Composer({
   error,
   area,
   start,
+  stop,
 }: {
   value: string
   onChange: (v: string) => void
@@ -365,6 +398,8 @@ function Composer({
   area: RefObject<HTMLTextAreaElement | null>
   /** The idle form: a taller field and "Start the agent" instead of the arrow. */
   start?: boolean
+  /** Stop, in the field beside the arrow (canvas b09). */
+  stop?: ReactNode
 }) {
   const off = busy || disabled
   const empty = !value.trim()
@@ -392,6 +427,7 @@ function Composer({
             if (!off && !empty) onSend()
           }}
         />
+        {start ? null : stop}
         {start ? null : (
           <IconButton label="Send" variant="ghost" type="submit" disabled={off || empty}>
             <ArrowUp />
@@ -489,6 +525,7 @@ function Idle({ host, status: s, open, setOpen, want, focus, narrow }: Shared) {
   return (
     <Frame
       label="Your agent"
+      scope={scopeOf(s)}
       mark={null}
       since="· nothing running"
       onMin={() => {
@@ -647,7 +684,7 @@ function Question({ text }: { text: string }) {
 }
 
 /**
- * The agent's question. One it can be answered here: its choices as buttons, the one it recommends the ink primary,
+ * The agent's question. One it can be answered here: its choices as outline buttons,
  * else all secondary; once sent, "Answer sent". Any other (several questions, several picks, or none read): the
  * questions as they are known, and the way to the full chat, where it is answered.
  */
@@ -675,8 +712,7 @@ function AskCard({
   return (
     <div className="iii-cloud-mini-ask" role="status">
       <span className="iii-cloud-mini-asklead">
-        <MarkIcon mark="warn" size="sm" decorative />
-        Your agent asks{position ? ` · ${position}` : ''}
+        <Eyebrow>{`Your agent asks${position ? ` · ${position}` : ''}`}</Eyebrow>
       </span>
       {ask?.more?.length ? (
         <ol>
@@ -698,7 +734,7 @@ function AskCard({
             <Button
               key={c.label}
               className="iii-cloud-mini-choice"
-              variant={c.recommended ? 'primary' : 'secondary'}
+              variant="secondary"
               disabled={busy}
               onClick={() => {
                 setPicked(c.label)
@@ -941,22 +977,43 @@ function Active({
     mode === 'working' && bar && bar.phase !== 'working' ? [bar.title, bar.sub] : mode === 'done' ? [bar?.sub] : []
   const noted = note.filter(Boolean)
   const onChat = canOpenChat(host) && session
+  const stepList = (
+    <StepList
+      label="Its steps"
+      steps={steps.map((st) => ({
+        key: st.key,
+        lead: (
+          <MarkIcon
+            mark={st.state === 'done' ? 'ok' : st.state === 'now' ? (mode === 'asks' ? 'warn' : 'work') : 'wait'}
+            size="sm"
+            ring
+            decorative
+          />
+        ),
+        title: st.label,
+        detail: st.detail,
+        state: st.state,
+      }))}
+    />
+  )
   return (
     <Frame
       label={doing ? 'Your agent, doing it for you' : 'Your agent'}
+      scope={scopeOf(s)}
       mark={mark}
       word={word}
-      since={
-        stale
-          ? `· last heard ${heardAt}`
-          : mode === 'asks' && at >= 0
-            ? `· step ${at + 1} of ${steps.length}`
-            : `· ${since}`
-      }
+      since={stale ? `· last heard ${heardAt}` : mode === 'asks' ? '' : `· ${since}`}
       onMin={() => {
         want.current = 'pill'
         setOpen(false)
       }}
+      onFull={
+        onChat && !stale
+          ? () => {
+              if (openChatFor(host, session)) away()
+            }
+          : undefined
+      }
       onClose={
         mode === 'done'
           ? () => {
@@ -982,23 +1039,7 @@ function Active({
               ))}
             </p>
           ) : null}
-          <StepList
-            label="Its steps"
-            steps={steps.map((st) => ({
-              key: st.key,
-              lead: (
-                <MarkIcon
-                  mark={st.state === 'done' ? 'ok' : st.state === 'now' ? 'work' : 'wait'}
-                  size="sm"
-                  ring
-                  decorative
-                />
-              ),
-              title: st.label,
-              detail: st.detail,
-              state: st.state,
-            }))}
-          />
+          {stepList}
           {s.handoff_brief?.auto ? (
             <Checkbox
               className="iii-cloud-mini-askfirst"
@@ -1011,23 +1052,7 @@ function Active({
           ) : null}
         </div>
       ) : mode === 'asks' ? (
-        <div className="iii-cloud-mini-body">
-          <div
-            className="iii-cloud-mini-prog"
-            role="img"
-            aria-label={at >= 0 ? `Step ${at + 1} of ${steps.length}` : 'Its steps'}
-          >
-            {steps.map((st) => (
-              <span key={st.key} data-state={st.state} />
-            ))}
-          </div>
-          {at >= 0 ? (
-            <p className="iii-cloud-mini-note">
-              Paused at step {at + 1} of {steps.length}: {steps[at].label}
-              {steps[at].detail ? ` · ${steps[at].detail}` : ''}
-            </p>
-          ) : null}
-        </div>
+        <div className="iii-cloud-mini-body">{stepList}</div>
       ) : mode === 'done' && noted.length ? (
         <div className="iii-cloud-mini-body">
           <p className="iii-cloud-mini-note">{noted}</p>
@@ -1112,15 +1137,16 @@ function Active({
         busy={actions.busy === 'send' || actions.busy === 'answer'}
         disabled={!a.session_id || toChat}
         error={actions.error ? plainMessage(actions.error) : null}
+        stop={
+          mode === 'done' ? null : (
+            <AgentControls host={host} agent={a} chat={false} branch={s.project?.workspace?.branch} />
+          )
+        }
       />
       <footer className="iii-cloud-mini-foot">
-        {mode === 'done' ? (
-          <span />
-        ) : (
-          <AgentControls host={host} agent={a} chat={false} branch={s.project?.workspace?.branch} />
-        )}
         {onChat && !stale ? (
           <Button
+            className="iii-cloud-mini-link"
             variant="ghost"
             onClick={() => {
               if (openChatFor(host, session)) away()
@@ -1129,7 +1155,12 @@ function Active({
             Open full chat
             <Maximize2 aria-hidden />
           </Button>
-        ) : null}
+        ) : (
+          <span />
+        )}
+        <span className="iii-cloud-mini-copy iii-cloud-mono">
+          {s.project?.workspace?.mode === 'checkout' ? 'works in your folder' : 'works in a copy'}
+        </span>
       </footer>
     </Frame>
   )

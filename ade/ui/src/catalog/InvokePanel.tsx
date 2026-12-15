@@ -18,7 +18,7 @@
  */
 
 import { Button, CodeEditor, type Host, JsonHighlight, StatusDot, StatusPanel } from '@iii-dev/console-ui'
-import { Play, Square } from 'lucide-react'
+import { Play, Square } from '@iii-workers/icons'
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { formatDuration } from './ActivityFeed'
 import { asCliCommand } from './cli-command'

@@ -6,14 +6,12 @@ use crate::types::errors::{RouterCode, RouterError};
 use serde_json::{Value, json};
 
 /// Shown beside the default slice's `api_key` field.
-pub const API_KEY_DESCRIPTION: &str = "Provider API key, or a secret://NAME reference \
-     (e.g. secret://ANTHROPIC_API_KEY) that llm-router resolves at runtime from the secrets \
-     worker, so the key itself stays out of this versioned entry. Unset falls back to the \
-     provider's environment variable.";
+pub const API_KEY_DESCRIPTION: &str = "API key or a secret://NAME reference. \
+     Empty uses the provider's environment variable.";
 
 /// Shown beside the default slice's `max_tokens` field.
 pub const MAX_TOKENS_DESCRIPTION: &str =
-    "Maximum output tokens per request. Empty: the model's maximum.";
+    "Output tokens per request. Empty uses the model's maximum.";
 
 pub fn default_provider_schema(defaults: &Value) -> Value {
     let mut api_url = json!({ "type": "string" });
@@ -98,7 +96,7 @@ pub fn compose_entry_schema(provider_schemas: &BTreeMap<String, Value>) -> Value
                     "output_token_max": {
                         "type": ["integer", "null"],
                         "minimum": 0,
-                        "description": "Optional router-wide cap on output tokens. Unset (the default) forwards each model's own output ceiling, so providers run without an artificial limit."
+                        "description": "Caps output tokens for every model. Empty means no cap."
                     }
                 }
             },
@@ -137,7 +135,7 @@ mod tests {
             assert_eq!(field["type"], "number");
             assert_eq!(
                 field["description"],
-                "Maximum output tokens per request. Empty: the model's maximum."
+                "Output tokens per request. Empty uses the model's maximum."
             );
         }
     }

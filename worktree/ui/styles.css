@@ -15,16 +15,6 @@
 }
 
 /* header widgets (the PageHeader actions slot) */
-[data-iii-ui="worktree"] .wt-ui-liveness {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-right: 6px;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
-  color: var(--color-ink-faint);
-  white-space: nowrap;
-}
 [data-iii-ui="worktree"] .wt-ui-refresh-icon {
   color: var(--color-ink-faint);
 }
@@ -118,7 +108,7 @@
   gap: 2px;
   padding: 0 12px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-panel-raised);
 }
 [data-iii-ui="worktree"] .wt-ui-repo-name {
@@ -126,7 +116,7 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 [data-iii-ui="worktree"] .wt-ui-repo-path {
@@ -147,7 +137,7 @@
   padding: 0 12px;
   text-align: left;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-ink);
   font-family: inherit;
@@ -178,7 +168,7 @@
   background: var(--color-edge);
 }
 [data-iii-ui="worktree"] .wt-ui-node.selected .wt-ui-branch {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="worktree"] .wt-ui-node-branch {
   display: flex;
@@ -225,7 +215,7 @@
   white-space: nowrap;
   padding: 0 4px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--color-ink-ghost);
 }
 
@@ -276,7 +266,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 /* detail body — hairline-separated field rows, own scroll */
@@ -394,13 +384,13 @@
   color: var(--color-ink-ghost);
 }
 [data-iii-ui="worktree"] .wt-ui-accent {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="worktree"] .wt-ui-tone-ink {
   color: var(--color-ink-faint);
 }
 [data-iii-ui="worktree"] .wt-ui-tone-accent {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="worktree"] .wt-ui-tone-warn {
   color: var(--color-warn-strong);

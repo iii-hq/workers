@@ -71,7 +71,7 @@ interface WaitingLabelState {
 }
 
 export function ModelWaitingIndicator({
-  label = 'thinking…',
+  label = 'thinking',
   active = true,
   turnKey,
   calm = false,
@@ -87,7 +87,7 @@ export function ModelWaitingIndicator({
    */
   calm?: boolean
 }) {
-  const resolvedLabel = label.trim() || 'thinking…'
+  const resolvedLabel = label.trim() || 'thinking'
   const elapsed = useModelWaitElapsed(active, turnKey)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const [labelState, setLabelState] = useState<WaitingLabelState>(() => ({
@@ -144,7 +144,7 @@ export function ModelWaitingIndicator({
       <Wordmark appearance="loading" className="size-4" />
       <div
         aria-hidden="true"
-        className="chat-model-waiting__label-stack min-w-0 font-sans text-base font-medium sm:text-[0.8125rem]"
+        className="chat-model-waiting__label-stack min-w-0 font-sans text-base font-medium sm:text-body"
       >
         {/* Sized to the label on screen (the longer of the two while they
  swap), so the timer sits right after it instead of after the
@@ -175,7 +175,7 @@ export function ModelWaitingIndicator({
       {calm ? null : (
         <div
           aria-hidden="true"
-          className="shrink-0 font-mono text-base text-ink-ghost tabular-nums sm:text-[0.75rem]"
+          className="shrink-0 font-mono text-base text-ink-ghost tabular-nums sm:text-xs"
         >
           {elapsed}
         </div>

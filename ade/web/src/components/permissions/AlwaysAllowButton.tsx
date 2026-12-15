@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { isAutoAcceptable } from '@/lib/backend/auto-accept-policy'
 
@@ -49,8 +49,7 @@ export function AlwaysAllowButton({
   return (
     <>
       <Button
-        variant="pill"
-        size="sm"
+        variant="secondary"
         data-message-action="always-allow"
         onClick={handleClick}
         disabled={disabled || submitting}

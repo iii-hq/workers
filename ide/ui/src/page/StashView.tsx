@@ -16,7 +16,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
-import { Archive, CircleAlert, GitBranch, RefreshCw, Trash2 } from 'lucide-react'
+import { Archive, CircleAlert, GitBranch, RefreshCw, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { anchorFromEvent, useContextMenu } from './ContextMenu'
 import type { DiffSource } from './diff-source'

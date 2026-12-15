@@ -134,7 +134,7 @@
 }
 [data-iii-ui="database"] .db-ui-header h1 {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 0.005em;
 }
 [data-iii-ui="database"] .db-ui-header h1 + span {
@@ -244,7 +244,7 @@
 }
 [data-iii-ui="database"] .db-ui-side-head .label {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 0.005em;
   color: var(--color-ink);
 }
@@ -288,7 +288,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 
@@ -403,7 +403,7 @@
   display: inline-flex;
   padding: 2px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink-ghost);
   cursor: pointer;
@@ -417,7 +417,7 @@
   gap: 8px;
   padding: 16px 10px 6px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui="database"] .db-tree ul {
@@ -435,7 +435,7 @@
   gap: 2px;
   min-height: 34px;
   padding-right: 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 [data-iii-ui="database"] .db-tree-row:hover {
   background: var(--color-surface-hover);
@@ -452,7 +452,7 @@
   top: 8px;
   bottom: 8px;
   width: 2px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-ink);
 }
 [data-iii-ui="database"] .db-tree-toggle {
@@ -499,7 +499,7 @@
 }
 [data-iii-ui="database"] .db-tree-row.active .db-tree-name {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="database"] .db-tree-row.active .db-tree-icon {
   color: var(--color-ink-faint);
@@ -549,7 +549,7 @@
 [data-iii-ui="database"] .db-idx-head {
   padding: 10px 8px 2px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-ghost);
 }
 [data-iii-ui="database"] .db-idx {
@@ -625,7 +625,7 @@
   height: 40px;
   padding: 0 8px 0 12px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
   text-align: left;
   color: var(--color-ink);
@@ -644,11 +644,11 @@
 }
 [data-iii-ui="database"] .db-grid th .colname {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="database"] .db-grid th .coltype {
   color: var(--color-ink-ghost);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui="database"] .db-col-sorted {
   flex: none;
@@ -694,7 +694,7 @@
   margin-left: auto;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink-ghost);
   cursor: pointer;
@@ -751,7 +751,7 @@
   padding: 0 12px;
   text-align: right;
   font-size: 13px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   font-variant-numeric: tabular-nums;
   color: var(--color-ink-ghost);
 }
@@ -944,7 +944,7 @@
   white-space: nowrap;
   max-width: 280px;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 0.005em;
   color: var(--color-ink);
 }
@@ -997,7 +997,7 @@
 [data-iii-ui="database"] .db-tablepick-head .title {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 0.005em;
   color: var(--color-ink);
 }
@@ -1106,7 +1106,7 @@
   flex-direction: column;
   overflow-y: auto;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 [data-iii-ui="database"] .db-newrow-field {
   display: grid;
@@ -1131,7 +1131,7 @@
 [data-iii-ui="database"] .db-newrow-label .name {
   color: var(--color-ink);
   font-family: var(--font-mono);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 [data-iii-ui="database"] .db-newrow-label svg {
@@ -1171,7 +1171,7 @@
   width: 100%;
   padding: 6px 8px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-bg);
   color: var(--color-ink);
   font-family: var(--font-mono);
@@ -1223,7 +1223,7 @@
   max-height: min(55vh, 480px);
   overflow: auto;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 @container (max-width: 520px) {
   [data-iii-ui="database"] .db-newrow-field {
@@ -1346,7 +1346,7 @@
 }
 [data-iii-ui="database"] .db-field-name {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
   min-width: 0;
   overflow: hidden;
@@ -1357,7 +1357,7 @@
   height: 20px;
   padding: 0 7px;
   font-size: 13px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
 }
 [data-iii-ui="database"] .db-field-head > :last-child {
@@ -1369,7 +1369,7 @@
   padding: 8px 12px;
   min-height: 36px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--db-lift);
   font-size: 14px;
   line-height: 1.5;
@@ -1442,7 +1442,7 @@
   font-size: 13px;
 }
 [data-iii-ui="database"] .db-sql-reslabel {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 [data-iii-ui="database"] .db-sql-reslabel.alert {
@@ -1472,7 +1472,7 @@
   max-height: 160px;
   overflow: auto;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--db-lift);
   font-family: var(--font-mono);
   font-size: 13px;
@@ -1506,7 +1506,7 @@
 [data-iii-ui="database"] .db-write-titles .title {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 0.005em;
   color: var(--color-ink);
 }
@@ -1566,7 +1566,7 @@
   max-height: 180px;
   overflow: auto;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--db-lift);
   font-family: var(--font-mono);
   font-size: 13px;
@@ -1588,7 +1588,7 @@
 }
 [data-iii-ui="database"] .db-write-tip code {
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   font-family: var(--font-mono);
   font-size: 13px;
@@ -1613,7 +1613,7 @@
 [data-iii-ui="database"] .db-sql-empty .title {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 [data-iii-ui="database"] .db-sql-empty .hint {
@@ -1698,7 +1698,7 @@
   gap: 8px;
   padding: 3px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink);
   font-size: 13px;
@@ -1829,7 +1829,7 @@
 }
 [data-iii-ui="database"] .db-erd-focus strong {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="database"] .db-erd-frontier {
   display: flex;
@@ -1847,7 +1847,7 @@
 /* Dashed, because these are named but not drawn. */
 [data-iii-ui="database"] .db-erd-frontier-item {
   border: 1px dashed var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   padding: 1px 7px;
   font: inherit;
@@ -1856,7 +1856,7 @@
   cursor: pointer;
 }
 [data-iii-ui="database"] .db-erd-frontier-item:hover {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   border-color: var(--color-accent);
 }
 [data-iii-ui="database"] .db-erd-frontier-more {
@@ -1951,7 +1951,7 @@
 [data-iii-ui="database"] .db-erd-node {
   position: absolute;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-panel);
   border: 1px solid var(--db-node-edge);
   font-size: 13px;
@@ -2038,7 +2038,7 @@
   color: var(--color-ink-ghost);
 }
 [data-iii-ui="database"] .db-erd-glyph.pk {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="database"] .db-erd-col-name {
   flex: 1;
@@ -2312,7 +2312,7 @@
 }
 [data-iii-ui="database"] .db-inspect-path {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 [data-iii-ui="database"] .db-inspect-head [data-slot="badge"] {
@@ -2330,7 +2330,7 @@
   min-height: 0;
   overflow: auto;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 10px 12px;
   background: var(--db-lift);
   font-size: 14px;
@@ -2416,7 +2416,7 @@
   opacity: 1;
 }
 [data-iii-ui="database"] .db-json-copy:hover {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 /* --- foreign key navigation ----------------------------------------------- */
@@ -2434,11 +2434,11 @@
   max-width: 100%;
 }
 [data-iii-ui="database"] .db-fk-link:hover {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="database"] .db-fk-link:hover .db-cell-num,
 [data-iii-ui="database"] .db-fk-link:hover .db-cell-str {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 /* The glyph only appears on hover: every FK cell carrying one permanently
    would put a second mark on a large share of the grid. */
@@ -2478,7 +2478,7 @@
   align-items: stretch;
   height: 30px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--db-lift);
   overflow: hidden;
 }
@@ -2634,7 +2634,7 @@
   align-items: center;
   padding: 0 10px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--db-lift);
   color: var(--color-ink);
   font-family: var(--font-sans);
@@ -2811,7 +2811,7 @@
   gap: 6px;
   padding: 28px 20px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   text-align: center;
 }
@@ -2822,7 +2822,7 @@
 [data-iii-ui="database"] .db-cfg-empty strong {
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="database"] .db-cfg-empty p {
   max-width: 46ch;
@@ -2888,7 +2888,7 @@
 [data-iii-ui="database"] .db-cfg-notice {
   padding: 10px 12px;
   border-left: 2px solid var(--color-alert);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--color-alert-muted);
   color: var(--color-ink-faint);
   font-size: 12px;
@@ -2900,7 +2900,7 @@
   gap: 4px;
   padding: 8px 12px;
   border: 1px solid var(--color-alert);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--color-alert-strong);
   font-size: 12px;
 }
@@ -2915,7 +2915,7 @@
   align-items: center;
   justify-content: center;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-ink-faint);
 }
@@ -2976,7 +2976,7 @@
   min-height: 96px;
   padding: 8px 10px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-bg);
   color: var(--color-ink);
   font-family: var(--font-mono);
@@ -3000,7 +3000,7 @@
   align-items: center;
   justify-content: center;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-ink-faint);
   cursor: pointer;
@@ -3043,7 +3043,7 @@
   height: 22px;
   padding: 0;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
 }

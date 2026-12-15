@@ -227,7 +227,7 @@ describe('BrowserConfigEditor schema parity', () => {
     expect(input).toContain('step="0.5"')
     expect(input).toContain('placeholder="2"')
     expect(input).toContain('inputMode="decimal"')
-    expect(html).toContain('on a small host running many agent tabs, set 1')
+    expect(html).toContain('Use 1 on small hosts with many tabs')
   })
 
   it('stores a number field as a number, decimals only where the field takes them', () => {

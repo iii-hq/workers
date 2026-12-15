@@ -26,9 +26,11 @@ import {
   type Host,
   IconButton,
   Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   useConfirm,
 } from '@iii-dev/console-ui'
-import { CircleAlert, Code, Eye, FileCheck, FileDiff, FileX, FolderOpen, Hash, Lock, RefreshCw, X } from 'lucide-react'
+import { CircleAlert, Code, Eye, FileCheck, FileDiff, FileX, FolderOpen, Hash, Lock, RefreshCw, X } from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText, errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { Breadcrumbs } from './Breadcrumbs'
@@ -603,27 +605,32 @@ function EditorPaneView({
             of a bare dot; the setting keeps it up always. A click asks first,
             ⌘S saves straight away. */}
         {readOnly === null && (dirty || prefs.showSaveButton) ? (
-          <Tooltip label={saving ? 'Saving…' : `Save (${saveKeyLabel(PLATFORM)})`}>
-            <button
-              type="button"
-              className="shui-save-btn"
-              data-dirty={dirty || undefined}
-              aria-label="Save"
-              aria-keyshortcuts={saveKeyAria(PLATFORM)}
-              aria-busy={saving || undefined}
-              disabled={!canSave}
-              onClick={() => {
-                void confirm({
-                  title: `Save changes to ${relPath.slice(relPath.lastIndexOf('/') + 1)}?`,
-                  description: 'Your edits replace the file on disk.',
-                  confirmLabel: 'Save file',
-                }).then((ok) => {
-                  if (ok) save()
-                })
-              }}
-            >
-              <FileCheck aria-hidden />
-            </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className="shui-save-btn"
+                  data-dirty={dirty || undefined}
+                  aria-label="Save"
+                  aria-keyshortcuts={saveKeyAria(PLATFORM)}
+                  aria-busy={saving || undefined}
+                  disabled={!canSave}
+                  onClick={() => {
+                    void confirm({
+                      title: `Save changes to ${relPath.slice(relPath.lastIndexOf('/') + 1)}?`,
+                      description: 'Your edits replace the file on disk.',
+                      confirmLabel: 'Save file',
+                    }).then((ok) => {
+                      if (ok) save()
+                    })
+                  }}
+                >
+                  <FileCheck aria-hidden />
+                </button>
+              }
+            />
+            <TooltipContent side="bottom">{saving ? 'Saving…' : `Save (${saveKeyLabel(PLATFORM)})`}</TooltipContent>
           </Tooltip>
         ) : null}
         {confirmDialog}

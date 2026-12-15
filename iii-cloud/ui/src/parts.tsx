@@ -24,7 +24,7 @@ import {
   Loader2,
   RefreshCw,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   createContext,
   Fragment,
@@ -61,42 +61,6 @@ export function useNow(everyMs: number | null = 1000): number {
     return () => clearInterval(t)
   }, [everyMs])
   return now
-}
-
-/**
- * A step's header, the same on every Setup and Deploy step: the title and its state chip; on the title's line,
- * right-aligned, the step's one forward action with Cancel or Back (a link) left of it; under the title the sub
- * line, then a faint note (why the action is off, or what it does). There is no copy of the action below. A
- * narrow pane puts the action full width right under the title.
- */
-export function StepHeader({
-  title,
-  chip,
-  sub,
-  back,
-  forward,
-  reason,
-}: {
-  title: ReactNode
-  chip?: ReactNode
-  sub?: ReactNode
-  /** A link left of the forward action: Cancel, Back, or a second way on. */
-  back?: ReactNode
-  forward?: ReactNode
-  reason?: ReactNode
-}) {
-  return (
-    <div className="iii-cloud-stephead">
-      <div className="iii-cloud-stephead-title">
-        <h2 className="iii-cloud-h">{title}</h2>
-        {chip}
-      </div>
-      {back ? <div className="iii-cloud-stephead-back">{back}</div> : null}
-      {forward ? <div className="iii-cloud-stephead-fwd">{forward}</div> : null}
-      {sub ? <div className="iii-cloud-stephead-sub">{sub}</div> : null}
-      {reason ? <p className="iii-cloud-stephead-reason">{reason}</p> : null}
-    </div>
-  )
 }
 
 /** The link left of a step's forward action (Cancel, Back, Check without saving). */
@@ -348,49 +312,6 @@ export function SectionCard({
   )
 }
 
-/**
- * One row of a card of facts: a `label`, its value (`children`) with a faint `note` under it, and an `action`
- * at the end, usually "Change" (`onChange`). The confirm screen and the secrets page both read this way.
- */
-export function DetailRow({
-  label,
-  note,
-  action,
-  onChange,
-  changeLabel,
-  children,
-}: {
-  label: string
-  note?: ReactNode
-  action?: ReactNode
-  /** Shorthand for the "Change" action. */
-  onChange?: () => void
-  /** What a screen reader says for "Change" ("Change folder"). */
-  changeLabel?: string
-  children: ReactNode
-}) {
-  return (
-    <div className="iii-cloud-detail">
-      <span className="iii-cloud-detail-label">{label}</span>
-      <span className="iii-cloud-detail-value">
-        {children}
-        {note ? <span className="iii-cloud-detail-note">{note}</span> : null}
-      </span>
-      {action ??
-        (onChange ? (
-          <button
-            type="button"
-            className="iii-cloud-linkbtn iii-cloud-small"
-            aria-label={changeLabel}
-            onClick={onChange}
-          >
-            Change
-          </button>
-        ) : null)}
-    </div>
-  )
-}
-
 /** The one primary action of a page header ("Deploy to dev", "Continue"): the title's line, full width on a phone. */
 export function PageAction({
   onClick,
@@ -565,41 +486,6 @@ export type ReadState = 'ok' | 'reading' | 'failed'
 export const readOf = (c: { data: unknown; error: unknown }): ReadState =>
   c.data ? 'ok' : c.error ? 'failed' : 'reading'
 /**
- * The words for a read that has not answered, in place of the fact it would have given ("Nothing new to deploy",
- * "Not deployed yet", a hidden panel): never an empty answer. `what` is a lower-case noun phrase.
- */
-export function Unread({
-  what,
-  state,
-  retry,
-  note,
-}: {
-  what: string
-  state: Exclude<ReadState, 'ok'>
-  retry?: () => void
-  note?: string
-}) {
-  return (
-    <p className="iii-cloud-desc iii-cloud-unread" role="status">
-      {state === 'reading' ? (
-        `Reading ${what}…`
-      ) : (
-        <>
-          {`${what.charAt(0).toUpperCase()}${what.slice(1)} couldn't be read${note ? `. ${note}` : ''} · `}
-          {retry ? (
-            <button type="button" className="iii-cloud-linkbtn" onClick={retry}>
-              Try again
-            </button>
-          ) : (
-            'Try again in a moment'
-          )}
-        </>
-      )}
-    </p>
-  )
-}
-
-/**
  * A deployment of any project on this machine waits for the person (iii cloud holds it for approval) and the
  * screen does not already show it. Shown means only: the deploy screen that follows that very deployment, and
  * that environment's own page (not its check view, its secrets, or another deployment's record).
@@ -613,49 +499,6 @@ export function waitingElsewhere(s: Status, r?: Route): boolean {
       // Its own record is where it is already said.
       !(r?.at === 'env' && r.deploy === m.deploy.id) &&
       !(!m.other && home && m.deploy.environment_id === home),
-  )
-}
-
-/** A phone's primary action, at the bottom of the pane. */
-export function ActionBar({ narrow, action, note }: { narrow: boolean; action?: ReactNode; note?: ReactNode }) {
-  if (!narrow || !action) return null
-  return (
-    <div className="iii-cloud-cs-bar">
-      {action}
-      {note ? <span className="iii-cloud-cs-barnote">{note}</span> : null}
-    </div>
-  )
-}
-
-/**
- * A place's title row (Overview, Deployments, Check, Logs; all but the overview add `iii-cloud-placetitle`, which names a
- * place the top bar does not): the title, the line under it (`line`, with the state
- * beside it), anything else under that (`below`), and its links and actions at the end (`children`).
- */
-export function PlaceTitle({
-  title,
-  line,
-  lineClass,
-  className,
-  below,
-  children,
-}: {
-  title: ReactNode
-  line: ReactNode
-  lineClass?: string
-  className?: string
-  below?: ReactNode
-  children?: ReactNode
-}) {
-  return (
-    <div className={className ? `iii-cloud-ovhead ${className}` : 'iii-cloud-ovhead'}>
-      <div className="iii-cloud-ovhead-text">
-        <h2 className="iii-cloud-ovtitle">{title}</h2>
-        <span className={lineClass ? `iii-cloud-ovhead-line ${lineClass}` : 'iii-cloud-ovhead-line'}>{line}</span>
-        {below}
-      </div>
-      {children}
-    </div>
   )
 }
 
@@ -839,8 +682,8 @@ export function Fresh({ host, status, narrow }: { host: Host; status: Status; na
   }
   return (
     <>
-      {/* A phone keeps Refresh alone (canvas Ov3). */}
-      {status.refresh_error ? (
+      {/* A phone keeps Refresh alone (canvas Ov3): the stale notice says the rest. */}
+      {status.refresh_error && !narrow ? (
         <span className="iii-cloud-desc" title={plainMessage(status.refresh_error)}>
           {reading
             ? 'refreshing'

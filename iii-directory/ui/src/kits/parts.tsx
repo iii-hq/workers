@@ -38,7 +38,7 @@ import {
   Puzzle,
   SquareFunction,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { TokenIcon } from '../page/agent-fields'
 import { frontmatterBody } from '../page/frontmatter'

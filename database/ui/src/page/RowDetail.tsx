@@ -8,7 +8,7 @@
 
 import { IconButton, JsonHighlight, ShadcnBadge } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, Copy, KeyRound } from 'lucide-react'
+import { Check, Copy, KeyRound } from '@iii-workers/icons'
 import { cellText } from '../lib/grid-cursor'
 import type { ColumnInfo } from './db-data'
 

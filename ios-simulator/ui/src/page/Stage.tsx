@@ -30,7 +30,7 @@ import {
   Lock,
   Power,
   Smartphone,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { type Device, isBooted, runtimeLabel, type SimApi } from '../lib/api'
 import { claimOnPage } from '../overlay/store'

@@ -6,7 +6,7 @@
    pops. */
 
 .chat-tool-group {
-  --tool-row-radius: 10px;
+  --tool-row-radius: var(--radius-md);
   position: relative;
   /* The card radius (`rounded-xl`), shared with every card in the console. */
   border-radius: var(--radius-xl);
@@ -25,7 +25,7 @@
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   font-size: 14px;
   line-height: 20px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
   text-align: left;
   cursor: pointer;
@@ -38,60 +38,13 @@
 
 @media (hover: hover) {
   .chat-tool-group__head:not([aria-disabled="true"]):hover {
-    background: var(--color-surface);
+    background: var(--color-surface-hover);
   }
 }
 
 .chat-tool-group__head:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
-}
-
-/* Stacked worker marks, newest trailing, each sliding in on first sight. */
-.chat-tool-group__icons {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-}
-
-.chat-tool-group__icon {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  place-items: center;
-  margin-left: -7px;
-  border-radius: 999px;
-  background: var(--color-surface-hover);
-  box-shadow: 0 0 0 2px var(--color-panel-raised);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  color: var(--color-ink);
-  animation: chat-tool-icon-in var(--motion-duration-panel)
-    var(--motion-ease-enter) both;
-}
-
-.chat-tool-group__icon:first-child {
-  margin-left: 0;
-}
-
-.chat-tool-group__icon[data-kind="function"] {
-  font-family: var(--font-mono);
-  font-style: italic;
-  font-size: 13px;
-  color: var(--color-accent);
-}
-
-@keyframes chat-tool-icon-in {
-  from {
-    opacity: 0;
-    transform: scale(0.6);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
 }
 
 .chat-tool-group__label {
@@ -117,7 +70,7 @@
 .chat-tool-group__failed {
   flex-shrink: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-alert);
   animation: chat-tool-fade-in var(--motion-duration-panel)
     var(--motion-ease-enter) both;
@@ -177,20 +130,14 @@
    and its own ring read as two borders running into each other. */
 .chat-tool-group [data-subagent-status] {
   border-radius: var(--tool-row-radius);
-  background: var(--color-surface);
-  box-shadow: none;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-edge);
 }
 
 @media (hover: hover) {
   .chat-tool-group button[data-subagent-status]:hover {
     background: var(--color-surface-hover);
   }
-}
-
-/* Its neutral pill and Open chat sit on the group's own panel, so they still read on the card's surface. */
-.chat-tool-group [data-subagent-status]
-  :is([data-badge-variant="default"], [data-subagent-open]) {
-  background: var(--color-panel-raised);
 }
 
 .chat-tool-group button[data-subagent-status]:focus-visible {
@@ -207,10 +154,12 @@
     var(--motion-ease-standard);
 }
 
-.chat-tool-row[data-function-status="running"],
-.chat-tool-row[data-function-status="pending"],
+/* The whole batch is ONE surface, the card's: an opened call is framed by
+   a hairline, never a second fill set into the card (white, then grey,
+   then a darker code well read as three tones). A running call keeps the
+   card's surface too; its status glyph says it is live. */
 .chat-tool-row[data-expanded="true"] {
-  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
 }
 
 .chat-tool-row__head {
@@ -224,11 +173,6 @@
 
 @media (hover: hover) {
   .chat-tool-row__head:hover {
-    background: var(--color-surface);
-  }
-
-  /* `>`: a row nested in an opened observe run keeps its own state. */
-  .chat-tool-row[data-expanded="true"] > .chat-tool-row__head:hover {
     background: var(--color-surface-hover);
   }
 }
@@ -356,6 +300,23 @@
 
 /* ── the opened call ────────────────────────────────────────────────── */
 
+/* An opened call is one surface: its Request / Response panes sit on the
+   row's own fill, set off by their hairline, not on a darker code well
+   under a lighter header (three greys stacked inside one card). */
+.chat-tool-group .chat-tool-row .code-theme-editor,
+.conversation-surface .chat-tool-row .code-theme-editor,
+.chat-tool-row .code-theme-editor {
+  --code-surface: transparent;
+}
+
+/* A worker's card in an opened call (search results, a read, a run) is
+   drawn the same way: its hairline frame on the row's fill, not a darker
+   card set into a lighter row. */
+.chat-tool-row .iii-ui-card,
+.chat-tool-row .iii-ui-panel {
+  background: transparent;
+}
+
 .chat-tool-row__body {
   border-top: 1px solid var(--color-edge);
   animation: chat-tool-body-in var(--motion-duration-panel)
@@ -401,19 +362,24 @@
   transition: opacity var(--motion-duration-control) var(--motion-ease-standard);
 }
 
-.chat-tool-row__foot-bar:hover .chat-tool-row__fn-copy,
 .chat-tool-row__foot-bar:focus-within .chat-tool-row__fn-copy,
 .chat-tool-row__fn-copy:focus-visible {
   opacity: 1;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .chat-tool-row__foot-bar:hover .chat-tool-row__fn-copy {
+    opacity: 1;
+  }
+}
+
 .chat-tool-row__raw-toggle {
   margin-left: auto;
   padding: 4px 8px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   font-family: var(--font-inter);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
   cursor: pointer;
   transition:
@@ -471,7 +437,7 @@
   margin: 0 0 6px;
   overflow: hidden;
   border-radius: var(--radius-xl);
-  background: var(--color-panel);
+  background: transparent;
   box-shadow: inset 0 0 0 1px var(--color-edge);
   font-family: var(--font-inter);
   font-size: 13px;
@@ -479,7 +445,7 @@
 
 .chat-tool-row__body [data-iii-ui] .shui-card-head,
 .chat-tool-row__body [data-iii-ui] .shui-card-foot {
-  background: var(--color-surface);
+  background: transparent;
 }
 
 /* ── the prose that announces a batch sits close to it ───────────────── */
@@ -512,12 +478,11 @@
 }
 
 .chat-tool-group[data-mounted-settled]
-  :is(.chat-tool-group__icon, .chat-tool-group__failed, .chat-tool-row__meta) {
+  :is(.chat-tool-group__failed, .chat-tool-row__meta) {
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-tool-group__icon,
   .chat-tool-group__failed,
   .chat-tool-row__meta,
   .chat-tool-row__body {
@@ -534,16 +499,13 @@
   }
 }
 
-/* Dark: the card is black on a neutral-900 line, its list and each row's
-   body split off by the same line; the leading icons ring in black so they
-   still cut out of the card. */
+/* Dark: the card on the preset edge with its lit top, its list and each
+   row's body split off by the same line. */
 [data-theme="dark"] .chat-tool-group {
   background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
-
-[data-theme="dark"] .chat-tool-group__icon {
-  box-shadow: 0 0 0 2px var(--card);
+  box-shadow:
+    inset 0 0 0 1px var(--color-card-edge),
+    var(--inset-highlight);
 }
 
 [data-theme="dark"] .chat-tool-group__list,
@@ -586,4 +548,10 @@
   display: flex;
   flex-direction: column;
   padding: 4px 0 4px 12px;
+}
+
+/* Dark: an opened call's frame is the same preset edge as the card's. */
+[data-theme="dark"] .chat-tool-row[data-expanded="true"],
+[data-theme="dark"] .chat-tool-group [data-subagent-status] {
+  box-shadow: inset 0 0 0 1px var(--border);
 }

@@ -1,0 +1,501 @@
+/* The Overview and the Activity tab in the cloud's look (canvas b03, b11): the page's column, the Next panel dressed as
+   a cloud panel, Health's chart, the tables and rows. Parts come from cloud.css; every rule starts with
+   [data-iii-ui='iii-cloud']. */
+
+[data-iii-ui='iii-cloud'] .cl-ov {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-next {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-col {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+/* The page head: the eyebrow and the address line as written, in mono. */
+[data-iii-ui='iii-cloud'] .cl-ov-written {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: var(--font-weight-normal);
+  letter-spacing: 0;
+  text-transform: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-written > svg {
+  width: 12px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov .cl-pagehead-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-address {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-address > svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* KPIs: the environment's cells read at 14, the health's numbers at 20; a sub line stays on one line. */
+[data-iii-ui='iii-cloud'] .cl-ov .cl-kpis[aria-label='Environment'] .cl-kpi-value {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  line-height: 22.4px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov .cl-kpi-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .cl-ov .cl-kpi-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The Next panel: a cloud panel, a dot, the sentence in mono, one primary button. */
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next {
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next[data-wait] {
+  border-width: 1px;
+  border-color: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-head {
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-row > .cl-dot {
+  align-self: flex-start;
+  margin-top: 5px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-bar,
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-more {
+  margin-left: 36px;
+  margin-right: 16px;
+}
+/* The agent's button (first of the actions) is a ghost beside the primary (canvas b03). */
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions[data-auto] > button:first-child {
+  border-color: transparent;
+  background: transparent;
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions[data-auto] > button:first-child:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-head > .iii-cloud-desc {
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* Health: its title row with the range, then the strip and the chart. */
+[data-iii-ui='iii-cloud'] .cl-ov-health {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-sechead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-chart {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  grid-template-rows: 180px auto;
+  column-gap: 8px;
+  row-gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: right;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  border-bottom: 1px solid var(--color-edge);
+  background: linear-gradient(var(--color-edge) 1px, transparent 1px) 0 0 / 100% 25%;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-bar {
+  flex: 1 1 0;
+  min-width: 1px;
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-bar[data-tone='alert'] {
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-xaxis {
+  display: flex;
+  grid-column: 2;
+  justify-content: space-between;
+}
+
+/* Tables: the cloud's, a mono-caps head, rows divided by a hairline; a phone stacks each row. */
+[data-iii-ui='iii-cloud'] .cl-ov-scroll {
+  max-height: 360px;
+  overflow: auto;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-table thead th {
+  height: 36px;
+  padding: 0 16px;
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+  font-weight: var(--font-weight-normal);
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-table td,
+[data-iii-ui='iii-cloud'] .cl-ov-table th[scope='row'] {
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-edge);
+  vertical-align: middle;
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-table tr[data-tone='alert'] td:last-child {
+  color: var(--cl-alert-ink);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-group {
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-table td.cl-ov-machine,
+[data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] thead th:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-state > :not(.cl-ov-clip) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-state > svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--color-ink-faint);
+}
+
+/* Rows: Data, Other environments, Activity. */
+[data-iii-ui='iii-cloud'] .cl-ov-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-row:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-strong {
+  margin: 0;
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-strong.cl-ov-mono {
+  font-size: 12.5px;
+  font-weight: var(--font-weight-normal);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-title {
+  font-size: 14px;
+  font-weight: var(--font-weight-normal);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-sub {
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-when {
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-act {
+  align-items: flex-start;
+  gap: 14px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-stamp {
+  flex-shrink: 0;
+  width: 72px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-stamp .cl-stamp {
+  box-sizing: border-box;
+  width: 100%;
+  justify-content: center;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-icon > svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-skel-sub {
+  width: 36%;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-skel-stamp {
+  flex-shrink: 0;
+  width: 72px;
+  height: 20px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-skel-chart {
+  width: 100%;
+  height: 180px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-panelnote {
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-panelnote + .cl-ov-panelnote {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-folder {
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-open > svg {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-footend {
+  margin-left: auto;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-legend > i {
+  width: 8px;
+  height: 8px;
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-legend > i[data-tone='alert'] {
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-line {
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-panel[data-flush] .cl-ov-line {
+  padding: 16px;
+}
+
+/* The deployment's facts. */
+[data-iii-ui='iii-cloud'] .cl-ov-going {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-shot {
+  height: 160px;
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-field);
+}
+[data-iii-ui='iii-cloud'] .cl-ov-shot > iframe,
+[data-iii-ui='iii-cloud'] .cl-ov-shot > img {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  object-fit: cover;
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-ov-clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A phone (canvas b11): Next comes first, its buttons the width; the KPIs two by two; the tables stack. */
+@container iii-cloud-mng (max-width: 639px) {
+  [data-iii-ui='iii-cloud'] .cl-ov {
+    gap: 16px;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov > .cl-pagehead {
+    order: -2;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov > .cl-ov-next {
+    order: -1;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov .cl-pagehead-actions {
+    flex: 1 0 100%;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov .cl-pagehead-actions > * {
+    flex: 1;
+    min-height: 44px;
+    justify-content: center;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-row > .cl-dot {
+    display: none;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-place .iii-cloud-next > .iii-cloud-next-head,
+  [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-head {
+    min-height: 44px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--color-edge);
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-head > .iii-cloud-next-label {
+    font-size: 11px;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-bar,
+  [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next > .iii-cloud-next-more {
+    margin-left: 16px;
+  }
+  /* The primary action first (b11), the agent's second. */
+  [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions {
+    flex-direction: column-reverse;
+  }
+  [data-iii-ui='iii-cloud'] .cl-kpis > .cl-kpi:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  /* The environment's four cells two by two (canvas b11): the engine is in Workers' foot. */
+  [data-iii-ui='iii-cloud'] .cl-ov .cl-kpis[aria-label='Environment'] > .cl-kpi:nth-child(4) {
+    display: none;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov .cl-kpis[aria-label='Environment'] > .cl-kpi:last-child:nth-child(odd) {
+    grid-column: auto;
+  }
+  /* Other environments: the whole row opens it; the button is a chevron at its end. */
+  [data-iii-ui='iii-cloud'] .cl-ov-row:has(> .cl-ov-open) {
+    position: relative;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-open {
+    width: 16px;
+    min-width: 0;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-open::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-open > .cl-ov-open-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-open > svg {
+    display: block;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] thead {
+    display: none;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] tr {
+    display: grid;
+    gap: 8px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--color-edge);
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] td,
+  [data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] th[scope='row'] {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-table[data-stack] td.cl-ov-machine {
+    text-align: left;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-act {
+    flex-wrap: wrap;
+  }
+  [data-iii-ui='iii-cloud'] .cl-ov-act > .cl-ov-when {
+    flex: 1 0 100%;
+    padding-left: 86px;
+  }
+}

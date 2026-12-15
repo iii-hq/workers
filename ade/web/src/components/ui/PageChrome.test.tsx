@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { PageHeader } from './PageChrome'
-import { TooltipProvider } from './Tooltip'
 
 function renderHeader(configurationId?: string) {
   return renderToStaticMarkup(

@@ -3,11 +3,11 @@ import { useDebounce } from '@iii-dev/console-ui/hooks'
 import {
   ChevronDown,
   ChevronRight,
-  FolderOpen,
   GitBranch,
   Package,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -58,7 +58,7 @@ type Props = {
 const FILE = 'worker-compose.yaml'
 const KINDS = [
   { value: 'package' as const, label: 'Registry package', icon: <Package /> },
-  { value: 'path' as const, label: 'Local path', icon: <FolderOpen /> },
+  { value: 'path' as const, label: 'Local path', icon: <FolderGlyph /> },
 ]
 
 export function SourceTab(props: Props) {
@@ -316,7 +316,7 @@ function PackageSource({
             <div className="wk-buttons">
               <Button
                 variant="ghost"
-                className="wk-press font-inter"
+                className="wk-press"
                 onClick={() => {
                   setPolicy(
                     current === 'latest' || current === 'next'
@@ -330,7 +330,7 @@ function PackageSource({
               </Button>
               <Button
                 variant="default"
-                className="wk-press font-inter"
+                className="wk-press"
                 disabled={actions.busy}
                 onClick={() => void update()}
               >
@@ -474,7 +474,7 @@ function PathSource({
                       action={
                         <Button
                           variant="outline"
-                          className="wk-press font-inter"
+                          className="wk-press"
                           onClick={onOpenSettings}
                         >
                           Change it
@@ -509,14 +509,14 @@ function PathSource({
               <div className="wk-buttons">
                 <Button
                   variant="ghost"
-                  className="wk-press font-inter"
+                  className="wk-press"
                   onClick={() => setPath(declared.ref)}
                 >
                   Cancel
                 </Button>
                 <Button
                   variant="default"
-                  className="wk-press font-inter"
+                  className="wk-press"
                   disabled={actions.busy}
                   onClick={() => void pointTo(target.path)}
                 >
@@ -637,7 +637,7 @@ function CheckoutPicker({
             <>
               <Button
                 variant="ghost"
-                className="wk-picker-group wk-press font-inter"
+                className="wk-picker-group wk-press"
                 aria-expanded={otherOpen}
                 onClick={() => setShowOther((open) => !open)}
               >

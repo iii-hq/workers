@@ -1,5 +1,5 @@
+import { ArrowDown, ChevronDown } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ChevronDown } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   type CSSProperties,
@@ -47,10 +47,16 @@ import {
   registrationFromRow,
 } from '@/components/observer-activity/model'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { Hint } from '@/components/ui/Hint'
+import { Button } from '@/components/shadcn/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { ImageViewer } from '@/components/ui/ImageViewer'
 import { JumpPill } from '@/components/ui/JumpPill'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -77,6 +83,7 @@ import type {
 import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import { withChecklistMarkers } from './checklist/checklist'
+import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
@@ -265,11 +272,14 @@ const OPEN_SETTLE_QUIET_MS = 120
 const OPEN_SETTLE_MAX_MS = 800
 /** How long a landed row flashes (chat-projects §1.3.6). */
 const JUMP_FLASH_MS = 1200
+/** How long after a jump to the latest message the tail is pinned by direct
+ *  writes while the rows it landed on mount and measure. */
+const JUMP_LANDING_MS = 600
 
 /** A fast open shows nothing rather than a flash of the loading line. */
 const OPEN_INDICATOR_DELAY_MS = 150
 const HISTORY_EDGE_BUTTON_CLASS =
-  'cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50'
+  'cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink'
 
 /**
  * Transcript entry ids a placeholder row needs fetched: its own entry and,
@@ -580,6 +590,10 @@ export function MessageList({
   // putting it back; set means this list follows by direct writes instead.
   const lastGlideWriteRef = useRef<TailGlideWrite | null>(null)
   const glideOverriddenRef = useRef(false)
+  /** Until this time (performance.now()) the tail is pinned by direct
+   *  writes, not glided to: a jump to the latest message lands at once and
+   *  stays down while the rows it landed on mount and measure. */
+  const landingUntilRef = useRef(0)
   const lastScrollTopRef = useRef(0)
   const lastTouchYRef = useRef<number | null>(null)
   // A mouse button held on the list: a scrollbar drag or a selection
@@ -866,6 +880,48 @@ export function MessageList({
     renderedRowKeysRef.current =
       virtualItems?.map((item) => String(item.key)) ?? []
   })
+  /* A height floor under the window. When the window moves (the open, a
+ jump to the latest message, rows streaming in) React removes every row
+ that leaves before it inserts the ones that arrive, so for a moment the
+ stack holds little more than the spacers that are going. WebKit (every
+ browser on an iPhone) clamps the offset to that short stack and never
+ gives it back: the list landed at the top on open and snapped away from
+ the latest message right after a jump, and only in a chat long enough to
+ window, so the longer the chat the more it broke. The stack keeps a
+ min-height of its height at the last commit, so nothing in a commit can
+ shrink it; after the commit the floor drops to the rows' real extent,
+ measured from the children so the floor itself never counts, and it
+ follows any child that resizes between commits. */
+  const floorObserverRef = useRef<ResizeObserver | null>(null)
+  const applyHeightFloor = useCallback(() => {
+    const content = contentRef.current
+    if (!content) return
+    const top = content.getBoundingClientRect().top
+    let bottom = top
+    for (const child of content.children) {
+      const rect = child.getBoundingClientRect()
+      if (rect.height > 0 && rect.bottom > bottom) bottom = rect.bottom
+    }
+    const extent = Math.ceil(bottom - top)
+    content.style.minHeight = extent > 0 ? `${extent}px` : ''
+  }, [])
+  useLayoutEffect(() => {
+    const content = contentRef.current
+    if (!windowed || !content) return
+    applyHeightFloor()
+    if (typeof ResizeObserver === 'undefined') return
+    floorObserverRef.current ??= new ResizeObserver(applyHeightFloor)
+    const observer = floorObserverRef.current
+    observer.disconnect()
+    for (const child of content.children) observer.observe(child)
+  })
+  useEffect(
+    () => () => {
+      floorObserverRef.current?.disconnect()
+      floorObserverRef.current = null
+    },
+    [],
+  )
   // A hidden tab runs no ResizeObserver: a row growing there would leave the
   // window with the height it had when it mounted.
   useLayoutEffect(() => {
@@ -984,7 +1040,11 @@ export function MessageList({
     if (!container || tailStateRef.current !== 'following') return
 
     const target = tailScrollTarget(container)
-    if (reducedMotionRef.current || glideOverriddenRef.current) {
+    if (
+      reducedMotionRef.current ||
+      glideOverriddenRef.current ||
+      performance.now() < landingUntilRef.current
+    ) {
       cancelTailAnimation()
       writeScrollTop(container, target)
       return
@@ -1179,6 +1239,7 @@ export function MessageList({
       // than this growth, with no glide of ours running, the reader went there.
       if (
         animationFrameRef.current === null &&
+        performance.now() >= landingUntilRef.current &&
         tailDistanceFromBottom(container) - growth > container.clientHeight
       ) {
         transitionTailState('paused')
@@ -1392,20 +1453,29 @@ export function MessageList({
     lastTouchYRef.current = null
   }, [])
 
+  /* "latest" lands at once, from any distance, even mid-fling. A glide down
+ would race the momentum a phone is still applying (WebKit puts written
+ offsets back while it runs) and judder short of the end; so the fling is
+ stopped first (a scroller with no overflow has nothing to fling, and the
+ overflow comes back next frame), the offset is written outright, and for
+ a moment after the tail is pinned by direct writes while the rows it
+ landed on mount and their real heights move the end. */
   const handleJumpToLatest = useCallback(() => {
     didInitialScrollRef.current = true
+    cancelTailAnimation()
     transitionTailState('following')
     const container = containerRef.current
-    container?.focus({ preventScroll: true })
-    // A far jump skips the rows in between instead of mounting each on the way.
-    if (
-      container &&
-      tailDistanceFromBottom(container) > container.clientHeight * 2
-    ) {
+    if (!container) return
+    container.focus({ preventScroll: true })
+    landingUntilRef.current = performance.now() + JUMP_LANDING_MS
+    container.style.overflowY = 'hidden'
+    writeScrollTop(container, tailScrollTarget(container))
+    requestAnimationFrame(() => {
+      container.style.overflowY = ''
+      if (tailStateRef.current !== 'following') return
       writeScrollTop(container, tailScrollTarget(container))
-    }
-    scheduleTailFollow()
-  }, [scheduleTailFollow, transitionTailState, writeScrollTop])
+    })
+  }, [cancelTailAnimation, transitionTailState, writeScrollTop])
 
   const handleJumpToAction = useCallback(() => {
     const container = containerRef.current
@@ -1739,7 +1809,10 @@ export function MessageList({
           // These live surfaces own their internal reveal; wrapping
           // them in a second translate/fade would compound motion.
           m.role !== 'thought' &&
-          !(m.role === 'assistant' && m.streaming)
+          !(m.role === 'assistant' && m.streaming) &&
+          // A sent message forms out of the composer (composer-handoff);
+          // a second rise under it would read as two arrivals.
+          !(m.role === 'user' && hasComposerHandoff(m.id))
         }
         staggerIndex={flat.staggerIndex}
         className={cn(m.role === 'thought' && 'chat-thought-row')}
@@ -1842,7 +1915,7 @@ export function MessageList({
       >
         <div
           ref={contentRef}
-          className="chat-message-stack mx-auto flex max-w-[720px] flex-col gap-y-6 @2xl:gap-y-8"
+          className="chat-message-stack mx-auto flex max-w-180 flex-col gap-y-6 @2xl:gap-y-8"
         >
           {header}
           {history && messages.length > 0 ? (
@@ -1905,7 +1978,7 @@ export function MessageList({
                 ? 'jump to action required'
                 : 'jump to latest message'
             }
-            icon={<ArrowDown aria-hidden="true" className="stroke-current" />}
+            icon={<ArrowDown aria-hidden="true" className="text-current" />}
           >
             {hasPendingApproval ? 'action required' : 'latest'}
           </JumpPill>
@@ -1960,13 +2033,12 @@ const HistoryEdgeRow = forwardRef<
         <span className="flex items-center gap-2">
           <span className="text-warn">earlier messages failed to load</span>
           {onLoadOlder ? (
-            <button
-              type="button"
+            <Pressable
               onClick={onLoadOlder}
               className={HISTORY_EDGE_BUTTON_CLASS}
             >
               retry
-            </button>
+            </Pressable>
           ) : null}
         </span>
       ) : state === 'beginning' ? (
@@ -1975,13 +2047,9 @@ const HistoryEdgeRow = forwardRef<
         // The explicit path to older history: the only one when the page is
         // too short to scroll, and a visible promise that nothing loads on
         // its own while the reader sits at the tail.
-        <button
-          type="button"
-          onClick={onLoadOlder}
-          className={HISTORY_EDGE_BUTTON_CLASS}
-        >
+        <Pressable onClick={onLoadOlder} className={HISTORY_EDGE_BUTTON_CLASS}>
           load earlier messages
-        </button>
+        </Pressable>
       ) : null}
     </div>
   )
@@ -2382,25 +2450,34 @@ function FunctionCallGroup({
         : names.join(', ')
     return (
       <section ref={sectionRef} data-observer-rollup="">
-        <Hint label="Show in Observers">
-          <button
-            type="button"
-            onClick={onShowObservers}
-            aria-label={`${label}${sources ? ` from ${sources}` : ''} · show in Observers`}
-            className="-ml-2 inline-flex h-8 max-w-full items-center gap-2 rounded-md px-2 font-sans text-sm text-ink-faint transition-colors hover:bg-surface hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
-          >
-            <ObserverIcon aria-hidden className="size-4 shrink-0 fill-warn" />
-            <span className="font-medium text-ink tabular-nums">
-              {row.items.length}
-            </span>
-            <span>{noun}</span>
-            {sources ? (
-              <span className="min-w-0 truncate" data-observer-sources="">
-                · {sources}
-              </span>
-            ) : null}
-          </button>
-        </Hint>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="quiet"
+                onClick={onShowObservers}
+                aria-label={`${label}${sources ? ` from ${sources}` : ''} · show in Observers`}
+                className="-ml-3 max-w-full"
+              >
+                <ObserverIcon
+                  aria-hidden
+                  className="size-4 shrink-0 fill-warn"
+                />
+                <span className="font-medium text-ink tabular-nums">
+                  {row.items.length}
+                </span>
+                <span>{noun}</span>
+                {sources ? (
+                  <span className="min-w-0 truncate" data-observer-sources="">
+                    · {sources}
+                  </span>
+                ) : null}
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">Show in Observers</TooltipContent>
+        </Tooltip>
       </section>
     )
   }
@@ -2428,8 +2505,7 @@ function FunctionCallGroup({
       data-can-collapse={canCollapse}
       data-live={live}
     >
-      <button
-        type="button"
+      <Pressable
         aria-expanded={expanded}
         aria-disabled={!canCollapse || undefined}
         aria-label={`${observedOnly ? 'Observed' : 'Agent called'} ${row.items.length} ${noun} · ${expanded ? 'show latest' : 'show all'}`}
@@ -2438,7 +2514,6 @@ function FunctionCallGroup({
         tabIndex={canCollapse ? undefined : -1}
         className="chat-tool-group__head"
       >
-        <ToolGroupIconStack items={row.items} />
         <span className="chat-tool-group__label">
           <span className="chat-call-disclosure-label">
             <span data-active={live} aria-hidden={!live}>
@@ -2467,7 +2542,7 @@ function FunctionCallGroup({
           aria-hidden="true"
           className="chat-tool-group__chevron size-4"
         />
-      </button>
+      </Pressable>
       <div
         id={contentId}
         className="chat-tool-group__list"
@@ -2530,55 +2605,6 @@ function FunctionCallGroup({
       </div>
     </section>
   )
-}
-
-/** The worker marks that open the header: one per worker, newest trailing. */
-function ToolGroupIconStack({
-  items,
-}: {
-  items: TimelineActivityGroupRow['items']
-}) {
-  const marks: Array<{
-    key: string
-    kind: 'worker' | 'observer'
-    label: string
-  }> = []
-  for (const item of items) {
-    const mark =
-      item.kind === 'function-call'
-        ? {
-            key: `worker:${workerOf(item.message.functionId)}`,
-            kind: 'worker' as const,
-            label: workerOf(item.message.functionId),
-          }
-        : { key: 'observer', kind: 'observer' as const, label: 'observer' }
-    if (!marks.some((m) => m.key === mark.key)) marks.push(mark)
-  }
-  const shown = marks.slice(-3)
-  return (
-    <span className="chat-tool-group__icons" aria-hidden="true">
-      {shown.map((mark) => (
-        <span
-          key={mark.key}
-          className="chat-tool-group__icon"
-          data-kind={mark.kind}
-          title={mark.label}
-        >
-          {mark.kind === 'observer' ? (
-            <ObserverIcon className="size-4 fill-warn" />
-          ) : (
-            mark.label.slice(0, 1).toUpperCase()
-          )}
-        </span>
-      ))}
-    </span>
-  )
-}
-
-/** `shell::exec` → `shell`; a bare `agent_call` placeholder stays itself. */
-function workerOf(functionId: string): string {
-  const split = functionId.indexOf('::')
-  return split > 0 ? functionId.slice(0, split) : functionId
 }
 
 /** The tool count rolls to its next value instead of being replaced. */

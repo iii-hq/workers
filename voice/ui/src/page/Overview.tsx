@@ -17,7 +17,7 @@ import {
   ShadcnTableRow,
   StatusDot,
 } from '@iii-dev/console-ui'
-import { Mic, Settings2 } from 'lucide-react'
+import { Mic, Settings2 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { modelsDownload } from '../lib/client'
 import { NONE, patchConfig, readConfig, setPath, stringAt } from '../lib/config'

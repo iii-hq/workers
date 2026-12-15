@@ -111,7 +111,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&BridgeConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Bridge",
-        "description": "Bridge to a remote iii instance — remote WebSocket URL, functions exposed to the remote engine, and remote functions forwarded locally.",
+        "description": "Connects this engine to a remote iii instance.",
         "schema": BridgeConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

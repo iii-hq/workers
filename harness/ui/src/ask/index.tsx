@@ -10,7 +10,7 @@ import {
   Input,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Check } from 'lucide-react'
+import { Check } from '@iii-workers/icons'
 import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   askCardState,
@@ -361,9 +361,11 @@ function QuestionFields({
             </div>
           )
         })}
-        {/* Once opened, the field takes the label's place on the same row
-            and stays; the words "Something else" stay for the screen
-            reader. Unticked, it keeps its text but sits back. */}
+        {/* Other keeps its two lines whatever its state, so picking it never
+            moves the card: the label stays, and on its second line the field
+            takes the place of "Write your own answer" (a cross-fade in the
+            same slot). Once opened the field stays; unticked, it keeps its
+            text but sits back. */}
         <div
           className="harness-ui-ask-option"
           data-other={otherShown || otherChecked || undefined}
@@ -371,17 +373,14 @@ function QuestionFields({
         >
           <Checkbox
             className="harness-ui-ask-choice"
-            label={
-              <span className={otherShown || otherChecked ? 'harness-ui-ask-sr' : undefined}>Something else</span>
-            }
+            label="Something else"
             checked={otherChecked}
             disabled={locked}
             aria-controls={otherShown || otherChecked ? otherId : undefined}
             onChange={(event) => toggleOther(event.currentTarget.checked)}
           />
-          {otherShown || otherChecked ? null : <span className="harness-ui-ask-desc">Write your own answer</span>}
-          {otherShown || otherChecked ? (
-            <div className="harness-ui-ask-other">
+          <div className="harness-ui-ask-other">
+            {otherShown || otherChecked ? (
               <Input
                 id={otherId}
                 className="harness-ui-ask-other-input"
@@ -393,8 +392,10 @@ function QuestionFields({
                 autoComplete="off"
                 autoFocus={focusOther}
               />
-            </div>
-          ) : null}
+            ) : (
+              <span className="harness-ui-ask-desc">Write your own answer</span>
+            )}
+          </div>
         </div>
       </div>
     </fieldset>

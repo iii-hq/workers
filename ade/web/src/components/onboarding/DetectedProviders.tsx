@@ -1,4 +1,4 @@
-import { Check, CircleAlert, LoaderCircle } from 'lucide-react'
+import { Check, CircleAlert, LoaderCircle } from '@iii-workers/icons'
 import { useEffect, useRef } from 'react'
 import {
   type AutoSetup,

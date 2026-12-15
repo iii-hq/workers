@@ -21,7 +21,7 @@
 
 [data-iii-ui="eval"] .eval-ui-rp-head .eval-ui-ad-plan-title {
   margin: 0;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="eval"] .eval-ui-rp-quiet {
@@ -33,7 +33,7 @@
 [data-iii-ui="eval"] .eval-ui-rp-sentence {
   margin: 0;
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.5;
 }
 
@@ -198,7 +198,7 @@
   color: var(--color-ink-faint);
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   font-variant-numeric: tabular-nums;
 }
 
@@ -228,12 +228,12 @@
 [data-iii-ui="eval"] .eval-ui-rp-table thead th {
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="eval"] .eval-ui-rp-table tbody th {
   color: var(--color-ink-faint);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="eval"] .eval-ui-rp-table td {

@@ -24,7 +24,7 @@ import {
   SlidersHorizontal,
   SquareArrowOutUpRight,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type FormEvent,
   Fragment,

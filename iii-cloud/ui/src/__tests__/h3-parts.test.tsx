@@ -249,7 +249,7 @@ describe('sign-in words', () => {
 
   it('first-run lead names GitHub; the key help starts for a project already on iii cloud and links the cloud', async () => {
     await mount({ ...base, connection: signedOut, project: null } as Status)
-    expect(text()).toContain('iii cloud builds your app from your GitHub repository.')
+    expect(text()).toContain('The same page creates one.')
     await click(btn("Can't use a browser here? Use an API key"))
     expect(text()).toContain('For a project already on iii cloud')
     expect(text()).toContain("this machine's secrets")
@@ -280,7 +280,7 @@ describe('sign-in words', () => {
       device: { user_code: 'WXYZ-1234', verification_uri: 'https://cloud.iii.dev/device', expires_at: T(-9) },
     }
     let s: Status = startStatus
-    await mount(() => s, ctx({ at: 'start' }), {
+    await mount(() => s, ctx({ at: 'start', tab: 'account' }), {
       'iii-cloud::disconnect': () => ({}),
       'iii-cloud::connect': () => {
         s = { ...s, connection: waiting }

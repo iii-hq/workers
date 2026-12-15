@@ -66,6 +66,19 @@
 
 ### Fixed
 
+- **An iii agent's Claude Code sub-agent no longer ends its turn when a card
+  opens.** The asking turn ends there so the apps can answer by the next
+  message, but only the person answers a sub-agent's cards, on the card. In a
+  sub-agent, that end told the agent the sub-agent had finished (the
+  harness's child report) while Claude Code only waited on the person, so
+  the agent sent it work again; and it started the agent's next queued
+  message, which the sub-agent must refuse while the card waits (`accepted:
+  false`), so the harness failed that turn for good and told the agent
+  "child ended … status=failed", while Claude Code went on and finished
+  later with no report to the agent. The turn that asked now runs until
+  Claude Code ends its work: the card's answer goes on in it, and the
+  agent's messages wait in the harness's queue meanwhile. The person's own
+  conversations are unchanged.
 - A permission dialog with no card (claude-artifacts' `read_all_comments`,
   whose hook answer Claude Code 2.1.346 does not take) keeps its terminal
   card while it waits. The dialog was read as the screen's last 16 lines,

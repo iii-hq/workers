@@ -98,7 +98,8 @@ describe('sign in (First1)', () => {
     expect(el.querySelector('aside')).toBeNull()
     // A waiting sign-in can always be cancelled, on the first run too: it ends in the worker.
     expect(btn('Cancel')).toBeTruthy()
-    expect(path()).toBe('Put a project on iii cloud')
+    expect(document.querySelector('.cl-head')).toBeTruthy() // the cloud's header, no second bar
+    expect(path()).toBeUndefined()
   })
 
   it('with projects on this machine, Cancel ends the sign-in and goes back to Projects', async () => {
@@ -116,7 +117,8 @@ describe('sign in (First1)', () => {
     const h = await board('setup-signin')
     await click(btn('Cancel'))
     expect(of(h, 'iii-cloud::disconnect')).toEqual([{}])
-    expect(path()).toBe('Put a project on iii cloud')
+    expect(document.querySelector('.cl-head')).toBeTruthy()
+    expect(path()).toBeUndefined()
   })
 
   it('a key iii cloud refuses stays typed: Save works again without typing it twice', async () => {

@@ -9,23 +9,19 @@ use serde_json::Value;
 
 pub const CONFIG_ID: &str = "secrets";
 pub const CONFIG_NAME: &str = "Secrets";
-pub const CONFIG_DESCRIPTION: &str = "Where the encrypted vault lives, optionally the master key file (which must live outside the project), and the env file env:// references read.";
+pub const CONFIG_DESCRIPTION: &str = "Where the vault, key and env file live.";
 pub const DEFAULT_DATA_DIR: &str = "data/secrets";
 pub const DEFAULT_ENV_FILE: &str = ".env";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SecretsConfig {
-    /// Folder holding vault.json. Relative paths resolve against the Compose
-    /// project directory (III_COMPOSE_DIR), whose data/ tree is gitignored.
+    /// Folder for vault.json. Relative paths start at the project folder.
     pub data_dir: String,
-    /// Master key file. Null keeps ~/.config/iii/secrets/<vault_id>.key
-    /// (XDG_CONFIG_HOME respected). Must be absolute or ~/ and outside the
-    /// project. Ignored when III_SECRETS_KEY is set.
+    /// Master key file, outside the project. Empty uses ~/.config/iii/secrets.
+    /// Ignored when III_SECRETS_KEY is set.
     pub key_file: Option<String>,
-    /// The env file env://NAME references read and the console writes to,
-    /// e.g. `.env.staging` for one environment or namespace. Relative paths
-    /// resolve against the Compose project directory (III_COMPOSE_DIR).
+    /// Env file that env:// references read, e.g. `.env.staging`.
     pub env_file: String,
     /// Where new vault secrets keep their values: absent or `provider: file`
     /// encrypts them in vault.json; `provider: worker` with `worker` keeps

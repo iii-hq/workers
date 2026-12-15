@@ -1,6 +1,6 @@
 import { Badge, Button, EmptyState, IconButton, List, ListItem, PageBody, PageMain, PageSidebar, SearchField, Skeleton, StatusPanel, type Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowLeft, ChevronDown, Info, MessageCircle, RefreshCw, UserRound, Users, WifiOff } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Info, MessageCircle, RefreshCw, UserRound, Users, WifiOff } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { identityLabel } from './inbox-model'
 import { requestScope } from './model'

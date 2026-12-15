@@ -1,5 +1,5 @@
 import { Popover, PopoverContent, PopoverTrigger } from '@iii-dev/console-ui'
-import { Check, Minus, Plus, Search } from 'lucide-react'
+import { Check, Minus, Plus, Search } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactElement, useRef, useState } from 'react'
 import { splitTrigger, swallow } from '../ui/option-menu'
 import { toneOf } from '../ui/tone'
@@ -119,12 +119,22 @@ export function LabelsPicker({
                 </span>
                 <span aria-hidden="true" className="kb-label__dot" data-tone={toneOf(label)} />
                 <span className="kb-picker__label">{label}</span>
-                <span className="kb-picker__count">{state === 'none' ? '' : state === 'all' ? 'all' : `${have} of ${total}`}</span>
+                <span className="kb-picker__count">
+                  {state === 'none' ? '' : state === 'all' ? 'all' : `${have} of ${total}`}
+                </span>
               </button>
             )
           })}
           {canCreate ? (
-            <button className="kb-picker__row" data-picker-row="" disabled={busy} onClick={commit} role="option" aria-selected={false} type="button">
+            <button
+              className="kb-picker__row"
+              data-picker-row=""
+              disabled={busy}
+              onClick={commit}
+              role="option"
+              aria-selected={false}
+              type="button"
+            >
               <span aria-hidden="true" className="kb-picker__check">
                 <Plus size={16} />
               </span>
@@ -133,7 +143,9 @@ export function LabelsPicker({
           ) : null}
           {rows.length === 0 && !canCreate ? <p className="kb-picker__empty">No labels on this board yet.</p> : null}
         </div>
-        <p className="kb-picker__note">Checking a label adds it to every selected ticket; unchecking removes it from all.</p>
+        <p className="kb-picker__note">
+          Checking a label adds it to every selected ticket; unchecking removes it from all.
+        </p>
       </PopoverContent>
     </Popover>
   )

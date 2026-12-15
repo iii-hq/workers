@@ -10,7 +10,8 @@ import {
   Play,
   RotateCw,
   Square,
-} from 'lucide-react'
+  Trash2,
+} from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
@@ -275,7 +276,7 @@ export function ContainerView({
             {newer ? (
               <Badge
                 variant="outline"
-                className="wk-machine border-border bg-muted text-emerald-700 dark:text-emerald-400"
+                className="wk-machine border-border bg-muted text-ok"
               >
                 {newer} available
               </Badge>
@@ -286,7 +287,7 @@ export function ContainerView({
         <div className="wk-actions">
           <Button
             variant="ghost"
-            className="wk-press font-inter"
+            className="wk-press"
             disabled={actions.busy}
             onClick={() => void lifecycle('restart')}
           >
@@ -296,7 +297,7 @@ export function ContainerView({
           {running ? (
             <Button
               variant="ghost"
-              className="wk-press font-inter"
+              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('down')}
             >
@@ -306,7 +307,7 @@ export function ContainerView({
           ) : (
             <Button
               variant="outline"
-              className="wk-press font-inter"
+              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('up')}
             >
@@ -328,7 +329,8 @@ export function ContainerView({
                 disabled={actions.busy}
                 onClick={() => void remove()}
               >
-                Remove from project…
+                <Trash2 aria-hidden />
+                Remove from project
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -347,7 +349,7 @@ export function ContainerView({
           action={
             <Button
               variant="outline"
-              className="wk-press font-inter"
+              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('restart')}
             >
@@ -603,7 +605,7 @@ function LogTab({
           <>
             <Button
               variant="ghost"
-              className="wk-follow wk-press font-inter"
+              className="wk-follow wk-press"
               aria-pressed={follow}
               aria-label="Follow the log"
               onClick={() => setFollow((on) => !on)}
@@ -665,7 +667,7 @@ function LogTab({
           action={
             <Button
               variant="outline"
-              className="wk-press font-inter"
+              className="wk-press"
               onClick={() => setAttempt((n) => n + 1)}
             >
               Retry

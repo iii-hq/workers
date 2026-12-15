@@ -5,9 +5,10 @@ import {
   CircleDot,
   CirclePause,
   LoaderCircle,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import { Eyebrow } from '@/components/ui/Eyebrow'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import {
   type Checklist,
@@ -164,12 +165,11 @@ export function ChecklistDock({
       aria-label="checklist"
       className={cn('mb-1 rounded-xl bg-surface', className)}
     >
-      <button
-        type="button"
+      <Pressable
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setOpen((o) => !o)}
-        className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-body hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset max-sm:min-h-12"
+        className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-body hover:bg-surface-hover focus-visible:ring-inset max-sm:min-h-12"
       >
         {running ? (
           <LoaderCircle
@@ -196,7 +196,7 @@ export function ChecklistDock({
             open && 'rotate-180',
           )}
         />
-      </button>
+      </Pressable>
       {/* Mounted while closed too, so `aria-controls` always names it. */}
       <div
         id={bodyId}

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
@@ -48,7 +48,7 @@ beforeEach(() => {
   act(() => {
     root?.render(
       <QueryClientProvider client={queries}>
-        <TooltipProvider delayDuration={0}>
+        <TooltipProvider delay={0}>
           <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
         </TooltipProvider>
       </QueryClientProvider>,
@@ -88,7 +88,7 @@ describe('Settings › Chat › Auto-compact row', () => {
 
   it('says what applies once the settings are read', () => {
     expect(row()?.textContent).toContain(
-      "At 400k, or at the model's limit when it comes first.",
+      "At 400k, or the model's limit if sooner.",
     )
   })
 
@@ -103,7 +103,7 @@ describe('Settings › Chat › Auto-compact row', () => {
       }),
     )
     expect(row()?.textContent).toContain(
-      "Off: conversations compact at the model's limit, as today.",
+      "Off. Chats compact at the model's limit.",
     )
   })
 })

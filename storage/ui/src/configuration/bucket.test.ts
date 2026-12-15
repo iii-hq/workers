@@ -536,14 +536,14 @@ describe('testBucket', () => {
 
     const missing = parseTestOutcome({ ok: false, stage: 'bucket', message: 'NoSuchBucket', bucket_missing: true })
     expect(missing && testOutcomeText(missing)).toBe('Bucket failed · NoSuchBucket')
-    expect(missing && testOutcomeHint(missing, 'photos-prod')).toContain('no bucket “photos-prod”')
+    expect(missing && testOutcomeHint(missing, 'photos-prod')).toContain('No bucket “photos-prod”')
 
     const auth2 = parseTestOutcome({ ok: false, stage: 'auth', message: 'InvalidAccessKeyId' })
-    expect(auth2 && testOutcomeHint(auth2, 'legacy', true)).toContain('save it, then test again')
+    expect(auth2 && testOutcomeHint(auth2, 'legacy', true)).toContain('Save, then test again')
     expect(auth2 && testOutcomeHint(auth2, 'legacy', false)).toBeNull()
 
     const relay = parseTestOutcome({ ok: true, latency_ms: 3, direct_downloads: false })
-    expect(relay && testOutcomeHint(relay, 'docs')).toContain('cannot sign download URLs')
+    expect(relay && testOutcomeHint(relay, 'docs')).toContain('can’t sign download links')
 
     const unknownStage = parseTestOutcome({ ok: false, stage: 'quantum' })
     expect(unknownStage && testOutcomeText(unknownStage)).toBe('quantum failed · The bucket could not be reached')

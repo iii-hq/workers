@@ -20,7 +20,7 @@
   color: var(--color-ink-ghost);
 }
 [data-iii-ui="workflow"] .wf-accent {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="workflow"] .wf-ink {
   color: var(--color-ink);
@@ -46,10 +46,10 @@
 }
 [data-iii-ui="workflow"] .wf-chip.wf-chip-output {
   background: var(--color-accent-muted);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="workflow"] .wf-chip.wf-accent {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="workflow"] .wf-chip.wf-alert {
   color: var(--color-alert);
@@ -113,7 +113,7 @@
 }
 [data-iii-ui="workflow"] .wf-dot[data-node-state="done"],
 [data-iii-ui="workflow"] .wf-dot[data-node-state="running"] {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="workflow"] .wf-dot[data-node-state="failed"] {
   color: var(--color-alert);
@@ -127,7 +127,7 @@
   word-break: break-all;
 }
 [data-iii-ui="workflow"] .wf-dag .wf-node-id {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="workflow"] .wf-edges {
   margin-top: 2px;
@@ -216,7 +216,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.6875rem;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
 }
 /* The row's end without the recipe's trailing slot, which hides on hover
@@ -295,7 +295,7 @@
   color: var(--color-ink);
 }
 [data-iii-ui="workflow"] .wf-ctx-num {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   font-variant-numeric: tabular-nums;
 }
 [data-iii-ui="workflow"] .wf-ctx-truncate {
@@ -315,14 +315,14 @@
   margin-left: 0.5rem;
   font-family: var(--font-mono);
   font-size: 0.6875rem;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-ghost);
 }
 [data-iii-ui="workflow"] .wf-ctx-faint {
   color: var(--color-ink-faint);
 }
 [data-iii-ui="workflow"] .wf-ctx-accent {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="workflow"] .wf-ctx-alert {
   color: var(--color-alert);
@@ -353,7 +353,7 @@
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 0.8125rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   letter-spacing: 0.06em;
 }
 [data-iii-ui="workflow"] .wf-input-title:focus-visible,
@@ -466,7 +466,7 @@
   list-style: none;
   user-select: none;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
   transition: color var(--motion-duration-control) var(--motion-ease-standard);
 }

@@ -32,7 +32,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ExternalLink, RefreshCw, Webhook } from 'lucide-react'
+import { ExternalLink, RefreshCw, Webhook } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 type CheckState = 'ok' | 'missing' | 'blocked' | 'unknown'

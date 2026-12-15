@@ -10,7 +10,7 @@ import {
   FileX,
   LoaderCircle,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import type { AnalysisResult, MonitorLimits } from '../../../types'
 import { describeState, type NoticeAction, type NoticeIcon, type NoticeTone } from './notices'

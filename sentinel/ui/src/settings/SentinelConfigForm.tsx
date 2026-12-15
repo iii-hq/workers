@@ -14,7 +14,7 @@ import {
   Switch,
 } from '@iii-dev/console-ui'
 import type { ConfigFormProps, Host } from '@iii-dev/console-ui'
-import { Folder, Trash2 } from 'lucide-react'
+import { Folder, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { client } from '../api'
 import { catalogKey, splitKey, withStoredModel } from './catalog.js'
@@ -159,7 +159,7 @@ export function SentinelConfigForm({
     ...unmapped.map((worker) => ({ value: worker, description: 'failed this week, no project' })),
     ...[...mapped]
       .filter(([, owner]) => owner !== id)
-      .map(([worker, owner]) => ({ value: worker, description: `in ${owner}/ — moves here` })),
+      .map(([worker, owner]) => ({ value: worker, description: `in ${owner}, moves here` })),
   ]
   const [folderError, setFolderError] = useState<string | null>(null)
   useEffect(() => setFolderError(null), [openRepository])
@@ -207,20 +207,20 @@ export function SentinelConfigForm({
       {issues.length > 0 ? (
         <StatusPanel
           variant="warn"
-          headline="This will be refused as it stands"
+          headline="Fix these before saving"
           detail={issues.join(' · ')}
         />
       ) : null}
 
       <SettingsSection
         title="Investigation"
-        description="The model every investigation starts with. Each run can pick another. There are no turn, token or cost caps — the session runs beside the group, you watch it, and Stop is one click away."
+        description="Runs have no token or cost cap. You can stop one anytime."
       >
         <SettingsList>
           <SettingsField
             field="investigation.model"
             label="Model"
-            description="Picked from what the router can actually serve. Empty means every investigation must name its own, which is the safe default: a model set here spends tokens the moment somebody clicks Investigate."
+            description="Each run starts with this model. Empty means you pick each time."
             renderControl={(props) => (
               // The chat's own picker. It takes no id or label of its own, so
               // the row's label names the group and deep links focus it.
@@ -242,7 +242,7 @@ export function SentinelConfigForm({
                   showRefresh={false}
                   showProviderConfiguration={false}
                   loading={loading}
-                  placeholder="every investigation names its own"
+                  placeholder="Pick per run"
                   className="sentinel-ui-model-picker"
                   onChange={(next) => {
                     const { model, provider } = splitKey(next)
@@ -262,7 +262,7 @@ export function SentinelConfigForm({
 
       <SettingsSection
         title="Projects"
-        description="Where each worker's source lives on this machine. A worker with no project is still grouped and investigated from the trace alone."
+        description="Where each worker's code lives on this machine."
       >
         <SettingsDeck
           open={Boolean(selected)}
@@ -274,7 +274,7 @@ export function SentinelConfigForm({
               {repositories.length === 0 ? (
                 <SettingsRow
                   label="No project mapped"
-                  description="Without one an investigation works from the evidence alone and says so."
+                  description="Investigations use error traces only."
                 />
               ) : (
                 repositories.map((repository) => (
@@ -315,11 +315,11 @@ export function SentinelConfigForm({
                 label={
                   unmapped.length > 0 ? (
                     <span className="sentinel-ui-quiet">
-                      Unmapped workers seen in the last 7 days:{' '}
+                      Seen this week, no project:{' '}
                       <span className="sentinel-ui-mono">{unmapped.join(', ')}</span>
                     </span>
                   ) : (
-                    <span className="sentinel-ui-quiet">Every worker seen in the last 7 days has a project.</span>
+                    <span className="sentinel-ui-quiet">Every worker seen this week has a project.</span>
                   )
                 }
                 control={
@@ -336,13 +336,13 @@ export function SentinelConfigForm({
                 <SettingsField
                   field={`projects.${repositories.indexOf(selected)}.path`}
                   label="Folder"
-                  description="The folder an investigation reads, read-only, on this machine."
+                  description="Investigations read it but never change it."
                   error={folderError}
                   renderControl={() => (
                     <DirectoryPicker
                       value={selected.path}
                       externalError={
-                        facts.onDisk[selected.id] === false ? 'This folder is not on this machine any more.' : null
+                        facts.onDisk[selected.id] === false ? 'This folder no longer exists.' : null
                       }
                       onChange={(directory) => {
                         const other = repositoryAt(config, directory)
@@ -359,7 +359,7 @@ export function SentinelConfigForm({
                 <SettingsField
                   field={`projects.${repositories.indexOf(selected)}.workers`}
                   label="Workers"
-                  description="The workers whose code lives here. A worker belongs to one project; adding one mapped elsewhere moves it."
+                  description="Adding one from another project moves it here."
                   layout="stacked"
                   controlSize="full"
                   renderControl={(props) => (
@@ -371,13 +371,13 @@ export function SentinelConfigForm({
                         onChange(setRepositoryWorkers(config, selected.id, next) as ConfigFormProps['value'])
                       }
                       suggestions={suggestionsFor(selected.id)}
-                      empty="No worker yet — until one is added, this project maps nothing."
+                      empty="No workers yet. Add one to use this project."
                     />
                   )}
                 />
                 <SettingsRow
                   label="Remove"
-                  description="The mapping goes; nothing recorded changes."
+                  description="Recorded errors stay."
                   control={
                     <Button
                       size="sm"
@@ -403,12 +403,12 @@ export function SentinelConfigForm({
 
       <SettingsSection
         title="Sources"
-        description="What counts as an error. Both come from the engine's observability worker; nothing is installed in other workers."
+        description="What counts as an error."
       >
         <SettingsList>
           <SettingsRow
             label="Error spans"
-            description="Leaf spans with status error, read from each trace observability::on-span reports."
+            description="Failed calls in traces."
             control={
               <Switch
                 aria-label="Error spans"
@@ -421,7 +421,7 @@ export function SentinelConfigForm({
           />
           <SettingsRow
             label="Error logs"
-            description={`OTel ERROR records. Joined to a span occurrence when they share a trace within ${joinSeconds} s; otherwise their own group.`}
+            description={`Grouped with a failed call in the same trace within ${joinSeconds} s.`}
             control={
               <Switch
                 aria-label="Error logs"
@@ -433,7 +433,7 @@ export function SentinelConfigForm({
           <SettingsField
             field="ignore_services"
             label="Ignored workers"
-            description="Never ingested. Sentinel itself and its investigation sessions are always excluded."
+            description="Errors from these are never recorded. Sentinel is always ignored."
             layout="stacked"
             controlSize="full"
             renderControl={(props) => (
@@ -443,13 +443,13 @@ export function SentinelConfigForm({
                 value={ignored}
                 onChange={(next) => update('ignore_services', next)}
                 suggestions={facts.seen.map((worker) => ({ value: worker, description: 'failed this week' }))}
-                empty="None — every worker is watched."
+                empty="None. Every worker is watched."
               />
             )}
           />
           <SettingsRow
             label="Ingest"
-            description="Off stops recording entirely; nothing already recorded is lost."
+            description="Records new errors. Turning it off keeps what's recorded."
             control={
               <Switch
                 aria-label="Ingest"
@@ -463,12 +463,12 @@ export function SentinelConfigForm({
 
       <SettingsSection
         title="Triage"
-        description="Labels each group once, a few minutes after it is first seen, so the list can open on what needs attention: a deterministic rule first, then a judge. Without a judge installed only the rule labels. A label never resolves or ignores anything."
+        description="Labels new errors so you see what needs attention first."
       >
         <SettingsList>
           <SettingsRow
             label="Triage groups"
-            description="Off stops labelling new groups. Groups already labelled keep their label; new ones show as relevant."
+            description="Labels each new group once. Labels never resolve or ignore it."
             control={
               <Switch
                 aria-label="Triage groups"
@@ -480,7 +480,7 @@ export function SentinelConfigForm({
           <SettingsField
             field="triage.delay_ms"
             label="Wait before triage (minutes)"
-            description="Long enough for a restart to register what it was missing: a call that failed only during it is labelled transient, not sent to the judge."
+            description="Lets restarts settle, so their errors count as transient."
             renderControl={(props) => (
               <Input
                 {...props}
@@ -494,17 +494,17 @@ export function SentinelConfigForm({
           />
           <SettingsField
             field="triage.provider"
-            label="Judge"
-            description="Which judge labels the groups. The default is the one chosen under Settings → Workers → judge."
+            label="Decision model"
+            description="Empty uses your default decision model."
             renderControl={(props) => (
               <Select
                 {...props}
                 disabled={!triage.enabled}
                 value={triage.provider}
                 options={judgeOptions}
-                placeholder="judge's default"
+                placeholder="Default"
                 allowEmpty
-                emptyLabel="judge's default"
+                emptyLabel="Default"
                 onClear={() => update('triage.provider', undefined)}
                 onChange={(next) => update('triage.provider', next)}
               />
@@ -512,14 +512,14 @@ export function SentinelConfigForm({
           />
           <SettingsField
             field="triage.model"
-            label="Judge model"
-            description="As that judge names it. Empty keeps the judge's own default. Groups already labelled keep their label."
+            label="Model"
+            description="Empty uses the decision model's default."
             renderControl={(props) => (
               <Input
                 {...props}
                 disabled={!triage.enabled}
                 value={triage.model ?? ''}
-                placeholder="judge's default"
+                placeholder="Default"
                 onChange={(next) => update('triage.model', next.trim())}
               />
             )}
@@ -529,13 +529,13 @@ export function SentinelConfigForm({
 
       <SettingsSection
         title="Retention"
-        description="Evidence is captured at ingest because the engine keeps only its last spans in memory. Counters are never dropped."
+        description="Hourly counts are always kept."
       >
         <SettingsList>
           <SettingsField
             field="retention.evidence_per_group"
             label="Full evidence per group"
-            description="The first occurrence plus the most recent ones keep their span tree and logs — and one per worker version."
+            description="Occurrences that keep their full trace and logs."
             renderControl={(props) => (
               <Input
                 {...props}
@@ -549,7 +549,7 @@ export function SentinelConfigForm({
           <SettingsField
             field="retention.occurrences_per_group"
             label="Occurrence rows per group"
-            description="Beyond this the oldest rows go; the hourly counters stay."
+            description="The oldest go first."
             renderControl={(props) => (
               <Input
                 {...props}

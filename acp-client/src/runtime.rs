@@ -416,9 +416,10 @@ pub(crate) enum TurnEvent {
     Remove(String),
     /// The person answered a card; the turn says whether it was its open one.
     Answer(AnswerRequest, oneshot::Sender<bool>),
-    /// A message's text blocks the person sent while the turn runs; the
-    /// turn says why it cannot take it now, else sends it to the agent.
-    Steer(Vec<Value>, oneshot::Sender<Result<(), &'static str>>),
+    /// A message's text blocks the person sent while the turn runs, and the
+    /// person's row, written before the agent gets the message; the turn says
+    /// why it cannot take it now, else sends it to the agent.
+    Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -587,8 +588,8 @@ impl Manager {
             accepted: false,
             reason: Some(reason.to_string()),
         };
-        if req.session_id.is_empty() || req.turn_id.is_empty() {
-            return refuse("missing session or turn ids");
+        if req.session_id.is_empty() || req.turn_id.is_empty() || req.user_entry_id.is_empty() {
+            return refuse("missing session, turn or entry ids");
         }
         if uploads::has_files(&req.message) {
             return refuse("a message with files attached waits for a turn of its own");
@@ -604,7 +605,11 @@ impl Manager {
             return refuse("a slash command runs as a turn of its own");
         }
         let (reply, taken) = oneshot::channel();
-        let event = TurnEvent::Steer(prompt, reply);
+        let row = Write::User {
+            entry_id: req.user_entry_id.clone(),
+            content: content.cloned().unwrap_or_default(),
+        };
+        let event = TurnEvent::Steer(prompt, row, reply);
         if !self.send_event(key, &req.session_id, &req.turn_id, event) {
             return refuse("no turn with that id runs in this chat");
         }

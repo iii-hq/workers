@@ -104,7 +104,7 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
 export const BUILT_IN_HARNESS: HarnessEntry = {
   id: DEFAULT_HARNESS_ID,
   name: 'iii',
-  description: 'Built in: any model, this engine’s functions, profiles',
+  description: 'Built in: any model, your functions and agents',
   worker: 'harness',
   state: 'ready',
   capabilities: ALL_HARNESS_CAPABILITIES,
