@@ -77,8 +77,9 @@
   read so, and only when `tmux::accounts::list`, asked anew (never a cached
   token), names that account global and signed in; a sign-in that is really
   gone, "Invalid API key", a revoked token and any other sign-in error keep
-  Claude Code's words. tmux is asked off the transcript's reading path, and
-  the new words replace the failure only while it is still that same one.
+  Claude Code's words. tmux is asked where the turn ends on the error, for
+  at most 3 seconds, and only when that error is still the turn's failure (a
+  limit the proxy saw meanwhile wins).
   tmux 0.4.0 also waits for a conversation at work on the new account's
   folder before it switches.
 

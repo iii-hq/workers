@@ -18,9 +18,6 @@ use crate::cli::worker::Worker;
 
 /// The last bytes read, compared before each read to notice a rewrite.
 const TAIL_CHECK: u64 = 64;
-/// How long a "Not logged in" may take to be told from a sign-in that
-/// moved to the global slot (one call to tmux), off the reading path.
-const SIGNED_IN_CHECK: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// Reads `length` bytes of `file` at `position`.
 pub(crate) fn read_at(file: &Path, position: u64, length: u64) -> std::io::Result<Vec<u8>> {
@@ -244,39 +241,15 @@ impl Worker {
             let failure = crate::cli::accounts::Failure::Api {
                 message: message.clone(),
             };
-            let noted = self.with(id, |s| {
-                let noted = s.turn.is_some()
-                    && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure));
-                if noted {
+            // Noted as Claude Code said it: a "Not logged in" that a switch
+            // of the global account caused gets its words where the turn
+            // ends on it (`Worker::turn_failure`), not while it is read.
+            self.with(id, |s| {
+                if s.turn.is_some() && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
+                {
                     s.failure = Some(failure);
                 }
-                noted
             });
-            // "Not logged in" because a switch of the global account moved
-            // the sign-in under the conversation: said so, not "/login".
-            // Asked of tmux off the reading path (the next entries go on),
-            // briefly; the failure takes the new words only while it is
-            // still that same failure (the turn's end reports it as it is
-            // then), and Claude Code's words stand otherwise.
-            if noted == Some(true) && crate::cli::accounts::says_not_logged_in(&message) {
-                let (me, id) = (self.clone(), id.to_string());
-                tokio::spawn(async move {
-                    let Ok(Some(moved)) = tokio::time::timeout(
-                        SIGNED_IN_CHECK,
-                        me.signed_in_elsewhere(&id, &message),
-                    )
-                    .await
-                    else {
-                        return;
-                    };
-                    me.with(&id, |s| {
-                        let same = matches!(&s.failure, Some(crate::cli::accounts::Failure::Api { message: m }) if *m == message);
-                        if same {
-                            s.failure = Some(crate::cli::accounts::Failure::Api { message: moved });
-                        }
-                    });
-                });
-            }
             return;
         }
         // Claude Code's own filler (`model: "<synthetic>"`, such as "No response requested." on --resume): not a reply.

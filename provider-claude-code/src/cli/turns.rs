@@ -831,6 +831,10 @@ impl Worker {
         else {
             return;
         };
+        let failure = match failure {
+            Some(failure) if status != "cancelled" => Some(self.turn_failure(id, failure).await),
+            other => other,
+        };
         // A limit, an account without a token, an API error: the turn fails,
         // with the row the Chat draws (its limit card, for a limit). Stopped,
         // it is cancelled all the same.

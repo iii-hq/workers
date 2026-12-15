@@ -258,7 +258,30 @@ impl Worker {
             _ => None,
         }
     }
+
+    /// The failure a turn of the conversation `id` ends on: `failure`, with
+    /// [`Worker::signed_in_elsewhere`]'s words when it is Claude Code's "Not
+    /// logged in" because a switch of the global account moved the sign-in.
+    /// tmux is asked here, once the turn is over (Claude Code ends it right
+    /// after the error), for at most [`SIGNED_IN_CHECK`]; past that, or for
+    /// any other failure, it stays as it is.
+    pub(crate) async fn turn_failure(&self, id: &str, failure: Failure) -> Failure {
+        let Failure::Api { message } = &failure else {
+            return failure;
+        };
+        if !says_not_logged_in(message) {
+            return failure;
+        }
+        match tokio::time::timeout(SIGNED_IN_CHECK, self.signed_in_elsewhere(id, message)).await {
+            Ok(Some(moved)) => Failure::Api { message: moved },
+            _ => failure,
+        }
+    }
 }
+
+/// How long the end of a turn that failed on "Not logged in" waits for tmux
+/// to tell whether the sign-in moved to the global slot (one call).
+pub(crate) const SIGNED_IN_CHECK: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn window_name(window: Option<UsageWindow>) -> Option<&'static str> {
     match window? {
@@ -556,75 +579,103 @@ mod tests {
             .reason()
     }
 
-    /// The failure once the check off the mirror is over: it changes, or
-    /// two seconds pass.
-    async fn settled_failure(w: &Worker, before: &str) -> String {
-        for _ in 0..200 {
-            let now = failure(w);
-            if now != before {
-                return now;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        failure(w)
+    /// The error read, then the turn's end right after it, as Claude Code
+    /// writes them (`system/turn_duration` follows the error at once): the
+    /// turn's report.
+    async fn fails_with(w: &Arc<Worker>, text: &str) -> Value {
+        crate::cli::worker::tests_support::record_calls(w);
+        w.on_assistant("c1", &api_error(text)).await;
+        w.end_turn("c1", "completed", json!({}), false).await;
+        crate::cli::worker::tests_support::calls(w)
+            .into_iter()
+            .find(|(function, _)| function == "harness::turn::report")
+            .map(|(_, payload)| payload)
+            .expect("the turn ended")
     }
 
     /// The incident of 2026-12-15: Personal became global while a
     /// conversation pinned to it ran on its folder. Its "Not logged in"
     /// says the sign-in moved and that the next message continues; the
     /// failure stays an API error (no retry, no other code). tmux is asked
-    /// off the mirror's reading path: the entry is read at once.
+    /// where the turn ends on it, not while the entry is read, and the turn
+    /// that ends right after the error ends with those words.
     #[tokio::test]
     async fn not_logged_in_after_the_account_became_global_says_where_it_went() {
         let dir = tempfile::tempdir().unwrap();
         let (w, engine) = worker_on(dir.path(), "personal", true);
         pinned_to_personal(&w, dir.path(), true);
         w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
-        assert_eq!(
-            failure(&w),
-            NOT_LOGGED_IN,
-            "noted at once, as Claude Code said it"
-        );
+        assert_eq!(failure(&w), NOT_LOGGED_IN, "noted as Claude Code said it");
         assert_eq!(
             engine.count(crate::accounts::ACCOUNTS_LIST_FN),
             0,
             "tmux not asked on the reading path"
         );
-        let reason = settled_failure(&w, NOT_LOGGED_IN).await;
+
+        let (w, engine) = worker_on(dir.path(), "personal", true);
+        pinned_to_personal(&w, dir.path(), true);
+        let report = fails_with(&w, NOT_LOGGED_IN).await;
+        assert_eq!(report["status"], "failed");
+        let reason = report["reason"].as_str().unwrap();
         assert_eq!(reason, moved_to_global("personal"));
         assert!(!reason.contains("/login"), "{reason}");
+        assert_eq!(report["failure"]["code"], API_ERROR_CODE);
+        assert_eq!(report["failure"]["retryable"], true);
+        let row = crate::cli::worker::tests_support::calls(&w)
+            .into_iter()
+            .find(|(function, p)| {
+                function == "session::append" && p["custom"]["custom_type"] == "error"
+            })
+            .map(|(_, p)| p)
+            .unwrap();
+        assert_eq!(row["custom"]["data"]["detail"], moved_to_global("personal"));
         assert_eq!(engine.count(crate::accounts::ACCOUNTS_LIST_FN), 1);
         assert_eq!(
             engine.count(crate::accounts::CREDENTIAL_FN),
             0,
             "no cached token"
         );
-        let failure = w.with("c1", |s| s.failure.clone()).flatten().unwrap();
-        assert_eq!(failure.code(), API_ERROR_CODE);
-        assert!(failure.retryable());
     }
 
-    /// The check's answer applies only to the very failure it was asked
-    /// for: another one noted meanwhile (the proxy saw a limit, say) keeps
-    /// its words.
+    /// A failure that wins over the "Not logged in" before the turn ends (a
+    /// limit the proxy saw) is what the turn ends on, and tmux is not asked.
     #[tokio::test]
-    async fn a_failure_that_changed_meanwhile_keeps_its_words() {
+    async fn a_failure_that_won_meanwhile_is_the_turns_and_tmux_is_not_asked() {
         let dir = tempfile::tempdir().unwrap();
         let (w, engine) = worker_on(dir.path(), "personal", true);
         pinned_to_personal(&w, dir.path(), true);
+        crate::cli::worker::tests_support::record_calls(&w);
         w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
-        let other = Failure::Api {
-            message: "API Error: 529 Overloaded".into(),
+        let limit = Failure::Limit {
+            account: Some("personal".into()),
+            window: None,
+            resets_at_ms: None,
         };
-        w.with("c1", |s| s.failure = Some(other.clone()));
-        for _ in 0..200 {
-            if engine.count(crate::accounts::ACCOUNTS_LIST_FN) > 0 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(failure(&w), other.reason());
+        w.with("c1", |s| s.failure = Some(limit.clone()));
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let report = crate::cli::worker::tests_support::calls(&w)
+            .into_iter()
+            .find(|(function, _)| function == "harness::turn::report")
+            .map(|(_, payload)| payload)
+            .unwrap();
+        assert_eq!(report["failure"]["code"], USAGE_LIMIT_CODE);
+        assert_eq!(engine.count(crate::accounts::ACCOUNTS_LIST_FN), 0);
+    }
+
+    /// A stopped turn is cancelled whatever failed in it: tmux is not asked.
+    #[tokio::test]
+    async fn a_stopped_turn_does_not_ask_tmux() {
+        let dir = tempfile::tempdir().unwrap();
+        let (w, engine) = worker_on(dir.path(), "personal", true);
+        pinned_to_personal(&w, dir.path(), true);
+        crate::cli::worker::tests_support::record_calls(&w);
+        w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+        w.end_turn("c1", "cancelled", json!({}), false).await;
+        assert_eq!(
+            crate::cli::worker::tests_support::turn_reports(&w),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        assert_eq!(engine.count(crate::accounts::ACCOUNTS_LIST_FN), 0);
     }
 
     /// Any other case keeps Claude Code's own words: the account is not the
@@ -653,9 +704,8 @@ mod tests {
                 "global {global}, on its folder {on_folder}, slot signed in {slot_signed_in}: {text}"
             );
             assert_eq!(w.signed_in_elsewhere("c1", text).await, None, "{why}");
-            w.on_assistant("c1", &api_error(text)).await;
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            assert_eq!(failure(&w), text, "{why}");
+            let report = fails_with(&w, text).await;
+            assert_eq!(report["reason"], text, "{why}");
         }
     }
 }
