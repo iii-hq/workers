@@ -265,7 +265,8 @@ impl Subagents {
                 | "agent_thought_chunk"
                 | "tool_call"
                 | "tool_call_update"
-                | "plan",
+                | "plan"
+                | "notice",
             ) => t.mapper.update(update),
             _ => vec![],
         };

@@ -11,12 +11,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   the `codex` built-in and speaks version 1 with every other agent and with
   your own entries. An adapter that refuses version 2 is started again on
   version 1, and the refusal is remembered until the agent answers version 2.
-  The new setting `protocol_v2` (default `true`) turns it off.
+  The new setting `protocol_v2` (default `true`) turns it off. Codex's
+  notices (a config warning, a model reroute, a hook that blocked the
+  prompt) show as notice lines in the transcript.
 - **Messages that join a running Codex turn.** The harness function
   `acp-<key>::harness::steer` hands a plain-text message to the running
   turn, and `describe` says `"steer": true` for such an agent. A message
   with files or a slash command, or one sent while the turn runs a slash
-  command, waits for the turn, as before.
+  command, waits for the turn, as before. A message sent into a running
+  Codex turn is written to the transcript before Codex gets it, so Codex's
+  reply no longer shows above it.
 - On version 2, a Codex turn ends when Codex reports it idle, command output
   shows in the tool card, permission cards ask Codex's own question and say
   why, and continuing a session with its earlier messages replays them
@@ -56,3 +60,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - A conversation that ran on `acp-claude` is refused by the harness
   (`harness_unavailable`) unless `claude` names another agent. Start a new
   conversation on the `claude-code` harness.
+- On version 2 the Codex probe no longer waits 2 s for a context window that
+  Codex sends only during a turn. Codex tells its sign-in state before it
+  answers `session/new`, so the probe still finds a signed-out Codex.
+
+### Fixed
+
+- The README says that listing an agent's sessions records whether the
+  built-in Codex refused ACP version 2.
+- A turn no longer fails as `agent_exited` when the agent exits right after
+  its final answer or idle state.

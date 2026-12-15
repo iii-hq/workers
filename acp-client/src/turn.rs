@@ -122,7 +122,7 @@ enum Ended {
     Idle(Result<Value, RpcError>),
     /// The cancel grace ran out.
     Killed,
-    /// The agent closed its output with no cancel pending.
+    /// v2: the agent closed its output, after every frame it sent before was read.
     Closed,
     /// The agent sent nothing for the turn-idle timeout.
     Quiet,
@@ -662,9 +662,9 @@ impl Turn {
 
     /// Sends `method` for the ACP session `id` and, until it answers, drops
     /// what the agent replays of the conversation and its sub-agents: the
-    /// transcripts already hold it.
+    /// transcripts already hold it. A v2 notice is new, and is written.
     async fn replay(
-        &self,
+        &mut self,
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         values: &mut AgentCache,
@@ -682,7 +682,9 @@ impl Turn {
             tokio::select! {
                 Some(message) = inbound.recv(), if !fenced => match message {
                     Inbound::Fence(_) => fenced = true,
-                    message => replayed(&process.rpc, values, id, message),
+                    message => if let Some(n) = replayed(&process.rpc, values, id, message) {
+                        self.write_unprepared(&n).await;
+                    },
                 },
                 answer = &mut answer => break answer,
             }
@@ -692,7 +694,11 @@ impl Turn {
             while let Ok(message) = inbound.try_recv() {
                 match message {
                     Inbound::Fence(_) => break,
-                    message => replayed(&process.rpc, values, id, message),
+                    message => {
+                        if let Some(n) = replayed(&process.rpc, values, id, message) {
+                            self.write_unprepared(&n).await;
+                        }
+                    }
                 }
             }
         }
@@ -1029,7 +1035,7 @@ impl Turn {
                         }
                         let _ = reply.send(delivered);
                     }
-                    TurnEvent::Steer(prompt, reply) => {
+                    TurnEvent::Steer(prompt, row, reply) => {
                         let refusal = if !v2 {
                             Some("the agent speaks ACP version 1, which takes no message while it works")
                         } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
@@ -1046,8 +1052,9 @@ impl Turn {
                         } else {
                             None
                         };
-                        // Sent only once the harness has the yes: it writes the message first.
+                        // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
                             let answer = Box::pin(answer);
@@ -1080,8 +1087,12 @@ impl Turn {
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
                 () = quiet, if kill_at.is_none() && self.question.is_none() && preparing.is_none() => break Ended::Quiet,
-                // A v1 stopped turn reads the exit from its prompt's answer; v2 polls none.
-                () = rpc.closed(), if kill_at.is_none() || v2 => break Ended::Closed,
+                // v1 ends on its prompt's answer, failed at EOF; v2 once the queue is read (ready till then).
+                () = rpc.closed(), if v2 && preparing.is_none() => {
+                    if live.inbound.is_empty() {
+                        break Ended::Closed;
+                    }
+                }
                 () = sleep(batch) => {
                     self.writer.tick().await;
                     live.tick().await;
@@ -1772,8 +1783,13 @@ fn is_echo(message: &Inbound, session: &str) -> bool {
 
 /// Keeps what a replayed message says about the session `session`'s
 /// options and window, not a sub-agent's; answers what it asks, a
-/// permission request or a question, as unseen.
-fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: Inbound) {
+/// permission request or a question, as unseen. Hands back a notice to write.
+fn replayed(
+    rpc: &RpcClient,
+    values: &mut AgentCache,
+    session: &str,
+    message: Inbound,
+) -> Option<Value> {
     match message {
         Inbound::Request { id, method, .. } => {
             let _ = rpc.respond(id, Ok(elicitation::unshown(&method)));
@@ -1791,6 +1807,8 @@ fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: In
                 Some("available_commands_update") if rpc.wire() == Wire::V2 => {
                     values.absorb_update(update);
                 }
+                // v2 replays no history before this answer, so its notice is live.
+                Some("notice") if rpc.wire() == Wire::V2 => return Some(update.clone()),
                 _ => {}
             }
         }
@@ -1799,6 +1817,7 @@ fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: In
         | Inbound::State { .. }
         | Inbound::ReplayComplete { .. } => {}
     }
+    None
 }
 
 fn too_late(method: &str, limit: Duration) -> Failure {
