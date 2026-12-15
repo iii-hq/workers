@@ -105,6 +105,7 @@ import {
   belongsToEntry,
   clearTransientFlags,
   entryIdOfMessage,
+  inChainOrder,
   prependTranscript,
   timeThought,
   transcriptToMessages,
@@ -1994,12 +1995,19 @@ export function mergeHydratedTranscript(
   order: Message[] = live,
 ): Message[] {
   let messages = fetched
+  const parents = new Map<string, string>()
+  for (const { item } of upserts)
+    if (item.parent_id) parents.set(item.entry_id, item.parent_id)
   for (const u of upserts) {
-    messages = applyEntryUpsert(messages, u.item, {
-      sessionId: opts.sessionId,
-      streaming: u.updated ? opts.working : undefined,
-      working: opts.working,
-    })
+    messages = inChainOrder(
+      applyEntryUpsert(messages, u.item, {
+        sessionId: opts.sessionId,
+        streaming: u.updated ? opts.working : undefined,
+        working: opts.working,
+      }),
+      u.item.entry_id,
+      parents,
+    )
   }
   const liveByEntry = new Map<string, Message[]>()
   for (const m of live) {
@@ -3368,11 +3376,14 @@ export function useConversations(
         const stillWatched = () =>
           (watchCountsRef.current.get(sessionId) ?? 0) > 0 &&
           (watchLifecycleEpochsRef.current.get(sessionId) ?? 0) === watchEpoch
+        const parents = new Map<string, string>()
         const handlers = {
           onMessageAdded: (event: MessageAddedEvent) => {
             if (!stillWatched()) return
+            if (event.parent_id) parents.set(event.entry_id, event.parent_id)
             const item = {
               entry_id: event.entry_id,
+              parent_id: event.parent_id,
               message: event.message,
               custom: event.custom,
               origin: event.origin,
@@ -3384,10 +3395,14 @@ export function useConversations(
               markDurableStarted(
                 {
                   ...conversation,
-                  messages: applyEntryUpsert(conversation.messages, item, {
-                    sessionId,
-                    working: conversation.status === 'working',
-                  }),
+                  messages: inChainOrder(
+                    applyEntryUpsert(conversation.messages, item, {
+                      sessionId,
+                      working: conversation.status === 'working',
+                    }),
+                    item.entry_id,
+                    parents,
+                  ),
                   updatedAt: event.timestamp,
                 },
                 item.message?.role === 'assistant',

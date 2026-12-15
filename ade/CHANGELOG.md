@@ -20,6 +20,10 @@
 
 ### Fixed
 
+- **Chat lines written almost together no longer swap places.** Two entries stored a few milliseconds
+  apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
+  wrong order until a reload, because the chat listed them as their events arrived. It now follows
+  the stored order.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as

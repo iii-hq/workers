@@ -242,6 +242,35 @@ const liveMessage = (id: string, text: string): MessageAddedEvent => ({
   },
 })
 
+describe('live entries', () => {
+  it('shows entries in stored order when their events arrive reversed', async () => {
+    let handlers: SessionTranscriptHandlers | undefined
+    vi.mocked(subscribeSessionTranscript).mockImplementation(
+      (_, __, handler) => {
+        handlers = handler
+        return () => {}
+      },
+    )
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [],
+      hasMore: false,
+    })
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    const last = { ...liveMessage('second', 'Second'), parent_id: 'first' }
+    for (const event of [last, liveMessage('first', 'First')]) {
+      await act(async () => handlers?.onMessageAdded(event))
+    }
+    expect(
+      api.conversations
+        .find((c) => c.id === meta.session_id)
+        ?.messages.map((m) => m.id),
+    ).toEqual(['first:0', 'second:0'])
+  })
+})
+
 describe('transcript subscription recovery', () => {
   it.each(['timer', 'retry', 'reconnect'] as const)(
     'recovers through %s without losing other panels or live updates',

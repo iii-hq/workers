@@ -1551,6 +1551,54 @@ export function applyEntryUpsert(
   return [...before, ...segments, ...after]
 }
 
+/**
+ * Put the rows around `entryId`, just upserted, in the stored order: the rows
+ * of its ancestors, its own, then those of its descendants. Live events are
+ * unordered (two entries written within a few ms often swap), so an entry can
+ * land after its child. `parents` maps every live entry to its parent, also
+ * those without a row of their own (a function result). Nothing moves when the
+ * events came in order.
+ */
+export function inChainOrder(
+  messages: Message[],
+  entryId: string,
+  parents: ReadonlyMap<string, string>,
+): Message[] {
+  const before = new Set<string>()
+  for (
+    let id = parents.get(entryId);
+    id && id !== entryId && !before.has(id);
+    id = parents.get(id)
+  )
+    before.add(id)
+  const children = new Map<string, string[]>()
+  for (const [id, parent] of parents) {
+    const siblings = children.get(parent)
+    if (siblings) siblings.push(id)
+    else children.set(parent, [id])
+  }
+  // Grows while it is walked: children, then their children.
+  const after = new Set([entryId])
+  for (const id of after)
+    for (const child of children.get(id) ?? []) after.add(child)
+
+  const rank = (m: Message) => {
+    const id = entryIdOfMessage(m.id)
+    return before.has(id) ? 0 : id === entryId ? 1 : 2
+  }
+  // The stretch to mend: from the first row of the entry or a descendant to
+  // the last one of the entry or an ancestor.
+  const first = messages.findIndex((m) => after.has(entryIdOfMessage(m.id)))
+  let last = messages.length - 1
+  while (last > first && rank(messages[last]) === 2) last--
+  if (first === -1 || last === first) return messages
+  return [
+    ...messages.slice(0, first),
+    ...messages.slice(first, last + 1).sort((a, b) => rank(a) - rank(b)),
+    ...messages.slice(last + 1),
+  ]
+}
+
 /** Full hydration: fold the active path into an ordered message list. */
 export function transcriptToMessages(
   items: TranscriptItem[],

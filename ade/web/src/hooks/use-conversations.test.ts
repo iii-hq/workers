@@ -1227,6 +1227,25 @@ describe('mergeHydratedTranscript', () => {
     expect(merged[0]).toMatchObject({ id: 'e1:0', content: 'final text' })
   })
 
+  it('replays entries the read lacks in chain order, not arrival order', () => {
+    const merged = mergeHydratedTranscript(
+      toMessages([assistantItem('e1', 'a')]),
+      [],
+      [
+        {
+          item: { ...assistantItem('e3', 'c'), parent_id: 'e2' },
+          updated: false,
+        },
+        {
+          item: { ...assistantItem('e2', 'b'), parent_id: 'e1' },
+          updated: false,
+        },
+      ],
+      opts,
+    )
+    expect(merged.map((m) => m.id)).toEqual(['e1:0', 'e2:0', 'e3:0'])
+  })
+
   it('keeps live-only messages the read did not return', () => {
     const merged = mergeHydratedTranscript(
       toMessages([assistantItem('e1', 'a')]),
