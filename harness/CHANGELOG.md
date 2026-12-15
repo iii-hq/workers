@@ -206,6 +206,18 @@
 
 ### Changed
 
+- A turn's step reads the chat from its latest `compaction` record (or from the kept tail it
+  names, when that starts before it) with `session::messages { start_at }`, instead of every
+  page of the active path: on a 2,000-entry compacted chat, 33 entries instead of 2,022. The
+  step still sees what it did: the first `runtime_context` entry is fetched on its own, and it
+  reads the whole path when a record has no summary or a missing, non-string or off-path
+  boundary, when a `message_order` crosses the cut, when the previous step's watermark (or,
+  without one, a reply or notice this step wrote) lies before it, when Memory's pre_generate
+  hook is bound, and with a session-manager that predates `start_at`. A compacted window
+  without the todo call checks the log for a `harness::todo` result only when an open list
+  would be told back. Compaction, titles, hand-off and the other readers still read the whole
+  path.
+
 - `/compact` sent to a foreign harness whose capabilities name `compact` goes to its worker
   as the turn's message, and its agent compacts its own conversation. A harness that does
   not name it still refuses it with `unsupported_by_harness`.

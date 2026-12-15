@@ -1,0 +1,423 @@
+//! The context read against an in-memory session-manager that serves
+//! `start_at` (or, as an older one, ignores it): every case reads what the
+//! step would on the whole path.
+
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+
+use super::{ContextPath, PathSource, StepView, read};
+use crate::clients::session::LoadedEntry;
+use crate::error::HarnessError;
+
+/// The active path (`path`), entries on other branches (`off_path`), and
+/// what it served.
+#[derive(Default)]
+struct Fake {
+    path: Vec<Value>,
+    off_path: Vec<String>,
+    /// An older session-manager: `start_at` is an unknown field.
+    old: bool,
+    served: Mutex<Served>,
+}
+
+#[derive(Default, Debug)]
+struct Served {
+    calls: Vec<(String, Value)>,
+    entries: usize,
+    bytes: usize,
+}
+
+impl PathSource for Fake {
+    fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+    ) -> impl std::future::Future<Output = Result<Value, HarnessError>> + Send {
+        let answer = self.answer(function_id, &payload);
+        async move { answer }
+    }
+}
+
+impl Fake {
+    fn new(path: Vec<Value>) -> Self {
+        Self {
+            path,
+            ..Self::default()
+        }
+    }
+
+    fn answer(&self, function_id: &str, payload: &Value) -> Result<Value, HarnessError> {
+        let mut served = self.served.lock().unwrap();
+        served
+            .calls
+            .push((function_id.to_string(), payload.clone()));
+        if function_id == "session::get-message" {
+            let id = &payload["entry_id"];
+            let found = self.path.iter().any(|e| e["entry_id"] == *id)
+                || self.off_path.iter().any(|e| e == id);
+            return Ok(json!({ "entry": found.then(|| json!({ "id": id })) }));
+        }
+        assert_eq!(function_id, "session::messages");
+        let include_custom = payload["include_custom"].as_bool().unwrap_or(false);
+        let types = payload["custom_types"].as_array();
+        let filtered: Vec<(usize, &Value)> = self
+            .path
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.get("custom").is_none()
+                    || (include_custom
+                        && types.is_none_or(|t| t.contains(&e["custom"]["custom_type"])))
+            })
+            .collect();
+        let start_at = payload
+            .get("start_at")
+            .filter(|s| !self.old && !s.is_null() && payload["cursor"].is_null());
+        let of_type = |e: &Value, t: &Value| e["custom"]["custom_type"] == *t;
+        let offset = match start_at {
+            None => None,
+            Some(s) => Some(if let Some(t) = s.get("latest_custom_type") {
+                self.path.iter().rposition(|e| of_type(e, t)).unwrap_or(0)
+            } else if let Some(t) = s.get("first_custom_type") {
+                self.path.iter().position(|e| of_type(e, t)).unwrap_or(0)
+            } else {
+                self.path
+                    .iter()
+                    .position(|e| e["entry_id"] == s["entry_id"])
+                    .ok_or_else(|| {
+                        HarnessError::Dependency("session::messages: session/invalid_cursor".into())
+                    })?
+            }),
+        };
+        let start = match payload["cursor"].as_str() {
+            Some(cursor) => {
+                filtered
+                    .iter()
+                    .position(|(_, e)| e["entry_id"] == cursor)
+                    .unwrap()
+                    + 1
+            }
+            None => offset.map_or(0, |o| filtered.partition_point(|(i, _)| *i < o)),
+        };
+        let limit = payload["limit"].as_u64().unwrap_or(50) as usize;
+        let end = (start + limit).min(filtered.len());
+        let page: Vec<Value> = filtered[start..end]
+            .iter()
+            .map(|(_, e)| (*e).clone())
+            .collect();
+        served.entries += page.len();
+        served.bytes += page.iter().map(|e| e.to_string().len()).sum::<usize>();
+        let mut response = json!({ "messages": page });
+        if end < filtered.len() {
+            response["next_cursor"] = page.last().unwrap()["entry_id"].clone();
+        }
+        if let Some(offset) = offset {
+            response["start_offset"] = json!(offset);
+        }
+        Ok(response)
+    }
+
+    fn whole(&self) -> Vec<LoadedEntry> {
+        self.path
+            .iter()
+            .map(|e| serde_json::from_value(e.clone()).unwrap())
+            .collect()
+    }
+}
+
+fn user(id: &str) -> Value {
+    json!({ "entry_id": id, "message": { "role": "user", "timestamp": 1,
+        "content": [{ "type": "text", "text": format!("text of {id}") }] } })
+}
+
+fn reply(id: &str) -> Value {
+    json!({ "entry_id": id, "message": { "role": "assistant", "stop_reason": "end",
+        "model": "fake", "provider": "fake", "timestamp": 2,
+        "content": [{ "type": "text", "text": format!("reply {id}") }] } })
+}
+
+fn custom(id: &str, custom_type: &str, data: Value) -> Value {
+    json!({ "entry_id": id, "custom": { "custom_type": custom_type, "data": data } })
+}
+
+fn compaction(id: &str, tail: Value) -> Value {
+    custom(
+        id,
+        "compaction",
+        json!({ "summary": format!("summary {id}"), "tail_start_entry_id": tail, "tokens_before": 9 }),
+    )
+}
+
+fn runtime_context() -> Value {
+    custom(
+        "rc",
+        crate::window::RUNTIME_CONTEXT,
+        json!({ "aid": "frozen aid" }),
+    )
+}
+
+/// `turns` user/reply pairs named `u<n>` / `a<n>`, from `from`.
+fn turns(from: usize, to: usize) -> Vec<Value> {
+    (from..=to)
+        .flat_map(|n| [user(&format!("u{n}")), reply(&format!("a{n}"))])
+        .collect()
+}
+
+const OWN_REPLY: &str = "e_t_0_assistant";
+
+fn step(prev_watermark: Option<&str>) -> StepView<'_> {
+    StepView {
+        prev_watermark,
+        own_entries: &[OWN_REPLY, "e_t_0_notice_0"],
+    }
+}
+
+/// Everything the step derives from the path that a cut could change.
+fn view(entries: &[LoadedEntry], prev_watermark: Option<&str>) -> Value {
+    let anchor = crate::turn_loop::compaction_anchor("s", entries);
+    let mut window = crate::window::build(
+        "s",
+        entries,
+        anchor.window_start,
+        prev_watermark,
+        Some(OWN_REPLY),
+    );
+    crate::window::strip_thinking_logged_before(&mut window, &entries[..anchor.record_index]);
+    json!({
+        "window": window.candidate.iter()
+            .map(|(id, m)| json!([id, serde_json::to_value(m).unwrap()]))
+            .collect::<Vec<_>>(),
+        "new_order": window.new_order.map(|o| o.to_data()),
+        "summary": anchor.summary,
+        "head_tokens": anchor.summarized_head_tokens,
+        "record": anchor.summary.as_ref().map(|_| entries[anchor.record_index].entry_id.clone()),
+        "frozen": crate::window::frozen_runtime_context(entries),
+        "own_reply_logged": entries.iter().any(|e| e.entry_id == OWN_REPLY),
+    })
+}
+
+async fn read_and_compare(fake: &Fake, prev_watermark: Option<&str>) -> ContextPath {
+    let context = read(fake, "s", &step(prev_watermark)).await.unwrap();
+    assert_eq!(
+        view(&context.entries, prev_watermark),
+        view(&fake.whole(), prev_watermark),
+        "the read changed what the step sees"
+    );
+    context
+}
+
+fn ids(context: &ContextPath) -> Vec<&str> {
+    context
+        .entries
+        .iter()
+        .map(|e| e.entry_id.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_chat_never_compacted_is_read_whole() {
+    let mut path = vec![runtime_context()];
+    path.extend(turns(1, 3));
+    let fake = Fake::new(path);
+    let context = read_and_compare(&fake, None).await;
+    assert!(!context.partial);
+    assert_eq!(context.entries.len(), 7);
+}
+
+#[tokio::test]
+async fn a_kept_tail_before_the_record_opens_the_read_there() {
+    let mut path = vec![user("u0"), runtime_context()];
+    path.extend(turns(1, 10));
+    path.push(compaction("c1", json!("u4")));
+    path.extend(turns(11, 20));
+    // The latest record keeps two turns before it.
+    path.push(compaction("c2", json!("u19")));
+    path.extend(turns(21, 22));
+    let fake = Fake::new(path);
+    let context = read_and_compare(&fake, Some("a21")).await;
+    assert!(context.partial);
+    assert_eq!(
+        ids(&context),
+        [
+            "rc", "u19", "a19", "u20", "a20", "c2", "u21", "a21", "u22", "a22"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_null_boundary_opens_the_read_at_the_record() {
+    let mut path = vec![runtime_context()];
+    path.extend(turns(1, 10));
+    path.push(compaction("c1", Value::Null));
+    path.extend(turns(11, 12));
+    let fake = Fake::new(path);
+    let context = read_and_compare(&fake, Some("u12")).await;
+    assert!(context.partial);
+    assert_eq!(ids(&context), ["rc", "c1", "u11", "a11", "u12", "a12"]);
+    // A watermark before the record (the previous step compacted): the
+    // window moves what arrived after it, so the step reads it all.
+    let context = read_and_compare(&fake, Some("a10")).await;
+    assert!(!context.partial);
+}
+
+#[tokio::test]
+async fn a_missing_unusable_or_off_path_boundary_reads_the_whole_path() {
+    for data in [
+        json!({ "summary": "s" }),
+        json!({ "summary": "s", "tail_start_entry_id": 7 }),
+        json!({ "summary": "s", "tail_start_entry_id": "gone" }),
+        json!({ "tail_start_entry_id": null }),
+    ] {
+        let mut path = vec![runtime_context()];
+        path.extend(turns(1, 4));
+        path.push(custom("c1", "compaction", data.clone()));
+        path.extend(turns(5, 6));
+        let fake = Fake::new(path);
+        let context = read_and_compare(&fake, None).await;
+        assert!(!context.partial, "{data}");
+        assert_eq!(context.entries.len(), 14, "{data}");
+    }
+}
+
+#[tokio::test]
+async fn a_fork_after_the_compaction_reads_from_the_record_on_its_own_path() {
+    // c2 and its turns live on the branch the chat left: the active path's
+    // latest record is c1.
+    let mut path = vec![runtime_context()];
+    path.extend(turns(1, 6));
+    path.push(compaction("c1", json!("u5")));
+    path.extend(turns(7, 8));
+    path.extend(turns(30, 31));
+    let fake = Fake {
+        off_path: vec!["c2".into(), "u9".into(), "a9".into()],
+        ..Fake::new(path)
+    };
+    let context = read_and_compare(&fake, Some("a31")).await;
+    assert!(context.partial);
+    assert_eq!(context.entries[2].entry_id, "a5");
+    // The previous step's watermark is on the branch the chat left.
+    let context = read_and_compare(&fake, Some("a9")).await;
+    assert!(!context.partial);
+}
+
+#[tokio::test]
+async fn an_older_session_manager_serves_the_whole_path() {
+    let mut path = vec![runtime_context()];
+    path.extend(turns(1, 300));
+    path.push(compaction("c1", json!("u299")));
+    path.extend(turns(301, 302));
+    let fake = Fake {
+        old: true,
+        ..Fake::new(path)
+    };
+    let context = read_and_compare(&fake, None).await;
+    assert!(!context.partial);
+    assert_eq!(context.entries.len(), fake.path.len());
+    // Its first page (one entry) is kept, never read again.
+    let served = fake.served.lock().unwrap();
+    assert_eq!(served.entries, fake.path.len());
+    assert_eq!(
+        served.calls[0].1["start_at"]["latest_custom_type"],
+        "compaction"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_this_step_wrote_before_a_record_reads_the_whole_path() {
+    // A /compact landed after an earlier attempt of this step wrote its
+    // reply: the step must still find it (superseded usage, sent notices).
+    let mut path = vec![runtime_context()];
+    path.extend(turns(1, 3));
+    path.push(user("u4"));
+    path.push(reply(OWN_REPLY));
+    path.push(compaction("c1", Value::Null));
+    let fake = Fake::new(path);
+    let context = read_and_compare(&fake, None).await;
+    assert!(!context.partial);
+    // With a watermark in the slice, everything this step wrote is after it.
+    let mut path = vec![runtime_context()];
+    path.extend(turns(1, 3));
+    path.push(compaction("c1", Value::Null));
+    path.push(user("u4"));
+    path.push(reply(OWN_REPLY));
+    let context = read_and_compare(&Fake::new(path), Some("u4")).await;
+    assert!(context.partial);
+}
+
+#[tokio::test]
+async fn an_order_across_the_cut_reads_the_whole_path() {
+    let mut path = vec![runtime_context()];
+    path.extend(turns(1, 3));
+    path.push(compaction("c1", json!("u3")));
+    path.extend(turns(4, 4));
+    // Moves u2 (before the tail) after a4.
+    path.push(custom(
+        "o1",
+        crate::window::MESSAGE_ORDER,
+        json!({ "after": "a4", "moved": ["u2"] }),
+    ));
+    let fake = Fake::new(path);
+    let context = read_and_compare(&fake, None).await;
+    assert!(!context.partial);
+}
+
+#[tokio::test]
+async fn the_first_runtime_context_is_kept_when_a_later_one_is_in_the_slice() {
+    let mut path = vec![runtime_context()];
+    path.extend(turns(1, 3));
+    path.push(compaction("c1", Value::Null));
+    path.push(custom(
+        "rc2",
+        crate::window::RUNTIME_CONTEXT,
+        json!({ "aid": "later aid" }),
+    ));
+    path.extend(turns(4, 4));
+    let context = read_and_compare(&Fake::new(path), Some("a4")).await;
+    assert!(context.partial);
+    assert_eq!(ids(&context)[..3], ["rc", "c1", "rc2"]);
+}
+
+/// What a turn's context read returns on a long compacted chat, before
+/// (every page of the path) and after (from the latest record's kept tail).
+#[tokio::test]
+async fn a_long_compacted_chat_reads_a_fraction_of_its_history() {
+    let mut path = vec![user("u0"), runtime_context()];
+    let mut n = 0;
+    for round in 1..=10 {
+        path.extend(turns(n + 1, n + 100));
+        n += 100;
+        path.push(compaction(
+            &format!("c{round}"),
+            json!(format!("u{}", n - 9)),
+        ));
+    }
+    path.extend(turns(n + 1, n + 5));
+    let watermark = format!("u{}", n + 5);
+
+    let old = Fake {
+        old: true,
+        ..Fake::new(path.clone())
+    };
+    read_and_compare(&old, Some(&watermark)).await;
+    let fake = Fake::new(path);
+    let context = read_and_compare(&fake, Some(&watermark)).await;
+    assert!(context.partial);
+    let (before, after) = (old.served.lock().unwrap(), fake.served.lock().unwrap());
+    eprintln!(
+        "turn context read on a {}-entry compacted chat: before {} entries / {} bytes in {} calls; \
+         after {} entries / {} bytes in {} calls",
+        fake.path.len(),
+        before.entries,
+        before.bytes,
+        before.calls.len(),
+        after.entries,
+        after.bytes,
+        after.calls.len(),
+    );
+    assert_eq!(before.entries, fake.path.len());
+    // The record, its ten kept turns, the five after it and the runtime
+    // context; the record's own page of one entry is read twice.
+    assert_eq!(context.entries.len(), 1 + 20 + 10 + 1);
+    assert!(after.bytes * 20 < before.bytes);
+}

@@ -25,6 +25,7 @@ pub mod conditions;
 pub mod config;
 pub mod configuration;
 pub mod context_items;
+pub(crate) mod context_path;
 pub mod context_snapshot;
 pub mod contract;
 pub mod deferred;

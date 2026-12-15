@@ -922,6 +922,51 @@ impl SessionClient {
         self.read_path(session_id, true, true).await
     }
 
+    /// Whether the active path holds a non-error result of `function_id`:
+    /// only function results, without their content (`content: "usage"`
+    /// keeps `function_id` and `is_error`).
+    pub async fn path_holds_successful_result(
+        &self,
+        session_id: &str,
+        function_id: &str,
+    ) -> Result<bool, HarnessError> {
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = BTreeSet::new();
+        loop {
+            let mut payload = json!({
+                "session_id": session_id,
+                "roles": ["function_result"],
+                "content": "usage",
+                "limit": 500,
+            });
+            if let Some(cursor) = &cursor {
+                payload["cursor"] = json!(cursor);
+            }
+            let resp = self.call("session::messages", payload).await?;
+            let page: Vec<LoadedEntry> = resp
+                .get("messages")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                .collect();
+            if crate::window::log_holds_successful_result(&page, function_id) {
+                return Ok(true);
+            }
+            match resp.get("next_cursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() => {
+                    if !seen_cursors.insert(next.to_string()) {
+                        return Err(HarnessError::Dependency(format!(
+                            "session::messages repeated cursor while loading {session_id}"
+                        )));
+                    }
+                    cursor = Some(next.to_string());
+                }
+                _ => return Ok(false),
+            }
+        }
+    }
+
     async fn read_path(
         &self,
         session_id: &str,
@@ -1119,6 +1164,16 @@ fn init_payload(
 
 /// One `session::messages` page request of [`SessionClient::messages`] and
 /// [`SessionClient::messages_without_images`].
+impl crate::context_path::PathSource for SessionClient {
+    fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+    ) -> impl std::future::Future<Output = Result<Value, HarnessError>> + Send {
+        SessionClient::call(self, function_id, payload)
+    }
+}
+
 fn path_page_payload(
     session_id: &str,
     include_custom: bool,

@@ -905,17 +905,38 @@ async fn generate_step(
     let policy = CompiledPolicy::from(record.options.functions.as_ref());
     sync_skills(deps, &session, &mut record, &policy, &functions.functions).await?;
 
-    // Load the active path (custom entries carry the compaction record).
-    let entries = session.messages(&record.session_id, true).await?;
     // Only Memory's pre_generate hook reads recall provenance: a step that does
     // not call it reads no ledger.
     let pre_generate = deps.hooks.bindings(crate::hooks::HookPoint::PreGenerate);
-    record.recall_context =
-        if crate::hooks::pre_generate_calls_memory(&pre_generate, &record.session_id) {
-            crate::hooks::recall::resolve(deps, &record, &entries).await
-        } else {
-            None
-        };
+    let calls_memory = crate::hooks::pre_generate_calls_memory(&pre_generate, &record.session_id);
+    // Load the active path (custom entries carry the compaction record):
+    // from the latest compaction record when the step needs nothing before
+    // it (crate::context_path). Memory's recall reads history of any age.
+    let context = if calls_memory {
+        crate::context_path::ContextPath {
+            entries: session.messages(&record.session_id, true).await?,
+            partial: false,
+        }
+    } else {
+        let own_reply = ids::assistant_entry_id(&record.turn_id, payload.step);
+        let first_notice = ids::notice_entry_id(&record.turn_id, payload.step, 0);
+        crate::context_path::read(
+            &session,
+            &record.session_id,
+            &crate::context_path::StepView {
+                prev_watermark: record.watermark_entry_id.as_deref(),
+                own_entries: &[own_reply.as_str(), first_notice.as_str()],
+            },
+        )
+        .await?
+    };
+    let partial_path = context.partial;
+    let entries = context.entries;
+    record.recall_context = if calls_memory {
+        crate::hooks::recall::resolve(deps, &record, &entries).await
+    } else {
+        None
+    };
     record.recall_sent |= record.recall_context.is_some();
     // The previous step's watermark marks which entries arrived while that
     // step was generating (the window moves them past the reply they
@@ -1062,7 +1083,13 @@ async fn generate_step(
         &entries,
     );
     // A compaction that summarized the todo call away: tell the open list once.
-    let todo_notice = if todo_notice_wanted(&anchor, &entries, &window) {
+    // A path read from the compaction record may hold the todo result
+    // before it: the list is read, and the log checked only when it would
+    // be told back.
+    let todo_in_slice = crate::window::log_holds_successful_result(&entries, crate::todo::TODO_ID);
+    let todo_notice = if todo_notice_wanted(&anchor, &entries, &window)
+        || (partial_path && todo_notice_open(&anchor, &entries, &window))
+    {
         match Box::pin(crate::todo::get(
             &deps.iii,
             &record.session_id,
@@ -1070,7 +1097,17 @@ async fn generate_step(
         ))
         .await
         {
-            Ok(list) => list.as_ref().and_then(crate::todo::notice_text),
+            Ok(list) => match list.as_ref().and_then(crate::todo::notice_text) {
+                Some(text) if !todo_in_slice => session
+                    .path_holds_successful_result(&record.session_id, crate::todo::TODO_ID)
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(session_id = %record.session_id, error = %e, "todo result lookup failed; no list notice this step");
+                        false
+                    })
+                    .then_some(text),
+                text => text,
+            },
             Err(e) => {
                 tracing::warn!(session_id = %record.session_id, error = %e, "todo list read failed; no list notice this step");
                 None
@@ -6248,8 +6285,18 @@ fn todo_notice_wanted(
     entries: &[LoadedEntry],
     window: &crate::window::Window,
 ) -> bool {
+    crate::window::log_holds_successful_result(entries, crate::todo::TODO_ID)
+        && todo_notice_open(anchor, entries, window)
+}
+
+/// [`todo_notice_wanted`] without the log check: a compaction is in effect
+/// and the window shows neither the todo call nor an earlier todo notice.
+fn todo_notice_open(
+    anchor: &CompactionAnchor,
+    entries: &[LoadedEntry],
+    window: &crate::window::Window,
+) -> bool {
     anchor.summary.is_some()
-        && crate::window::log_holds_successful_result(entries, crate::todo::TODO_ID)
         && !crate::window::holds_successful_call(window, crate::todo::TODO_ID)
         && crate::window::latest_notice_text(entries, window, crate::todo::NOTICE_KIND).is_none()
 }
