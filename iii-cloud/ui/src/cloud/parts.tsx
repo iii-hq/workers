@@ -22,6 +22,7 @@ export function Panel({
   end,
   tone,
   flush,
+  foot,
   className,
   children,
   ...rest
@@ -32,6 +33,8 @@ export function Panel({
   tone?: 'warn'
   /** No padding in the body: rows and tables run to the edge. */
   flush?: boolean
+  /** The paper band under the body: a line of 12 px meta (a count, a hint, a link). */
+  foot?: ReactNode
   className?: string
   children?: ReactNode
   'aria-label'?: string
@@ -50,13 +53,15 @@ export function Panel({
         </PanelHeader>
       ) : null}
       <div className="cl-panel-body">{children}</div>
+      {foot ? <div className="cl-panel-foot">{foot}</div> : null}
     </UiPanel>
   )
 }
 
 /** A number or short word on a chip, at the end of a tab or a panel title; `tone="warn"` when it needs the person. */
 export const Count = ({ tone, children }: { tone?: 'warn' | 'alert'; children: ReactNode }) => (
-  <span className="cl-count" data-tone={tone}>
+  // A zero needs nothing from the person: it stays neutral whatever the tone.
+  <span className="cl-count" data-tone={String(children) === '0' ? undefined : tone}>
     {children}
   </span>
 )
@@ -68,7 +73,15 @@ export const Stamp = ({ tone, children }: { tone?: CloudTone; children: ReactNod
   </span>
 )
 
-/** A state word with its dot on a pill ("Live", "Asks you", "Failed", "Checking", "Not deployed"). */
+/** A state for a table or a list: the dot and the word, no pill ("Live", "Failed", "Checking"). A pill is for beside a title. */
+export const StateWord = ({ tone = 'idle', children }: { tone?: CloudTone; children: ReactNode }) => (
+  <span className="cl-state">
+    <Dot tone={tone} ring={tone === 'idle'} />
+    {children}
+  </span>
+)
+
+/** A state beside a page or panel title on a pill: a hairline, the dot and the word ("Live", "Asks you", "Failed", "Not deployed"). */
 export const StatePill = ({ tone = 'idle', children }: { tone?: CloudTone; children: ReactNode }) => (
   <span className="cl-pill" data-tone={tone}>
     <Dot tone={tone} ring={tone === 'idle'} />

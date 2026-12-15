@@ -1,8 +1,8 @@
 // What a screen tells the shell's tabs: the count a tab wears is known where its list is built, not in the frame.
 import { createContext, useContext, useEffect } from 'react'
 
-/** Counts by tab: Needs you on Home, Secrets & variables on an environment (`unapplied`: worker config changes not applied). */
-export type TabCounts = { needs?: number; secrets?: number; unapplied?: number }
+/** Counts by tab: Needs you on Home, Secrets & variables on an environment (`unapplied`: worker config changes not applied; `unsaved`: what the Secrets tab itself reports, filled by the frame, never by a screen). */
+export type TabCounts = { needs?: number; secrets?: number; unapplied?: number; unsaved?: number }
 
 export const ReportCounts = createContext<(scope: string, c: TabCounts) => void>(() => undefined)
 

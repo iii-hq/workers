@@ -7,8 +7,8 @@ import { AddFlow } from './AddFlow'
 import { ConnectView } from './ConnectView'
 import { useActions } from './hub'
 import { needsConnect, signInRequired } from './model'
-import { Notice, PathBar } from './parts'
-import { type AreaProps, pathOf, type Route, type RouteAt } from './route'
+import { Notice } from './parts'
+import type { AreaProps, Route, RouteAt } from './route'
 import type { Status } from './types'
 
 /** Signed out, or signed in on an expired sign-in: the sign-in comes first. */
@@ -43,7 +43,6 @@ export function SetupArea(props: AreaProps<RouteAt<'setup'>> & { over?: boolean 
   }
   return (
     <PageMain className="iii-cloud-main">
-      <PathBar path={pathOf(route, status)} status={status} route={route} go={go} narrow={narrow} rule />
       <div className="iii-cloud-setup" data-step="signin">
         <SignIn host={host} status={status} cancel={cancel} go={go} />
       </div>

@@ -13,7 +13,7 @@ import {
   PageBody,
 } from '@iii-dev/console-ui'
 import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from 'lucide-react'
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { AlertRows, useAlerts } from './AlertOverlay'
 import { type Cloud, Feeds, useCloud } from './api'
 import * as cl from './cloud'
@@ -205,15 +205,19 @@ export function ProjectShell({
   const locked = useLocked(host, status)
   const [tried, setTried] = useState('')
   const [counts, setCounts] = useState<Record<string, cl.TabCounts>>({})
-  const report = useCallback(
-    (scope: string, c: cl.TabCounts) =>
-      setCounts((m) =>
-        Object.entries(c).every(([k, v]) => m[scope]?.[k as keyof cl.TabCounts] === v)
-          ? m
-          : { ...m, [scope]: { ...m[scope], ...c } },
-      ),
-    [],
-  )
+  // The Secrets tab's own page reports what is typed and not saved in the slot the Overview fills with the names:
+  // the frame keeps the two apart (`unsaved`, `secrets`), so the names stay when nothing is unsaved.
+  const at = useRef(route.at)
+  at.current = route.at
+  const report = useCallback((scope: string, c: cl.TabCounts) => {
+    const { secrets, ...rest } = c
+    const next: cl.TabCounts = 'secrets' in c ? (at.current === 'secrets' ? { ...rest, unsaved: secrets } : c) : rest
+    setCounts((m) =>
+      Object.entries(next).every(([k, v]) => m[scope]?.[k as keyof cl.TabCounts] === v)
+        ? m
+        : { ...m, [scope]: { ...m[scope], ...next } },
+    )
+  }, [])
   // The bell counts the worker's own alerts: a second reader of the book the overlay draws.
   const alerts = useAlerts(host, 'bell')
   const project = status.project
@@ -387,7 +391,7 @@ export function ProjectShell({
   )
   const projectMenu = (
     <DropdownMenu defaultOpen={false}>
-      <DropdownMenuTrigger className="iii-cloud-topsel" aria-label={`Project: ${name}. Switch project`}>
+      <DropdownMenuTrigger className="iii-cloud-topsel" title={name} aria-label={`Project: ${name}. Switch project`}>
         <span className="iii-cloud-topletter" aria-hidden>
           {markOf(name)}
         </span>
@@ -401,7 +405,11 @@ export function ProjectShell({
   )
   const envMenu = (
     <DropdownMenu>
-      <DropdownMenuTrigger className="iii-cloud-topsel" aria-label={`Environment: ${envName}. Switch environment`}>
+      <DropdownMenuTrigger
+        className="iii-cloud-topsel"
+        title={envName}
+        aria-label={`Environment: ${envName}. Switch environment`}
+      >
         <Dot tone={here?.line.tone ?? 'ghost'} />
         <span className="iii-cloud-topname">{envName}</span>
         <ChevronsUpDown aria-hidden />
@@ -416,6 +424,7 @@ export function ProjectShell({
     <DropdownMenu defaultOpen={false}>
       <DropdownMenuTrigger
         className="iii-cloud-topsel"
+        title={`${name} · ${envName}`}
         aria-label={`Project: ${name}. Environment: ${envName}. Switch`}
       >
         <Dot tone={here?.line.tone ?? 'ghost'} />
@@ -573,7 +582,8 @@ export function ProjectShell({
     !!feed &&
     !!nextAction(status, envId, { live: servingOf(status, envId, feed.deployments), cloud: feed.deployments }).first
   const waiting = status.secrets.filter((r) => r.state === 'waiting').length
-  const own = counts[envId]?.secrets
+  const own = counts[envId]?.unsaved
+  const names = counts[envId]?.secrets
   const unapplied = counts[envId]?.unapplied
   const envCount: Partial<Record<EnvTab, { count: string; tone?: 'warn' }>> = {
     ...(check && checkWord
@@ -594,17 +604,16 @@ export function ProjectShell({
               tone: 'warn' as const,
             },
           }
-        : own
-          ? // On the Secrets tab the count is what is typed and not saved (`EnvSettings` says it); elsewhere, the names.
-            {
-              secrets:
-                route.at === 'secrets' ? { count: `${own} unsaved`, tone: 'warn' as const } : { count: String(own) },
-            }
-          : {}),
+        : // On the Secrets tab the count is what is typed and not saved (`EnvSettings` says it), else the names.
+          route.at === 'secrets' && own
+          ? { secrets: { count: `${own} unsaved`, tone: 'warn' as const } }
+          : names
+            ? { secrets: { count: String(names) } }
+            : {}),
   }
   // The record of a deployment is one of the Deployments place.
   const placeAt: EnvTab = route.at === 'env' && route.deploy ? 'deployments' : (route.at as EnvTab)
-  const refresh = <Fresh host={host} status={status} narrow={narrow && !home} />
+  const refresh = <Fresh host={host} status={status} narrow={narrow} />
   const tabs = envScope ? (
     <cl.ScopeTabs
       label={`${name} · ${envName}`}

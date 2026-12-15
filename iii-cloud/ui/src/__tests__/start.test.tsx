@@ -417,7 +417,8 @@ describe('Home (phone)', () => {
     const h = await board('start')
     await settle()
     expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe('Projects')
-    expect(el.querySelector('.cl-tabs')?.textContent).toMatch(/as of \d/)
+    // A phone keeps Refresh alone: the "as of" would take the tab strip's room.
+    expect(el.querySelector('.cl-tabs')?.textContent).not.toMatch(/as of/)
     expect(homeCell('registry', 'production', 'now')).toBe('#40')
     expect(homeGroup('billing')?.querySelector('.iii-cloud-prow-id .iii-cloud-mono')?.textContent).toBe(
       '~/workspaces/billing',
