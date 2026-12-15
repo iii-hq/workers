@@ -50,7 +50,14 @@ export const text = () => {
 export const click = (node: Element | null | undefined) => act(async () => void (node as HTMLElement).click())
 export const byText = (sel: string, t: string) =>
   [...el.querySelectorAll(sel)].find((n) => n.textContent?.replace(' (opens in a new tab)', '').trim() === t)
-export const btn = (t: string) => byText('button', t) ?? el.querySelector(`button[aria-label="${t}"]`)
+/** A button by its text or label; the frame's scope tabs are `tab(…)`, not buttons here. */
+export const btn = (t: string) =>
+  [...el.querySelectorAll('button')].find(
+    (n) => !n.closest('.cl-tabs') && n.textContent?.replace(' (opens in a new tab)', '').trim() === t,
+  ) ?? el.querySelector(`button[aria-label="${t}"]`)
+/** A scope tab of the frame (Overview, Check, Deployments, Logs ..) by its word. */
+export const tab = (t: string) =>
+  [...el.querySelectorAll('.cl-tabs [role=tab]')].find((n) => n.firstChild?.textContent === t)
 /** A row of a list (the mock renders ListItem as `[role=row]`) whose text starts with `t`. */
 export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r) => r.textContent?.startsWith(t))
 /**
@@ -60,21 +67,25 @@ export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r
  */
 export const where = () => {
   const top = el.querySelector('nav[aria-label="Location"]')
-  if (!top) return el.querySelector('[role=toolbar] nav, [role=toolbar] h2')?.textContent
+  if (!top?.querySelector('[aria-label^="Project:"]'))
+    return el.querySelector('[role=toolbar] nav, [role=toolbar] h2')?.textContent
   const name = (label: string) => top.querySelector(`[aria-label^="${label}"] .iii-cloud-topname`)?.textContent
   // A place's title: the bar's, or a title row of its own (Deployments, canvas Ov6).
   const place = el.querySelector(
-    '[role=toolbar] h2, .iii-cloud-placetitle h2, .iii-cloud-set .iii-cloud-ovtitle',
+    '[role=toolbar] h2, .iii-cloud-placetitle h2, .iii-cloud-set .iii-cloud-ovtitle, .cl-pagehead h2',
   )?.textContent
-  return `Home / ${name('Project:')} · ${name('Environment:')}${place ? ` / ${place}` : ''}`
+  // A phone has one switcher for both: "registry · dev".
+  const at = [name('Project:'), name('Environment:')].filter(Boolean).join(' · ')
+  return `Home / ${at}${place ? ` / ${place}` : ''}`
 }
 /** The sidebar's environment switch (canvas Ov1): an environment's item in its menu, by name. */
 export const envItem = (name: string) =>
   [...el.querySelectorAll('[role=menu][aria-label$=" environments"] [role=menuitemradio]')].find(
     (r) => r.querySelector('.iii-cloud-selitem-name')?.textContent === name,
   )
-/** The sidebar's places (Overview, Check, Logs, Secrets & variables): the one that is the page. */
-export const place = () => el.querySelector('aside [role=row][aria-current=page]')?.textContent
+/** The scope tabs (Overview, Check, Logs, Secrets & variables ..): the one that is the page, by its word. */
+export const place = () =>
+  [...(el.querySelector('.cl-tabs [role=tab][aria-selected=true]')?.childNodes ?? [])][0]?.textContent
 /** Home's table (canvas Home4): the projects in order, a project's group, an environment's row and its cells. */
 export const homeNames = () =>
   [...el.querySelectorAll('[role=table][aria-label="Projects on this machine"] [role=rowgroup]')].map((g) =>

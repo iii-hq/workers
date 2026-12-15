@@ -9,6 +9,7 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { useCloud } from './api'
 import { clock } from './asked'
 import { ConnectView } from './ConnectView'
+import { useReportCounts } from './cloud'
 import { blockingCount, valuesLine, needsYou as youOf } from './findings'
 import { hubOf, LOCKED_WHY, useActions, useLocked } from './hub'
 import {
@@ -43,7 +44,6 @@ import { openDeploy } from './openDeploy'
 import {
   Dot,
   ErrorPanel,
-  Fresh,
   focusPlaceHeading,
   LinkButton,
   ListRow,
@@ -1448,7 +1448,7 @@ const bySeverity = (a: Need, b: Need) => {
 }
 
 /** The projects on this machine: one table, a row per environment; on a phone the rows stack. */
-export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start'>>) {
+export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt<'start'>>) {
   const locked = useLocked(host, status)
   const { switching, error, setError, switchTo, dialog } = useOpening(host, status, go)
   const acct = useAccount(host, status)
@@ -1523,6 +1523,8 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
     mini: openMini,
   })
   const needs = settled ? [...built.needs].sort(bySeverity) : built.needs
+  // The Needs you tab wears this count in the frame's header.
+  useReportCounts('', { needs: needs.length })
   // The worker's own deploys going on, by environment: fresher than iii cloud's list between reads.
   const going = moving(status).filter((m) => !needsAction(m.deploy))
   const lines: Record<string, EnvLine[]> = {}
@@ -1668,18 +1670,92 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
   const accountAside = status.connection.status === 'connected' && places.length > 0
   const accountProps = { host, status, acct, projects: places.length }
   const showing = refreshError && status.refreshed_at ? ` Showing what was read at ${clock(status.refreshed_at)}.` : ''
+  const recentRows = (
+    <ul className="iii-cloud-listrows iii-cloud-start-recent">
+      {recent.map(({ d, pl, envId, at }) => {
+        const st = deployState(d)
+        const first = d.commit.message?.split('\n')[0]
+        return (
+          <li key={d.id}>
+            <ListRow
+              lead={<Dot tone={st.tone} />}
+              name={`#${d.number} · ${at}`}
+              sub={[st.label, clock(d.created_at), first].filter(Boolean).join(' · ')}
+              disabled={!switching && !pl.current && (offline || locked)}
+              pending={!!switching}
+              onClick={() => to(pl, envId, { at: 'env', env: envId, deploy: d.id })}
+            />
+          </li>
+        )
+      })}
+    </ul>
+  )
+  // Home's other tabs (the frame's scope tabs) show one panel each, with what the Projects tab already holds.
+  const tab = route.tab ?? 'projects'
+  if (tab !== 'projects') {
+    const recentPanel = recent.length ? (
+      <Panel className="iii-cloud-panel" role="region" aria-label="Recent deployments">
+        <PanelHeader className="iii-cloud-panel-head">
+          <h3 className="iii-cloud-panel-title">Recent deployments</h3>
+        </PanelHeader>
+        {recentRows}
+      </Panel>
+    ) : (
+      <EmptyState
+        compact
+        icon={Cloud}
+        title="No deployments yet"
+        description="The newest deployment of every environment shows here."
+      />
+    )
+    return (
+      <PageMain className="iii-cloud-main">
+        <div className="iii-cloud-body iii-cloud-place iii-cloud-scroll iii-cloud-start">
+          {/* The rows read each project; their answers are what Needs you and Deployments are made of, so they stay mounted. */}
+          <div hidden>{rows}</div>
+          <StaleNotice host={host} status={status} home />
+          <h2 className="iii-cloud-start-title" tabIndex={-1}>
+            {tab === 'needs' ? 'Needs you' : tab === 'deployments' ? 'Deployments' : 'Account'}
+          </h2>
+          {error ? (
+            <Notice
+              variant="alert"
+              headline={`Couldn't open ${tried || 'the project'}`}
+              detail={[plainMessage(error), plainDetail(error)].filter(Boolean).join(' ')}
+            />
+          ) : null}
+          {tab === 'needs' ? (
+            (needsPanel ?? (
+              <EmptyState
+                compact
+                icon={Cloud}
+                title="Nothing needs you"
+                description="Failed, held and asking deployments show here."
+              />
+            ))
+          ) : tab === 'deployments' ? (
+            recentPanel
+          ) : (
+            <Panel className="iii-cloud-panel" role="region" aria-label="Signed in">
+              <PanelHeader className="iii-cloud-panel-head">
+                <h3 className="iii-cloud-panel-title">Account</h3>
+              </PanelHeader>
+              <Account {...accountProps} />
+            </Panel>
+          )}
+        </div>
+        {dialog}
+        {acct.dialog}
+      </PageMain>
+    )
+  }
   // Laid out as iii cloud's Projects page: the title with its count and Add, the cards, a column beside them.
   return (
     <PageMain className="iii-cloud-main">
       <Toolbar
         aria-label="Projects"
         className="iii-cloud-envhead iii-cloud-start-head"
-        end={
-          <>
-            <Fresh host={host} status={status} />
-            {narrow || !canAdd || !places.length ? null : add('sm', 'primary')}
-          </>
-        }
+        end={narrow || !canAdd || !places.length ? null : add('sm', 'primary')}
       >
         <div className="iii-cloud-start-titles">
           <span className="iii-cloud-start-titlerow">
@@ -1788,24 +1864,7 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
                         <NewTabHint />
                       </a>
                     </PanelHeader>
-                    <ul className="iii-cloud-listrows iii-cloud-start-recent">
-                      {recent.map(({ d, pl, envId, at }) => {
-                        const st = deployState(d)
-                        const first = d.commit.message?.split('\n')[0]
-                        return (
-                          <li key={d.id}>
-                            <ListRow
-                              lead={<Dot tone={st.tone} />}
-                              name={`#${d.number} · ${at}`}
-                              sub={[st.label, clock(d.created_at), first].filter(Boolean).join(' · ')}
-                              disabled={!switching && !pl.current && (offline || locked)}
-                              pending={!!switching}
-                              onClick={() => to(pl, envId, { at: 'env', env: envId, deploy: d.id })}
-                            />
-                          </li>
-                        )
-                      })}
-                    </ul>
+                    {recentRows}
                   </Panel>
                 ) : null}
               </aside>

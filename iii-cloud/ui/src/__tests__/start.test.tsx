@@ -395,7 +395,7 @@ describe('Home (phone)', () => {
     await settle()
     expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Projects')
     expect(text()).toContain('Signed in as ana@example.com · teams iii · Member, acme · Owner')
-    expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/as of \d/)
+    expect(el.querySelector('.cl-tabs')?.textContent).toMatch(/as of \d/)
     expect(el.querySelector('[role=columnheader]')).toBeNull()
     expect(homeCell('registry', 'production', 'now')).toBe('Live #40')
     expect(homeGroup('billing')?.querySelector('.iii-cloud-home-project .iii-cloud-mono')?.textContent).toBe(

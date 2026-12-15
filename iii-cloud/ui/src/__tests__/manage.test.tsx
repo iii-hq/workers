@@ -21,6 +21,7 @@ import {
   mount,
   place,
   row,
+  tab,
   text,
   ui,
   usePage,
@@ -47,17 +48,51 @@ describe('the sidebar', () => {
   it('lists each environment with its state line and no mark; the selected one is the page', async () => {
     await board('manage-home')
     await settle()
-    const side = el.querySelector('aside[aria-label="registry"]')
-    expect(side).not.toBeNull()
+    // The project's places are the scope tabs under the header, not a sidebar.
+    expect(el.querySelector('aside')).toBeNull()
+    expect([...el.querySelectorAll('.cl-tabs [role=tab]')].map((t) => t.firstChild?.textContent)).toEqual([
+      'Overview',
+      'Check',
+      'Deployments',
+      'Logs',
+      'Secrets & variables',
+      'Activity',
+      'Settings',
+    ])
+    expect(place()).toBe('Overview')
     expect(envItem('production')?.textContent).toBe('productionNot deployed yet')
     expect(envItem('production')?.querySelector('[aria-label=Production]')).toBeNull()
     expect(envItem('dev')?.textContent).toBe(`devLive · ${LIVE_SHA.slice(0, 7)}`)
     expect(envItem('dev')?.querySelector('[data-dot=ok]')).not.toBeNull()
     expect(envItem('dev')?.querySelector('[aria-label=Production]')).toBeNull()
     expect(envItem('dev')?.getAttribute('aria-checked')).toBe('true')
-    expect(side?.textContent).toContain('Folder~/workspaces/registry')
     // The team, and who is signed in as what, are the top bar's (canvas Ov1).
     expect(el.querySelector('button[aria-label^="Team:"]')?.textContent).toBe('iteam iiiDeveloper')
+  })
+
+  it('Settings holds the folder that lived in the sidebar: the path, and the agent copy with its path (DJ-09)', async () => {
+    await board('manage-home')
+    await settle()
+    await click(tab('Settings'))
+    expect(path()).toBe('Home / registry · dev / Settings')
+    const folder = panel('Folder')?.textContent ?? ''
+    expect(folder).toContain('Path~/workspaces/registry')
+    expect(folder).toContain('works in a copy')
+    expect(folder).toContain('~/workspaces/registry-iii-cloud')
+    // Settings in iii cloud is its link (the console owns what the worker does not change).
+    expect(byText('a', 'Settings in iii cloud')?.getAttribute('href')).toBe(
+      'https://cloud.iii.dev/iii/registry/dev/config',
+    )
+  })
+
+  it("Activity is a place of its own, with this machine's check first", async () => {
+    await board('manage-home')
+    await settle()
+    await click(tab('Activity'))
+    expect(path()).toBe('Home / registry · dev / Activity')
+    expect(el.querySelector('[aria-label=Activity] .iii-cloud-acttext')?.textContent).toBe(
+      `This machine · Checked ${NEW_SHA.slice(0, 7)}: passed, ready to deploy.`,
+    )
   })
 
   it('an environment that is not selected is selected with project::use {environment_id}', async () => {
@@ -114,12 +149,12 @@ describe('the sidebar', () => {
     expect(byText('[role=menuitem]', 'Add a project')).toBeUndefined()
     expect(row('Add a project')).toBeUndefined()
     expect(path()).toBe('Home / registry · production')
-    await click(btn('All projects'))
+    await click(btn('Cloud'))
     expect(path()).toBe('Projects')
     expect(row('registry-eu')).toBeTruthy()
   })
 
-  it('a narrow pane: no sidebar; the bar has the places, the project and the environment (canvas Ov3, Ov8)', async () => {
+  it('a narrow pane: the bar has the mark, one switcher for the project and the environment, the bell and the account; the tabs scroll (canvas b11)', async () => {
     ui.narrow = true
     await board('manage-home')
     await settle()
@@ -128,22 +163,17 @@ describe('the sidebar', () => {
       [...el.querySelectorAll('nav[aria-label=Location] button[aria-haspopup]')].map((b) =>
         b.getAttribute('aria-label'),
       ),
-    ).toEqual(['Places', 'Project: registry. Switch project', 'Environment: dev. Switch environment'])
+    ).toEqual(['Project: registry. Environment: dev. Switch'])
+    expect(el.querySelector('.cl-head button[aria-label^="Alerts"]')).not.toBeNull()
+    expect(el.querySelector('.cl-head button[aria-label^="Account"]')).not.toBeNull()
+    await click(el.querySelector('nav[aria-label=Location] button'))
     expect(envItem('dev')?.getAttribute('aria-checked')).toBe('true')
-    await click(btn('Places'))
-    const places = [...el.querySelectorAll('[role=menu][aria-label=Places] [role=menuitemradio]')]
-    expect(places.map((i) => i.textContent?.split(/\d/)[0])).toEqual([
-      'Overview',
-      'Check',
-      'Deployments',
-      'Logs',
-      'Secrets & variables',
-    ])
-    expect(places[0].getAttribute('aria-checked')).toBe('true')
-    await click(places[3])
+    expect(place()).toBe('Overview')
+    await click(tab('Logs'))
     expect(path()).toBe('Home / registry · dev / Logs')
-    // (The mock's menu stays open after a pick.)
-    await click(byText('[role=menuitem]', 'All projects'))
+    expect(place()).toBe('Logs')
+    // The mark is the way Home on a phone too.
+    await click(el.querySelector('.cl-mark'))
     expect(path()).toBe('Projects')
   })
 })
@@ -250,7 +280,7 @@ describe('the environment page', () => {
     await settle()
     // The top bar says where (team, project, environment) and when it was read; the overview's head is its title.
     expect(path()).toBe('Home / registry · dev')
-    expect(el.querySelector('header')?.textContent).toContain(`as of ${clock(home.refreshed_at!)}`)
+    expect(el.querySelector('.cl-tabs')?.textContent).toContain(`as of ${clock(home.refreshed_at!)}`)
     expect(el.querySelector('[role=toolbar]')).toBeNull()
     // The state and the address are the overview's head (canvas Ov1): the project, its repository, Visit.
     const head = el.querySelector('.iii-cloud-ovhead')
@@ -271,26 +301,16 @@ describe('the team menu (GP-16)', () => {
   })
 })
 
-describe('the sidebar names the agent copy with its path (DJ-09)', () => {
-  it('shows where the copy is, not only that there is one', async () => {
-    await board('manage-home')
-    await settle()
-    expect(el.querySelector('.iii-cloud-side-foot')?.textContent).toContain('your agent works in a copy')
-    expect(el.querySelector('.iii-cloud-side-foot')?.textContent).toContain('~/workspaces/registry-iii-cloud')
-  })
-})
-
 describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
   it("the team menu signs out; Settings is the environment's in the console; Activity leads with this machine's check", async () => {
     const h = await board('manage-home')
     await settle()
-    expect(byText('a', 'Settings in iii cloud')?.getAttribute('href')).toBe(
-      'https://cloud.iii.dev/iii/registry/dev/config',
-    )
     expect(el.querySelector('[aria-label=Activity] .iii-cloud-acttext')?.textContent).toBe(
       `This machine · Checked ${NEW_SHA.slice(0, 7)}: passed, ready to deploy.`,
     )
-    await click(el.querySelector('button[aria-label^="Team:"]'))
+    // Open in iii cloud is the header's: this environment's page in the console.
+    expect(byText('a', 'Open in iii cloud')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev')
+    await click(el.querySelector('button[aria-label^="Account:"]'))
     await click(byText('[role=menuitem]', 'Sign out'))
     // Sign out always asks, and says what it does.
     expect(el.querySelector('[role=alertdialog]')?.textContent).toContain('Sign out of iii cloud?')
@@ -301,9 +321,9 @@ describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
   it('Deployments is a place of its own; the one going on shows its number beside it', async () => {
     await board('manage-overview-deploying')
     await settle()
-    expect(row('Deployments')?.textContent).toBe('Deployments#6')
-    await click(row('Deployments'))
-    expect(place()).toBe('Deployments#6')
+    expect(tab('Deployments')?.textContent).toBe('Deployments#6')
+    await click(tab('Deployments'))
+    expect(place()).toBe('Deployments')
     expect(path()).toBe('Home / registry · dev / Deployments')
     expect(el.querySelectorAll('li.iii-cloud-dep').length).toBeGreaterThan(0)
   })
@@ -316,7 +336,7 @@ describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
     expect(strip).toMatch(/so far · started by you at \d{1,2}:\d{2}/)
     expect(strip).toContain('dev keeps serving #')
     await click(btn('View deployments'))
-    expect(place()).toBe('Deployments#6')
+    expect(place()).toBe('Deployments')
   })
 
   it("a push from elsewhere draws its progress once: in the Next card, not also in the deployment card's strip", async () => {
@@ -386,7 +406,9 @@ describe('page states (Mng9)', () => {
     expect(note?.textContent).toContain(
       `It can be restored until ${until} in iii cloud's website. Nothing can deploy to it.`,
     )
-    expect(byText('a', 'Open in iii cloud')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/deletions')
+    expect(byText('[data-variant] a', 'Open in iii cloud')?.getAttribute('href')).toBe(
+      'https://cloud.iii.dev/iii/deletions',
+    )
     expect(reads(h)).toEqual([`/teams/${TEAM.id}/deletions`])
   })
 

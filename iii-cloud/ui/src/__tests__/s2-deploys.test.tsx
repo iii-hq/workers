@@ -428,12 +428,12 @@ describe('one stop when the newer deployment is the branch tip (UX-07)', () => {
   })
 })
 
-describe('the phone Places menu (UX-14)', () => {
+describe('the phone account menu (UX-14)', () => {
   it('Sign out has a separator above it', async () => {
     ui.narrow = true
     await board('manage-home')
     for (let i = 0; i < 5; i++) await flush()
-    await click(btn('Places'))
+    await click(el.querySelector('button[aria-label^="Account:"]'))
     const out = [...el.querySelectorAll('[role=menuitem]')].find((i) => i.textContent === 'Sign out')
     expect(out?.previousElementSibling?.tagName).toBe('HR')
   })

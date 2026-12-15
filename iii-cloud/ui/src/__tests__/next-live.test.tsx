@@ -6,7 +6,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { ELSEWHERE_AT, WATCHING_AT } from '../fixtures/overview'
 import { barParts, took } from '../model'
-import { board, btn, click, cloudAnswers, el, flush, row, usePage, where } from './util'
+import { board, btn, click, cloudAnswers, el, flush, tab, usePage, where } from './util'
 
 usePage()
 afterEach(() => vi.useRealTimers())
@@ -81,7 +81,7 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
       'Open deployment #3',
       'Open deployment #2',
     ])
-    await click(row('Overview'))
+    await click(tab('Overview'))
     await settle()
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
   })
@@ -207,7 +207,7 @@ describe('board 4: a deployment that did not start here', () => {
     expect(rowOf(7)?.textContent).toContain('14:41 · you, from this page · nothing built')
     expect(rowOf(7)?.textContent).toContain('58 s')
     expect(rowOf(5)?.textContent).toContain('02:18 · you, from this machine · live again as #7')
-    await click(row('Overview'))
+    await click(tab('Overview'))
     await settle()
 
     await click(btn('Watch deployment #8'))

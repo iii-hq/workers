@@ -1,0 +1,477 @@
+/* The cloud's parts (src/cloud/parts.tsx; canvas b00): panels with a raised head band, KPIs, counts, stamps, pills, tiles,
+   facts, the peek and the page head. Cloud shapes on the console's tokens: panel var(--radius-md), chip 6px, tile
+   var(--radius-field); paper is --color-surface, the code ground --color-surface-hover. Every rule starts with [data-iii-ui='iii-cloud']. */
+
+/* A state dot on the cloud's tone; hollow when nothing is there yet. */
+[data-iii-ui='iii-cloud'] .cl-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-tone='ok'] {
+  background: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-tone='warn'] {
+  background: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-tone='alert'] {
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-tone='info'] {
+  background: var(--color-call-running);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-ring] {
+  border: 1px solid var(--color-ink-faint);
+  background: none;
+}
+
+/* Panel: head band over a body. */
+[data-iii-ui='iii-cloud'] .cl-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .cl-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-panel-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-panel[data-flush] > .cl-panel-body {
+  gap: 0;
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-panel[data-tone='warn'] {
+  border-color: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .cl-panel[data-tone='warn'] > .cl-panel-head {
+  border-bottom-color: var(--color-warn);
+  background: var(--color-warn-muted);
+  color: var(--color-warn);
+}
+
+/* Count: the number at the end of a tab or a title. */
+[data-iii-ui='iii-cloud'] .cl-count {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--color-surface-hover);
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-count[data-tone='warn'] {
+  background: var(--color-warn-muted);
+  color: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .cl-count[data-tone='alert'] {
+  background: var(--color-alert-muted);
+  color: var(--color-alert);
+}
+
+/* Stamp: outlined mono caps. */
+[data-iii-ui='iii-cloud'] .cl-stamp {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--color-edge);
+  border-radius: 6px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-stamp[data-tone='ok'] {
+  border-color: var(--color-ok);
+  color: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .cl-stamp[data-tone='warn'] {
+  border-color: var(--color-warn);
+  color: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .cl-stamp[data-tone='alert'] {
+  border-color: var(--color-alert);
+  color: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .cl-stamp[data-tone='info'] {
+  border-color: var(--color-call-running);
+  color: var(--color-call-running);
+}
+
+/* State pill, chip, meta pill. */
+[data-iii-ui='iii-cloud'] .cl-pill,
+[data-iii-ui='iii-cloud'] .cl-chip,
+[data-iii-ui='iii-cloud'] .cl-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--color-edge);
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-pill[data-tone='ok'] {
+  border-color: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .cl-pill[data-tone='warn'] {
+  border-color: var(--color-warn);
+  background: var(--color-warn-muted);
+}
+[data-iii-ui='iii-cloud'] .cl-pill[data-tone='alert'] {
+  border-color: var(--color-alert);
+  background: var(--color-alert-muted);
+}
+[data-iii-ui='iii-cloud'] .cl-pill[data-tone='info'] {
+  border-color: var(--color-call-running);
+}
+[data-iii-ui='iii-cloud'] .cl-chip {
+  height: 22px;
+  border-color: transparent;
+  background: var(--color-surface-hover);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-meta {
+  border-color: transparent;
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-meta > svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* An environment as a tile. */
+[data-iii-ui='iii-cloud'] .cl-envchip {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+  min-width: 112px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-field);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] button.cl-envchip {
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] button.cl-envchip:hover {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip[data-tone='warn'] {
+  border-color: var(--color-warn);
+  background: var(--color-warn-muted);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip[data-tone='alert'] {
+  border-color: var(--color-alert);
+  background: var(--color-alert-muted);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip[data-tone='info'] {
+  border-color: var(--color-call-running);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-envchip-num {
+  margin-left: auto;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip-line {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+
+/* KPI strip: one bordered band, cells divided by a hairline. */
+[data-iii-ui='iii-cloud'] .cl-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .cl-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 16px;
+  border-right: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-kpi:last-child {
+  border-right: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-value > .cl-dot {
+  align-self: center;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-unit,
+[data-iii-ui='iii-cloud'] .cl-kpi-sub {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-unit {
+  font-family: var(--font-mono);
+}
+@container iii-cloud (max-width: 640px) {
+  [data-iii-ui='iii-cloud'] .cl-kpis {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .cl-kpi:nth-child(2n) {
+    border-right: 0;
+  }
+  [data-iii-ui='iii-cloud'] .cl-kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--color-edge);
+  }
+}
+
+/* A row of a list of things to do (Needs you). */
+[data-iii-ui='iii-cloud'] .cl-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 56px;
+  padding: 12px 16px;
+  border: 0;
+  border-top: 1px solid var(--color-edge);
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] .cl-panel-body > .cl-row:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] button.cl-row {
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] button.cl-row:hover {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-row-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .cl-row-sub {
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-row-act {
+  flex-shrink: 0;
+}
+
+/* Filter tabs: pills with a count. */
+[data-iii-ui='iii-cloud'] .cl-ftabs {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .cl-ftab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--color-ink-faint);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .cl-ftab[aria-pressed='true'] {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+
+/* Segmented: the console's control on a track. */
+[data-iii-ui='iii-cloud'] .cl-seg {
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-selected);
+}
+
+/* Pips and bars. */
+[data-iii-ui='iii-cloud'] .cl-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .cl-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 24px;
+}
+[data-iii-ui='iii-cloud'] .cl-bar {
+  width: 12px;
+  border-radius: 6px;
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-bar[data-tone='alert'] {
+  background: var(--color-alert);
+}
+
+/* Facts: a label over its value, in columns. */
+[data-iii-ui='iii-cloud'] .cl-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  margin: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-fact > dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+/* The peek of a row. */
+[data-iii-ui='iii-cloud'] .cl-peek {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 24px;
+  padding: 16px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-peek-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-peek-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 16px 16px;
+  background: var(--color-surface);
+}
+
+/* Code. */
+[data-iii-ui='iii-cloud'] .cl-code {
+  display: block;
+  overflow-x: auto;
+  padding: 8px 12px;
+  border-radius: var(--radius-field);
+  background: var(--color-surface-hover);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Page head: eyebrow, 28 px title with its pill, a line, the actions. */
+[data-iii-ui='iii-cloud'] .cl-pagehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-title > h2 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 550;
+  letter-spacing: -0.04em;
+  line-height: 32px;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-sub {
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

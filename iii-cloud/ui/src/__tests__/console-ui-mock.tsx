@@ -465,3 +465,5 @@ export const DirectoryPicker = ({ value, onChange, emptyLabel, triggerAppearance
 )
 export const Switch = ({ className: _c, ...p }: P) => <input type="checkbox" {...(strip(p).rest as object)} />
 export const TerminalCommandLine = ({ command }: P) => <code data-command>{command as string}</code>
+export const Wordmark = () => <svg data-wordmark aria-hidden />
+export const Kbd = passthrough('span')

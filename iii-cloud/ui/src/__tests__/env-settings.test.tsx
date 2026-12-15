@@ -115,11 +115,11 @@ describe('the three groups', () => {
     expect(btn('Paste a .env')?.getAttribute('data-variant')).toBe('secondary')
     expect(btn('Add a name')?.getAttribute('data-variant')).toBe('secondary')
     expect(btn('Add')).toBeNull()
-    await type(el.querySelector('input[type=search]'), 'github')
+    await type(el.querySelector('.iii-cloud-body input[type=search]'), 'github')
     expect(rows().map((r) => r.querySelector('td')?.textContent)).toEqual(['GITHUB_CLIENT_SECRET', 'GITHUB_CLIENT_ID'])
     expect(card('Needs a value')).toBeNull()
     expect(card('Optional, not set')).toBeNull()
-    await type(el.querySelector('input[type=search]'), 'zzz')
+    await type(el.querySelector('.iii-cloud-body input[type=search]'), 'zzz')
     expect(text()).toContain('No name has “zzz” in it.')
   })
 
@@ -643,7 +643,7 @@ describe('a row save and the dialog', () => {
   it('"Set N values" counts every name that needs one, not the ones Find shows', async () => {
     await board('secrets-place')
     await settle()
-    await type(el.querySelector('input[type=search]'), 'SESSION')
+    await type(el.querySelector('.iii-cloud-body input[type=search]'), 'SESSION')
     expect(btn('Set 2 values')).not.toBeNull()
   })
 })

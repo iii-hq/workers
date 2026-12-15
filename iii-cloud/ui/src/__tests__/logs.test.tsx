@@ -182,7 +182,11 @@ describe('the page', () => {
     // The chart draws no serving marker (the v6 board has none).
     expect(text()).not.toContain('#17 live')
     expect(text()).toContain('Showing 10 of 204')
-    expect(byText('a', 'Open in iii cloud')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/logs')
+    expect(
+      [...el.querySelectorAll('a')]
+        .find((a) => a.textContent?.startsWith('Open in iii cloud') && a.getAttribute('href')?.endsWith('/logs'))
+        ?.getAttribute('href'),
+    ).toBe('https://cloud.iii.dev/iii/registry/dev/logs')
     // Nothing reads on a timer: the page answers once for the lines and once for the histogram.
     expect(reads(h, '/logs')).toHaveLength(1)
     expect(reads(h, '/logs/histogram')).toHaveLength(1)
@@ -637,7 +641,7 @@ describe('the places that lead here', () => {
     at(new Date(Date.now() + 30 * 60_000).toISOString())
     const h = await board('env-page')
     for (let i = 0; i < 5; i++) await flush()
-    await click(byText('button', 'Logs'))
+    await click(btn('Logs'))
     expect(where()).toBe('Home / registry · dev / Logs')
     expect(logsRead(h)?.level).toBe('warn')
   })
@@ -647,7 +651,7 @@ describe('the places that lead here', () => {
     at(new Date(Date.now() + 30 * 60_000).toISOString())
     const h = await board('env-page')
     for (let i = 0; i < 5; i++) await flush()
-    await click(byText('button', 'Logs'))
+    await click(btn('Logs'))
     expect(logsRead(h)?.level).toBe('warn')
   })
 
